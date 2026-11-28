@@ -1,0 +1,48 @@
+2026-11-28T07:51:01.9970608Z ℹ todo 0
+2026-11-28T07:51:01.9970810Z ℹ duration_ms 430.340625
+2026-11-28T07:51:02.0039810Z ##[group]Run node --test tests/test-open-loops-proof.mjs
+2026-11-28T07:51:02.0040054Z [36;1mnode --test tests/test-open-loops-proof.mjs[0m
+2026-11-28T07:51:02.0066199Z shell: /usr/bin/bash -e {0}
+2026-11-28T07:51:02.0066360Z ##[endgroup]
+2026-11-28T07:51:02.0858297Z ✔ only open proving rows naming exactly that PR are acted on; none is a no-op (0.968713ms)
+2026-11-28T07:51:02.0859385Z ✔ PASS closes with the check's words; FAIL returns it dated today, marked NOT WORKING (0.148434ms)
+2026-11-28T07:51:02.1769310Z ✔ PASS through the API: both rows closed with the reason, nothing else written (98.988829ms)
+2026-11-28T07:51:02.2668074Z ✔ FAIL through the API: both rows PUT back on the main list (90.988787ms)
+2026-11-28T07:51:02.5005717Z ✔ outage: unreachable, a failed list read or a failed write is exit 75, NAMED STOP, never a close on unknown (212.911699ms)
+2026-11-28T07:51:02.5006350Z ✔ bad arguments are exit 2 and reach nothing (22.080382ms)
+2026-11-28T07:51:02.5094128Z ℹ tests 6
+2026-11-28T07:51:02.5094591Z ℹ suites 0
+2026-11-28T07:51:02.5094792Z ℹ pass 6
+2026-11-28T07:51:02.5095156Z ℹ fail 0
+2026-11-28T07:51:03.5249266Z   ok   nothing declared, nothing in history, one posted → 0 (Cloudflare Pages: a — success)
+2026-11-28T07:51:03.6171107Z   ok   deadline floor 600 s with no history → 1 (TIMED OUT at the 600s deadline)
+2026-11-28T07:51:03.6830827Z   ok   retired project and superseded commit are not the set → 0 (local-guides-generator-pi — success)
+2026-11-28T07:51:03.7761468Z   ok   two of five reported (history only) is never success → 1 (local-guides-generator-dentistry — not yet reported (queued) — TIMED OUT)
+2026-11-28T07:51:03.8270930Z   ok   one failed → 1 (local-guides-generator-pi — FAILED (failure))
+2026-11-28T07:51:03.8523266Z   ok   workers build failed → 1 (Workers Builds: w — FAILED (failure))
+2026-11-28T07:51:03.8900085Z   ok   still running at deadline → 1 (Cloudflare Pages: slow — in_progress — TIMED OUT)
+2026-11-28T07:51:03.9839025Z   ok   declared projects, nothing posted: a wait, never rc 2 → 1 (local-guides-generator-pi — not yet reported (queued) — TIMED OUT)
+2026-11-28T07:51:04.0037876Z   ok   no cloudflare check → 2
+2026-11-28T07:51:04.0235368Z   ok   no checks at all → 2
+2026-11-28T07:51:04.0992733Z   ok   workflow-only merge, watch paths unreached, nothing posted: no deploy needed → 3 (Cloudflare Pages — no deploy needed)
+2026-11-28T07:51:04.1740541Z   ok   a build that started and failed is still FAILED, watch paths or not → 1 (Cloudflare Pages — FAILED (failure))
+2026-11-28T07:51:04.2516386Z   ok   a merge inside the watch paths still waits for its build → 1 (Cloudflare Pages — not yet reported (queued) — TIMED OUT)
+2026-11-28T07:51:04.3305971Z   ok   a project whose Git production builds are paused is never waited for → 3 (Cloudflare Pages — no deploy needed)
+2026-11-28T07:51:04.3953889Z   ok   watch paths unreadable: fail closed, still waits → 1 (Cloudflare Pages — not yet reported (queued) — TIMED OUT)
+2026-11-28T07:51:04.4728206Z   ok   a renamed repo's project is found by repo id: no deploy needed → 3 (Cloudflare Pages — no deploy needed)
+2026-11-28T07:59:01.5186661Z   ok  …the first still ends PASS
+2026-11-28T07:59:01.5186965Z === N8: a PASS comment counts only from the repo's owner account ===
+2026-11-28T07:59:02.1631588Z   ok  the reviewer's PASS in an owner-account comment: lands
+2026-11-28T07:59:02.5741619Z   ok  the same PASS in a comment by anyone else: refused, nothing started
+2026-11-28T07:59:02.5742409Z === a PASS voided by a later VERDICT: fail says so, and how to post it again (22 Nov 2026: 4 PRs refused 'no PASS') ===
+2026-11-28T07:59:03.0057430Z   ok  a PASS in the body before an owner VERDICT: fail: refused, nothing started (the newest verdict still wins)
+2026-11-28T07:59:03.0079458Z   ok  …the refusal says the PASS is voided by the later fail, and when
+2026-11-28T07:59:03.0100215Z   FAIL …and gives the fix: the PASS again as a new comment, at the head
+2026-11-28T07:59:03.4279145Z   ok  abuse: a stranger's PASS before an owner fail is never named as voided (it never counted): the plain refusal
+2026-11-28T07:59:03.4279932Z === F2 (review of #137): the PASS is for this head, checked before anything starts ===
+2026-11-28T07:59:03.8675890Z   ok  a PASS naming no commit, in the body (time unknown): refused STALE_PASS, nothing started
+2026-11-28T07:59:04.5303707Z   ok  the same line in an owner comment posted after the PR's last commit (12:00 -> 13:00): lands
+2026-11-28T07:59:04.9910873Z   ok  …posted before the PR's last commit (11:00 < 12:00): refused STALE_PASS, nothing started
+2026-11-28T07:59:12.8663108Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-28T07:59:12.8996511Z Cleaning up orphan processes
+2026-11-28T07:59:12.9230885Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

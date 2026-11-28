@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<!-- token-report --nightly (28 Nov 2026, her yes to the token cuts: "Count the cost of every job"). 23:30 Central,
+<!-- token-report in its nightly mode (28 Nov 2026, her yes to the token cuts: "Count the cost of every job"). 23:30 Central,
      window class ANY (a 15-second read of this Mac's own transcripts); the day's JSON and the week-against-baseline
      verdict go to ~/Work/tasks/measure/. A Mac asleep at 23:30 runs it on wake. -->
 <dict>

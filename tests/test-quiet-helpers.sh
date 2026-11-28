@@ -87,4 +87,19 @@ grep -q "^checks: couldn't check" <<<"$out" && ok "pr-brief carries ci-status's 
 rm -f "$W/view"
 out="$(PATH="$W/bin:$PATH" "$ROOT/pr-brief" o/r 7)"; chk "an unreadable PR is couldn't read, exit 75" 75 $? "$out" "^couldn't read o/r#7"
 
+# The picker on a REAL failed job (seq-bin job 140911410780, review of #216): passing lines that mention FAIL
+# ("✔ PASS closes with … FAIL returns it", "ok … FAILED (failure)") are never picked; the real FAIL line is.
+. "$ROOT/quiet-lib.sh"
+got="$(first_failing_line < "$ROOT/tests/fixtures/quiet-real-job-140911410780.log")"
+[ "$got" = "FAIL …and gives the fix: the PASS again as a new comment, at the head" ] && ok "a real job log: the first REAL failure, never a passing line naming FAIL" || bad "real job picker ($got)"
+cp "$ROOT/tests/fixtures/quiet-real-job-140911410780.log" "$W/joblog"
+echo '[{"name":"validate","bucket":"fail","link":"https://github.com/o/r/actions/runs/1/job/42","workflow":"v"}]' > "$W/checks"
+out="$(cs)"; chk "ci-status on the real job names the real failing line" 1 $? "$out" '^first red: validate — FAIL …and gives the fix'
+out="$("$ROOT/test-quiet" cat "$ROOT/tests/fixtures/quiet-real-job-140911410780.log" /nonexistent)"
+chk "test-quiet on the real job names the real failing line" 1 $? "$out" 'first failure: FAIL …and gives the fix'
+printf '  ok   a\nx SHELLCHECK FAILED /x/noelle.sh\n' > "$W/lint"; got="$(first_failing_line < "$W/lint")"
+[ "$got" = "x SHELLCHECK FAILED /x/noelle.sh" ] && ok "a marker inside a non-passing line is still found" || bad "mid-line marker ($got)"
+out="$(PATH="$W/bin:$PATH" "$ROOT/ci-status" o/r 12abc 2>&1)"; chk "a PR number with letters is a usage stop" 64 $? "$out" 'usage'
+out="$(PATH="$W/bin:$PATH" "$ROOT/pr-brief" o/r 12abc 2>&1)"; chk "pr-brief refuses a PR number with letters" 64 $? "$out" 'usage'
+
 [ "$fails" -eq 0 ] && echo "PASS test-quiet-helpers" || { echo "FAIL test-quiet-helpers ($fails)"; exit 1; }

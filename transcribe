@@ -1,0 +1,19 @@
+#!/bin/zsh
+# transcribe <video URL or file> — prints the spoken words of a video, made on this Mac (free, no screenshots).
+# Downloads the audio only (yt-dlp), converts it (ffmpeg), transcribes it (whisper.cpp, base.en model) and deletes
+# every file it made, on success or failure (her order 28 Nov 2026: "make sure to delete after we are done").
+set -euo pipefail
+MODEL="$HOME/Library/Application Support/whisper/ggml-base.en.bin"
+[[ $# -eq 1 ]] || { print -u2 "usage: transcribe <url-or-file>"; exit 2; }
+[[ -s "$MODEL" ]] || { print -u2 "TRANSCRIBE_NO_MODEL: $MODEL missing"; exit 3; }
+work=$(mktemp -d "${TMPDIR:-/tmp}/transcribe.XXXXXX")
+trap 'rm -rf "$work"' EXIT INT TERM
+if [[ -f "$1" ]]; then src="$1"; else
+  yt-dlp -q --no-warnings --no-playlist -f 'bestaudio/best' -o "$work/in.%(ext)s" "$1" >&2 || { print -u2 "TRANSCRIBE_DOWNLOAD_FAILED: $1"; exit 4; }
+  src=$(ls "$work"/in.* | head -1)
+fi
+ffmpeg -loglevel error -y -i "$src" -vn -ac 1 -ar 16000 "$work/a.wav"
+whisper-cli -m "$MODEL" -f "$work/a.wav" -nt -np -otxt -of "$work/out" >/dev/null 2>&1
+text=$(tr -s ' \n' ' ' < "$work/out.txt" | sed 's/^ *//')
+[[ -n "$text" ]] || { print -u2 "TRANSCRIBE_EMPTY: no speech found"; exit 5; }
+print -r -- "$text"

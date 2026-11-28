@@ -13,7 +13,8 @@ case "\$*" in
   "pr checks"*) if grep -qx OUTAGE "$W/checks"; then echo "HTTP 502: Bad Gateway (https://api.github.com/graphql)" >&2; exit 1; fi
                 if grep -qx EMPTY "$W/checks"; then echo "no checks reported on the 'x' branch" >&2; exit 1; fi
                 cat "$W/checks" ;;
-  "run view"*) [ -f "$W/log" ] && cat "$W/log" || exit 1 ;;
+  "run view"*) [ -f "$W/log" ] && cat "$W/log" || { echo "run 1 is still in progress; logs will be available when it is complete" >&2; exit 1; } ;;
+  "api --allow-escape-sequences repos/o/r/actions/jobs/42/logs") [ -f "$W/joblog" ] && cat "$W/joblog" || exit 1 ;;
   "pr view"*) if [ -f "$W/view" ]; then cat "$W/view"; else echo "HTTP 502" >&2; exit 1; fi ;;
   *) echo "fake gh: unexpected call: \$*" >&2; exit 1 ;;
 esac
@@ -36,6 +37,9 @@ out="$(cs)"; chk "red names its check and the first failing line, exit 1" 1 $? "
 out="$(cs --full)"; chk "--full shows every check and the whole failed log" 1 $? "$out" 'ok   first'
 
 rm -f "$W/log"
+printf '2026-11-28T17:59:47.1Z   ok   a\n2026-11-28T17:59:47.6Z FAIL: launchd/x.plist does not parse\n' > "$W/joblog"
+out="$(cs)"; chk "a run still going: the job's own log gives the first failing line" 1 $? "$out" '^first red: validate — FAIL: launchd/x.plist does not parse'
+rm -f "$W/joblog"
 out="$(cs)"; chk "red with an unreadable log still names its check" 1 $? "$out" '^first red: validate — its failed log could not be read' 'green'
 echo '[{"name":"vercel","bucket":"cancel","link":"https://vercel.com/x","workflow":""}]' > "$W/checks"
 out="$(cs)"; chk "a cancelled outside check is red, named" 1 $? "$out" '^first red: vercel — no Actions log' 'green'

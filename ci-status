@@ -57,6 +57,9 @@ if [ -n "$fname" ]; then
   line=""
   if [ -n "$job" ]; then
     log="$(timeout 90 gh run view --job "$job" -R "$repo" --log-failed 2>/dev/null | cut -f3-)"
+    # gh gives no failed log while the run's other jobs still go ("still in progress"); the job's own log
+    # is ready as soon as that job ends (seq-bin #218, 28 Nov 2026), so read it straight from the API.
+    [ -n "$log" ] || log="$(timeout 90 gh api --allow-escape-sequences "repos/$repo/actions/jobs/$job/logs" 2>/dev/null | sed -E 's/^[0-9T:.-]+Z //')"
     [ -n "$FULL" ] && printf '%s\n' "$log"
     line="$(first_failing_line <<<"$log")"
     if [ -z "$line" ]; then

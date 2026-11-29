@@ -2200,6 +2200,28 @@ jq -r '.[] | "\(.name)\t\(.bucket)\t\(.link)"' <<<"$CHECKS"
 # Row 18's shared baseline (renders the real output, fails on the automatic fails): its own sentence.
 BASELINE_RED="$(baseline_red "$CHECKS")" && die "PR #$PR's ship-ready-baseline check is not green ($BASELINE_RED): fix what its job summary lists, push, and land again."
 NOTGREEN="$(not_green "$CHECKS")"
+# HER OVERRIDE ON AN OWNER-ONLY PATH (28 Nov 2026, boss-os #614: "yes and yes"): boss-os chief-signoff fails
+# with PROTECTED_PATH by design, saying "Only the owner lands it (land --owner)", so that one red is her override's
+# to clear. Only with --owner, only checks named chief-signoff, and only when EVERY failed chief-signoff run's own log
+# says PROTECTED_PATH. A log that cannot be read clears nothing (outage = not cleared). The log is read into a
+# variable before grep: under pipefail, `gh … | grep -q` can kill gh with SIGPIPE and read a real match as none.
+SIGNOFF_OWNER_CLEARED=""; SIGNOFF_LOOK=""
+if [ -n "$NOTGREEN" ] && [ -n "$OWNER_WORDS" ] && grep -qx 'chief-signoff: fail' <<<"$NOTGREEN"; then
+  SIGNOFF_OK=1
+  SIGNOFF_LINKS="$(jq -r '.[] | select(.name == "chief-signoff" and .bucket == "fail") | (.link // "")' <<<"$CHECKS")"
+  while IFS= read -r SIGNOFF_LINK; do
+    SIGNOFF_LOOK="${SIGNOFF_LOOK:-$SIGNOFF_LINK}"
+    SIGNOFF_RUN="$(sed -nE 's#.*/actions/runs/([0-9]+)/.*#\1#p' <<<"$SIGNOFF_LINK")"
+    [ -n "$SIGNOFF_RUN" ] || { SIGNOFF_OK=""; break; }
+    SIGNOFF_LOG="$(gh run view "$SIGNOFF_RUN" --log-failed 2>/dev/null)" || { SIGNOFF_OK=""; break; }
+    grep -qF 'PROTECTED_PATH: This PR changes an owner-only path' <<<"$SIGNOFF_LOG" || { SIGNOFF_OK=""; break; }
+  done <<<"$SIGNOFF_LINKS"
+  if [ -n "$SIGNOFF_OK" ] && [ -n "$SIGNOFF_LINKS" ]; then
+    echo "     chief-signoff is red only for PROTECTED_PATH (owner-only path): cleared by her --owner words"
+    NOTGREEN="$(grep -vx 'chief-signoff: fail' <<<"$NOTGREEN" || true)"
+    SIGNOFF_OWNER_CLEARED=1
+  fi
+fi
 if [ -n "$NOTGREEN" ]; then
   # failed tests first (they say what broke), then the checks that never ran; the look is the first failed check's own run
   LOOK="$(jq -r '[.[] | select(.bucket != "pass" and .bucket != "skipping")] | sort_by(if .bucket == "fail" then 0 else 1 end) | map(.link) | map(select(. != null and . != "")) | .[0:2] | join(" ; ")' <<<"$CHECKS" 2>/dev/null)"
@@ -2234,6 +2256,11 @@ if [ -n "$OWNER_WORDS" ]; then
     PRMETA="$(jq -c --arg w "$OWNER_WORDS" '.body = ((.body // "") + "\n\nOwner override: \"" + $w + "\"")' <<<"$PRMETA")"
   fi
   say "    owner override: \"$OWNER_WORDS\" (review, click-through and patch sign-offs skipped; CI, safety checks, deploy and smoke still run; ENG-CHECK DUE goes into ~/Work/tasks/post-land-checks.md for a same-day engineering check)"
+fi
+# The chief-signoff red above was cleared on her --owner alone; a protected PR takes no bypass, so it stays red.
+if [ -n "$SIGNOFF_OWNER_CLEARED" ] && [ -z "$OWNER_WORDS" ]; then
+  EXPECT="every check on PR #$PR to run on its head and pass"; LOOK="$SIGNOFF_LOOK"
+  die "PR #$PR is not green — chief-signoff: fail (a test failed); her --owner clears PROTECTED_PATH only where the bypass applies, and this PR is protected"
 fi
 # The stale-checks test reads an Actions run's sha. Only an Actions run link carries a run id —
 # a Cloudflare Pages link ends in a uuid whose trailing digits are not one.

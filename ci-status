@@ -22,7 +22,7 @@ HERE="$(dirname "$(realpath "$0")")"
 
 [ "${1:-}" = "--self-test" ] && exec "$HERE/tests/test-quiet-helpers.sh"
 repo="${1:-}"; pr="${2:-}"; shift 2 2>/dev/null || true
-case "$repo/$pr" in */*/[0-9]*) : ;; *) echo "usage: ci-status <owner/repo> <pr> [--wait [secs]] [--full]" >&2; exit 64 ;; esac
+case "$repo/$pr" in */*/*[!0-9]*|*/*/) echo "usage: the PR is a number" >&2; exit 64 ;; */*/[0-9]*) : ;; *) echo "usage: ci-status <owner/repo> <pr> [--wait [secs]] [--full]" >&2; exit 64 ;; esac
 WAIT=""; FULL=""
 while [ $# -gt 0 ]; do
   case "$1" in

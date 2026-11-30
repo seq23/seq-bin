@@ -120,6 +120,9 @@ case "$a" in
   # live_add: seq-bin's list through the contents API (live-get = its answer), the PUT logged to live-put.
   "api repos/seq23/seq-bin/contents/live-repos.json?ref=main"*) answer live-get "{\"sha\":\"$(printf b%.0s {1..40})\",\"content\":\"$(printf '{"live":["o/r"]}' | base64 | tr -d '\n')\"}" ;;
   "api -X PUT repos/seq23/seq-bin/contents/live-repos.json "*) echo "$a" > "$FAKE_DIR/live-put"; answer live-put-answer "$(printf c%.0s {1..40})" ;;
+  # signoff-log = the failed log of chief-signoff's run 556 (case 23); "tls" = the log read fails.
+  "run view 556 --log-failed"*) answer signoff-log "" ;;
+  "run view 556 "*) echo "$HEADSHA"; exit 0 ;;
   "run view 555 "*workflowName*) cat "$FAKE_DIR/pr-workflow" 2>/dev/null || echo "Fast Check"; exit 0 ;;
   "run view 555 "*) echo "$HEADSHA"; exit 0 ;;
   "pr view "*mergeStateStatus*) echo "MERGEABLE/CLEAN"; exit 0 ;;
@@ -1247,6 +1250,40 @@ echo 0123456789abcdef0123456789abcdef01234567 > "$FAKE/head"
 run_land approvalprep
 check "outage: a head git cannot fetch (so whether it changes .github/ is unknown): rc 75 could not verify, not merged" eval '[ "$RC" -eq 75 ] && has "whether it changes .github/ is unknown" && ! merge_called'
 rm -f "$FAKE/head"
+
+echo "=== 23. her --owner on an owner-only path (boss-os #614, 28 Nov 2026): chief-signoff's PROTECTED_PATH red is hers to clear, nothing else ==="
+SIGNOFF_PROTECTED='PROTECTED_PATH: This PR changes an owner-only path. Only the owner lands it (land --owner)'
+SIGNOFF_CHECKS='[{"name":"test","bucket":"pass","link":"https://github.com/o/r/actions/runs/555/job/1"},{"name":"chief-signoff","bucket":"fail","link":"https://github.com/o/r/actions/runs/556/job/9"}]'
+OBODY23='Changes an owner-only path.\n## Mutation proof\n| Mutation | Red |\n|---|---|\n| undo the gate in land | tests/x.test.sh goes red |'
+signoff_fixture() { # [log-mode] -> a PR whose chief-signoff failed with that log (default: PROTECTED_PATH)
+  handoff_fixture; fixture approvalprep; rm -f "$LAND_DUE_FILE"
+  echo '{"files":[{"path":"pr.txt"}],"labels":[],"body":"'"$OBODY23"'","comments":[]}' > "$FAKE/pr-meta"
+  echo "$SIGNOFF_CHECKS" > "$FAKE/checks"; printf '%s\n' "${1:-$SIGNOFF_PROTECTED}" > "$FAKE/signoff-log"
+}
+signoff_read() { grep -q '^run view 556 --log-failed' "$FAKE/calls"; }
+signoff_fixture
+run_land approvalprep '--owner=yes and yes'
+check "(a) --owner + chief-signoff red only for PROTECTED_PATH: rc 0, merged, and it says why" eval '[ "$RC" -eq 0 ] && merge_called && has "cleared by her --owner words"'
+signoff_fixture
+run_land approvalprep
+check "(b) no --owner: rc 1, not green — chief-signoff: fail, not merged, and its log was never read" eval '[ "$RC" -eq 1 ] && has "not green — chief-signoff: fail" && ! merge_called && ! signoff_read'
+signoff_fixture 'SIGNOFF_MISSING: no chief sign-off comment for this head'
+run_land approvalprep '--owner=yes and yes'
+check "(c) --owner but chief-signoff red for another reason: rc 1, not green — chief-signoff: fail, not merged" eval '[ "$RC" -eq 1 ] && has "not green — chief-signoff: fail" && ! merge_called && signoff_read'
+signoff_fixture
+echo '[{"name":"test","bucket":"pass","link":"https://github.com/o/r/actions/runs/555/job/1"},{"name":"chief-signoff","bucket":"fail","link":"https://github.com/o/r/actions/runs/556/job/9"},{"name":"lint","bucket":"fail","link":"https://github.com/o/r/actions/runs/555/job/2"}]' > "$FAKE/checks"
+run_land approvalprep '--owner=yes and yes'
+check "(d) --owner + PROTECTED_PATH, but lint also failing: rc 1, not green naming lint: fail, not merged" eval '[ "$RC" -eq 1 ] && has "is not green — lint: fail" && ! merge_called'
+signoff_fixture tls
+run_land approvalprep '--owner=yes and yes'
+check "(e) outage: chief-signoff's log cannot be read: rc 1, not green — chief-signoff: fail, not merged" eval '[ "$RC" -eq 1 ] && has "not green — chief-signoff: fail" && ! merge_called && ! has "cleared by her --owner words"'
+signoff_fixture
+jq -c --arg c "$NPASS" '.headRefName = "noelle/levers" | .comments = [{authorAssociation: "OWNER", body: $c}]' "$FAKE/pr-meta" > "$FAKE/pr-meta.new" && mv "$FAKE/pr-meta.new" "$FAKE/pr-meta"
+run_land approvalprep '--owner=yes and yes'
+check "(f) a protected noelle/ PR with a reviewer PASS takes no bypass: PROTECTED_PATH stays red, rc 1, not merged" eval '[ "$RC" -eq 1 ] && has "not green — chief-signoff: fail" && has "this PR is protected" && ! merge_called'
+signoff_fixture
+run_land approvalprep '--owner=yes'
+check "(g) --owner with one word clears nothing that lands: rc 1, not merged" eval '[ "$RC" -eq 1 ] && ! merge_called'
 
 echo "=== EVERY STOP SAYS THREE THINGS (her yes 25 Nov 2026): expected, what happened, where to look ==="
 # Read every stop land printed in every run above. A part missing or empty on ANY stop is red, so a new stop

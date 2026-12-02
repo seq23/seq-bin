@@ -42,6 +42,7 @@ const byDate = (a, b) => (a.next_date || "9").localeCompare(b.next_date || "9") 
 const active = L.filter((l) => l.section === "not_finished").sort(byDate);
 const parked = L.filter((l) => l.section === "parked").sort((a, b) => a.title.localeCompare(b.title));
 const proving = L.filter((l) => l.section === "proving").sort(byDate);
+const growth = L.filter((l) => l.section === "growth").sort((a, b) => a.business.localeCompare(b.business) || a.title.localeCompare(b.title));
 const yours = active.filter((l) => l.owner === "sequoia");
 const others = active.filter((l) => l.owner !== "sequoia");
 const overdue = others.filter((l) => l.next_date && l.next_date < today);
@@ -50,13 +51,14 @@ const group = (rows, key) => { const g = new Map(); for (const l of rows) { cons
 const yesN = yours.filter(isYes).length;
 const lateN = active.filter((l) => l.next_date && l.next_date < today).length;
 
-let body = `<p class="sum">${active.length} open · ${lateN} overdue · ${yours.length} yours (🟡 ${yesN} your yes · 🔴 ${yours.length - yesN} only you) · ${proving.length} landed, not yet proven · ${parked.length} parked</p>`;
-body += `<nav><a href="#yours">Yours ${yours.length}</a><a href="#open">Open ${others.length}</a><a href="#parked">Parked ${parked.length}</a><a href="#proving">Not yet proven ${proving.length}</a></nav>`;
+let body = `<p class="sum">${active.length} open · ${lateN} overdue · ${yours.length} yours (🟡 ${yesN} your yes · 🔴 ${yours.length - yesN} only you) · ${proving.length} landed, not yet proven · ${parked.length} parked · ${growth.length} growth, parked</p>`;
+body += `<nav><a href="#yours">Yours ${yours.length}</a><a href="#open">Open ${others.length}</a><a href="#growth">Growth ${growth.length}</a><a href="#parked">Parked ${parked.length}</a><a href="#proving">Not yet proven ${proving.length}</a></nav>`;
 body += `<h2 id="yours">Yours <small>${yours.length}</small></h2><p class="key">🟡 waiting on your yes · 🔴 only you can do it</p><ul>${[...yours.filter(isYes), ...yours.filter((l) => !isYes(l))].map((l) => line(l, { who: false })).join("") || '<li class="none">Nothing waiting on you.</li>'}</ul>`;
 body += `<h2 id="open">Open <small>${others.length}</small></h2>`;
 if (overdue.length) body += `<h3 class="late">Overdue <small>${overdue.length}</small></h3><ul>${overdue.map((l) => line(l)).join("")}</ul>`;
 for (const [k, rows] of group(upcoming, (l) => l.next_date || "no date")) body += `<h3>${k === "no date" ? "No date" : day(k) + (k === today ? " · today" : "")} <small>${rows.length}</small></h3><ul>${rows.map((l) => line(l, { date: false })).join("")}</ul>`;
 if (!others.length) body += `<ul><li class="none">Nothing open.</li></ul>`;
+body += `<details id="growth" class="acc"><summary><h2>Growth, parked until Noelle's plan <small>${growth.length}</small></h2></summary><p class="key">Every growth row in one place. Noelle is paused; nothing here is dated or chased until you plan her purview and turn her on.</p><ul>${growth.map((l) => line(l, { date: false })).join("") || '<li class="none">No growth rows.</li>'}</ul></details>`;
 body += `<h2 id="parked">Parked, no date <small>${parked.length}</small></h2><ul>${parked.map((l) => line(l, { date: false })).join("") || '<li class="none">Nothing parked.</li>'}</ul>`;
 body += `<h2 id="proving">Landed, not yet proven <small>${proving.length}</small></h2><p class="key">Each landed; its next-day live check closes it, or brings it back as NOT WORKING.</p>`;
 if (proving.length) for (const [k, rows] of group(proving, (l) => l.next_date || "no date")) body += `<h3>${k === "no date" ? "Check date not set" : "Check " + day(k)} <small>${rows.length}</small></h3><ul>${rows.map(proofLine).join("")}</ul>`;
@@ -72,6 +74,7 @@ const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta n
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
 .wrap{max-width:680px;margin:0 auto;padding:24px 16px 64px}h1{font-size:24px;margin:0 0 4px}
 .sum,.meta,.key{color:var(--muted);font-size:13px;margin:2px 0 8px}.meta a,nav a{color:var(--link)}
+.acc summary{cursor:pointer;list-style:revert}.acc summary h2{display:inline}
 nav{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:14px;margin:8px 0 4px;position:sticky;top:0;background:var(--bg);padding:8px 0;border-bottom:1px solid var(--line)}
 h2{font-size:18px;margin:28px 0 2px;scroll-margin-top:48px}h3{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:16px 0 2px}
 h3.late{color:var(--late)}small{font-weight:400;color:var(--muted)}

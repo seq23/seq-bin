@@ -51,7 +51,7 @@ const group = (rows, key) => { const g = new Map(); for (const l of rows) { cons
 const yesN = yours.filter(isYes).length;
 const lateN = active.filter((l) => l.next_date && l.next_date < today).length;
 
-let body = `<p class="sum">${active.length} open · ${lateN} overdue · ${yours.length} yours (🟡 ${yesN} your yes · 🔴 ${yours.length - yesN} only you) · ${proving.length} landed, not yet proven · ${parked.length} parked · ${growth.length} growth, parked</p>`;
+let body = `<p class="sum">${active.length} open · ${lateN} overdue · ${yours.length} yours (🟡 ${yesN} your yes · 🔴 ${yours.length - yesN} only you) · ${proving.length} landed, not yet proven · ${parked.length} parked</p>`;
 body += `<nav><a href="#yours">Yours ${yours.length}</a><a href="#open">Open ${others.length}</a><a href="#growth">Growth ${growth.length}</a><a href="#parked">Parked ${parked.length}</a><a href="#proving">Not yet proven ${proving.length}</a></nav>`;
 body += `<h2 id="yours">Yours <small>${yours.length}</small></h2><p class="key">🟡 waiting on your yes · 🔴 only you can do it</p><ul>${[...yours.filter(isYes), ...yours.filter((l) => !isYes(l))].map((l) => line(l, { who: false })).join("") || '<li class="none">Nothing waiting on you.</li>'}</ul>`;
 body += `<h2 id="open">Open <small>${others.length}</small></h2>`;

@@ -60,7 +60,9 @@ test("yours first with 🟡/🔴, then open by date, parked, and proving last; c
   assert.ok(pv.includes("TEST check $&#39; and $&amp; stay text") || pv.includes("TEST check $' and $&amp; stay text"), "row text with $' is kept as text");
   assert.equal((html.match(/<h1>/g) ?? []).length, 1, "the page is not copied into itself");
   assert.equal((html.match(/<li class="p">/g) ?? []).length, 2);
-  assert.ok(!html.includes("<details"), "nothing folded shut");
+  // Only Growth is folded (her words 2 Dec 2026: "an accordian to see allof them"); every other section stays open.
+  assert.equal((html.match(/<details/g) ?? []).length, 1, "only the Growth section is folded");
+  assert.ok(html.includes('<details id="growth"'), "the fold is the Growth section");
 });
 
 test("empty lists still show their heading with 0 and a plain line, never a missing section", async () => {

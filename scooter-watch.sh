@@ -339,6 +339,12 @@ elif [ "$PENDING_COUNT" -gt 0 ]; then
   SENDER_LINE="$(printf '%s\n' "$PENDING" | awk -F'\t' '{print $3}' | sort -u | paste -sd ',' - | sed 's/,/, /g')"
   echo "[watch] dispatching a tail for $PENDING_COUNT email(s) from $SENDER_LINE: $SUBJECT_LINE"
 
+  if ! ISSUE_ROWS="$(gh issue list --repo seq23/west-peek-os --label partner-tail --state open --limit 1000 --json number,title 2>/dev/null)" \
+    || ! ISSUE_INDEX="$(printf '%s' "$ISSUE_ROWS" | python3 -B "$(dirname "$0")/job-evidence.py" tail-issues 2>/dev/null)"; then
+    echo "[watch] NAMED STOP [TAIL_ISSUES_UNREAD] the open-issue index was unavailable; the agent will read it"
+    ISSUE_INDEX="Index unavailable. Run gh issue list --repo seq23/west-peek-os --label partner-tail --state open --json number,title,body before you diagnose."
+  fi
+
   cat > "$PROMPT_FILE" <<PROMPT
 You are the partner tail for the West Peek OS. A partner ($SENDER_LINE) just emailed the OS
 mailbox ($OS_MAILBOX). $PENDING_COUNT event(s). Rows whose "from" starts with "OS " are follow-through events, not emails:
@@ -402,8 +408,9 @@ If it reads that way, stop right there. Commit and push what you have, write you
 did and what you left undone, and exit. Never work a taken-over card alongside the developer.
 
 KNOWN FRICTION FIRST: open issues labelled partner-tail are friction already found and not yet fixed
-(a tail killed at its cap, or a session that saw it). List them before you diagnose:
-  gh issue list --repo seq23/west-peek-os --label partner-tail --state open --json number,title,body
+(a tail killed at its cap, or a session that saw it). The runner read the open issue index:
+$ISSUE_INDEX
+Open each issue that may apply with gh issue view <number> --repo seq23/west-peek-os. Read its body before deciding.
 Fix each one that is on the path this work took, and close it with the PR link.
 
 YOUR OWN WORKTREE, ALWAYS: $REPO is the checkout the Mac's job runners execute, and they update only

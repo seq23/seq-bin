@@ -1246,9 +1246,12 @@ while :; do
       if [ -f "$WORK/probe-$((round-2)).tsv" ]; then
         echo "Previous probe, for comparison — the SAME run id means CI never re-ran (nothing"
         echo "triggered), which is a different problem from a fix that did not work."
-        echo '```'
-        cat "$WORK/probe-$((round-2)).tsv"
-        echo '```'
+        previous_probe="$WORK/probe-$((round-2)).tsv"
+        if ! python3 -B "$(dirname "$0")/job-evidence.py" probe-comparison "$previous_probe" "$WORK/probe-$((round-1)).tsv"; then
+          echo 'Compact comparison unavailable. Previous probe:'
+          echo '```'; cat "$previous_probe"; echo '```'
+        fi
+        echo "Full previous probe: $previous_probe"
       fi
       echo
       echo "## What the wrapper merged after round $((round-1)) (and main's result)"
@@ -1263,9 +1266,14 @@ while :; do
         echo '```'; cat "$WORK/audit-$((round-1)).txt"; echo '```'
       fi
       echo
-      echo "## The last round's own account of what it did"
+      echo "## The last round's reported actions and stops"
       if [ -f "$WORK/round-$((round-1)).log" ]; then
-        echo '```'; tail -c 6000 "$WORK/round-$((round-1)).log"; echo '```'
+        previous_log="$WORK/round-$((round-1)).log"
+        echo "Full round log: $previous_log (read around the relevant marker before choosing your next hypothesis)."
+        # Codex echoes its prompt. Indent previous markers so they cannot count as this round's output.
+        {
+          python3 -B "$(dirname "$0")/job-evidence.py" round-results "$previous_log" || tail -c 6000 "$previous_log"
+        } | sed 's/^/    /'
       fi
       echo
       echo "## The rails have not loosened because you are being asked to converge"

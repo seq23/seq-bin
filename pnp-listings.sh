@@ -16,10 +16,13 @@ today=$(TZ=America/Chicago date +%F)
 n=$(( ( $(date -j -f %F "$today" +%s) - $(date -j -f %F 2026-10-23 +%s) ) / 86400 ))
 renew_day=0; { [ $n -gt 0 ] && [ $((n % 7)) -eq 0 ]; } && renew_day=1
 mkdir -p "$STATE" "$(dirname "$LOG")"
+site_docs="$(mktemp -d)" || site_docs=""
+trap '[ -z "$site_docs" ] || rm -rf -- "$site_docs"' EXIT
 read_ok=1; pages=""
 for u in rentals services; do
   page=$(curl -fsS --retry 3 --retry-delay 20 --retry-all-errors --max-time 60 "https://porchandparty901.com/$u/") || read_ok=0
   pages="$pages$page"
+  [ -z "$site_docs" ] || printf '%s' "$page" > "$site_docs/$u.html"
 done
 sig=$(printf "%s" "$pages" | sed 's/<[^>]*>/ /g' | tr -s ' \n' | shasum | cut -c1-16)
 changed=0
@@ -37,8 +40,20 @@ real_out=$(cd ~/GitHub/boss-os && PNP_REAL_WORK_DIR="$REAL" node scripts/vault/v
 printf "%s\n" "$real_out" | grep -q "^real work photos: OUTPUT " \
   || echo "$today NAMED STOP [REAL_PHOTOS_NOT_READ] the real-work photo step ended without its OUTPUT line; the listings run goes on with the photos already on this Mac" >> "$LOG"
 open -ga "Google Chrome"; sleep 20   # her Chrome must be open for Claude in Chrome
+offers=""
+if [ "$read_ok" = 1 ] && [ -n "$site_docs" ]; then
+  offers="$(python3 -B "$(dirname "$0")/job-evidence.py" listings "$site_docs/rentals.html" "$site_docs/services.html" 2>>"$LOG")" || offers=""
+fi
+if [ -n "$offers" ]; then
+  offers="LIVE OFFERS (code read both pages this run; HTML removed). Start here. Open the live page for any missing or ambiguous price or availability.
+$offers"
+else
+  offers="The compact live-offer read was unavailable. Read the two live pages in Chrome as usual."
+fi
 PROMPT="Today is $today (renewal day: $renew_day; site pages changed since last run: $changed).
 $(cat ~/bin/pnp-listings-job.md)
+
+$offers
 
 $(cat "$REAL/list.txt" 2>/dev/null || echo "REAL WORK ON THIS MAC: none could be listed today; use the site photos as before.")"
 # ai-run --role brain (Claude), a NAMED EXCEPTION to the 3 Nov 2026 ruling (Codex does the hands-on

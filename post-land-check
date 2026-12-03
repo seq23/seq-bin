@@ -36,9 +36,10 @@
 # through `outcome-read` (beside this file): no shell, none of her logins, only fixed read tools (a public GET with
 # no token, a file in the task or log folders, text tools on stdin). A check that needs anything else is never run
 # and is COULDNT-CHECK ("the check was not run"). 5-min timeout. Code reads the count it printed (an integer on its
-# last line, else its non-empty line count). A read that did not answer (a site down, GitHub's limit, a missing
-# file) or no output is COULDNT-CHECK, never a count; a printed 0 is a reading. A count under the floor is FAIL (NOT
-# WORKING), posted by code with no model run. (2) Only a count that meets the floor goes to ONE fresh model with NO
+# only non-empty line when it is an integer, else the non-empty line count). A read that did not answer or an
+# Actions window without a conclusive attempt stays COULDNT-CHECK. An explicit, conclusive count below the
+# floor is FAIL (NOT WORKING). A short list with no explicit count stays COULDNT-CHECK.
+# (2) Only a count that meets the floor goes to ONE fresh model with NO
 # tools (the shared free reader, boss-os scripts/ops/free-read.mjs as Danielle: no shell, no files, no connectors,
 # none of her settings; its exit 3 when down, out of its free allowance or unsure is COULDNT-CHECK), which is given the
 # output and the PR's text and answers `Outcome check (live): PASS|FAIL|COULDNT-CHECK — <what it saw, with counts>`;
@@ -323,8 +324,8 @@ fi
 # 3. OUTCOME-CHECK lines (her order 24 Nov 2026: "nothing is called working until its real output is seen live").
 #    land writes: - OUTCOME-CHECK DUE <key> <sha> — task:<slug> by:<YYYY-MM-DD> expect:>=<N>|infer — outcome: <o> — check: <cmd>
 #    On or after its by-day (Central): CODE runs it through outcome-read (no shell, no logins; 5 min) or it is never
-#    run (COULDNT-CHECK), counts its output, and alone decides COULDNT-CHECK (a read did not answer, or it printed
-#    nothing) and FAIL (count below the floor); a PASS is then impossible. Only a count at or over the floor goes to
+#    run (COULDNT-CHECK). Code distinguishes a measured shortfall from an unreadable, incomplete, or superseded
+#    observation. Only a count at or over the floor goes to
 #    ONE fresh model with no tools, which judges whether that output really is the outcome; code posts its
 #    `Outcome check (live): PASS|FAIL|COULDNT-CHECK — <what it saw, with counts>`. Its FAIL stands; its PASS counts
 #    only with the floor met. No verdict line, a model outage or a usage limit is COULDNT-CHECK: the line stays DUE,
@@ -340,12 +341,16 @@ expected_words() { # $1 ">=N" | infer -> the expected part of a notice
 days_since() { python3 -c 'import sys,datetime as d; print((d.date.fromisoformat(sys.argv[2])-d.date.fromisoformat(sys.argv[1])).days)' "$1" "$2"; }
 mask() { sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[email]/g'; }   # public comments: counts, never an address
 one_line() { tr '\n\t' '  ' | sed -E 's/\. +/; /g; s/[[:space:]]+/ /g; s/^ //; s/ $//' | cut -c1-220; }
-run_check() { # $1 check -> stdout its output; rc 0 it ran · 3 refused, never run · 4 could not read · 124 timed out
+run_check() { # $1 check $2 floor $3 merge sha -> output; rc 3 refused · 4 unread · 5 inconclusive · 124 timed out
   [ -x "$OUTCOME_READ" ] || { echo "could not read: outcome-read is missing at $OUTCOME_READ, so no check is run"; return 4; }
-  timeout 300 "$OUTCOME_READ" "$1" </dev/null 2>&1
+  timeout 300 "$OUTCOME_READ" --floor "$2" "$3" "$1" </dev/null 2>&1
 }
-count_of() { # stdin output -> the bare integer on its last non-empty line, else its number of non-empty lines
-  awk 'NF { n++; last=$0 } END { gsub(/^[ \t]+|[ \t]+$/, "", last); if (last ~ /^[0-9]+$/) print last+0; else print n+0 }'
+count_of() { # stdin output -> number<TAB>integer|lines, keeping a last-row number distinct from a scalar
+  awk 'NF { n++; last=$0 } END {
+    gsub(/^[ \t]+|[ \t]+$/, "", last)
+    if (n == 1 && last ~ /^[0-9]+$/ && length(last) <= 18) print last "\tinteger"
+    else print n+0 "\tlines"
+  }'
 }
 ask_model() { # $1 instruction  $2 source  $3 a literal the answer must carry -> stdout the answer; rc 0 answered
   # THE SHARED FREE READER (27 Nov 2026, boss-os #584 Not built): a free model with NO tools reads the instruction
@@ -492,7 +497,10 @@ oruns=0; ofails=0; ounproved=0
 OUTL=""; [ -z "$NOW_KEY" ] && OUTL="$(outcome_lines)"
 while IFS=$'\t' read -r key sha task by expect outc cmd; do
   [ -n "$key" ] || continue
-  late="$(days_since "$by" "$TODAY" 2>/dev/null)" || { say "outcome: $key has an unreadable by-day '$by'; NOT CHECKED"; late=99; }
+  late="$(days_since "$by" "$TODAY" 2>/dev/null)" || {
+    ounproved=$((ounproved + 1)); oruns=$((oruns + 1))
+    say "outcome: $key has an unreadable by-day '$by'; NOT CHECKED"; continue
+  }
   [ "$late" -ge 0 ] || { say "outcome: $key is due $by, not yet"; continue; }
   slugp="$(printf '%s' "$key" | sed -E 's#^[^/]+/##; s/#/ #/')"   # "boss-os #557"
   shortout="$(printf '%s' "$outc" | one_line | cut -c1-90)"
@@ -527,24 +535,33 @@ No Outcome was declared (owner bypass); post-land-check on $TODAY asked a model 
     fi
   fi
   if [ -z "$verdict" ]; then
-    run_check "$cmd" > "$outf"; crc=$?
+    run_check "$cmd" "${expect#>=}" "$sha" > "$outf"; crc=$?
     printf '=== outcome check %s: %s (exit %s)\n' "$key" "$cmd" "$crc" >> "$LOG"; head -200 "$outf" >> "$LOG"   # raw output: the local log only
-    n="$(count_of < "$outf")"; lines_out="$(grep -c . "$outf")"
+    IFS=$'\t' read -r n count_kind <<<"$(count_of < "$outf")"
+    lines_out="$(grep -c '[^[:space:]]' "$outf")"
     if [ -n "$DRY" ]; then
-      if [ "$crc" -eq 3 ]; then say "[dry-run] the check would not be run: $(head -1 "$outf")"; else say "[dry-run] the check printed $n (exit $crc)"; fi
+      if [ "$crc" -eq 3 ]; then say "[dry-run] the check would not be run: $(head -1 "$outf")"
+      elif [ "$crc" -eq 5 ]; then say "[dry-run] evidence is inconclusive: $(head -1 "$outf")"
+      else say "[dry-run] the check printed $n (exit $crc)"; fi
       rm -f "$outf"; continue
     fi
     why=""
     if [ "$crc" -eq 3 ]; then   # refused: outside the allowed read tools. Nothing was read. Code's own verdict.
       verdict=COULDNT; seen="the check was not run, because it needs something outside the allowed read tools"
       why="Refused by outcome-read: $(head -1 "$outf" | mask)"
+    elif [ "$crc" -eq 5 ]; then
+      verdict=COULDNT; seen="$(head -1 "$outf" | mask | one_line)"
     elif [ "$crc" -ne 0 ] || [ "$lines_out" -eq 0 ]; then   # could not read, or silent: unknown, never a count. A printed 0 is a reading (below).
       verdict=COULDNT; seen="the check could not read the live system"   # plain words: her Notices line carries no exit codes (N6)
       [ "$crc" -eq 124 ] && seen="the check took longer than 5 minutes and was stopped"
       [ "$crc" -eq 0 ] && seen="the check printed nothing"
       [ "$crc" -eq 4 ] && why="outcome-read: $(head -1 "$outf" | mask | cut -c1-200)"
     elif [ "$n" -lt "${expect#>=}" ]; then
-      verdict=FAIL; seen="saw $n, needed at least ${expect#>=}"
+      if [ "$count_kind" = integer ]; then
+        verdict=FAIL; seen="saw $n, needed at least ${expect#>=}"
+      else
+        verdict=COULDNT; seen="the output has $n lines without an explicit count of the promised result"
+      fi
     fi
     if [ -n "$verdict" ]; then   # code's own verdict: no model run, no PASS possible
       url="$(post_comment "$key" "Outcome check (live): $([ "$verdict" = COULDNT ] && echo COULDNT-CHECK || echo FAIL) — $seen

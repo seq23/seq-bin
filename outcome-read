@@ -28,8 +28,10 @@ when the PR is opened, so the builder writes one this tool can run.
 Exit: 0 it ran (stdout is the output; `grep -c` finding nothing prints 0 and is still exit 0)
       3 refused: not one of the tools above (one plain line why; nothing was read)
       4 could not read: a site, GitHub or a file did not answer (one plain line why). An outage, never a count.
+      5 the run evidence is inconclusive (post-land-check's --floor mode only).
 """
 import ipaddress, json, os, re, socket, subprocess, sys, urllib.error, urllib.parse, urllib.request
+from datetime import datetime, timezone
 
 HOME = os.path.expanduser("~")
 # The only places a check may read a local file from. Paths are resolved (symlinks followed) before this is asked.
@@ -47,6 +49,10 @@ class Refuse(Exception):   # exit 3: outside the allowed read tools; nothing was
 
 
 class CouldNot(Exception):   # exit 4: an allowed read that did not answer
+    pass
+
+
+class AwaitingEvidence(Exception):   # exit 5: the observation does not establish a failure
     pass
 
 
@@ -163,7 +169,7 @@ def take(args, i, flag):
     return args[i + 1]
 
 
-def src_gh(args, run):
+def src_gh(args, run, evidence=None):
     if args[:1] != ["api"]:
         raise Refuse("only `gh api <path> [--jq <filter>]` is allowed, read without a sign-in; write a run or PR lookup as its API path "
                      "(e.g. gh api 'repos/<owner>/<repo>/actions/runs?branch=main&per_page=1' --jq '.workflow_runs[0].conclusion')")
@@ -178,6 +184,8 @@ def src_gh(args, run):
     if not path: raise Refuse("gh api has no path")
     if "://" in path or path.startswith("//") or "{" in path: raise Refuse("gh api takes a plain API path such as repos/<owner>/<repo>/…")
     out = get("https://api.github.com/" + path.lstrip("/"), "outcome-read") if run else b""
+    if run and evidence is not None:
+        evidence.update(path=path, response=out)
     if run and jq is not None and b'"encoding"' in out[:MAX_BYTES]:
         # A file read through the contents API arrives as base64 broken into lines; `gh api --jq '… @base64d'` reads
         # that, plain jq does not. Join the lines so the same filter means the same thing here.
@@ -187,6 +195,89 @@ def src_gh(args, run):
                 j["content"] = j["content"].replace("\n", ""); out = json.dumps(j).encode()
         except ValueError: pass
     return text_tool("jq", ["-r", jq], out, run) if jq is not None else out
+
+
+RUNS_PATH = re.compile(r"(/repos/[\w.-]+/[\w.-]+)/actions/(?:workflows/[\w.-]+/)?runs")
+CHECKS_PATH = re.compile(r"/repos/[\w.-]+/[\w.-]+/commits/([\w.-]+)/check-runs")
+NO_EXECUTION = {"action_required", "cancelled", "neutral", "skipped", "stale", "startup_failure"}
+RUNNER_PROBLEM = re.compile(
+    r"runner (?:outage|capacity|unavailable|allocation)|unable to acquire (?:a |the )?runner|"
+    r"not (?:picked up|acquired) by (?:a |the )?runner|actions service (?:outage|unavailable)|"
+    r"hosted runner encountered an error|no runner available", re.I
+)
+
+
+def failed_execution(jobs):
+    return any(
+        step.get("conclusion") in {"failure", "timed_out"}
+        and step.get("name", "").lower() not in {"set up job", "complete job"}
+        for job in jobs for step in job.get("steps") or []
+    )
+
+
+def github_gap(path, response, as_of, merge_sha, read):
+    """Why a short count is inconclusive, using the public evidence before jq or grep."""
+    url = urllib.parse.urlsplit("/" + path.lstrip("/"))
+    runs, checks = RUNS_PATH.fullmatch(url.path), CHECKS_PATH.fullmatch(url.path)
+    query = urllib.parse.parse_qs(url.query)
+    if re.fullmatch(r"/repos/[\w.-]+/[\w.-]+/commits", url.path) and query.get("path") and query.get("per_page") == ["1"]:
+        return "the latest commit for a file cannot tell whether an earlier change still works"
+    if not runs and not checks:
+        return None
+
+    created = query.get("created", [""])[0]
+    lower = re.fullmatch(r"(?:>=?)?(\d{4}-\d\d-\d\d(?:T[^. ]+)?)(?:\.\..+)?", created)
+    if lower:
+        try:
+            start = datetime.fromisoformat(lower[1].replace("Z", "+00:00"))
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=timezone.utc)
+            if start > as_of:
+                return "the workflow observation window has not opened"
+        except ValueError:
+            pass
+    try:
+        data = json.loads(response)
+        if runs and "status" in query:
+            # The success-only result can omit every queued, skipped or superseded run.
+            query.pop("status")
+            data = json.loads(read(url.path + "?" + urllib.parse.urlencode(query, doseq=True)))
+        entries = data["workflow_runs" if runs else "check_runs"]
+        if not isinstance(entries, list):
+            raise ValueError("missing execution list")
+        if not entries:
+            return "no matching workflow attempt has been observed in the check window"
+        latest = entries[0]
+        if checks and re.fullmatch(r"[0-9a-f]{40}", merge_sha):
+            head = latest.get("head_sha")
+            if head and head != merge_sha:
+                return "the selected check is on a different commit from this PR's merge"
+        conclusion = latest.get("conclusion")
+        summary = latest.get("output") or {}
+        if RUNNER_PROBLEM.search(str(summary.get("title") or "") + " " + str(summary.get("summary") or "")):
+            return "GitHub reported a runner outage or capacity problem"
+        if latest.get("status") != "completed" or not conclusion or conclusion in NO_EXECUTION:
+            return "the latest matching attempt is pending, skipped, or superseded"
+        if conclusion == "success":
+            return "a matching attempt completed successfully, but the requested count is still short"
+        if runs and conclusion in {"failure", "timed_out"}:
+            if "/workflows/" not in url.path:
+                return "the repository-wide run count does not identify which workflow failed"
+            run_id = int(latest["id"])
+            jobs = json.loads(read(f"{runs[1]}/actions/runs/{run_id}/jobs?filter=latest&per_page=100"))["jobs"]
+            if not failed_execution(jobs):
+                return "GitHub recorded a failure without a failed execution step"
+        if checks and conclusion in {"failure", "timed_out"}:
+            if len(entries) > 1 and not query.get("check_name"):
+                return "the check count does not identify which check failed"
+            repo = url.path.split("/commits/", 1)[0]
+            job = re.fullmatch(r"https://github\.com/" + re.escape(repo.removeprefix("/repos/")) +
+                               r"/actions/runs/\d+/job/(\d+)", latest.get("details_url") or "")
+            if job and not failed_execution([json.loads(read(f"{repo}/actions/jobs/{job[1]}"))]):
+                return "GitHub recorded a failure without a failed execution step"
+        return None
+    except (ValueError, KeyError, IndexError, AttributeError, TypeError):
+        return "GitHub did not provide readable workflow execution evidence"
 
 
 def src_curl(args, run):
@@ -284,11 +375,11 @@ def text_tool(name, argv, data, run):
     return r.stdout[:MAX_BYTES]
 
 
-def run_stage(stage, data, first, run):
+def run_stage(stage, data, first, run, evidence=None):
     name, args = stage[0], stage[1:]
     if "/" in name: raise Refuse(f"'{name}': tools are named plainly ({TOOLS}); no script or path is run")
     if first:
-        if name == "gh": return src_gh(args, run)
+        if name == "gh": return src_gh(args, run, evidence)
         if name == "curl": return src_curl(args, run)
         if name == "ls": return src_ls(args, run)
         if name == "cat":
@@ -309,17 +400,31 @@ def run_stage(stage, data, first, run):
 def main(argv):
     explain = argv[:1] == ["--explain"]
     if explain: argv = argv[1:]
+    evidence, floor, merge_sha = None, 0, ""
+    if len(argv) == 4 and argv[0] == "--floor" and re.fullmatch(r"[0-9]+", argv[1]):
+        evidence, floor, merge_sha, argv = {}, int(argv[1]), argv[2], argv[3:]
     if len(argv) != 1 or argv[0] in ("-h", "--help"):
         print(__doc__.strip()); return 0 if argv[:1] in (["-h"], ["--help"]) else 64
     try:
         stages = words(argv[0])
         for run in ([False] if explain else [False, True]):   # the whole check is judged before any part of it reads
             data = b""
-            for k, stage in enumerate(stages): data = run_stage(stage, data, k == 0, run)
+            for k, stage in enumerate(stages): data = run_stage(stage, data, k == 0, run, evidence)
+        if evidence:
+            rows = [row.strip() for row in data.splitlines() if row.strip()]
+            measured = int(rows[0]) if len(rows) == 1 and re.fullmatch(rb"[0-9]{1,18}", rows[0]) else len(rows)
+            if measured < floor:
+                def read(path):
+                    return get("https://api.github.com" + path, "outcome-read")
+                reason = github_gap(**evidence, as_of=datetime.now(timezone.utc), merge_sha=merge_sha, read=read)
+                if reason:
+                    raise AwaitingEvidence(reason)
     except Refuse as e:
         print(f"not run: {e}"); return 3
     except CouldNot as e:
         print(f"could not read: {e}"); return 4
+    except AwaitingEvidence as e:
+        print(e); return 5
     if not explain:
         sys.stdout.buffer.write(data); sys.stdout.flush()
     return 0

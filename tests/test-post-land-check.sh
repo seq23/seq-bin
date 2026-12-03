@@ -212,13 +212,28 @@ check "…the local log keeps the Notices line she reads" grep -q 'Notices: app 
 check "…the banner says NOT WORKING: expected, saw, look" grep -q '^NOT WORKING: app #5 Noelle acts on her decisions — expected at least 3; saw 0 of 11 decisions acted on; the 4 lines are log headers; look: https://github.com/o/app/pull/5#code$' "$W/store/banners"
 check "…the Notices line says NOT WORKING" grep -qx $'outcome:o/app#5:not-working\tapp #5 Noelle acts on her decisions: NOT WORKING — expected at least 3; saw 0 of 11 decisions acted on; the 4 lines are log headers; look: https://github.com/o/app/pull/5#code' "$W/store/notices"
 
-reset; osheet; due_list "$(oline 'cat ~/Work/tasks/one.log')"; export VERDICT_5="Outcome check (live): PASS — fine"
+reset; osheet; due_list "$(oline 'grep -c one ~/Work/tasks/one.log')"; export VERDICT_5="Outcome check (live): PASS — fine"
 check "below the floor (1 < 3): FAIL by code, exit 0" [ "$(orun)" = 0 ]
 check "…no model ran, so no model PASS could count" [ "$(calls)" = 0 ]
 check "…code posted the FAIL comment itself, naming the count" eval '[ "$(first)" = "Outcome check (live): FAIL — saw 1, needed at least 3" ]'
 check "…the line is FAIL and the Notices line says NOT WORKING" eval 'grep -q "^- OUTCOME-CHECK FAIL o/app#5 " "$W/post-land-checks.md" && grep -q "NOT WORKING — expected at least 3; saw 1, needed at least 3" "$W/store/notices"'
 reset; osheet; due_list "$(oline 'grep -c nomatch ~/Work/tasks/acted.log')"; export VERDICT_5="Outcome check (live): PASS — fine"
 check "grep -c finding nothing (the Noelle case: 0 acted on) is NOT WORKING by code, never 'could not check'" eval '[ "$(orun)" = 0 ] && grep -q "^- OUTCOME-CHECK FAIL " "$W/post-land-checks.md" && grep -q "NOT WORKING — expected at least 3; saw 0, needed at least 3" "$W/store/notices" && [ "$(calls)" = 0 ]'
+
+reset; osheet; printf 'Report header\n1\n' > "$H/Work/tasks/mixed.log"
+due_list "$(oline 'cat ~/Work/tasks/mixed.log')"
+check "a number on the last report line is not a measured shortfall" eval '[ "$(orun)" = 1 ] && grep -q "^- OUTCOME-CHECK DUE " "$W/post-land-checks.md" && grep -q "without an explicit count" "$W/store/notices" && ! grep -q "NOT WORKING" "$W/store/notices"'
+
+reset; osheet
+cat > "$W/inconclusive-reader" <<'READER'
+#!/bin/bash
+[ "$1" = --floor ] && [ "$2" = 3 ] || exit 64
+echo 'the latest matching attempt is pending, skipped, or superseded'
+exit 5
+READER
+chmod +x "$W/inconclusive-reader"
+due_list "$(oline "$FOUR")"
+check "a deferred GitHub observation stays DUE and reaches Notices without a red alarm" eval '[ "$(POST_LAND_OUTCOME_READ="$W/inconclusive-reader" orun)" = 1 ] && grep -q "^- OUTCOME-CHECK DUE " "$W/post-land-checks.md" && grep -q "attempt is pending, skipped, or superseded" "$W/store/notices" && ! grep -q "NOT WORKING" "$W/store/notices"'
 
 for o in "no reader:READER_GONE" "missing file:grep -c acted ~/Work/tasks/gone.log" "empty output:cat ~/Work/tasks/empty.log"; do
   c="${o#*:}"; reset; osheet; due_list "$(oline "$c")"; export VERDICT_5="Outcome check (live): PASS — fine"
@@ -310,7 +325,7 @@ echo "=== Open Loops 'Landed, waiting on proof' (27 Nov 2026): PASS closes, FAIL
 reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): PASS — saw 4 of 4 decisions acted on"
 check "PASS: the rows waiting on o/app#5 are handed PASS, what it saw and the day" eval '[ "$(orun)" = 0 ] && grep -qx "o/app#5|PASS|saw 4 of 4 decisions acted on|2026-11-25" "$W/store/loops"'
 check "…and the log names the row it closed" grep -q "open-loops: OPEN_LOOPS CLOSED olp_test" "$W/log"
-reset; osheet; due_list "$(oline 'cat ~/Work/tasks/one.log')"
+reset; osheet; due_list "$(oline 'grep -c one ~/Work/tasks/one.log')"
 check "FAIL (code, below the floor): the rows are handed FAIL with what it saw" eval '[ "$(orun)" = 0 ] && grep -qx "o/app#5|FAIL|saw 1, needed at least 3|2026-11-25" "$W/store/loops"'
 reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): COULDNT-CHECK — the output does not say which day"
 check "COULDNT-CHECK: no Open Loops row is touched" eval '[ "$(orun)" = 1 ] && [ ! -e "$W/store/loops" ]'

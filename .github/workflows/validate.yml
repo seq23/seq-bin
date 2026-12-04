@@ -290,7 +290,7 @@ jobs:
       - name: the store tools write only what is missing and fail loudly on every outage
         run: ./tests/test-store-tools.sh
 
-      - name: ai-run routes worker to Codex, brain to Claude; a Claude limit runs once on the free API credit, then stops by name
+      - name: ai-run walks her model plan (worker Codex > agy Gemini > agy Sonnet > Claude > credit; brain Claude > agy Opus > agy Gemini > Codex > credit), agy never spends credits, --routine waits for a Codex reset
         run: ./tests/test-ai-run.sh
 
       - name: talk runs a turn on the free API credit only when the month's spend leaves room, shows the cost, never the key

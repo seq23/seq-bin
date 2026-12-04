@@ -294,12 +294,12 @@ check "ai-run ends when killed (rc=$rc)" [ "$rc" -ne 0 ]
 check "the line printed before the kill is in --out" grep -q 'first line' "$TMP/out.log"
 absent "the codex child did not survive the kill" pgrep -f "$BIN/codex exec"
 
-echo "=== 7. AI_RUN_WORKER=claude is her override; only the partner tail and the ci-sweep Codex-out hand-off set it (her yes 6 Nov 2026) ==="
+echo "=== 7. AI_RUN_WORKER=claude is her override; only the partner tail sets it (ci-sweep's own hand-off removed 4 Dec 2026: ai-run's chain is its one fallback) ==="
 reset
 run env AI_RUN_WORKER=claude "$AI" --role worker -- "by hand" >/dev/null
 check "the override runs the worker on claude" [ "$(claude_calls)" -eq 1 ]
 check "…logged as engine=claude-override" grep -q $'engine=claude-override' "$AI_RUN_LOG"
-setters="$(cd "$ROOT" && git ls-files 2>/dev/null | grep -vxE 'ai-run|tests/test-ai-run.sh|README.md|docs/.*|scooter-watch-run-fix.sh|ci-sweep.sh' | while IFS= read -r f; do [ -f "$f" ] && grep -lE 'AI_RUN_WORKER=' "$f"; done)"
+setters="$(cd "$ROOT" && git ls-files 2>/dev/null | grep -vxE 'ai-run|tests/test-ai-run.sh|README.md|docs/.*|scooter-watch-run-fix.sh' | while IFS= read -r f; do [ -f "$f" ] && grep -lE 'AI_RUN_WORKER=' "$f"; done)"
 if [ -n "$(cd "$ROOT" && git ls-files 2>/dev/null | head -1)" ]; then
   check "no tracked job sets AI_RUN_WORKER (found: ${setters:-none})" [ -z "$setters" ]
 else
@@ -547,6 +547,9 @@ check "…and no vault" no_vault
 
 check "pnp-listings (Claude in Chrome needs her claude.ai sign-in) keeps the plain stop: its ai-run call sets AI_RUN_NO_CREDIT=1" \
   grep -qE "AI_RUN_NO_CREDIT=1 .*AI_RUN_CLAUDE_ARGS='--chrome " "$ROOT/pnp-listings.sh"
+sa_worker="$(grep -E '^[^#]*"\$AI_RUN" --role worker' "$ROOT/shorts-arm.sh")"
+check "the scheduled shorts-arm worker is routine work: its one worker call passes --routine (her model plan, 4 Dec 2026)" \
+  eval '[ "$(printf "%s\n" "$sa_worker" | grep -c .)" -eq 1 ] && grep -q -- "--role worker --routine " <<<"$sa_worker"'
 check "the shorts-arm email (Gmail connector) keeps the plain stop: its brain call sets AI_RUN_NO_CREDIT=1" \
   grep -qE '^AI_RUN_NO_CREDIT=1 "\$AI_RUN" --role brain .*Gmail connector' "$ROOT/shorts-arm.sh"
 connector_calls="$(cd "$ROOT" && git ls-files 2>/dev/null | grep -vE '^(tests/|docs/|README\.md$|ai-run$)' | while IFS= read -r f; do

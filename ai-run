@@ -767,6 +767,7 @@ lane_credit() {
 # when this caller's last run ended on that unknown-reset wait, this run goes on to Claude. Her own asks never wait.
 reset_secs() { # Codex's reset text -> seconds from now, or nothing when it cannot be read
   local t="${1//,/}" n u s=0 any=0 when now
+  [[ "$t" =~ [0-9] ]] || return 0   # no time given: unknown (GNU `date -d ""` reads an empty string as today's midnight)
   now="$(date +%s)"
   case "$t" in
     in\ *)

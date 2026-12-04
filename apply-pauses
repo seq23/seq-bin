@@ -21,6 +21,10 @@ AGENTS="${LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
 DOM="gui/$(id -u)"
 DRY=0; [ "${1:-}" = "--dry-run" ] && DRY=1
 RESUMER=com.seq.resume-paused OLD_RESUMER=com.seq.resume-2026-12-11
+# The old resumer's input (its script loops over this file on 11 Dec). While the old resumer stays, the
+# file must be there: restored from the archive when it is missing, else a stop (4 Dec re-review fail 1).
+OLD_INPUT="${OLD_RESUMER_INPUT:-$HOME/.config/paused-2026-11-28.txt}"
+ARCHIVE="${PAUSED_ARCHIVE_DIR:-$HOME/.config/paused-archive}"
 list="$("$BIN/paused-jobs" list)" || { echo "NAMED STOP [PAUSED_LIST_UNREADABLE] nothing applied"; exit 1; }
 bad=""
 # Lines the list refused (a never-paused job) or could not read are named; the rest still apply.
@@ -31,11 +35,16 @@ for l in $(awk '$1 == "BAD" {print $2}' <<<"$list"); do bad="$bad $l(bad-line)";
 # job's file is moved and the old one-time resumer (which loads the 28 Nov jobs from LaunchAgents on
 # 11 Dec) is kept, so nothing paused today can be stranded.
 resumer_up() { "$LCTL" print "$DOM/$RESUMER" >/dev/null 2>&1; }
+rout=""
 if [ $DRY -eq 0 ] && ! resumer_up; then
-  if [ -f "$AGENTS/$RESUMER.plist" ]; then "${LAUNCHD_RELOAD:-$BIN/launchd-reload}" "$AGENTS/$RESUMER.plist" >/dev/null 2>&1
-  else "${INSTALL_LAUNCHD:-$BIN/install-launchd.sh}" "$RESUMER" >/dev/null 2>&1; fi
+  if [ -f "$AGENTS/$RESUMER.plist" ]; then rout="$("${LAUNCHD_RELOAD:-$BIN/launchd-reload}" "$AGENTS/$RESUMER.plist" 2>&1)"
+  else rout="$("${INSTALL_LAUNCHD:-$BIN/install-launchd.sh}" "$RESUMER" 2>&1)"; fi
 fi
-if [ $DRY -eq 1 ] || resumer_up; then resumer=1; else resumer=0; bad="$bad $RESUMER(not-loaded)"; fi
+if [ $DRY -eq 1 ] || resumer_up; then resumer=1; else
+  resumer=0; bad="$bad $RESUMER(not-loaded)"
+  # The installer's own reason, so "not-loaded" never comes without one.
+  echo "RESUMER_NOT_LOADED $RESUMER: ${rout:+the installer said: }$(tail -3 <<<"${rout:-the installer printed nothing}" | tr '\n' ' ')"
+fi
 
 held=""
 while read -r st l u _; do
@@ -45,6 +54,12 @@ while read -r st l u _; do
   fi
   held="$held $l"
 done <<<"$list"
+# The old resumer stays loaded unless it is retired in this run: its input file must exist (never moved).
+if [[ " $held " != *" $OLD_RESUMER "* ]] && { "$LCTL" print "$DOM/$OLD_RESUMER" >/dev/null 2>&1 || [ -f "$AGENTS/$OLD_RESUMER.plist" ]; } && [ ! -f "$OLD_INPUT" ]; then
+  if [ $DRY -eq 0 ] && [ -f "$ARCHIVE/${OLD_INPUT##*/}" ] && cp "$ARCHIVE/${OLD_INPUT##*/}" "$OLD_INPUT"; then
+    echo "RESTORED $OLD_INPUT from $ARCHIVE: $OLD_RESUMER reads it on 11 Dec"
+  else bad="$bad $OLD_RESUMER(input-missing:$OLD_INPUT)"; fi
+fi
 [ -n "$held$bad" ] || { echo "OUTPUT apply-pauses: the list holds no job; nothing to apply"; exit 0; }
 n=0 unloaded=0 moved=0
 for l in $held; do

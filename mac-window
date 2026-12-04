@@ -287,9 +287,16 @@ def run_morning(label, cmd, m):
 
 
 # ─── run ────────────────────────────────────────────────────────────────────
+NEVER_PAUSE = ("com.seq.post-land-check", "com.seq.resume-paused")
+
+
 def on_paused_list(label):
     """(held, line) from ~/bin/paused-jobs, the one paused list (her order 4 Dec 2026).
     held is None when the list cannot be read: the job then does not run (fail closed)."""
+    # Never paused, whatever the tool does (missing, crashed, a bad list): the same set as paused-jobs'
+    # NEVER_PAUSE, kept here so a broken paused-jobs cannot stop a land's live verdict or the resumer.
+    if label in NEVER_PAUSE:
+        return False, ""
     tool = os.environ.get("PAUSED_JOBS_BIN") or os.path.join(os.path.dirname(os.path.realpath(__file__)), "paused-jobs")
     try:
         r = subprocess.run([tool, "held", label], capture_output=True, text=True)

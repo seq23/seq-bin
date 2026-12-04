@@ -19,7 +19,8 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export LAUNCH_AGENTS_DIR="$T/LaunchAgents" LAUNCHD_RELOAD_STATE="$T/state" LAUNCHCTL="$T/launchctl" \
   PAUSED_JOBS_FILE="$T/paused-jobs.tsv" PAUSED_JOBS_LOG="$T/paused.log" PAUSED_JOBS_TODAY=2026-12-04 \
-  INSTALL_LAUNCHD="$T/install" PBS_FILL_FILE="$T/nofill" MAC_WINDOW_STATE="$T/mw" MAC_WINDOW_NOW=12:00 MAC_WINDOW_AGENTS="$T/LaunchAgents"
+  INSTALL_LAUNCHD="$T/install" PBS_FILL_FILE="$T/nofill" MAC_WINDOW_STATE="$T/mw" MAC_WINDOW_NOW=12:00 MAC_WINDOW_AGENTS="$T/LaunchAgents" \
+  OLD_RESUMER_INPUT="$T/paused-2026-11-28.txt" PAUSED_ARCHIVE_DIR="$T/archive"
 mkdir -p "$T/LaunchAgents/paused-2026-12-04" "$T/ld/loaded"
 cat > "$T/launchctl" <<FAKE
 #!/bin/bash
@@ -28,7 +29,7 @@ case "\$1" in
   print) [ -f "\$L/loaded/\${2##*/}" ] ;;
   print-disabled) echo 'disabled services = {'; echo '}' ;;
   list) for f in "\$L"/loaded/*; do [ -f "\$f" ] || continue; b="\$(basename "\$f")"; [ -e "\$L/running/\$b" ] && echo "123 0 \$b" || echo "- 0 \$b"; done; true ;;
-  bootout) rm -f "\$L/loaded/\${2##*/}" ;;
+  bootout) [ -e "\$L/stuck/\${2##*/}" ] && exit 5; rm -f "\$L/loaded/\${2##*/}" ;;
   bootstrap) cp "\$3" "\$L/loaded/\$(basename "\$3" .plist)" ;;
   enable|disable|kickstart) echo "\$*" >> "$T/calls.log" ;;
 esac
@@ -37,7 +38,7 @@ chmod +x "$T/launchctl"
 # The resumer's installer is a fake that installs into the scratch LaunchAgents only (never the real one).
 printf '#!/bin/bash\nmk() { printf "<plist><dict><key>Label</key><string>%%s</string></dict></plist>\\n" "$1" > "$2"; }\nfor l; do mk "$l" "%s/LaunchAgents/$l.plist"; cp "%s/LaunchAgents/$l.plist" "%s/ld/loaded/$l"; done\n' "$T" "$T" "$T" > "$T/install"
 chmod +x "$T/install"
-[ "$INSTALL_LAUNCHD" = "$T/install" ] && [ "$LAUNCH_AGENTS_DIR" = "$T/LaunchAgents" ] || { echo "FAIL: test overrides not applied; refusing to run against the real Mac"; exit 1; }
+[ "$INSTALL_LAUNCHD" = "$T/install" ] && [ "$LAUNCH_AGENTS_DIR" = "$T/LaunchAgents" ] && [ "$OLD_RESUMER_INPUT" = "$T/paused-2026-11-28.txt" ] && [ "$PAUSED_ARCHIVE_DIR" = "$T/archive" ] || { echo "FAIL: test overrides not applied; refusing to run against the real Mac"; exit 1; }
 reboot() { rm -f "$T"/ld/loaded/*; for f in "$T"/LaunchAgents/*.plist; do [ -f "$f" ] && cp "$f" "$T/ld/loaded/$(basename "$f" .plist)"; done; }
 loaded() { [ -f "$T/ld/loaded/$1" ]; }
 mk() { printf '<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>%s</string></dict></plist>\n' "$1" > "$2"; }
@@ -139,8 +140,21 @@ chmod 644 "$PAUSED_JOBS_FILE"
 for l in com.t.dated2 com.seq.resume-2026-12-11 com.t.manual; do mk $l "$T/LaunchAgents/$l.plist"; done; reboot
 printf 'com.t.dated2\t2026-12-11\t28 Nov\ncom.seq.resume-2026-12-11\tretired\told\ncom.t.manual\tmanual\tbrokerage\n' > "$PAUSED_JOBS_FILE"
 : > "$PAUSED_JOBS_LOG"
+printf 'com.t.dated2\n' > "$OLD_RESUMER_INPUT"
 out="$(INSTALL_LAUNCHD=/usr/bin/false "$HERE/apply-pauses")"; rc=$?
 [ $rc -eq 1 ] && grep -q 'com.seq.resume-paused(not-loaded)' <<<"$out" && ok || no "apply-pauses passed with no resumer: $rc $out"
+! grep -q 'input-missing\|RESTORED' <<<"$out" && ok || no "the old resumer's present input was reported: $out"
+# 7b. the installer's own reason is printed when the resumer will not load
+printf '#!/bin/bash\necho "install: com.seq.resume-paused.plist not found in launchd/" >&2; exit 1\n' > "$T/badinstall"; chmod +x "$T/badinstall"
+out="$(INSTALL_LAUNCHD="$T/badinstall" "$HERE/apply-pauses")"
+grep -q 'RESUMER_NOT_LOADED com.seq.resume-paused: the installer said: install: com.seq.resume-paused.plist not found' <<<"$out" && ok || no "the installer's error was not printed: $out"
+# 7c. while the old resumer is kept, its input file must exist: restored from the archive, else a stop
+mkdir -p "$PAUSED_ARCHIVE_DIR"; printf 'com.t.dated2\n' > "$PAUSED_ARCHIVE_DIR/paused-2026-11-28.txt"; rm -f "$OLD_RESUMER_INPUT"
+out="$(INSTALL_LAUNCHD=/usr/bin/false "$HERE/apply-pauses")"
+[ -f "$OLD_RESUMER_INPUT" ] && [ -f "$PAUSED_ARCHIVE_DIR/paused-2026-11-28.txt" ] && grep -q "RESTORED $OLD_RESUMER_INPUT" <<<"$out" && ok || no "the old resumer's input was not restored from the archive: $out"
+rm -f "$OLD_RESUMER_INPUT" "$PAUSED_ARCHIVE_DIR/paused-2026-11-28.txt"
+out="$(INSTALL_LAUNCHD=/usr/bin/false "$HERE/apply-pauses")"; rc=$?
+[ $rc -eq 1 ] && grep -q "com.seq.resume-2026-12-11(input-missing:$OLD_RESUMER_INPUT)" <<<"$out" && ok || no "a kept old resumer with no input passed: $rc $out"
 grep -q 'NOT_PAUSES_REAL' "$PAUSED_JOBS_LOG" && ! grep -q ' PAUSES_REAL' "$PAUSED_JOBS_LOG" && ok || no "PAUSES_REAL logged with no resumer"
 loaded com.seq.resume-2026-12-11 && [ -f "$T/LaunchAgents/com.t.dated2.plist" ] && ok || no "old resumer or a dated file removed with no new resumer"
 ! loaded com.t.manual && ok || no "manual hold not applied while the resumer was down"
@@ -156,6 +170,36 @@ loaded com.t.busy && grep -q 'after its current run ends' <<<"$out" && ok || no 
 rm -f "$T/ld/running/com.t.busy"
 out="$("$HERE/launchd-reload" --pending)"
 ! loaded com.t.busy && grep -q 'HELD_UNLOADED com.t.busy' <<<"$out" && ok || no "held job stayed loaded after its run ended: $out"
+
+# 9. same-day follow-ups (4 Dec re-review)
+# a. the hourly sweep keeps a mid-run mark when the list cannot be read
+mk com.t.busy2 "$T/LaunchAgents/com.t.busy2.plist"; reboot; : > "$T/ld/running/com.t.busy2"
+printf 'com.t.busy2\tmanual\tpaused mid-run\n' > "$PAUSED_JOBS_FILE"
+"$HERE/launchd-reload" "$T/LaunchAgents/com.t.busy2.plist" >/dev/null
+rm -f "$T/ld/running/com.t.busy2"; chmod 000 "$PAUSED_JOBS_FILE"
+out="$("$HERE/launchd-reload" --pending)"
+[ -f "$LAUNCHD_RELOAD_STATE/held-running/com.t.busy2" ] && grep -q 'HELD_RUNNING_KEPT com.t.busy2' <<<"$out" && ok || no "the mid-run mark was dropped on an unreadable list: $out"
+chmod 644 "$PAUSED_JOBS_FILE"
+out="$("$HERE/launchd-reload" --pending)"
+! loaded com.t.busy2 && [ ! -f "$LAUNCHD_RELOAD_STATE/held-running/com.t.busy2" ] && ok || no "the kept mark did not unload the job once the list read again: $out"
+# b. a held, idle job whose bootout fails is reported failed, never "not loaded"
+mk com.t.stuck "$T/LaunchAgents/com.t.stuck.plist"; reboot; mkdir -p "$T/ld/stuck"; : > "$T/ld/stuck/com.t.stuck"
+printf 'com.t.stuck\tmanual\tpaused\n' > "$PAUSED_JOBS_FILE"
+out="$("$HERE/launchd-reload" "$T/LaunchAgents/com.t.stuck.plist")"; rc=$?
+[ $rc -eq 1 ] && grep -q 'NAMED STOP \[UNLOAD_FAILED\] com.t.stuck' <<<"$out" && ! grep -q 'HELD_PAUSED com.t.stuck' <<<"$out" && ok || no "a failed bootout was reported as not loaded: $rc $out"
+rm -f "$T/ld/stuck/com.t.stuck"
+# c. mac-window runs the never-paused jobs when the paused-jobs tool is missing or crashes, and nothing else
+printf '#!/bin/bash\nexit 2\n' > "$T/crash"; chmod +x "$T/crash"
+for tool in "$T/no-such-tool" "$T/crash"; do
+  for l in $PLC com.seq.resume-paused; do
+    rm -f "$T/ran"; PAUSED_JOBS_BIN="$tool" "$HERE/mac-window" run LIGHT $l -- /bin/bash -c "touch $T/ran" >/dev/null; [ -e "$T/ran" ] && ok || no "mac-window refused $l with paused-jobs at $tool"
+  done
+  rm -f "$T/ran"; PAUSED_JOBS_BIN="$tool" "$HERE/mac-window" run LIGHT com.t.other -- /bin/bash -c "touch $T/ran" >/dev/null; [ ! -e "$T/ran" ] && ok || no "mac-window ran a job with paused-jobs at $tool (must fail closed)"
+done
+# d. the never-pause set is the same in paused-jobs and mac-window
+pj="$(sed -n 's/^NEVER_PAUSE="\(.*\)"$/\1/p' "$HERE/paused-jobs" | tr ' ' '\n' | sort | tr '\n' ' ')"
+mw="$(sed -n 's/^NEVER_PAUSE = (\(.*\))$/\1/p' "$HERE/mac-window" | tr -d '", ' | sed 's/com/ com/g' | tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' ')"
+[ -n "$pj" ] && [ "$pj" = "$mw" ] && ok || no "never-pause sets differ: paused-jobs [$pj] mac-window [$mw]"
 
 echo "test-paused-jobs: $pass passed, $fail failed"
 [ $fail -eq 0 ]

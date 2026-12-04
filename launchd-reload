@@ -88,9 +88,14 @@ reload_one() {
       # A run in progress is never killed: the job is marked, and the next launchd-reload run after that
       # run ends unloads it (sweep_held_running), so its schedule cannot keep firing until a reboot.
       if is_running "$l"; then mkdir -p "$STATE/held-running"; : > "$STATE/held-running/$l"; later=" after its current run ends"
-      else "$LCTL" bootout "$DOM/$l" 2>/dev/null || true; fi
+      else "$LCTL" bootout "$DOM/$l" 2>/dev/null; fi
     fi
     mkdir -p "$dest" && mv -f "$p" "$dest/$l.plist"; rm -f "$STATE/pending/$l"
+    # A bootout that failed leaves the held job loaded and firing: a stop, never "not loaded".
+    if [ -z "$later" ] && is_loaded "$l"; then
+      echo "NAMED STOP [UNLOAD_FAILED] $l is held but still loaded (launchctl bootout failed); file kept in $dest"
+      FAILED=$((FAILED + 1)); return
+    fi
     echo "HELD_PAUSED $l: not loaded${later}, file kept in $dest ($why)"
     return
   fi
@@ -125,10 +130,13 @@ reload_one() {
 }
 
 sweep_held_running() {  # held jobs that were mid-run when last seen: unload each once its run has ended
-  local f l
+  local f l hrc
   for f in "$STATE"/held-running/*; do
     [ -f "$f" ] || continue; l="${f##*/}"
-    "$PAUSED_JOBS" held "$l" >/dev/null 2>&1 || { rm -f "$f"; continue; }   # no longer held: nothing owed
+    "$PAUSED_JOBS" held "$l" >/dev/null 2>&1; hrc=$?
+    [ $hrc -eq 1 ] && { rm -f "$f"; continue; }   # no longer held: nothing owed
+    # A list that cannot be read (3) or a tool that failed: the mark stays for the next run, never dropped.
+    [ $hrc -eq 0 ] || { echo "HELD_RUNNING_KEPT $l: the paused list could not be read; its mark stays"; continue; }
     is_loaded "$l" || { rm -f "$f"; continue; }
     is_running "$l" && continue
     "$LCTL" bootout "$DOM/$l" 2>/dev/null; is_loaded "$l" || { rm -f "$f"; echo "HELD_UNLOADED $l: its run ended; unloaded"; }

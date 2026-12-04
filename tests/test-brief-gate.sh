@@ -133,4 +133,11 @@ run 0 "$(rj toolu_x 'RECHECK OF: F1 on')" "the recheck passes"
 run 2 "$(rj toolu_y 'RECHECK OF: F1 on')" "two started rounds spent: a third refused"
 printf 'x\tseq23/boss-os#705\tfull\ttoolu_z\t%s\n' "$T/missing.jsonl" > "$T/rounds2.tsv"; printf 'x\tseq23/boss-os#705\trecheck\n' >> "$T/rounds2.tsv"; body 705 "$good"
 echo '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F2 on seq23/boss-os#705"}}' | TASK_SHEETS_DIR="$T/tasks" BRIEF_GATE_PR_BODIES="$T/b" BRIEF_GATE_REVIEW_LOG="$T/rounds2.tsv" node brief-gate.mjs >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL a round whose transcript cannot be read was not counted"; fail=1; }
+# The #245 reviewer's note (4 Dec 2026): "owner/repo PR #N" and the PR's URL spend the same rounds as owner/repo#N.
+body 706 "$good"
+run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os PR #706"}}' "a full review written as owner/repo PR #N passes"
+run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review https://github.com/seq23/boss-os/pull/706"}}' "a second full review by URL is refused: the same PR"
+run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 on https://github.com/Seq23/Boss-OS/pull/706/files"}}' "the one recheck by URL (any case, /files) passes"
+run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 on seq23/boss-os#706"}}' "a third round as owner/repo#N is refused: all three forms are one PR"
+run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"recheck https://github.com/seq23/boss-os/pull/707"}}' "a URL-only brief has its PR body read (707 has none): never a review on nothing read"
 [ $fail = 0 ] && echo "brief-gate: all ok"; exit $fail

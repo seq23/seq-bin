@@ -80,9 +80,15 @@ export const askFirst=(txt,{talk=true}={})=>{
   return out};
 // The PR(s) a reviewer brief reviews: each owner/repo#N that a "review"/"recheck" word leads to on its own line (no other
 // PR between), else the first PR named. Asides ("same as x/y#12") are not the PR under review.
-export const underReview=(prompt)=>{const out=new Set();
-  for(const m of String(prompt).matchAll(/\b(?:re-?view(?:s|ing|ed)?|re-?check(?:s|ing|ed)?)\b[^\n#]{0,60}?([\w.-]+\/[\w.-]+)#(\d+)/gi))out.add((m[1]+'#'+m[2]).toLowerCase());
-  if(!out.size){const f=String(prompt).match(/([\w.-]+\/[\w.-]+)#(\d+)/);if(f)out.add((f[1]+'#'+f[2]).toLowerCase())}
+// One spelling for a PR, so a brief that writes "owner/repo PR #N" or the PR's URL counts the same as owner/repo#N (the
+// #245 reviewer's note, 4 Dec 2026: the cap counted only owner/repo#N, so a URL brief was a free round).
+export const prRefsText=(prompt)=>String(prompt)
+  .replace(/https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)[^\s)\]>"'`]*/gi,'$1#$2')
+  .replace(/\b([\w.-]+\/[\w.-]+)\s+(?:PR|pull request|pull)\s*#\s*(\d+)/gi,'$1#$2');
+export const prRefs=(prompt)=>new Set([...prRefsText(prompt).matchAll(/([\w.-]+\/[\w.-]+)#(\d+)/g)].map(m=>(m[1]+'#'+m[2]).toLowerCase()));
+export const underReview=(prompt)=>{const out=new Set();const text=prRefsText(prompt);
+  for(const m of text.matchAll(/\b(?:re-?view(?:s|ing|ed)?|re-?check(?:s|ing|ed)?)\b[^\n#]{0,60}?([\w.-]+\/[\w.-]+)#(\d+)/gi))out.add((m[1]+'#'+m[2]).toLowerCase());
+  if(!out.size){const f=text.match(/([\w.-]+\/[\w.-]+)#(\d+)/);if(f)out.add((f[1]+'#'+f[2]).toLowerCase())}
   return out};
 // true only when the launch's transcript holds its own tool result marked as an error (it never started).
 const seen=new Map();
@@ -129,7 +135,7 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     const ask=askFirst(i.prompt||'');
     if(ask.length){console.error(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business, and any build that follows a "discuss" or a diagnosis, is HER call (CLAUDE.md ask-first list, her yes to the redo plan 4 Dec 2026, after the 5 seats nobody asked for). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation (a negation the gate misread), reword it.`);process.exit(2);}
   }
-  const prs=new Set([...(i.prompt||'').matchAll(/([\w.-]+\/[\w.-]+)#(\d+)/g)].map(m=>(m[1]+'#'+m[2]).toLowerCase()));
+  const prs=prRefs(i.prompt||'');
   if(t==='reviewer'){
     const out=[];
     for(const ref of prs){const b=prBody(ref);

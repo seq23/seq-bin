@@ -1445,6 +1445,8 @@ REVIEW_CLASSES="money|private-data|delete|store|launch|outreach"
 LAND_TEMPLATE="${LAND_DIR:-$HOME/bin}/pr-body-template.md"
 LAND_BODY_CODES="REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING FORMS_UNDECLARED OUTCOME_UNDECLARED OUTCOME_CHECK_NOT_READ_ONLY NOT_BUILT_UNDECLARED NOT_CLICKED_THROUGH"
 LAND_STATE_CODES="LAND_SURFACES_UNREAD STACKED_PR"
+# Of LAND_BODY_CODES, the ones that only WARN (her yes to the redo plan, 4 Dec 2026): every other code still stops.
+LAND_WARN_CODES="MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING NOT_BUILT_UNDECLARED NOT_CLICKED_THROUGH"
 problem() { # $1 code  $2 what is wrong -> one "CODE<TAB>reason" line
   printf '%s\t%s\n' "$1" "$(printf '%s' "$2" | tr '\n\t' '  ')"
 }
@@ -1933,7 +1935,7 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
   # Called WITHOUT a subshell. Sets BODY_PROBLEMS (problem lines), BODY_NOTES (what land says on a pass), BODY_UNREAD
   # (why it could not read), FORMS_DUE, OUTCOME_DUE and NOT_BUILT. rc 0 nothing to fix | 1 problems | 75 could not read.
   local out rc text base bypass="" formfiles jobs today ui
-  BODY_PROBLEMS=""; BODY_NOTES=""; BODY_UNREAD=""; FORMS_DUE=""; OUTCOME_DUE=""; NOT_BUILT=""
+  BODY_PROBLEMS=""; BODY_WARNINGS=""; BODY_NOTES=""; BODY_UNREAD=""; FORMS_DUE=""; OUTCOME_DUE=""; NOT_BUILT=""
   body_add() { BODY_PROBLEMS="${BODY_PROBLEMS:+$BODY_PROBLEMS
 }$(problem "$1" "$2")"; }
   body_note() { BODY_NOTES="${BODY_NOTES:+$BODY_NOTES
@@ -1996,7 +1998,23 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
       *) body_add NOT_CLICKED_THROUGH "PR #$1 changes screens people operate ($(head -3 <<<"$ui" | tr '\n' ' ')) and carries no \"Clicked through:\" line, and no fresh reviewer's Ship-ready PASS line saying rendered:. Click every changed path in a real browser at 390 px with the console open (hostile-review step 4), then comment the line (gh pr comment $1 --body '<the line>') and land again." ;;
     esac
   fi
+  # LIGHTER GATES (her yes to the redo plan, 4 Dec 2026, item 9: "missing description lines warn instead of blocking";
+  # 3 green PRs sat blocked only by these that day). A missing description line WARNS; only the review class, the
+  # reviewer's PASS a class needs, the outcome and a form the diff touches still stop the land.
+  BODY_WARNINGS="$(grep -E "^($(tr ' ' '|' <<<"$LAND_WARN_CODES"))	" <<<"$BODY_PROBLEMS" || true)"
+  BODY_PROBLEMS="$(grep -vE "^($(tr ' ' '|' <<<"$LAND_WARN_CODES"))	" <<<"$BODY_PROBLEMS" || true)"
+  [ -z "$BODY_WARNINGS" ] || ! grep -q '^NOT_BUILT_UNDECLARED	' <<<"$BODY_WARNINGS" || NOT_BUILT="UNDECLARED (warned: the PR body has no ## Not built)"
   [ -z "$BODY_PROBLEMS" ]
+}
+warnings_print() { # $1 PR; stdin: warning lines -> each, with the line that would fix it; never a stop
+  local all code why add
+  all="$(grep . || true)"; [ -n "$all" ] || return 0
+  printf '\nPR #%s: %s WARNING(S), not stops (her yes to the redo plan, 4 Dec 2026): add the line(s) when you can.\n' "$1" "$(grep -c . <<<"$all")"
+  while IFS=$'\t' read -r code why; do
+    [ -n "$code" ] || continue
+    printf '  warn [%s] %s\n' "$code" "$why"
+    add="$(template_add "$code")" && printf '%s\n' "$add" | sed 's/^/       add: /'
+  done <<<"$all"
 }
 # --- gates end ---
 # HER BYPASS NEVER LETS DEBT SLIP BY UNSEEN (her ruling 21 Nov 2026: "the important thing is our rules
@@ -2131,6 +2149,7 @@ if [ "$MODE" = check ]; then
   FORMS_DUE=""; OUTCOME_DUE=""   # a check lands nothing, so the exit trap notes nothing in HANDOFF
   [ "$BODY_RC" -eq 75 ] && unverified network "$BODY_UNREAD"
   CHECK_BASE="$(jq -r '.baseRefName // ""' <<<"$PRMETA")"
+  warnings_print "$PR" <<<"$BODY_WARNINGS"
   [ "$CHECK_BASE" = main ] || BODY_PROBLEMS="$(problem STACKED_PR "PR #$PR merges into ${CHECK_BASE:-an unread branch}, not main, so landing it would ship nothing: land the PR for that branch first, or retarget this one (gh pr edit $PR --base main).")${BODY_PROBLEMS:+
 $BODY_PROBLEMS}"
   if [ -n "$BODY_PROBLEMS" ]; then
@@ -2138,7 +2157,7 @@ $BODY_PROBLEMS}"
     die "$(problems_stop "$PR" <<<"$BODY_PROBLEMS")"
   fi
   [ -z "$BODY_NOTES" ] || sed 's/^/    /' <<<"$BODY_NOTES"
-  echo "land --check: PR #$PR's description has everything land asks at head $(sha_name "$HEAD") (read: review class and reviewer PASS, mutation proof, patch or rebuild, forms, outcome, not built, click-through). CI and mergeability are read when it lands."
+  echo "land --check: PR #$PR's description has everything land asks${BODY_WARNINGS:+ (the warnings above do not stop it)} at head $(sha_name "$HEAD") (read: review class and reviewer PASS, mutation proof, patch or rebuild, forms, outcome, not built, click-through). CI and mergeability are read when it lands."
   exit 0
 fi
 
@@ -2279,6 +2298,7 @@ echo "     green, head $HEAD, $STATE"
 body_gates "$PR" "$HEAD" "$PRMETA" "${OWNER_WORDS:+1}"; BODY_RC=$?
 [ "$BODY_RC" -eq 75 ] && unverified network "$BODY_UNREAD"
 [ -z "$BODY_NOTES" ] || while IFS= read -r BODY_NOTE; do say "    $BODY_NOTE"; done <<<"$BODY_NOTES"
+warnings_print "$PR" <<<"$BODY_WARNINGS"
 if [ "$BODY_RC" -ne 0 ]; then
   problems_print "$PR" "$HEAD" <<<"$BODY_PROBLEMS"
   die "$(problems_stop "$PR" <<<"$BODY_PROBLEMS")"

@@ -70,4 +70,10 @@ rc=$(run); { [ "$rc" = 0 ] && grep -q 'reviewer FAILED' "$T/prompts"; } && ok "a
 setup; airun; printf 'work\nwork\n' > "$T/plan"; echo green > "$T/checks"
 "$BP" --repo o/app --briefs "$T/briefs" --phase 1 --rounds 2 > "$T/out" 2>&1; rc=$?
 { [ "$rc" = 3 ] && grep -q '^OUTPUT ROUND_CAP' "$T/out"; } && ok "never READY while incomplete" || bad "negative ($rc)"
+# ask-first (4 Dec 2026): a phase brief that creates a new seat with no quoted yes never starts Codex
+setup; airun; echo work > "$T/plan"; echo green > "$T/checks"
+echo "Phase 1: create a new seat named Ruth for KDP books." > "$T/briefs/PHASES.md"
+rc="$(run)"; { [ "$rc" = 64 ] && grep -q 'NAMED STOP \[ASK_FIRST\]' "$T/out" && ! grep -q 'OUTPUT READY' "$T/out"; } && ok "a brief making a new seat with no quoted yes is refused" || bad "ask-first ($rc)"
+echo 'Phase 1: create a new seat named Ruth. HER YES: "yes add Ruth as the KDP seat"' > "$T/briefs/PHASES.md"
+rc="$(run)"; [ "$rc" != 64 ] && ok "her quoted yes naming the seat lets it start" || bad "ask-first yes ($rc)"
 exit $fail

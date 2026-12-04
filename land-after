@@ -416,7 +416,7 @@ main() {
     why="$(sed -nE 's/^STOPPED: could not verify \([a-z ]+\) — (.*)\. Nothing was merged by this step.*/\1/p' <<<"$CHK" | tail -1 | cut -c1-300)"
     say "could not verify $REPO#$PR (${why:-land --check got no answer from GitHub}); nothing started"; exit 75
   elif [ "$crc" -ne 0 ]; then
-    list="$(grep -E '^  [0-9]+\. \[[A-Z_]+\] |^       add: ' <<<"$CHK")"
+    list="$(grep -E '^  [0-9]+\. \[[A-Z_]+\] |^  warn \[[A-Z_]+\] |^       add: ' <<<"$CHK")"
     codes="$(sed -nE 's/^  [0-9]+\. \[([A-Z_]+)\] .*/\1/p' <<<"$list")"; n="$(grep -c . <<<"$codes")"
     [ -n "$codes" ] || refuse "land --check stopped on $REPO#$PR: $(grep -E 'STOPPED:|NAMED STOP' <<<"$CHK" | tail -1 | sed 's/^STOPPED: //' | cut -c1-400); nothing started"
     if grep -qxE 'REVIEW_PASS_MISSING|REVIEW_REQUIRED|STALE_PASS|LAUNCH_PASS_MISSING' <<<"$codes"; then

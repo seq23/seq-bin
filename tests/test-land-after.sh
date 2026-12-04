@@ -196,7 +196,7 @@ for cls in money private-data delete store launch outreach children; do
 done
 reset "Fixes it."; echo '[]' > "$FAKE/labels"; : > "$FAKE/no-outcome"; : > "$FAKE/no-notbuilt"; : > "$FAKE/no-proof"
 la 7 --task threelines
-check "a PR missing three lines: refused AT ONCE (rc 1), all three listed in one run, each with its line; land never ran, no sheet, no checks read" eval '[ "$RC" -eq 1 ] && has "3 thing(s) to fix (MUTATION_PROOF_MISSING, OUTCOME_UNDECLARED, NOT_BUILT_UNDECLARED)" && has "1. [MUTATION_PROOF_MISSING]" && has "2. [OUTCOME_UNDECLARED]" && has "3. [NOT_BUILT_UNDECLARED]" && has "add: ## Mutation proof" && has "add: Outcome: none — <" && has "add: ## Not built" && [ ! -f "$FAKE/land-ran" ] && [ ! -e "$T/threelines.md" ] && ! grep -q "^pr checks" "$FAKE/gh-log"'
+check "a PR missing three lines: refused AT ONCE (rc 1) on the one that stops (Outcome), the other two WARNED with their lines (4 Dec 2026); land never ran, no sheet, no checks read" eval '[ "$RC" -eq 1 ] && has "1 thing(s) to fix (OUTCOME_UNDECLARED)" && has "1. [OUTCOME_UNDECLARED]" && has "warn [MUTATION_PROOF_MISSING]" && has "warn [NOT_BUILT_UNDECLARED]" && has "add: ## Mutation proof" && [ ! -f "$FAKE/land-ran" ] && [ ! -e "$T/threelines.md" ] && ! grep -q "^pr checks" "$FAKE/gh-log"'
 check "…and land --check wrote nothing to GitHub: no merge, comment, label or edit call" eval '! grep -qE "^pr (merge|comment|edit|close|review)|^issue |^label |-X (POST|PUT|PATCH|DELETE)|--method" "$FAKE/gh-log"'
 reset $'Fixes it.\nReview class: none — log wording only'; echo '[]' > "$FAKE/labels"; : > "$FAKE/no-class"
 la 7 --task noneclass

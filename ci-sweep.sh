@@ -1,34 +1,17 @@
 #!/bin/bash
-# 21 Nov 2026 (the Mac's day, her ruling): the Mac is off 07:00-10:00 and heavy work runs at night, so the
-# run days (owner 22 Nov 2026): Tue+Sat 22:15, retry 22:20 (Mon+Fri 21-22 Nov after the Mac-day move).
-# CI sweep — Tuesday and Saturday 22:15 CT, under launchd (launchd/com.seq.ci-sweep.plist
-# in this repo), with one automatic retry at 22:20 if that run does not end green
-# (launchd/com.seq.ci-sweep-retry.plist -> ci-sweep-retry-if-red.sh, which
-# runs THIS script again unchanged). Goal: every repo's main green before the
-# heavy window closes at 06:55 (mac-window stops it there; the next run resumes).
-# 16 Nov 2026, owner: Tue+Sat (Wed+Sat 13-16 Nov); 13 Nov 2026, owner: Wed+Sat (Mon+Fri from 2 Oct to 13 Nov) 08:00, first run Sat 14 Nov — replaces daily 07:00
-# (+08:00 retry). The cadence lives in the plist; everything here reads the
-# ledger by day, so a run day is a run day whichever weekday it is.
+# 4 Dec 2026 (her words: "we just fucking said we are retiring the ci sweep?!!!!!!!"; "whatever in its place should
+# also deal with stuck PRs at end of each day"): this is now the ENGINE of the nightly what's-broken pass. Its own
+# launchd jobs (com.seq.ci-sweep Tue/Sat 22:15, com.seq.ci-sweep-retry 22:20, com.seq.ci-sweep-resume every 300 s)
+# are retired (launchd/retired.txt). `whats-broken night` (launchd com.seq.whats-broken-night, daily 22:00 CT, HEAVY)
+# runs it once a night with its own state folder (CI_SWEEP_LOG_DIR=~/Library/Logs/whats-broken/sweep) and an inbox
+# of tonight's stuck PRs (CI_SWEEP_GRID_INBOX). Goal: every repo's main green before the heavy window closes at
+# 06:55 (mac-window stops it there; the next night picks up its carryover). It never retries itself.
 #
 # THE DESIGN (her approval, 23 Sep 2026; retry added on her instruction, 24 Sep 2026)
-#   · One run per run day (Tue, Sat at 22:15). This script itself never retries — it does
-#     not know whether it is the 22:15 run or the 22:20 retry, and does not need to:
-#     ci-sweep-retry-if-red.sh reads the ledger and runs it again exactly once
-#     if today's only run so far did not end MAIN-GREEN. A second non-green
-#     ending waits for the next Tue/Sat 22:15 run, briefed with what both tries did
-#     (state/carryover-next.md). If the Mac was asleep at 22:15, launchd fires
-#     the missed run once at wake, and the 22:20 retry check still runs as usual.
-#   · RESUME ON WAKE (owner, 12 Oct 2026: "just pick up where it left off if I close
-#     the lid and then re-open"). A run the Mac's sleep cut off (MAIN-RED-INTERRUPTED)
-#     is resumable, not final, while its budget has room: ci-sweep-resume-on-wake.sh
-#     (launchd com.seq.ci-sweep-resume, every 300 s, a no-op in under a second when
-#     there is nothing to do) starts this script again with CI_SWEEP_RESUME_FROM set.
-#     The resumed run keeps the SAME stop-by time (STARTED_AT is the original's), the
-#     SAME 240-awake-minute ceiling (the awake minutes already spent are subtracted),
-#     the PRs it merged and the lanes it dispatched — and the SAME ledger row (CI_SWEEP_LEDGER_ID: the row is replaced,
-#     with a fifth column resumed-by=<run-id>), so the 22:20 retry still sees one
-#     attempt. Only INTERRUPTED resumes: KILLED is a signal from outside, HUNG is a
-#     fault, and a run that cannot finish by stop-by stays INTERRUPTED for the retry.
+#   · One run per night, started by whats-broken night. This script never retries: a run that does not end green
+#     hands its carryover (state/carryover-next.md) to the next night's run. A run the Mac's sleep cut off is
+#     MAIN-RED-INTERRUPTED and is likewise picked up the next night (resume-on-wake was retired 4 Dec 2026;
+#     CI_SWEEP_RESUME_FROM below is kept only as an engine input with no scheduled caller).
 #   · CODEX DOES THE FIXING (owner ruling, 3 Nov 2026: "after today we need to default
 #     OpenAI and Claude just be the brains"). Every round is ONE `~/bin/ai-run --role
 #     worker --routine --cwd ~/GitHub --network` run. ai-run walks her model plan (draft 3, 4 Dec 2026:
@@ -46,17 +29,17 @@
 #     red lanes from GitHub, what merged, what is parked) — the brief is the memory.
 #   · THE SWEEP MERGES ITS OWN FIXES, after the audit, once `gh pr checks` — read
 #     here, never an agent's report — says every check passed: `land <pr>` where
-#     land knows the repo (it deploys too), otherwise `gh pr merge --merge
-#     --delete-branch`, then main is watched to a terminal state. how-we-know
+#     land knows the repo (it deploys too), then main is watched to a terminal
+#     state. A repo land has no route for is NEVER merged with `gh pr merge`
+#     (past the review gates): left open and listed for her. how-we-know
 #     included; its live loop state is never touched.
 #   · One morning summary per run — green / fixed (PR numbers) / parked (the
 #     decision needed) / stuck — as the log's last line and a macOS banner, always.
 #     A GitHub issue per parked or stuck repo; a green run files nothing.
 #   · PAUSE (owner's instruction, 26 Sep 2026 — low on credits): write YYYY-MM-DD
-#     (the last paused day, inclusive) to ~/Library/Logs/ci-sweep/state/pause-until;
-#     the sweep logs PAUSED rows and resumes itself the day after. While paused
-#     nothing runs — no lock, no probe, no Codex, no agent — and the 22:20 gate
-#     reads PAUSED as terminal, so a paused day has one row and no retry.
+#     (the last paused day, inclusive) to <CI_SWEEP_LOG_DIR>/state/pause-until (the night pass:
+#     ~/Library/Logs/whats-broken/sweep/state/pause-until); the sweep logs PAUSED rows and resumes itself
+#     the day after. While paused nothing runs — no lock, no probe, no Codex, no agent.
 #
 # WHY ONCE A DAY. The 30-minute tick, window gate, 25-minute retry, 6-attempt
 # escalation and 2-hour slow cadence existed to keep hammering a red main all day.
@@ -77,7 +60,7 @@
 set -uo pipefail
 
 # --- what the sweep is allowed to spend --------------------------------------
-#   DEADLINE_MIN  = 210  the convergence budget (3h30): 22:15 start, done ~01:45.
+#   DEADLINE_MIN  = 210  the convergence budget (3h30): ~22:05 start, done ~01:35.
 #   HARD_KILL_MIN = 240  the kernel-enforced backstop, counted in AWAKE ticks by the
 #                        sentry below. A fault detector, not a budget: 30 minutes
 #                        of headroom so an ordinary red morning reports on its own
@@ -128,8 +111,7 @@ KILL_AT=$((STARTED_AT + HARD_KILL_MIN * 60))
 RUN_ID="${CI_SWEEP_RUN_ID:-$(date +%Y-%m-%d-%H%M%S)-$$}"
 RUN_LOG="$LOG_DIR/$RUN_ID.log"
 WORK="$LOG_DIR/$RUN_ID.d"
-# RESUME ON WAKE (12 Oct 2026; see the header and ci-sweep-resume-on-wake.sh). Set only
-# by the resume script: the attempt this run continues, the ledger row it answers to,
+# RESUME (12 Oct 2026). Set only by a caller resuming an interrupted run (none is scheduled since 4 Dec 2026): the attempt this run continues, the ledger row it answers to,
 # and the awake seconds earlier attempts already spent against HARD_KILL_MIN.
 RESUME_FROM="${CI_SWEEP_RESUME_FROM:-}"
 LEDGER_ID="${CI_SWEEP_LEDGER_ID:-$RUN_ID}"
@@ -359,7 +341,7 @@ park_open_prs() {
     printf '%s#%s\t%s\t%s\n' "$repo" "$num" "$branch" "$title" >> "$WORK/parked-prs"
     say "  PARKED PR $repo#$num ($branch): $why"
     pr_note "$repo" "$num" "[ci-sweep] PARKED — not landed work" \
-      "The sweep run that opened this pull request ended without merging it: $why. The next sweep run (tonight's 22:20 retry if this run wasn't green, otherwise the next Tue/Sat 22:15) resumes it: it re-reads the checks and lands it if green, and cannot end green while it is open. A person may close it or take it over. Run log: $RUN_LOG"
+      "The sweep run that opened this pull request ended without merging it: $why. The next night's pass (whats-broken night, 22:00 CT) resumes it: it re-reads the checks and lands it if green, and cannot end green while it is open. A person may close it or take it over. Run log: $RUN_LOG"
   done < <(sweep_prs_opened_this_run | sort -u)
   [ "$n" -eq 0 ] && say "  (no open PR of this run's to park in [$(tr '\n' ' ' < "$WORK/scope-repos" 2>/dev/null)])"
   return 0
@@ -378,7 +360,7 @@ reject_audited_prs() {
     printf '%s\t%s\n' "$ref" "$why" >> "$WORK/rejected"
     say "  REJECTED $ref: $why"
     pr_note "$repo" "$num" "[ci-sweep] REJECTED by the audit — do not merge" \
-      "ci-sweep-audit.sh found a weakening in this pull request during sweep round $round: **$why**. The sweep will not merge it and ends this run. The next sweep run (tonight's 22:20 retry if this run wasn't green, otherwise the next Tue/Sat 22:15) is told what was rejected and why, and goes for the root cause instead. Either fix this PR so the weakening is gone, or close it. Run log: $RUN_LOG"
+      "ci-sweep-audit.sh found a weakening in this pull request during sweep round $round: **$why**. The sweep will not merge it and ends this run. The next night's pass (whats-broken night, 22:00 CT) is told what was rejected and why, and goes for the root cause instead. Either fix this PR so the weakening is gone, or close it. Run log: $RUN_LOG"
   done < <(grep -E '✗ FATAL ' "$audit_file" 2>/dev/null)
   [ "$n" -eq 0 ] && say "  (the audit reported FATAL but named no PR the sweep could act on)"
   return 0
@@ -407,39 +389,6 @@ pr_checks_state() {
   if printf '%s\n' "$buckets" | grep -qvxE 'pass|skipping'; then echo red; return; fi
   echo green
 }
-# Watch every commit this pass merged to a TERMINAL state, success AND failure, in
-# one bounded loop. Appends "repo num sha route result" to merged.tsv.
-watch_merged_main() {
-  local pending_file="$1" cap until_ts line repo num sha route runs res left
-  [ -s "$pending_file" ] || return 0
-  cap="$(capped "$MAIN_WATCH_CAP_MIN")"; until_ts=$(( $(date +%s) + cap * 60 ))
-  say "  watching main for $(grep -c . "$pending_file") merge(s) to a terminal state (cap ${cap} min)"
-  sleep "$(( POLL_SECS < 12 ? POLL_SECS : 12 ))"   # let GitHub register the push run
-  while :; do
-    left="$pending_file.left"; : > "$left"
-    while IFS=$'\t' read -r repo num sha route; do
-      [ -z "$repo" ] && continue
-      runs="$(gh run list --repo "$GH_OWNER/$repo" --commit "$sha" --limit 20 --json status,conclusion \
-                --jq '.[] | "\(.status)\t\(.conclusion)"' 2>/dev/null)"
-      if [ -z "$runs" ] || printf '%s\n' "$runs" | grep -qv '^completed'; then
-        if [ "$(date +%s)" -ge "$until_ts" ]; then
-          res="$([ -z "$runs" ] && echo "no-run" || echo "pending")"
-          printf '%s\t%s\t%s\t%s\t%s\n' "$repo" "$num" "$sha" "$route" "main:$res" >> "$WORK/merged.tsv"
-          say "  $repo#$num merged as ${sha:0:9}; main is $res at the watch cap — the probe decides"
-        else
-          printf '%s\t%s\t%s\t%s\n' "$repo" "$num" "$sha" "$route" >> "$left"
-        fi
-        continue
-      fi
-      if printf '%s\n' "$runs" | cut -f2 | grep -qvxE 'success|skipped|neutral'; then res=failure; else res=success; fi
-      printf '%s\t%s\t%s\t%s\t%s\n' "$repo" "$num" "$sha" "$route" "main:$res" >> "$WORK/merged.tsv"
-      say "  $repo#$num merged as ${sha:0:9}; main after it: $res"
-    done < "$pending_file"
-    mv "$left" "$pending_file"
-    [ -s "$pending_file" ] || return 0
-    sleep "$POLL_SECS"
-  done
-}
 # land's exit code for "GitHub did not answer, nothing merged" (land: LAND_RC_UNVERIFIED).
 # Folded in from seq-bin #14 (the land side lives there).
 LAND_RC_UNVERIFIED=75
@@ -453,9 +402,9 @@ land_pr() { # repo num -> land's rc; its output goes to the run log with a [land
   return "$rc"
 }
 merge_pass() {
-  local round="$1" repo num branch title ref st head sha route rc until_ts cap
-  local cands="$WORK/merge-candidates-$round.tsv" watch="$WORK/merge-watch-$round.tsv"
-  sweep_prs_opened_this_run | sort -u > "$cands"; : > "$watch"
+  local round="$1" repo num branch title ref st sha route rc until_ts cap
+  local cands="$WORK/merge-candidates-$round.tsv"
+  sweep_prs_opened_this_run | sort -u > "$cands"
   if [ ! -s "$cands" ]; then say "merge pass: no open PR of this run's to consider"; return 0; fi
   cap="$(capped "$MERGE_CHECKS_CAP_MIN")"; until_ts=$(( $(date +%s) + cap * 60 ))
   while IFS=$'\t' read -r repo num branch title; do
@@ -504,17 +453,12 @@ merge_pass() {
         say "  $ref: LANDED as ${sha:0:9} (land rc=$rc)"
       fi
     else
-      head="$(gh pr view "$num" --repo "$GH_OWNER/$repo" --json headRefOid --jq .headRefOid 2>/dev/null)"
-      say "  $ref: checks green (gh pr checks) — merging with gh pr merge --merge --delete-branch"
-      if gh pr merge "$num" --repo "$GH_OWNER/$repo" --merge --delete-branch ${head:+--match-head-commit "$head"} >> "$RUN_LOG" 2>&1; then
-        sha="$(gh pr view "$num" --repo "$GH_OWNER/$repo" --json mergeCommit --jq '.mergeCommit.oid' 2>/dev/null)"
-        printf '%s\t%s\t%s\t%s\n' "$repo" "$num" "${sha:-unknown}" gh >> "$watch"
-      else
-        say "  $ref: gh pr merge refused — not merged"
-      fi
+      # No land route for this repo: never `gh pr merge` (it would merge past land's review and
+      # description gates, and the candidates are any author's PRs). Left open and listed for her.
+      printf '%s\t%s\t%s\n' "$repo" "$num" "https://github.com/$GH_OWNER/$repo/pull/$num" >> "$WORK/left-no-land-route.tsv"
+      say "  $ref: land has no route for $repo — left open for her, NOT merged (never gh pr merge)"
     fi
   done < "$cands"
-  watch_merged_main "$watch"
   return 0
 }
 
@@ -759,18 +703,11 @@ conclude() {
   else
     echo "[notify] NAMED STOP [NO_NOTIFIER] $NOTIFY is missing — she was not told." >> "$RUN_LOG"
   fi
-  # Tell her (and the next run's reader) exactly what fires next: the 22:20 retry
-  # only exists for a repo's FIRST non-green run of the day, so read the
-  # ledger — the same source ci-sweep-retry-if-red.sh reads — rather than
-  # assuming.
-  today_rows=0
-  [ -f "$LEDGER" ] && today_rows="$(awk -F'\t' -v d="$(at_time "$(date +%s)" +%Y-%m-%d)" '$2==d' "$LEDGER" | grep -c .)"
+  # What fires next: the nightly pass, every day (the Tue/Sat days and the 22:20 retry were retired 4 Dec 2026).
   if [ "$verdict" = "MAIN-GREEN" ]; then
-    next_note="22:15 on the next Tue/Sat (launchd com.seq.ci-sweep). Nothing else runs today."
-  elif [ "$today_rows" -ge 2 ]; then
-    next_note="22:15 on the next Tue/Sat (launchd com.seq.ci-sweep). Today's one retry already ran and was not green; nothing more today."
+    next_note="22:00 CT tomorrow night (launchd com.seq.whats-broken-night). Nothing else runs today."
   else
-    next_note="22:20 tonight, once (launchd com.seq.ci-sweep-retry -> ci-sweep-retry-if-red.sh) — this run did not end green."
+    next_note="22:00 CT tomorrow night (launchd com.seq.whats-broken-night), briefed with this run's carryover; nothing retries tonight."
   fi
   echo "[$(date +%H:%M:%S)] next run: $next_note" >> "$RUN_LOG"
   # THE LAST LINE: the verdict and the morning summary, written by bash from what
@@ -828,7 +765,7 @@ probe_main() {
 # dispatch to, which are parked from yesterday, and the merge route per repo. No
 # lock, no AI run, no PR, no merge, no notification.
 if [ -n "${CI_SWEEP_DRY_RUN:-}" ]; then
-  echo "[dry-run] schedule: Tue+Sat 22:15 CT (launchd com.seq.ci-sweep), one retry at 22:20 if not green (launchd com.seq.ci-sweep-retry); at most one retry, then nothing retries before the next Tue/Sat run"
+  echo "[dry-run] schedule: nightly 22:00 CT through whats-broken night (launchd com.seq.whats-broken-night); never retries itself"
   echo "[dry-run] engine: every round runs ai-run --role worker --routine: Codex -> agy Gemini -> agy Sonnet -> Claude -> API credit (her model plan, 4 Dec 2026); Codex back within 24h with both agy lanes out waits (WAIT_FOR_CODEX_RESET) instead of using Claude; every lane out is a named stop"
   echo "[dry-run] budget: ${DEADLINE_MIN} min convergence, hard kill at ${HARD_KILL_MIN} awake min; round 1 cap ${ROUND1_CAP_MIN} min, later rounds ${ROUNDN_CAP_MIN} min"
   echo "[dry-run] rounds continue while a round makes progress; STUCK after ${NO_PROGRESS_LIMIT} consecutive rounds without"
@@ -904,7 +841,7 @@ if [ -z "${CI_SWEEP_SUPERVISED:-}" ]; then
       kill -KILL "-$holder" 2>/dev/null || kill -KILL "$holder" 2>/dev/null
     fi
     # Every run gets a ledger row, including one that died without a verdict (killed
-    # -9, a crash, a reboot): a missing row reads as "no run today" to the 22:20 gate
+    # -9, a crash, a reboot): a missing row reads as "no run today"
     # and to today's own retry count.
     old_id="$(cat "$LOCK/run-id" 2>/dev/null || echo "")"
     if [ -n "$old_id" ] && ! awk -F'\t' -v id="$old_id" '$4==id{f=1} END{exit !f}' "$LEDGER" 2>/dev/null; then

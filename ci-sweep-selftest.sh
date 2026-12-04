@@ -268,35 +268,7 @@ else
   fi
 fi
 
-# ===========================================================================
-echo "=== 7a. the retry gate (22:20) waits for an in-flight run and decides from its row ==="
-# 26 Sep 2026 (then daily 07:00/08:00): at 08:00 the 07:00 run was still in round 2; the gate saw no row, ran the
-# sweep, the lock no-oped it, and the day could never get its one retry.
-GATE_SUITE="$BIN/tests/test-retry-gate.sh"
-if [ ! -x "$GATE_SUITE" ]; then
-  bad "tests/test-retry-gate.sh is missing — the retry gate is unguarded"
-elif out="$("$GATE_SUITE" "$BIN" 2>&1)"; then
-  n="$(printf '%s\n' "$out" | grep -oE '^=== [0-9]+ assertion' | grep -oE '[0-9]+')"
-  examined_fixtures=$((examined_fixtures + ${n:-0}))
-  ok "retry gate: ${n:-?} assertions — waits for an in-flight run, never loses the day's retry"
-else
-  bad "retry gate suite failed:"; printf '%s\n' "$out" | grep -E '^  x' | sed 's/^/      /'
-fi
-
-# ===========================================================================
-echo "=== 7d. an INTERRUPTED run resumes on wake, and only that ================"
-# 12 Oct 2026, owner: "just pick up where it left off if I close the lid and then re-open".
-# The 08:04 run slept 627 s and ended MAIN-RED-INTERRUPTED; until then that was final.
-RESUME_SUITE="$BIN/tests/test-resume-on-wake.sh"
-if [ ! -x "$RESUME_SUITE" ]; then
-  bad "tests/test-resume-on-wake.sh is missing — resume-on-wake is unguarded"
-elif out="$("$RESUME_SUITE" "$BIN" 2>&1)"; then
-  n="$(printf '%s\n' "$out" | grep -oE '^=== [0-9]+ assertion' | grep -oE '[0-9]+')"
-  examined_fixtures=$((examined_fixtures + ${n:-0}))
-  ok "resume on wake: ${n:-?} assertions — resumes an INTERRUPTED row in budget; refuses a running sweep, past stop-by, a spent ceiling"
-else
-  bad "resume-on-wake suite failed:"; printf '%s\n' "$out" | grep -E '^  x' | sed 's/^/      /'
-fi
+# 7a (the 22:20 retry gate) and 7d (resume on wake) were retired with their jobs on 4 Dec 2026; section 8 proves them gone.
 
 # ===========================================================================
 echo "=== 7b. a failed GitHub read is unproven, never silence ================="
@@ -403,9 +375,13 @@ echo "=== 8. the docs cannot drift from the code ============================"
 # Day/Month key, a second time, a StartInterval or an env knob changes the
 # line and fails the exact-match below. Proven negatively on 2 Oct 2026 by
 # adding a Weekday 3 entry to each plist in turn and watching this fail.
-PLIST="$BIN/launchd/com.seq.ci-sweep.plist"
-RETRY_PLIST="$BIN/launchd/com.seq.ci-sweep-retry.plist"
-RETRY_SCRIPT="$BIN/ci-sweep-retry-if-red.sh"
+# 4 Dec 2026 (her words: "we just fucking said we are retiring the ci sweep"): the sweep's own three jobs are
+# retired and the nightly what's-broken pass runs it. Read from the plists, never the prose: the night job fires
+# every day at 22:00 Central and runs `whats-broken night`, the list every day at 06:25 and runs `whats-broken list`,
+# and com.seq.ci-sweep, -retry and -resume have no plist and are each named in launchd/retired.txt (the installer
+# boots them out). Proven negatively on 4 Dec 2026 (the PR's Mutation proof).
+NIGHT_PLIST="$BIN/launchd/com.seq.whats-broken-night.plist"; LIST_PLIST="$BIN/launchd/com.seq.whats-broken-list.plist"
+RETIRED="$BIN/launchd/retired.txt"
 SWEEP="$BIN/ci-sweep.sh"; PROMPT="$BIN/ci-sweep-prompt.md"; README="$BIN/README.md"
 
 consistency=0
@@ -435,90 +411,24 @@ print(" + ".join(parts)
       + (" ENVKNOBS" if "CI_SWEEP_" in args else ""))
 PY
 }
-# 21 Nov 2026 (the Mac's day): the night before each run day, ahead of the PBS fill's 22:30 ramp.
-WANT_PRIMARY="Tue 22:15 + Sat 22:15"
-WANT_RETRY="Tue 22:20 + Sat 22:20"
-if [ ! -f "$PLIST" ]; then
-  bad "launchd/com.seq.ci-sweep.plist is missing — the schedule is not versioned"
-else
+sched_of() { python3 -c 'import plistlib,sys; d=plistlib.load(open(sys.argv[1],"rb")); print(d.get("ProgramArguments",[""])[-1].rsplit("/",1)[-1])' "$1"; }
+for pair in "$NIGHT_PLIST|ANY 22:00|whats-broken night" "$LIST_PLIST|ANY 06:25|whats-broken list"; do
+  f="${pair%%|*}"; rest="${pair#*|}"; want="${rest%%|*}"; prog="${rest#*|}"
   consistency=$((consistency+1))
-  sched="$(read_schedule "$PLIST")"
-  if [ "$sched" = "$WANT_PRIMARY" ]; then
-    ok "the primary plist fires exactly Tuesday and Saturday at 22:15 — no other day, no other time, no interval, no env knobs, not at load"
-  else
-    bad "the primary plist schedule is '$sched', expected exactly '$WANT_PRIMARY' (the Mac's day, 21 Nov 2026)"
-  fi
-fi
-if [ ! -f "$RETRY_PLIST" ]; then
-  bad "launchd/com.seq.ci-sweep-retry.plist is missing — the retry is not versioned"
-else
+  if [ ! -f "$f" ]; then bad "$(basename "$f") is missing — the nightly pass is not versioned"; continue; fi
+  got="$(read_schedule "$f")"; run="$(sched_of "$f")"
+  if [ "$got" = "$want" ] && [ "$run" = "$prog" ]; then ok "$(basename "$f" .plist) fires exactly $want Central, every day, and runs \`$prog\`"
+  else bad "$(basename "$f" .plist) reads '$got' running '$run', expected exactly '$want' running '$prog'"; fi
+done
+for l in com.seq.ci-sweep com.seq.ci-sweep-retry com.seq.ci-sweep-resume; do
   consistency=$((consistency+1))
-  rsched="$(read_schedule "$RETRY_PLIST")"
-  if [ "$rsched" = "$WANT_RETRY" ]; then
-    ok "the retry plist fires exactly Tuesday and Saturday at 22:20 — five minutes after the primary (it waits for it), same two days, nothing else"
-  else
-    bad "the retry plist schedule is '$rsched', expected exactly '$WANT_RETRY' (the Mac's day, 21 Nov 2026)"
-  fi
+  if [ ! -e "$BIN/launchd/$l.plist" ] && awk -F'\t' -v l="$l" '!/^#/ && $1 == l {f = 1} END {exit !f}' "$RETIRED" 2>/dev/null; then
+    ok "$l is retired: no plist, named in launchd/retired.txt (the installer boots it out)"
+  else bad "$l is not retired: a plist survives or launchd/retired.txt does not name it"; fi
+done
+for f in ci-sweep-retry-if-red.sh ci-sweep-resume-on-wake.sh; do
   consistency=$((consistency+1))
-  if grep -q 'ci-sweep-retry-if-red.sh' "$RETRY_PLIST"; then
-    ok "the retry plist invokes ci-sweep-retry-if-red.sh, not ci-sweep.sh directly"
-  else
-    bad "the retry plist does not name ci-sweep-retry-if-red.sh — it would retry unconditionally"
-  fi
-fi
-if [ ! -x "$RETRY_SCRIPT" ]; then
-  bad "ci-sweep-retry-if-red.sh is missing or not executable — the retry plist has nothing to run"
-else
-  consistency=$((consistency+1))
-  if grep -q 'outcomes.tsv' "$RETRY_SCRIPT"; then
-    ok "ci-sweep-retry-if-red.sh reads the same ledger the run-count cap depends on"
-  else
-    bad "ci-sweep-retry-if-red.sh no longer reads outcomes.tsv — what caps it at one retry?"
-  fi
-fi
-# The prose checks that stood here (every doc must say "Tue+Sat 08:00") were wording pins and are
-# gone (21 Nov 2026, CLAUDE.md: tests prove behaviour, never wording); the plist reads above are the truth.
-# RESUME ON WAKE (12 Oct 2026): a third plist, read the same way — label, a 300 s
-# StartInterval and NOTHING else (no calendar, not at load, no env knobs), invoking
-# ci-sweep-resume-on-wake.sh, never ci-sweep.sh directly. Proven negatively on 12 Oct
-# 2026 by changing the interval to 600 and watching this fail.
-RESUME_PLIST="$BIN/launchd/com.seq.ci-sweep-resume.plist"
-RESUME_SCRIPT="$BIN/ci-sweep-resume-on-wake.sh"
-consistency=$((consistency+1))
-if [ ! -f "$RESUME_PLIST" ]; then
-  bad "launchd/com.seq.ci-sweep-resume.plist is missing — resume on wake is not versioned"
-else
-  rplist="$(python3 - "$RESUME_PLIST" <<'PY'
-import plistlib, sys
-d = plistlib.load(open(sys.argv[1], "rb"))
-args = d.get("ProgramArguments", [])
-print("%s interval=%s program=%s%s%s%s" % (
-    d.get("Label"), d.get("StartInterval"), (args[-1].rsplit("/", 1)[-1] if args else "NONE"),
-    " CALENDAR" if "StartCalendarInterval" in d else "",
-    " RUNATLOAD" if d.get("RunAtLoad") else "",
-    " ENVKNOBS" if any("CI_SWEEP_" in a for a in args) else ""))
-PY
-)"
-  WANT_RESUME="com.seq.ci-sweep-resume interval=300 program=ci-sweep-resume-on-wake.sh"
-  if [ "$rplist" = "$WANT_RESUME" ]; then
-    ok "the resume plist is com.seq.ci-sweep-resume, every 300 s, running ci-sweep-resume-on-wake.sh — no calendar, not at load, no env knobs"
-  else
-    bad "the resume plist reads '$rplist', expected exactly '$WANT_RESUME' (owner, 12 Oct 2026)"
-  fi
-fi
-consistency=$((consistency+1))
-if [ -x "$RESUME_SCRIPT" ] && grep -q 'outcomes.tsv' "$RESUME_SCRIPT" && grep -q 'MAIN-RED-INTERRUPTED' "$RESUME_SCRIPT"; then
-  ok "ci-sweep-resume-on-wake.sh is executable and decides from the ledger's INTERRUPTED row"
-else
-  bad "ci-sweep-resume-on-wake.sh is missing, not executable, or no longer reads outcomes.tsv for INTERRUPTED"
-fi
-for f in "$README" "$SWEEP" "$RETRY_SCRIPT" "$RESUME_SCRIPT"; do
-  consistency=$((consistency+1))
-  if grep -q 'com.seq.ci-sweep-resume' "$f" && grep -qE '300 ?s' "$f"; then
-    ok "$(basename "$f") names com.seq.ci-sweep-resume and its 300 s tick"
-  else
-    bad "$(basename "$f") does not name com.seq.ci-sweep-resume and 300 s — resume on wake has drifted out of the docs"
-  fi
+  [ ! -e "$BIN/$f" ] && ok "$f is gone with its job" || bad "$f survives with no job to run it"
 done
 
 # OWNER RULING 3 Nov 2026: Codex does the fixing, Claude is only the brains. Every round runs

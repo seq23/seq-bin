@@ -25,6 +25,13 @@
 #   pr-watch --dry-run    read and classify only, ignoring the window: starts nothing (land-after --dry-run),
 #                         writes nothing, no banner; prints the block it would write
 #   pr-watch --self-test  runs tests/test-pr-watch.sh
+#   pr-watch --night <dir> the night fix pass's read (whats-broken night, 22:00 CT, under its own HEAVY window): no
+#                         window check, up to 20 lands, no HANDOFF block or banner. The owner's red PRs, and green
+#                         ones whose description land --check refuses, become lines in <dir>/inbox.tsv (the grid
+#                         inbox shape: owner/repo, pr_stale, url, night-<day>, what to fix) for ci-sweep.sh's
+#                         workers; every stuck PR's outcome is one line in <dir>/prs.tsv
+#                         (landing|reviewer|to-fix|left|unknown, repo#n, url, detail) for the 06:25 list.
+#                         With --dry-run as well: land-after --dry-run only ("would-land"), nothing started.
 #
 # Exit: 0 every open PR was read; 2 some PR could not be read ("couldn't check" lines, never "none stuck");
 # 3 NAMED STOP: the PR list itself could not be read, or the window could not be read; 4 the HANDOFF block
@@ -44,23 +51,30 @@ TASKS="$HOME/Work/tasks"
 NOW="${PR_WATCH_NOW_EPOCH:-$(date +%s)}"
 LIMIT="${PR_WATCH_LIMIT:-500}"
 DRY=""
+NIGHT=""
 
 say() { printf 'pr-watch: %s\n' "$*"; }
 age() { if [ "$1" -lt 120 ]; then printf '%s min' "$1"; elif [ "$1" -lt 2880 ]; then printf '%s h' $(($1 / 60)); else printf '%s d' $(($1 / 1440)); fi; }
-case "${1:-}" in
-  --dry-run) DRY=1 ;;
-  --self-test) exec "$HERE/tests/test-pr-watch.sh" ;;
-  -h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-  "") : ;;
-  *) say "unknown argument $1 (pr-watch [--dry-run | --self-test])"; exit 3 ;;
-esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY=1 ;;
+    --self-test) exec "$HERE/tests/test-pr-watch.sh" ;;
+    --night) NIGHT="${2:-}"; shift
+      [ -n "$NIGHT" ] && mkdir -p "$NIGHT" && : >> "$NIGHT/prs.tsv" && : >> "$NIGHT/inbox.tsv" \
+        || { say "NAMED STOP [NO_NIGHT_DIR] --night needs a folder it can write (${NIGHT:-none given}); nothing read"; exit 3; }
+      MAXL="${PR_WATCH_NIGHT_MAX_LANDS:-20}" ;;
+    -h|--help) sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) say "unknown argument $1 (pr-watch [--dry-run] [--night <dir>] | --self-test)"; exit 3 ;;
+  esac
+  shift
+done
 
 # Central time for the day key and the HANDOFF stamp (jq: the same on macOS and CI's Linux).
 ct() { TZ=America/Chicago jq -rn --argjson t "$NOW" --arg f "$1" '$t | strflocaltime($f)'; }
 DAY="$(ct '%Y-%m-%d')"; STAMP="$(ct '%H:%M')"
 
 # --- the window: 10:00-21:59 CT (LIGHT). Before anything is read. --------------------------------------
-if [ -z "$DRY" ]; then
+if [ -z "$DRY" ] && [ -z "$NIGHT" ]; then
   wout="$("$MW" check LIGHT 2>&1)"; wrc=$?
   case $wrc in
     0) : ;;
@@ -81,11 +95,19 @@ ghr() {
 . "$(dirname "$(realpath "$0")")/quiet-lib.sh"   # first_failing_line: the one picker, shared with ci-status and test-quiet
 LINES=(); KEYS=(); UNK=0; STUCK=0; LANDS=0; OPEN=0; HELD=0; RED=0
 add() { LINES+=("$2"); KEYS+=("$1"); }   # $1 key (repo#n, for the banner), $2 the HANDOFF line
-unk() { UNK=$((UNK + 1)); LINES+=("- **couldn't check** $1"); KEYS+=(""); }
+unk() { UNK=$((UNK + 1)); LINES+=("- **couldn't check** $1"); KEYS+=(""); night unknown "${1%% *}" "" "$1"; }
+# The night pass's records (--night): one outcome per stuck PR, and the PRs handed to ci-sweep's workers.
+night() { [ -n "$NIGHT" ] || return 0; printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(tr '\t\n' '  ' <<<"$4")" >> "$NIGHT/prs.tsv"; }
+to_fix() { # repo url key what-to-fix
+  night to-fix "$3" "$2" "$4"
+  printf '%s\tpr_stale\t%s\tnight-%s\t%s\n' "$1" "$2" "$DAY" "$(tr '\t\n' '  ' <<<"$4")" >> "$NIGHT/inbox.tsv"
+}
+held_label() { grep -qE '(^|,)(do-not-merge|do not merge|hold|wip)(,|$)' <<<"$1"; }
 
 # --- the HANDOFF block: replaced each run, inside Today, right under the Jobs list ----------------------
 write_handoff() { # stdin: the block's lines
   local block; block="$(cat)"
+  [ -n "$NIGHT" ] && return 0   # the night pass writes records only; the 06:25 list (whats-broken list) owns HANDOFF
   [ -n "$DRY" ] && { printf '%s\n' "$block"; return 0; }
   BLOCK="$block" HANDOFF="$HANDOFF" python3 - <<'PY'
 import os, re, fcntl
@@ -114,7 +136,7 @@ PY
 }
 
 banner() { # title subtitle body
-  [ -n "$DRY" ] && return 0
+  [ -n "$DRY" ] || [ -n "$NIGHT" ] && return 0
   "$NOTIFY" --banner "$1" "$2" "$3" >/dev/null 2>&1 || say "the banner could not be shown"
 }
 notified() { [ -f "$STATE/notified-$DAY" ] && grep -qxF -- "$1" "$STATE/notified-$DAY"; }
@@ -129,7 +151,7 @@ if ! jq -e 'type == "array"' <<<"$LIST" >/dev/null 2>&1; then
   say "NAMED STOP [PR_LIST_FAILED] couldn't check: the open PRs could not be listed ($why). Nothing is known about any PR."
   printf '### Stuck PRs (pr-watch %s CT)\n- **couldn'"'"'t check** — the open PRs could not be listed (%s); nothing is known about any PR until the next try in 30 min.\n' "$STAMP" "$why" \
     | write_handoff || say "the HANDOFF block could not be written either"
-  notified outage || { banner "Stuck PRs" "couldn't check" "pr-watch could not list the open PRs: $why"; [ -n "$DRY" ] || echo outage >> "$STATE/notified-$DAY"; }
+  notified outage || { banner "Stuck PRs" "couldn't check" "pr-watch could not list the open PRs: $why"; [ -n "$DRY$NIGHT" ] || echo outage >> "$STATE/notified-$DAY"; }
   echo "OUTPUT pr-watch: couldn't check (PR list unreadable)"
   exit 3
 fi
@@ -182,39 +204,56 @@ while IFS=$'\x1f' read -r repo n author draft title url; do
   STUCK=$((STUCK + 1)); key="$repo#$n"; short="${title:0:70}"; [ "${#title}" -gt 70 ] && short="${short% *}…"; quiet="$(age "$quiet")"
   case "$st" in
     red)
-      add "$key" "- **$key red** $quiet: \`$fname\` — $(first_fail_line "$repo" "$flink" "$sha" "$n") ($flink) — $short"; RED=$((RED + 1)) ;;
+      ffl="$(first_fail_line "$repo" "$flink" "$sha" "$n")"
+      add "$key" "- **$key red** $quiet: \`$fname\` — $ffl ($flink) — $short"; RED=$((RED + 1))
+      if [ -n "$NIGHT" ]; then
+        if [ "$author" != "$OWNER" ]; then night left "$key" "$url" "red, by $author: reported only"
+        elif held_label "$labels"; then night left "$key" "$url" "red, labelled hold/do-not-merge: left alone"
+        else to_fix "$repo" "$url" "$key" "Stuck PR, red on \`$fname\`: ${ffl%.}. Fix it on the PR's own branch and drive its checks green (no second PR)."; fi
+      fi ;;
     pending)
-      add "$key" "- **$key checks pending** $quiet: $pend ($url) — $short" ;;
+      add "$key" "- **$key checks pending** $quiet: $pend ($url) — $short"; night left "$key" "$url" "checks pending $quiet: $pend" ;;
     green)
       if [ "$author" != "$OWNER" ]; then
-        add "$key" "- **$key green** $quiet, by $author: reported only (pr-watch lands only $OWNER's own PRs) ($url) — $short"; continue
+        add "$key" "- **$key green** $quiet, by $author: reported only (pr-watch lands only $OWNER's own PRs) ($url) — $short"; night left "$key" "$url" "green, by $author: reported only"; continue
       fi
-      if grep -qE '(^|,)(do-not-merge|do not merge|hold|wip)(,|$)' <<<"$labels"; then
-        add "$key" "- **$key green** $quiet, labelled hold/do-not-merge: left alone ($url) — $short"; continue
+      if held_label "$labels"; then
+        add "$key" "- **$key green** $quiet, labelled hold/do-not-merge: left alone ($url) — $short"; night left "$key" "$url" "green, labelled hold/do-not-merge: left alone"; continue
       fi
       sheet="$(sheet_for "$repo" "$n")"; slug=""
       if [ -n "$sheet" ]; then
         if head -1 "$sheet" | grep -qE "^STATUS: FAIL $repo#$n $sha( |$)"; then
-          add "$key" "- **$key green, but its land FAILED at this head**: $(head -1 "$sheet" | cut -c1-200) — sheet $sheet (not started again)"; continue
+          add "$key" "- **$key green, but its land FAILED at this head**: $(head -1 "$sheet" | cut -c1-200) — sheet $sheet (not started again)"; night left "$key" "$url" "its land FAILED at this head: $(head -1 "$sheet" | cut -c1-160)"; continue
         fi
         slug="$(basename "$sheet" .md)"
       fi
-      if [ "$LANDS" -ge "$MAXL" ]; then add "$key" "- **$key green** $quiet: queued for the next run ($MAXL lands a run) ($url) — $short"; continue; fi
+      if [ "$LANDS" -ge "$MAXL" ]; then add "$key" "- **$key green** $quiet: queued for the next run ($MAXL lands a run) ($url) — $short"; night left "$key" "$url" "green, past $MAXL lands this run"; continue; fi
       out="$(LAND_AFTER_RATE_WAIT_SECS=120 LAND_AFTER_READ_PATIENCE_SECS=60 "$LA" "$n" --repo "$repo" ${slug:+--task "$slug"} ${DRY:+--dry-run} 2>&1)"; lrc=$?
       why="$(printf '%s' "$out" | grep -m1 -E 'REFUSED|could not verify|would land|started' | sed -E 's/^land-after: //; s/^REFUSED — //')"
       # "needs a reviewer": only the reason, never land-after's whole how-to (it is on the PR's own refusal).
       [ "$lrc" -eq 4 ] && why="$(sed -E 's/^[^ ]+ needs a reviewer: //; s/: a fresh reviewer (looks|must|checks) .*//; s/; nothing started\..*//' <<<"$why")"
       why="${why:0:200}"
       case $lrc in
-        0) if [ -n "$DRY" ]; then add "$key" "- **$key green** $quiet: would start land-after (dry run) — $short"
-           else LANDS=$((LANDS + 1)); add "$key" "- **$key green** $quiet: land started (\`land-after $n --repo $repo\`${slug:+ --task $slug}) — $short"; fi ;;
-        4) add "$key" "- **$key needs a reviewer** (green $quiet): ${why:-land-after asked for a fresh reviewer PASS} ($url)" ;;
+        0) if [ -n "$DRY" ]; then add "$key" "- **$key green** $quiet: would start land-after (dry run) — $short"; night would-land "$key" "$url" "dry run: land-after --dry-run says it would land"
+           else LANDS=$((LANDS + 1)); add "$key" "- **$key green** $quiet: land started (\`land-after $n --repo $repo\`${slug:+ --task $slug}) — $short"; night landing "$key" "$url" "land-after started${slug:+ (sheet $slug)}"; fi ;;
+        4) add "$key" "- **$key needs a reviewer** (green $quiet): ${why:-land-after asked for a fresh reviewer PASS} ($url)"; night reviewer "$key" "$url" "${why:-needs a fresh reviewer PASS}" ;;
         75) unk "$key — land-after could not verify it (${why:-no reason given})" ;;
-        *) add "$key" "- **$key green** $quiet, land not started: ${why:-land-after exited $lrc} ($url)" ;;
+        *) add "$key" "- **$key green** $quiet, land not started: ${why:-land-after exited $lrc} ($url)"
+           codes="$(grep -oE '^  [0-9]+\. \[[A-Z_]+\]' <<<"$out" | grep -oE '[A-Z_]+' | paste -sd, - | sed 's/,/, /g')"
+           if [ -n "$NIGHT" ] && [ "$lrc" -eq 1 ] && [ -n "$codes" ]; then
+             to_fix "$repo" "$url" "$key" "Stuck PR, green but land refuses its description ($codes). Fill each line truthfully from the diff, the task sheet and commands you run now (~/bin/pr-body-template.md; \`land --check $n\` lists them); a claim you cannot prove is deleted, never invented; never write a reviewer's PASS or VERDICT line."
+           else night left "$key" "$url" "land not started: ${why:-land-after exited $lrc}"; fi ;;
       esac ;;
   esac
 done < <(jq -r '.[] | [.repository.nameWithOwner, (.number | tostring), (.author.login // "?"), (.isDraft | tostring),
                        (.title | gsub("[\u001f\n\r]"; " ")), .url] | join("\u001f")' <<<"$LIST")
+
+# --- night: the records are the output; HANDOFF and the banner are the 06:25 list's (whats-broken list) -------
+if [ -n "$NIGHT" ]; then
+  echo "OUTPUT pr-watch: $OPEN open checked, $STUCK stuck, $LANDS lands started, $(grep -c . "$NIGHT/inbox.tsv") handed to the night fix pass, $UNK couldn't check (night)"
+  [ "$UNK" -eq 0 ] || exit 2
+  exit 0
+fi
 
 # --- 3. the HANDOFF block and the banner --------------------------------------------------------------------
 {
@@ -222,7 +261,7 @@ done < <(jq -r '.[] | [.repository.nameWithOwner, (.number | tostring), (.author
   if [ "${#LINES[@]}" -eq 0 ]; then printf -- '- none stuck (%s open PRs checked%s)\n' "$OPEN" "$([ "$HELD" -gt 0 ] && printf '; %s being landed' "$HELD")"
   else printf '%s\n' "${LINES[@]}"; fi
   if [ "$HELD" -gt 0 ] && [ "${#LINES[@]}" -gt 0 ]; then printf -- '- (%s more being landed by land-after now)\n' "$HELD"; fi
-  if [ "$RED" -gt 0 ]; then printf -- '- _Red: no fix path takes one red PR by day (ci-sweep runs Tue/Sat nights); each goes to a builder._\n'; fi
+  if [ "$RED" -gt 0 ]; then printf -- '- _Red: the night fix pass (whats-broken, 22:00 CT) takes the owner'"'"'s red PRs; by day each goes to a builder._\n'; fi
 } | write_handoff; hrc=$?
 
 NEW=()

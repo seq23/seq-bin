@@ -1,0 +1,264 @@
+#!/bin/bash
+# whats-broken — one nightly pass that lands what is landable and fixes what is red, plus one short morning list.
+#
+# WHY (her words, 4 Dec 2026): "so since it retird whatever in its place should also deal with stuck PRs at end
+# of each day"; "we just fucking said we are retiring the ci sweep?!!!!!!!". It replaces the Tue/Sat CI sweep and
+# its retry and resume-on-wake jobs (com.seq.ci-sweep, -retry, -resume, retired in launchd/retired.txt).
+#
+#   whats-broken night [--dry-run]   launchd com.seq.whats-broken-night, daily 22:00 CT, HEAVY.
+#       1. pr-watch --night <dir>: every open PR in the owner's repos, quiet 30+ min:
+#            green, the owner's own, complete      -> land-after (its review-class gate decides; up to 20 a night)
+#            green but needs a reviewer (exit 4)   -> listed for her, never landed
+#            red, or green with a description land refuses -> handed to the workers (the sweep's inbox)
+#       2. ci-sweep.sh, in its OWN state folder (~/Library/Logs/whats-broken/sweep; the retired sweep's pause file
+#          and lock in ~/Library/Logs/ci-sweep never block it), with that inbox plus Boss OS's grid inbox: the
+#          Codex workers fix red mains and the handed PRs; it merges only through `land` (review gates kept),
+#          never `gh pr merge`, for a handed PR (a repo land has no route for is reported, never handed).
+#       3. <dir>/night.txt: what was read and done, read by the 06:25 list. --dry-run: land-after --dry-run only,
+#          no sweep, nothing written outside a scratch folder; prints what it would do.
+#   whats-broken list                launchd com.seq.whats-broken-list, daily 06:25 CT, MORNING.
+#       Reads ONLY the last night's records (a fresh probe of every repo took 10+ minutes): red mains from the
+#       sweep's last probe, every stuck PR and what the night did with it (a landing's state is read back from
+#       GitHub, one read each). Writes the "What's broken" block in HANDOFF Today, one banner, and stdout.
+#       No night record, a stale one (30+ h), or one that read nothing: "NOT READ", exit 3, never "all green".
+#   whats-broken --self-test         tests/test-whats-broken.sh
+#
+# Exit (night): 0 every PR read and the sweep reached a verdict; 2 some PR unreadable; 3 NAMED STOP: nothing
+# could be read (GitHub down, rate limited, no window); 4 the sweep ended with no verdict line.
+# Exit (list): 0 read; 2 some line couldn't be checked; 3 NOT READ.
+# Last line: `OUTPUT whats-broken <night|list>: …`.
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+LOGS="${WHATS_BROKEN_DIR:-$HOME/Library/Logs/whats-broken}"
+PW="${WHATS_BROKEN_PR_WATCH:-$HERE/pr-watch}"
+SWEEP="${WHATS_BROKEN_SWEEP:-$HERE/ci-sweep.sh}"
+LAND="${WHATS_BROKEN_LAND:-$HERE/land}"
+MW="${WHATS_BROKEN_MAC_WINDOW:-$HERE/mac-window}"
+NOTIFY="${WHATS_BROKEN_NOTIFY:-$HERE/ci-sweep-notify.sh}"
+HANDOFF="${WHATS_BROKEN_HANDOFF:-$HOME/HANDOFF.md}"
+GRID="${WHATS_BROKEN_GRID_INBOX:-$HOME/Library/Logs/ci-sweep/state/grid-inbox.tsv}"   # boss-os grid:post writes here
+GITHUB_DIR="${WHATS_BROKEN_GITHUB_DIR:-$HOME/GitHub}"
+NOW="${WHATS_BROKEN_NOW_EPOCH:-$(date +%s)}"
+OWNER="${PR_WATCH_OWNER:-seq23}"   # the night hands only her own PRs (pr-watch's rule)
+STALE_H="${WHATS_BROKEN_STALE_HOURS:-30}"
+
+say() { printf 'whats-broken: %s\n' "$*"; }
+ct() { TZ=America/Chicago date -r "$NOW" "+$1" 2>/dev/null || TZ=America/Chicago date -d "@$NOW" "+$1"; }
+central_day_before() { # YYYY-MM-DD -> the calendar day before it (a date, so no clock change can skip one)
+  date -j -v-1d -f %Y-%m-%d "$1" +%Y-%m-%d 2>/dev/null || date -d "$1 -1 day" +%Y-%m-%d 2>/dev/null
+}
+held_label() { grep -qE '(^|,)(do-not-merge|do not merge|hold|wip)(,|$)' <<<"$1"; }   # pr-watch's own list
+kv() { grep -m1 "^$2=" "$1" 2>/dev/null | cut -d= -f2-; }   # file key -> value
+
+# land's own case list: the repos it has a deploy route for (the same read as ci-sweep.sh's land_supports).
+land_supports() {
+  [ -x "$LAND" ] || return 1
+  sed -n '/^case "\$NAME" in/,/^esac/p' "$LAND" | grep -E '^[[:space:]]+[A-Za-z0-9_.|-]+\)' \
+    | sed -E 's/^[[:space:]]+//; s/\).*//' | tr '|' '\n' | grep -qxF "$1"
+}
+
+night() {
+  local dry="" scratch=""
+  [ "${1:-}" = --dry-run ] && dry=1
+  if [ -z "$dry" ]; then
+    local wout wrc; wout="$("$MW" check HEAVY 2>&1)"; wrc=$?
+    case $wrc in
+      0) : ;;
+      1) say "${wout:-OUTSIDE_WINDOW HEAVY} — the night pass starts only 22:00-06:30 CT; nothing read"; echo "OUTPUT whats-broken night: outside the window, nothing read"; exit 0 ;;
+      *) say "NAMED STOP [MAC_WINDOW_UNREAD] mac-window check exited $wrc; nothing read"; exit 3 ;;
+    esac
+  fi
+  local day dir; day="$(ct %Y-%m-%d)"
+  if [ -n "$dry" ]; then scratch="$(mktemp -d)"; dir="$scratch/night/$day"; else dir="$LOGS/night/$day"; fi
+  mkdir -p "$dir" || { say "NAMED STOP [NO_NIGHT_DIR] cannot create $dir"; exit 3; }
+  rm -f "$dir"/prs.tsv "$dir"/inbox.tsv "$dir"/sweep-inbox.tsv "$dir"/night.txt
+  { echo "day=$day"; echo "started=$NOW"; } > "$dir/night.tmp"
+  local out prc
+  out="$("$PW" --night "$dir" ${dry:+--dry-run} 2>&1)"; prc=$?
+  printf '%s\n' "$out" > "$dir/pr-watch.log"
+  local census; census="$(grep -m1 '^OUTPUT pr-watch' <<<"$out")"
+  { echo "pr_watch_rc=$prc"; echo "pr_watch=${census:-none}"; } >> "$dir/night.tmp"
+  if [ "$prc" -eq 3 ] || [ -z "$census" ] || grep -q "couldn't check (PR list unreadable)" <<<"$census"; then
+    local why; why="$(grep -m1 'NAMED STOP' <<<"$out" | sed 's/^pr-watch: //' | cut -c1-240)"
+    { echo "status=NOT-READ"; echo "why=${why:-pr-watch exited $prc with no census}"; echo "finished=$(date +%s)"; } >> "$dir/night.tmp"
+    mv "$dir/night.tmp" "$dir/night.txt"; [ -n "$dry" ] || ln -sfn "$dir" "$LOGS/last-night"
+    say "NOT READ: the open PRs could not be read (${why:-pr-watch exited $prc}); no sweep started"
+    echo "OUTPUT whats-broken night: NOT READ (the PR list), nothing handed, no sweep"
+    [ -n "$scratch" ] && rm -rf "$scratch"
+    exit 3
+  fi
+  # The workers' inbox: tonight's handed PRs + Boss OS's grid inbox, one line per PR. A PR in a repo land has
+  # no route for is never handed: the sweep would merge it with `gh pr merge`, past land's review gates.
+  local line repo url kept=0 dropped=0
+  : > "$dir/sweep-inbox.tsv"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    repo="$(cut -f1 <<<"$line")"; url="$(cut -f3 <<<"$line")"
+    grep -qF "	$url	" "$dir/sweep-inbox.tsv" && continue
+    # A grid line (Boss OS pr_stale: any PR open 3+ days) was never read by pr-watch tonight: read its
+    # author, labels, draft and state as pr-watch does, so a wip/hold PR or another author's never reaches the workers.
+    if ! grep -qF "	$url	" "$dir/inbox.tsv" 2>/dev/null; then
+      local gv gwhy=""
+      if ! gv="$(gh pr view "$url" --json state,isDraft,author,labels -q '[.state, (.isDraft|tostring), (.author.login // "?"), ([.labels[]?.name | ascii_downcase] | join(","))] | join("\u001f")' 2>/dev/null)" || [ -z "$gv" ]; then
+        gwhy="couldn't check: GitHub did not answer for its labels and author"
+      else
+        local gst gdraft gauthor glabels; IFS=$'\x1f' read -r gst gdraft gauthor glabels <<<"$gv"
+        if [ "$gst" != OPEN ]; then gwhy="no longer open ($gst)"
+        elif [ "$gdraft" = true ]; then gwhy="a draft: left alone"
+        elif [ "$gauthor" != "$OWNER" ]; then gwhy="by $gauthor: reported only"
+        elif held_label "$glabels"; then gwhy="labelled hold/do-not-merge/wip: left alone"; fi
+      fi
+      if [ -n "$gwhy" ]; then
+        dropped=$((dropped + 1))
+        printf 'left\t%s\t%s\tgrid line not handed: %s\n' "$(sed -E 's#https://github.com/##; s#/pull/#\##' <<<"$url")" "$url" "$gwhy" >> "$dir/prs.tsv"
+        continue
+      fi
+    fi
+    if land_supports "${repo#*/}" && [ -e "$GITHUB_DIR/${repo#*/}/.git" ]; then
+      printf '%s\n' "$line" >> "$dir/sweep-inbox.tsv"; kept=$((kept + 1))
+    else
+      dropped=$((dropped + 1))
+      awk -F'\t' -v OFS='\t' -v u="$url" '$1=="to-fix" && $3==u {$1="left"; $4="not handed: land has no route for this repo (a worker fix would merge past the review gates); " $4} 1' \
+        "$dir/prs.tsv" > "$dir/prs.tmp" && mv "$dir/prs.tmp" "$dir/prs.tsv"
+    fi
+  done < <(cat "$dir/inbox.tsv" 2>/dev/null; [ -s "$GRID" ] && awk -F'\t' '$2=="pr_stale"' "$GRID")
+  local n_land n_rev n_fix n_left n_unk
+  n_land="$(grep -cE '^(landing|would-land)	' "$dir/prs.tsv")"; n_rev="$(grep -c '^reviewer	' "$dir/prs.tsv")"
+  n_fix="$(grep -c '^to-fix	' "$dir/prs.tsv")"; n_left="$(grep -c '^left	' "$dir/prs.tsv")"; n_unk="$(grep -c '^unknown	' "$dir/prs.tsv")"
+  echo "handed=$kept" >> "$dir/night.tmp"
+  if [ -n "$dry" ]; then
+    say "DRY RUN ($day CT): ${census#OUTPUT }"
+    while IFS=$'\t' read -r what key url detail; do printf '  %-10s %s %s — %s\n' "$what" "$key" "$url" "${detail:0:160}"; done < "$dir/prs.tsv"
+    say "would run ci-sweep.sh (own state $LOGS/sweep) with $kept PR(s) handed to the workers ($dropped not handed: no land route), plus every red main"
+    echo "OUTPUT whats-broken night: dry run, $n_land would land, $n_rev need a reviewer, $kept to the workers, $n_left left, $n_unk couldn't check; nothing started or written"
+    rm -rf "$scratch"; [ "$prc" -eq 0 ] && exit 0; exit 2
+  fi
+  local run_id="night-$day-$(date +%H%M%S)" sweep_rc verdict
+  mkdir -p "$LOGS/sweep"
+  CI_SWEEP_LOG_DIR="$LOGS/sweep" CI_SWEEP_GRID_INBOX="$dir/sweep-inbox.tsv" CI_SWEEP_RUN_ID="$run_id" \
+    "$SWEEP" > "$dir/sweep.out" 2>&1 </dev/null; sweep_rc=$?
+  verdict="$(grep -h '^CI-SWEEP-COMPLETE:' "$LOGS/sweep/$run_id.log" "$dir/sweep.out" 2>/dev/null | tail -1)"
+  { echo "sweep_rc=$sweep_rc"; echo "sweep_log=$LOGS/sweep/$run_id.log"; echo "sweep_work=$LOGS/sweep/$run_id.d"
+    echo "sweep=${verdict:-none}"; } >> "$dir/night.tmp"
+  local status=COMPLETE rc=0
+  if [ -z "$verdict" ]; then status=PARTIAL; rc=4; echo "why=NAMED STOP [SWEEP_NO_VERDICT] ci-sweep.sh exited $sweep_rc with no CI-SWEEP-COMPLETE line ($dir/sweep.out)" >> "$dir/night.tmp"
+  elif [ "$prc" -ne 0 ]; then status=PARTIAL; rc=2; echo "why=pr-watch could not read every PR (exit $prc)" >> "$dir/night.tmp"; fi
+  { echo "status=$status"; echo "finished=$(date +%s)"; } >> "$dir/night.tmp"
+  mv "$dir/night.tmp" "$dir/night.txt"; ln -sfn "$dir" "$LOGS/last-night"
+  [ "$rc" -eq 4 ] && say "NAMED STOP [SWEEP_NO_VERDICT] the sweep ended (exit $sweep_rc) without a verdict line; see $dir/sweep.out"
+  echo "OUTPUT whats-broken night: ${census#OUTPUT pr-watch: }; $n_land lands started, $n_rev need a reviewer, $kept to the workers; sweep ${verdict:-NO VERDICT}"
+  exit $rc
+}
+
+# --- the 06:25 list ---------------------------------------------------------------------------------------
+write_handoff() { # stdin: the block
+  BLOCK="$(cat)" HANDOFF="$HANDOFF" python3 - <<'PY'
+import os, re, fcntl
+path, block = os.environ["HANDOFF"], os.environ["BLOCK"].rstrip() + "\n"
+S, E, BS, BE = "<!-- TODAY:START -->", "<!-- TODAY:END -->", "<!-- WHATS-BROKEN:START -->", "<!-- WHATS-BROKEN:END -->"
+lock = open(os.path.join(os.environ.get("TMPDIR", "/tmp"), "handoff-md.lock"), "w"); fcntl.flock(lock, fcntl.LOCK_EX)
+doc = open(path).read() if os.path.exists(path) else ""
+if S not in doc or E not in doc:
+    doc = doc.rstrip() + "\n\n## Today (temporary: in flight + done today; replaced each day, never stacked)\n" + S + "\n" + E + "\n"
+head, rest = doc.split(S, 1)
+body, tail = rest.split(E, 1)
+body = re.sub(re.escape(BS) + r".*?" + re.escape(BE) + r"\n*", "", body, flags=re.S)
+mine = BS + "\n" + block + BE + "\n\n"
+JE = "<!-- JOBS:END -->"
+if JE in body:
+    a, b = body.split(JE, 1); body = a + JE + "\n\n" + mine + b.lstrip("\n")
+else:
+    m = re.match(r"\s*(<!-- day:[^>]*-->\n)?(_[^\n]*_\n)?\n*", body); body = body[:m.end()] + mine + body[m.end():]
+tmp = path + ".whats-broken.tmp"
+open(tmp, "w").write(head + S + body + E + tail); os.replace(tmp, path)
+PY
+}
+
+not_read() { # why -> the NOT READ block everywhere it is read, exit 3
+  local stamp; stamp="$(ct %H:%M)"
+  printf '### What'"'"'s broken (06:25 list, %s CT)\n- **NOT READ** — %s. Nothing is known about mains or stuck PRs; this is not "all green".\n' "$stamp" "$1" > "$LIST_OUT"
+  cat "$LIST_OUT"; write_handoff < "$LIST_OUT" || say "the HANDOFF block could not be written either"
+  "$NOTIFY" --banner "What's broken" "NOT READ" "$1" >/dev/null 2>&1 || say "the banner could not be shown"
+  say "NAMED STOP [NIGHT_NOT_READ] $1"
+  echo "OUTPUT whats-broken list: NOT READ ($1)"
+  exit 3
+}
+
+list() {
+  mkdir -p "$LOGS" || { say "NAMED STOP [NO_LOG_DIR] $LOGS"; exit 3; }
+  LIST_OUT="$LOGS/list-$(ct %Y-%m-%d).md"
+  local dir="$LOGS/last-night"
+  [ -f "$dir/night.txt" ] || not_read "no night pass has finished (no $dir/night.txt)"
+  local nt="$dir/night.txt" status fin day
+  status="$(kv "$nt" status)"; fin="$(kv "$nt" finished)"; day="$(kv "$nt" day)"
+  [[ "$fin" =~ ^[0-9]+$ ]] || not_read "last night's record has no finish time ($nt)"
+  [ $(( (NOW - fin) / 3600 )) -lt "$STALE_H" ] || not_read "the last night pass finished $(( (NOW - fin) / 3600 )) h ago ($day); it did not run last night"
+  # A night that ran late (finished 01:30) is under 30 h old the morning AFTER a skipped night, so the
+  # hours alone read it as fresh: the night must have started last night or today, Central.
+  local today yday; today="$(ct %Y-%m-%d)"; yday="$(central_day_before "$today")"
+  [ -n "$yday" ] || not_read "could not work out yesterday's date in Central time"
+  [ "$day" = "$today" ] || [ "$day" = "$yday" ] || not_read "the last night pass is from the $day night, not last night ($yday); it did not run last night"
+  [ "$status" = NOT-READ ] && not_read "last night's pass could not read GitHub: $(kv "$nt" why)"
+  local L=() unk=0 nred=0 nrepos=0 probe work
+  # Red mains: the sweep's last probe of the night (one line per lane: STATE repo workflow signature detail).
+  work="$(kv "$nt" sweep_work)"
+  probe="$(ls -1 "$work"/probe-*.tsv 2>/dev/null | sort -V | tail -1)"
+  [ -n "$probe" ] && [ ! -s "$probe" ] && not_read "the night's probe read 0 repos ($probe)"
+  if [ -z "$probe" ]; then
+    L+=("- **red mains: couldn't check** — the night's sweep left no probe ($work)"); unk=$((unk + 1))
+  else
+    nrepos="$(cut -f2 "$probe" | sort -u | grep -c .)"
+    [ "$nrepos" -gt 0 ] || not_read "the night's probe read 0 repos ($probe)"
+    while IFS=$'\t' read -r repo wfs; do
+      nred=$((nred + 1)); L+=("- **$repo main red**: $wfs")
+    done < <(awk -F'\t' '$1=="RED" || $1=="SILENT" {w[$2] = (w[$2] ? w[$2] ", " : "") "`" $3 "`"} END {for (r in w) print r "\t" w[r]}' "$probe" | sort)
+  fi
+  # Stuck PRs and what the night did with each.
+  local what key url detail st
+  while IFS=$'\t' read -r what key url detail; do
+    [ -n "$what" ] || continue
+    case "$what" in
+      landing|to-fix)
+        st="$(gh pr view "$url" --json state -q .state 2>/dev/null)"
+        case "$st" in
+          MERGED) [ "$what" = landing ] && L+=("- **$key landed** overnight ($url)") || L+=("- **$key fixed and landed** overnight by the workers ($url)") ;;
+          CLOSED) L+=("- **$key closed** overnight ($url)") ;;
+          OPEN) [ "$what" = landing ] && L+=("- **$key land started, still open** — read its sheet or \`land-after --status\` ($url)") \
+                  || L+=("- **$key still open after the workers** — ${detail:0:200} ($url)") ;;
+          *) unk=$((unk + 1)); L+=("- **couldn't check** $key — GitHub did not answer for its state ($url)") ;;
+        esac ;;
+      reviewer) L+=("- **$key needs a reviewer** (never landed by the night pass): ${detail:0:200} ($url)") ;;
+      unknown) unk=$((unk + 1)); L+=("- **couldn't check** ${detail:0:200}") ;;
+      *) L+=("- **$key** ${detail:0:200} ($url)") ;;
+    esac
+  done < "$dir/prs.tsv"
+  # The sweep's own PRs in a repo land has no route for: left open (never gh pr merge), hers to read.
+  while IFS=$'\t' read -r repo n url; do
+    [ -n "$n" ] && L+=("- **$repo#$n left open for you**: land has no route for $repo, so the night never merges it; read it and merge it yourself ($url)")
+  done < <(cat "$work/left-no-land-route.tsv" 2>/dev/null)
+  local sweep; sweep="$(kv "$nt" sweep)"
+  {
+    printf '### What'"'"'s broken (06:25 list from the %s 22:00 CT night pass, %s)\n' "$day" "$status"
+    if [ "${#L[@]}" -eq 0 ]; then printf -- '- none: %s repos read, every main green, no PR stuck\n' "$nrepos"
+    else printf '%s\n' "${L[@]}"; fi
+    printf -- '- _Night: %s. Sweep: %s. Records: %s_\n' "$(kv "$nt" pr_watch | sed 's/^OUTPUT pr-watch: //')" "${sweep:-none}" "$dir"
+  } > "$LIST_OUT"
+  cat "$LIST_OUT"
+  local hrc=0; write_handoff < "$LIST_OUT" || { hrc=1; say "NAMED STOP [HANDOFF_NOT_WRITTEN] $HANDOFF"; }
+  local nrev; nrev="$(grep -c '^reviewer	' "$dir/prs.tsv")"
+  "$NOTIFY" --banner "What's broken" "$nred red mains, $nrev need a reviewer" \
+    "$( [ "${#L[@]}" -eq 0 ] && echo "all green: $nrepos repos read" || printf '%s; ' "${L[@]:0:3}" | sed -E 's/\*\*//g; s/ \(https[^)]*\)//g' | cut -c1-200)" >/dev/null 2>&1 \
+    || say "the banner could not be shown"
+  echo "OUTPUT whats-broken list: $nrepos repos read, $nred red mains, $(grep -c . "$dir/prs.tsv") stuck PRs, $unk couldn't check"
+  [ "$hrc" -eq 0 ] || exit 4
+  [ "$unk" -eq 0 ] || exit 2
+  exit 0
+}
+
+case "${1:-}" in
+  night) shift; night "$@" ;;
+  list) list ;;
+  --self-test) exec "$HERE/tests/test-whats-broken.sh" ;;
+  -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) say "usage: whats-broken night [--dry-run] | list | --self-test"; exit 3 ;;
+esac

@@ -13,7 +13,7 @@
 #     never run (owner ruling 3 Nov 2026); a Codex usage limit ends the run UNFINISHED, no claude;
 #   · every run ends with one banner; issues only for parked/stuck repos and
 #     run-level faults; a green run files nothing; nothing schedules a retry;
-#   · sleep is INTERRUPTED (not HUNG) and RESUMED on wake as the same attempt, a stall is HUNG, a TEMPFIX rejects the PR
+#   · sleep is INTERRUPTED (not HUNG) (the next night picks it up; resume-on-wake retired 4 Dec 2026), a stall is HUNG, a TEMPFIX rejects the PR
 #     without merging or closing it;
 #   · a state/pause-until date on or after today (America/Chicago) is a PAUSED row,
 #     exit 0 and NOTHING run (no lock, no probe, no gh, no codex); an expired date
@@ -70,7 +70,7 @@ check() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else
 absent() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then bad "$what"; else ok "$what"; fi; }
 
 # --- the fakes ---------------------------------------------------------------
-BIN="$TMP/bin"; mkdir -p "$BIN" "$TMP/github/gamma/.git" "$TMP/logs"
+BIN="$TMP/bin"; mkdir -p "$BIN" "$TMP/github/gamma/.git" "$TMP/github/alpha/.git" "$TMP/github/delta/.git" "$TMP/logs"
 # The real ai-run runs this fake codex. Every `exec` invocation's argv (minus the prompt, its last
 # argument) is logged: each must be `exec -s workspace-write` with network on.
 cat > "$BIN/codex" <<'SH'
@@ -158,10 +158,11 @@ cat > "$TMP/land" <<'SH'
 #!/bin/bash
 NAME="$(basename "$PWD")"
 case "$NAME" in
-  gamma)  DEPLOY="" ;;
+  gamma|alpha|delta)  DEPLOY="" ;;
   *) echo "no route"; exit 1 ;;
 esac
 echo "$PWD land $*" >> "$FAKE_DIR/land-calls.log"
+[ -f "$FAKE_DIR/merge-refuse" ] && { echo "REFUSED: not mergeable"; exit 1; }
 # "could not verify" N times first (land's rc 75: GitHub did not answer, nothing merged)
 n="$(cat "$FAKE_DIR/land-unverified" 2>/dev/null || echo 0)"
 if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$FAKE_DIR/land-unverified"; echo "STOPPED: could not verify (network)"; exit 75; fi
@@ -261,7 +262,7 @@ check "a banner is sent even when green" grep -q '^\[notify:dry\] banner: "CI sw
 absent "a green run files no issue" grep -q 'notify:dry\] issue' "$LOGS/run-green.log"
 check "no round was run" [ "$(rounds)" -eq 0 ]
 check "no carryover is left" [ ! -f "$CARRY" ]
-check "the log names the next Tue/Sat 22:15 run, nothing more today" grep -q 'next run: 22:15 on the next Tue/Sat (launchd com.seq.ci-sweep). Nothing else runs today.' "$LOGS/run-green.log"
+check "the log names tomorrow's 22:00 night pass, nothing more today" grep -q 'next run: 22:00 CT tomorrow night (launchd com.seq.whats-broken-night). Nothing else runs today.' "$LOGS/run-green.log"
 check "nothing schedules a retry" no_retry_anywhere run-green
 
 # =============================================================================
@@ -279,12 +280,12 @@ check "round 2's brief lists beta as PARKED, not to be worked" grep -q 'PARKED �
 work_block() { awk '/^## Red lanes to work/{f=1; next} /^## /{f=0} f' "$LOGS/run-park.d/carryover-2.md"; }
 check "round 2's work list holds alpha" grep -qE $'^RED\talpha' <(work_block)
 absent "…and not beta's lanes" grep -qE $'^RED\tbeta' <(work_block)
-check "alpha#7 (checks green, read by the sweep) merged with gh pr merge --merge --delete-branch" grep -q '^pr merge 7 --repo seq23/alpha --merge --delete-branch --match-head-commit head7' "$TMP/gh-calls.log"
+check "alpha#7 (checks green, read by the sweep) landed with land, never gh pr merge" eval 'grep -q "$TMP/github/alpha land 7" "$TMP/land-calls.log" && ! grep -q "^pr merge" "$TMP/gh-calls.log"'
 check "…after the sweep read its checks itself" grep -q '^pr checks 7 --repo seq23/alpha' "$TMP/gh-calls.log"
-absent "alpha#9 is NOT merged: the agent said green, gh pr checks says fail" grep -q '^pr merge 9' "$TMP/gh-calls.log"
+absent "alpha#9 is NOT merged: the agent said green, gh pr checks says fail" grep -q 'alpha land 9' "$TMP/land-calls.log"
 check "…and the log says why" grep -q 'alpha#9: checks are red (read with gh pr checks)' "$LOGS/run-park.log"
 absent "beta#8 is NOT merged: its repo is parked" grep -q '^pr merge 8' "$TMP/gh-calls.log"
-check "main was watched after the merge" grep -q 'alpha#7 merged as sha7alpha; main after it: success' "$LOGS/run-park.log"
+check "the land is read back as merged" grep -q 'alpha#7: LANDED as sha7alpha' "$LOGS/run-park.log"
 check "summary: fixed alpha with its PR number" grep -q 'fixed this run: alpha (#7)' <<<"$(last_line run-park)"
 check "summary: parked beta with the decision needed" grep -q 'parked on her decision: beta — rotate the BETA_API_KEY' <<<"$(last_line run-park)"
 check "an issue is filed on beta naming the decision" grep -q 'notify:dry\] issue -> seq23/beta' "$LOGS/run-park.log"
@@ -295,6 +296,15 @@ check "round 2 is a fresh run briefed that it starts fresh" grep -q 'You start f
 check "the next run's carryover names the parked repo" grep -q 'beta: rotate the BETA_API_KEY' "$CARRY"
 check "nothing schedules a retry" no_retry_anywhere run-park
 absent "nothing was ever closed" grep -q '^pr close' "$TMP/gh-calls.log"
+
+echo "=== 2b. a green PR in a repo land has no route for is left open for her, never gh pr merge ==="
+rm -f "$CARRY" "$LOGS/state/unfinished-prs.tsv"; setup red-b green
+rm -f "$TMP/codex-mode"; printf 'beta\t8\tfix/b\tFix beta\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-beta-8"
+sweep run-noroute
+absent "beta#8 is never merged with gh pr merge (it would skip land's review gates)" grep -q '^pr merge' "$TMP/gh-calls.log"
+absent "…nor with land (no route)" grep -q 'beta land' "$TMP/land-calls.log"
+check "…the log says it was left open for her" grep -q 'beta#8: land has no route for beta — left open for her, NOT merged' "$LOGS/run-noroute.log"
+check "…and it is listed for the morning list" grep -qE $'^beta\t8\thttps://github.com/seq23/beta/pull/8$' "$LOGS/run-noroute.d/left-no-land-route.tsv"
 
 # =============================================================================
 echo "=== 3. STUCK only after TWO CONSECUTIVE rounds without progress ==="
@@ -353,7 +363,7 @@ setup red-a1 green
 echo suspect > "$TMP/audit-mode"
 printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"
 sweep run-suspect
-absent "a PR the audit named SUSPECT is not merged" grep -q '^pr merge 7' "$TMP/gh-calls.log"
+absent "a PR the audit named SUSPECT is not merged" grep -q 'alpha land 7' "$TMP/land-calls.log"
 check "…and the log says so" grep -q 'alpha#7: the audit named it SUSPECT' "$LOGS/run-suspect.log"
 
 # =============================================================================
@@ -401,29 +411,7 @@ else
 fi
 
 # =============================================================================
-echo "=== 8a. RESUME ON WAKE: the interrupted run picks up where it left off ==="
-# Owner, 12 Oct 2026: "just pick up where it left off if I close the lid and then re-open".
-# The REAL ci-sweep-resume-on-wake.sh reads scenario 8's INTERRUPTED row and execs the sweep:
-# same ledger row (one attempt for the 09:00 gate), same stop-by, its merges and dispatches.
-if [ "$(last_verdict)" != "MAIN-RED-INTERRUPTED" ]; then
-  bad "scenario 8 left no INTERRUPTED row; the resume cannot be exercised"
-else
-  setup red-a1 green
-  rows_before="$(grep -c . "$LEDGER")"
-  # sweep() puts its extra args before $SWEEP, so the resume script runs and $SWEEP is its ignored argument.
-  sweep run-resumed CI_SWEEP_BIN="$SWEEP" CI_SWEEP_TICK_SECS=1 "$ROOT/ci-sweep-resume-on-wake.sh"
-  check "the resume script decided to resume run-sleep" grep -q 'RESUMING run-sleep (attempt run-sleep) after sleep' "$LOGS/resume.log"
-  check "the resumed run says what it continues" grep -q 'RESUMED after sleep: continues run-sleep (ledger row run-sleep)' "$LOGS/run-resumed.log"
-  check "the resumed run carries the interrupted run's merges and dispatches" grep -q 'resumed from run-sleep: [0-9]* merge(s) and [0-9]* dispatch(es) carried' "$LOGS/run-resumed.log"
-  check "…and round 1 is briefed that it resumes run-sleep" grep -q 'RESUMED AFTER SLEEP' "$LOGS/run-resumed.d/carryover-1.md"
-  check "the same stop-by time as the interrupted run" [ "$(grep -oE 'stop by [0-9:]+' "$LOGS/run-sleep.log" | tail -1)" = "$(grep -oE 'stop by [0-9:]+' "$LOGS/run-resumed.log" | tail -1)" ]
-  check "the awake time already spent is carried against the hard kill" [ "$(cat "$LOGS/run-resumed.d/prior-awake-secs")" -gt 0 ]
-  check "ONE attempt: the ledger has the same number of rows" [ "$(grep -c . "$LEDGER")" -eq "$rows_before" ]
-  check "…the interrupted row now carries the resumed verdict and resumed-by" grep -qE $'\tMAIN-GREEN\trun-sleep\tresumed-by=run-resumed$' "$LEDGER"
-  absent "…and the resumed run has no row of its own" grep -qE $'\trun-resumed($|\t)' "$LEDGER"
-  CI_SWEEP_LOG_DIR="$LOGS" "$ROOT/ci-sweep-resume-on-wake.sh" > "$TMP/resume-again.out" 2>&1
-  check "a second tick after the resumed run ended green is a no-op" grep -q 'ended MAIN-GREEN — not a sleep interruption, nothing to resume' "$TMP/resume-again.out"
-fi
+# 8a (resume on wake) retired 4 Dec 2026 with com.seq.ci-sweep-resume: an interrupted run is the next night's carryover.
 
 # =============================================================================
 echo "=== 9. a stall with NO gap is HUNG, on awake time ==="
@@ -457,34 +445,22 @@ setup red-ab
 out="$(env PATH="$BIN:$PATH" CI_SWEEP_DRY_RUN=1 CI_SWEEP_LOG_DIR="$LOGS" CI_SWEEP_PROBE_BIN="$TMP/probe.sh" \
         CI_SWEEP_LAND_BIN="$TMP/land" CI_SWEEP_GITHUB_DIR="$TMP/github" "$SWEEP" 2>&1)"; rc=$?
 check "dry run exits 0 (rc=$rc)" [ "$rc" -eq 0 ]
-check "it names the schedule and the model" grep -q 'Tue+Sat 22:15 CT.*retry at 22:20' <<<"$out"
+check "it names the schedule and the model" grep -q 'nightly 22:00 CT through whats-broken night.*never retries itself' <<<"$out"
 check "…the engine (her model plan, routine)" grep -q 'engine: every round runs ai-run --role worker --routine: Codex -> agy Gemini -> agy Sonnet -> Claude -> API credit' <<<"$out"
 check "…and the repos round 1 would dispatch to, with their merge route" grep -q 'beta — build — merge route: gh' <<<"$out"
 check "no round was run" [ "$(rounds)" -eq 0 ]
 check "no lock was taken" [ ! -d "$LOGS/.lock" ]
 
 # =============================================================================
-# 13-14: the 09:00 retry note, read from the SAME ledger the standalone
-# ci-sweep-retry-if-red.sh reads (state/outcomes.tsv). The ledger accumulates
-# across every scenario above in this one test run, all dated "today" — that's
-# fine for last_verdict() (it only reads the tail), but this check counts
-# TODAY's rows, so it needs a clean ledger to mean anything.
-echo "=== 13. a non-green run that is the day's only run so far names the 22:20 retry ==="
+# 13 (4 Dec 2026): the retry slot is retired; a non-green run names tomorrow night's pass, never a retry tonight.
+echo "=== 13. a non-green run names tomorrow's 22:00 night pass, never a retry ==="
 setup green
 rm -f "$LEDGER"
 sweep run-retry1 PATH="$TMP/nogh:$BIN:$PATH"
 check "still MAIN-UNKNOWN (gh unauthenticated)" [ "$(last_verdict)" = "MAIN-UNKNOWN" ]
-check "the log names tonight's 22:20 retry, once" \
-  grep -q 'next run: 22:20 tonight, once (launchd com.seq.ci-sweep-retry -> ci-sweep-retry-if-red.sh) — this run did not end green.' \
+check "the log names tomorrow night's pass and no retry tonight" \
+  grep -q "next run: 22:00 CT tomorrow night (launchd com.seq.whats-broken-night), briefed with this run's carryover; nothing retries tonight." \
   "$LOGS/run-retry1.log"
-
-echo "=== 14. a SECOND non-green run today (the retry already ran) names the next Tue/Sat, not another retry ==="
-setup green
-sweep run-retry2 PATH="$TMP/nogh:$BIN:$PATH"
-check "still MAIN-UNKNOWN" [ "$(last_verdict)" = "MAIN-UNKNOWN" ]
-check "the log names the next Tue/Sat 22:15 run, not another retry" \
-  grep -q "next run: 22:15 on the next Tue/Sat (launchd com.seq.ci-sweep). Today's one retry already ran and was not green; nothing more today." \
-  "$LOGS/run-retry2.log"
 rm -f "$LEDGER"
 
 
@@ -529,14 +505,14 @@ setup red-a1 green
 printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"; : > "$TMP/merge-refuse"
 sweep run-open-pr; rc=$?
 check "every lane green + an open green fix PR is MAIN-RED-UNFINISHED, not MAIN-GREEN (rc=$rc)" [ "$(last_verdict)" = "MAIN-RED-UNFINISHED" ]
-check "it tried to land the PR twice more before calling it" [ "$(grep -c '^pr merge 7 ' "$TMP/gh-calls.log")" -eq 3 ]
+check "it tried to land the PR twice more before calling it" [ "$(grep -c 'alpha land 7' "$TMP/land-calls.log")" -eq 3 ]
 check "the open PR is carried to the next run" grep -q $'^alpha\t7\t' "$UPR"
 check "…and named in the carryover" grep -q '  - alpha#7 (fix/a)' "$CARRY"
 setup green
 printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"
 sweep run-open-pr-resume; rc=$?
 check "the next run resumes the carried PR" grep -q 'resuming 1 fix PR(s) the previous run left open: alpha#7' "$LOGS/run-open-pr-resume.log"
-check "…lands it" grep -q '^pr merge 7 --repo seq23/alpha' "$TMP/gh-calls.log"
+check "…lands it" grep -q 'alpha land 7' "$TMP/land-calls.log"
 check "…and only then is green (rc=$rc)" [ "$(last_verdict)" = "MAIN-GREEN" ]
 check "nothing is carried after a green run" [ ! -f "$UPR" ]
 
@@ -634,7 +610,7 @@ echo "=== 20e. a repo that turned red MID-ROUND and was worked is in THAT round'
 mid_round_setup; echo worked-delta > "$TMP/codex-mode"
 sweep run-midred; rc=$?
 check "delta#161 is a merge candidate after round 1" grep -qE $'^delta\t161\t' "$LOGS/run-midred.d/merge-candidates-1.tsv"
-check "…and merged in round 1's merge pass, its checks read green by the sweep" grep -q '^pr merge 161 --repo seq23/delta --merge --delete-branch' "$TMP/gh-calls.log"
+check "…and merged in round 1's merge pass, its checks read green by the sweep" grep -q 'delta land 161' "$TMP/land-calls.log"
 check "the log says why delta was admitted" grep -q 'ADMITTED delta to scope: round 1 worked it' "$LOGS/run-midred.log"
 check "only the claimed repos outside scope were probed (delta, peer — not the fleet)" [ "$(cat "$TMP/worked-probes.log")" = "delta peer" ]
 check "round 1's audit read delta too" grep -qw delta "$TMP/audit-repos"
@@ -688,7 +664,7 @@ else
   setup red-a1 green
   printf 'alpha\t9\tfix/a2\tClaims green\n' > "$TMP/open-prs"; printf 'pass\nfail\n' > "$TMP/checks-alpha-9"
   SWEEP_SAVE="$SWEEP"; SWEEP="$TMP/crippled.sh"; sweep run-crippled; SWEEP="$SWEEP_SAVE"
-  if grep -q '^pr merge 9' "$TMP/gh-calls.log"; then
+  if grep -q 'alpha land 9' "$TMP/land-calls.log"; then
     ok "PROVEN   without the gate the failing PR is merged, so section 2's 'not merged' reads the gate"
   else
     bad "NO TEETH — the failing PR was not merged even with the gate removed"

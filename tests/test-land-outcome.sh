@@ -23,8 +23,13 @@ accept() { op "$1" "${3:-}"; WANT="$2"; ok "accepted: $1 -> $2 (got rc $RC: $OUT
 refuse() { op "$1" "${3:-}"; WANT="$2"; ok "refused: $1 ($2) (got rc $RC: $OUT)" eval '[ "$RC" -eq 1 ] && grep -qiE "$WANT" <<<"$OUT" && [ "$(wc -l <<<"$OUT" | tr -d " ")" = 1 ]'; }
 
 echo "=== outcome_parse ==="
-accept "Outcome: none — docs only, nothing runs" none
-accept "- **Outcome:** none — a test helper rename only" none
+accept "Outcome: none — docs only, nothing runs" $'none\tnone — docs only, nothing runs'
+accept "- **Outcome:** none — a test helper rename only" $'none\tnone — a test helper rename only'
+# by: same day (4 Dec 2026): an on-request outcome is due the day it lands, so land starts its check right after the deploy.
+accept "Outcome: the page answers 200 — check: curl -s -o /dev/null -w '%{http_code}' https://x.example/ | grep -c 200 — expect: >= 1 — by: same day" \
+  $'2026-11-24\t1\tthe page answers 200\tcurl -s -o /dev/null -w \'%{http_code}\' https://x.example/ | grep -c 200'
+accept "Outcome: the page answers 200 — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: today" \
+  $'2026-11-24\t1\tthe page answers 200\tgrep -c ok ~/Work/tasks/x.log'
 accept "Outcome: Noelle acts on her decisions — check: grep -c acted ~/Library/Logs/noelle.log — expect: >= 3 — by: 2026-11-25" \
   $'2026-11-25\t3\tNoelle acts on her decisions\tgrep -c acted ~/Library/Logs/noelle.log'
 accept "Outcome: rows in the table — check: gh api repos/a/b/contents/data/rows.json --jq '.size' — expect: ≥ 10" \

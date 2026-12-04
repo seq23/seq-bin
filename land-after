@@ -322,7 +322,8 @@ worker() {
   nb="$(awk '/^--- END NOT BUILT ---$/{f=0} f; /^--- NOT BUILT \(PR #[0-9]+, word for word\) ---$/{f=1}' "$LANDOUT")"
   due="$(grep -oE '^ *OUTCOME: check due [0-9]{4}-[0-9]{2}-[0-9]{2}' "$LANDOUT" | tail -1 | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}$')"
   if [ -n "$due" ]; then
-    set_status "$SLUG" "STATUS: LANDED-UNCHECKED $REPO#$PR $MERGE_SHA $(now) — landed, not yet proven: outcome check due $due (post-land-check 23:15)"
+    local when="post-land-check 23:15"; [ "$due" = "$(TZ=America/Chicago date +%F)" ] && when="same-day check started at land, verdict within 15 minutes"
+    set_status "$SLUG" "STATUS: LANDED-UNCHECKED $REPO#$PR $MERGE_SHA $(now) — landed, not yet proven: outcome check due $due ($when)"
     add_not_built "$SLUG" "$PR" "$nb"
     # Its "Landed, not yet proven" row on Open Loops, now rather than at 23:15 (her words 28 Nov 2026). The land
     # stands whatever this does: a failed sync is said here and tonight's post-land-check sync makes the row.

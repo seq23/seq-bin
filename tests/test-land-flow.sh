@@ -300,10 +300,10 @@ echo "=== 1d. a changed screen lands only once it was clicked through (olp_m6qyb
 fixture approvalprep
 echo '{"files":[{"path":"src/client/boss/pages/Updates.tsx"},{"path":"tests/x.test.ts"}],"labels":[],"body":"Adds the page.\n## Mutation proof\n| Mutation | Red |\n|---|---|\n| undo the fix in the page | tests/x.test.ts goes red |","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep
-check "a screen change with no Clicked through line is WARNED, never a stop (her yes to the redo plan, 4 Dec 2026)" eval '[ "$RC" -ne 1 ] || ! has "NAMED STOP [NOT_CLICKED_THROUGH]"'
-check "…the warning names the screen" has "warn [NOT_CLICKED_THROUGH]"
+check "rc 1: stopped (a changed screen still needs its click, ruling on the #245 review)" [ "$RC" -eq 1 ]
+check "a named stop that names the screen" has "NAMED STOP [NOT_CLICKED_THROUGH]"
 check "…and the file" has "src/client/boss/pages/Updates.tsx"
-check "…and the warning alone does not hold the land: it merged" eval 'merge_called'
+check "nothing was merged" eval '! merge_called'
 fixture approvalprep
 echo '{"files":[{"path":"src/client/boss/pages/Updates.tsx"}],"body":"Adds the page.","comments":[{"body":"Clicked through: Updates page, every row and the empty state, 390 px, console clean"}]}' > "$FAKE/pr-meta"
 run_land approvalprep
@@ -342,11 +342,11 @@ check "outage: labels missing from GitHub's answer count as review class: refuse
 fixture approvalprep fast; : > "$FAKE/same-tree"
 echo "{\"files\":[{\"path\":\"src/client/boss/pages/Updates.tsx\"}],\"labels\":[],\"body\":\"Adds the page.\\nShip-ready: PASS — hostile-review session_01REVIEW looked at the Updates page at @HEAD@; Engineering: PASS\\nrendered: Updates page at 320 and 390 px, light and dark$MP\",\"comments\":[{\"authorAssociation\":\"OWNER\",\"body\":\"rendered: Updates page at 390 px\"}]}" > "$FAKE/pr-meta"
 run_land approvalprep
-check "abuse: rendered: on its own line and in a comment, not ON the PASS line: still no click, warned NOT_CLICKED_THROUGH" eval 'has "warn [NOT_CLICKED_THROUGH]"'
+check "abuse: rendered: on its own line and in a comment, not ON the PASS line: NOT_CLICKED_THROUGH, not merged" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [NOT_CLICKED_THROUGH]" && ! merge_called'
 fixture approvalprep fast; : > "$FAKE/same-tree"
 echo "{\"files\":[{\"path\":\"src/client/boss/pages/Updates.tsx\"}],\"labels\":[],\"body\":\"Adds the page.\\nShip-ready: PASS — builder looked at the Updates page, rendered: at 390 px at @HEAD@; Engineering: PASS$MP\",\"comments\":[]}" > "$FAKE/pr-meta"
 run_land approvalprep
-check "abuse: a rendered: PASS signed by the builder is no click: warned NOT_CLICKED_THROUGH" eval 'has "warn [NOT_CLICKED_THROUGH]"'
+check "abuse: a rendered: PASS signed by the builder is no click: NOT_CLICKED_THROUGH, not merged" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [NOT_CLICKED_THROUGH]" && ! merge_called'
 fixture approvalprep fast; : > "$FAKE/same-tree"
 echo "{\"files\":[{\"path\":\"src/client/boss/pages/Updates.tsx\"}],\"labels\":[],\"body\":\"Adds the page.\\nShip-ready: PASS — hostile-review session_01REVIEW looked at the Updates page, rendered: Updates at 320 and 390 px light and dark, at @HEAD@; Engineering: PASS$MP\",\"comments\":[]}" > "$FAKE/pr-meta"
 run_land approvalprep

@@ -1446,7 +1446,9 @@ LAND_TEMPLATE="${LAND_DIR:-$HOME/bin}/pr-body-template.md"
 LAND_BODY_CODES="REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING FORMS_UNDECLARED OUTCOME_UNDECLARED OUTCOME_CHECK_NOT_READ_ONLY NOT_BUILT_UNDECLARED NOT_CLICKED_THROUGH"
 LAND_STATE_CODES="LAND_SURFACES_UNREAD STACKED_PR"
 # Of LAND_BODY_CODES, the ones that only WARN (her yes to the redo plan, 4 Dec 2026): every other code still stops.
-LAND_WARN_CODES="MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING NOT_BUILT_UNDECLARED NOT_CLICKED_THROUGH"
+# NOT_CLICKED_THROUGH is not one (coordinator's ruling on the #245 review): it is raised only when the diff changes a
+# screen people operate, and there a real click is the check, so it stops; a PR with no screen change is asked nothing.
+LAND_WARN_CODES="MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING NOT_BUILT_UNDECLARED"
 problem() { # $1 code  $2 what is wrong -> one "CODE<TAB>reason" line
   printf '%s\t%s\n' "$1" "$(printf '%s' "$2" | tr '\n\t' '  ')"
 }

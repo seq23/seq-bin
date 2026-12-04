@@ -43,32 +43,55 @@ export const unproven=(body)=>{const L=String(body).split('\n');const i=L.findIn
 // hit costs one reworded line; a negation in the same clause ("do not add agents", "refuse to create a new seat") is
 // not a creation. Returns [] when nothing needs asking, else one reason per hit.
 const KIND='agents?|seats?|personas?|persona names?|businesses|business|companies|company|brands?|general managers?|chiefs? of staff|directors?|owners?';
-const NOT_A_THING='map|maps|line|lines|rule|rules|record|records|facts?|brain|brains|data|file|files|list|lists|check|checks|script|scripts|logic|type|types|email|mail|run|runs|launcher|gate|gates|tests?|class|hours|days?|kit|kits|keys?|model|models|plan|plans|loop|loops|report|reports|reply|replies|card|cards|status|sheet|sheets|job|jobs|brief|briefs|launch|launches|pass';
-const CREATE=new RegExp(`\\b(create[sd]?|creating|add(?:s|ed|ing)?|make|making|spin(?:s|ning)? up|set(?:s|ting)? up|stand(?:s|ing)? up|hire[sd]?|hiring|introduc(?:e|es|ing)|launch(?:es|ing)?|give (?:it|her|them|each \\w+) (?:a|an))\\b[^.;:\\n]{0,40}?\\bnew\\b[^.;:\\n]{0,20}?\\b(${KIND})\\b(?!\\s+(?:${NOT_A_THING})\\b)(?:[^.;:\\n]{0,30}?\\b(?:named|called)\\s+["“']?([A-Z][a-z]+))?`,'i');
+const NOT_A_THING='map|maps|line|lines|rule|rules|record|records|facts?|brain|brains|data|file|files|list|lists|check|checks|script|scripts|logic|type|types|email|mail|run|runs|launcher|gate|gates|tests?|class|hours|days?|kit|kits|keys?|model|models|plan|plans|loop|loops|report|reports|reply|replies|card|cards|status|sheet|sheets|job|jobs|brief|briefs|launch|launches|pass|page|pages|screen|screens|tab|tabs|view|views|section|sections|column|columns|table|tables|rows?|fields?|buttons?|forms?';
+// "Build" is the verb a builder brief uses, and "Build:"/"SCOPE:" the header the gate itself asks for (review of #245).
+const VERB='build(?:s|ing)?|built|writ(?:e|es|ing)|wir(?:e|es|ed|ing) up|create[sd]?|creating|add(?:s|ed|ing)?|make|making|spin(?:s|ning)? up|set(?:s|ting)? up|stand(?:s|ing)? up|hire[sd]?|hiring|introduc(?:e|es|ing)|launch(?:es|ing)?|give (?:it|her|them|each \\w+) (?:a|an)|scope';
+const CREATE=new RegExp(`\\b(?:${VERB})\\b\\s*:?[^.;:\\n]{0,40}?\\bnew\\b[^.;:\\n]{0,20}?\\b(${KIND})\\b(?!\\s+(?:${NOT_A_THING})\\b)(?:[^.;:\\n]{0,30}?\\b(?:named|called)\\s+["“']?([A-Z][a-z]+))?`,'i');
+// A scope list item with no verb at all ("SCOPE: 1. a new seat for leads", "- new agent for replies") builds it too.
+const LISTED=new RegExp(`^\\s*(?:[-*+]\\s+|\\d+[.)]\\s+)?(?:an?\\s+)?new\\s+(${KIND})\\b(?!\\s+(?:${NOT_A_THING})\\b)(?:[^.;:\\n]{0,30}?\\b(?:named|called)\\s+["“']?([A-Z][a-z]+))?`,'i');
 const NEW_NAMED=new RegExp(`\\bnew\\s+(${KIND})\\s+(?:named|called)\\s+["“']?([A-Z][a-z]+)`,'i');
 // No "new" said, but a seat per business all the same (the 4 Dec builder was titled "Business kit, owner agents").
-const PER_EACH=/\b((?:owner|manager|business) (?:agents|seats)|(?:agents?|seats?|general managers?) (?:for|per) (?:each |every )?(?:business|brand|app|site))\b/i;
+// Singular too: "Give each business an owner agent" (review of #245).
+const PER_EACH=/\b((?:owner|manager|business) (?:agents|seats)|(?:agents?|seats?|general managers?) (?:for|per) (?:each |every )?(?:business|brand|app|site)|(?:each|every) (?:business|brand|app|site)(?:\s+(?:gets|has))?\s+(?:an?|its own|one)\s+(?:(?:owner|manager|business)\s+)?(?:agent|seat|general manager))\b/i;
 const NEGATED=/\b(not|never|no|don'?t|doesn'?t|won'?t|without|unless|refuses?|refusing|refused|stop|block|prevent|forbid|cannot|can'?t)\b[^.;:\n]{0,40}$/i;
+// A negation cancels only within its own clause: "Without touching the brain, create a new seat" creates one.
+const negated=(before)=>NEGATED.test(String(before).split(/,|\s[—–]\s|\b(?:and|but|then|so|while)\b/i).pop());
+// Her yes covers a thing only when it affirms it: "no new seats please" names seats and refuses them.
+const affirms=(q,w)=>{for(let i=q.indexOf(w);i>=0;i=q.indexOf(w,i+1))if(!negated(q.slice(0,i)))return true;return false};
 // "a brief creating a new seat ... is refused" describes a brief or a check; it creates nothing.
 const DESCRIBES=/\b(briefs?|PRs?|tests?|gates?|checks?|launchers?)\s+(that\s+|which\s+)?$/i;
 const AFTER_TALK=/\b(discuss(?:ion|ed|ing)?|diagnos(?:is|e|ed|ing)|discovery|research|let'?s talk|what do you think|thoughts on)\b/i;
 const quotes=(txt,label)=>[...txt.matchAll(new RegExp(`${label}:\\s*["“]([^"”]+)["”]`,'gi'))].map(m=>m[1]);
-export const askFirst=(txt)=>{
+export const askFirst=(txt,{talk=true}={})=>{
   const T=String(txt);const yes=quotes(T,'HER YES').map(q=>q.toLowerCase());const asked=quotes(T,'ASKED FOR').concat(quotes(T,'HER WORDS'));
   // Her own quoted words are hers, not the brief's plan: screen the brief with them blanked out.
   const plan=T.replace(/(ASKED FOR|HER WORDS|HER YES):\s*["“][^"”]*["”]/gi,'$1: ""');
   const out=[];
   for(const sentence of plan.split(/(?<=[.;!?])\s+|\n+/)){
-    const c=sentence.match(CREATE),n=c?null:sentence.match(NEW_NAMED),e=c||n?null:sentence.match(PER_EACH);const m=c||n||e;if(!m)continue;
-    if(NEGATED.test(sentence.slice(0,m.index))||DESCRIBES.test(sentence.slice(0,m.index)))continue;
-    const kind=(c?m[2]:n?m[1]:(m[1].match(/agent|seat|general manager/i)||['seat'])[0]).toLowerCase();const name=((c?m[3]:n?m[2]:'')||'').toLowerCase();
+    const c=sentence.match(CREATE)||sentence.match(LISTED),n=c?null:sentence.match(NEW_NAMED),e=c||n?null:sentence.match(PER_EACH);const m=c||n||e;if(!m)continue;
+    if(negated(sentence.slice(0,m.index))||DESCRIBES.test(sentence.slice(0,m.index)))continue;
+    const kind=(c||n?m[1]:(m[1].match(/agent|seat|general manager/i)||['seat'])[0]).toLowerCase();const name=((c||n?m[2]:'')||'').toLowerCase();
     const stem=kind.split(' ').pop().slice(0,5);
-    const covered=yes.some(q=>q.includes(stem)||(name&&q.includes(name)));
+    const covered=yes.some(q=>affirms(q,stem)||(name&&affirms(q,name)));
     if(!covered)out.push(`the brief creates a new ${kind}${name?` ("${name}")`:''} ("${m[0].trim().slice(0,80)}") with no HER YES: "<her words>" naming it`);}
-  if(asked.some(a=>AFTER_TALK.test(a))||/\b(from|after|per|on) (the|this|her|my|our|today'?s) (discussion|diagnosis|discovery)\b/i.test(plan)){
+  if(talk&&(asked.some(a=>AFTER_TALK.test(a))||/\b(from|after|per|on) (the|this|her|my|our|today'?s) (discussion|diagnosis|discovery)\b/i.test(plan))){
     const fresh=yes.filter(q=>!asked.some(a=>a.toLowerCase()===q));
     if(!fresh.length)out.push('her words ask to discuss, research or diagnose, and a build needs her separate yes to build it ("i like this" on a diagnosis is a yes to the diagnosis): no HER YES: "<her words>" beyond the ASKED FOR quote');}
   return out};
+// The PR(s) a reviewer brief reviews: each owner/repo#N that a "review"/"recheck" word leads to on its own line (no other
+// PR between), else the first PR named. Asides ("same as x/y#12") are not the PR under review.
+export const underReview=(prompt)=>{const out=new Set();
+  for(const m of String(prompt).matchAll(/\b(?:re-?view(?:s|ing|ed)?|re-?check(?:s|ing|ed)?)\b[^\n#]{0,60}?([\w.-]+\/[\w.-]+)#(\d+)/gi))out.add((m[1]+'#'+m[2]).toLowerCase());
+  if(!out.size){const f=String(prompt).match(/([\w.-]+\/[\w.-]+)#(\d+)/);if(f)out.add((f[1]+'#'+f[2]).toLowerCase())}
+  return out};
+// true only when the launch's transcript holds its own tool result marked as an error (it never started).
+const seen=new Map();
+const refusedLaunch=(id,transcript)=>{if(!id||!transcript)return false;
+  if(!seen.has(transcript)){let t=null;try{t=readFileSync(transcript,'utf8')}catch{}seen.set(transcript,t)}
+  const t=seen.get(transcript);if(!t)return false;
+  for(const line of t.split('\n')){if(!line.includes(id)||!line.includes('tool_result'))continue;
+    try{const c=JSON.parse(line)?.message?.content;if(Array.isArray(c)&&c.some(x=>x?.type==='tool_result'&&x.tool_use_id===id&&x.is_error===true))return true}catch{}}
+  return false};
 // The Codex launcher (build-phases) runs the same screen on its brief file: `node brief-gate.mjs --ask-first <file>`
 // prints each hit and exits 2, or exits 0; an unreadable file exits 2 (never a pass on nothing read).
 if(process.argv[2]==='--ask-first'){let txt;try{txt=readFileSync(process.argv[3],'utf8')}catch{console.error(`ASK_FIRST: the brief ${process.argv[3]||'(none given)'} could not be read`);process.exit(2)}
@@ -77,7 +100,12 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
   let j;try{j=JSON.parse(s)}catch{process.exit(0)}
   if(j.tool_name!=='Agent')process.exit(0);
   const i=j.tool_input||{};const t=i.subagent_type||'general-purpose';
-  const READ_ONLY=['helper','claude','general-purpose','Explore','Plan','web-fetch','claude-code-guide','statusline-setup','fork'];
+  // helper, claude and general-purpose carry every tool, so a brief there could build a seat too: the creation screen
+  // runs on them (review of #245); the rest of the builder checks do not (they are not code builds).
+  if(['helper','claude','general-purpose'].includes(t)){const ask=askFirst(i.prompt||'',{talk:false});
+    if(ask.length){console.error(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business is HER call, whichever agent type builds it (her yes to the redo plan 4 Dec 2026). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation, reword it.`);process.exit(2);}
+    process.exit(0);}
+  const READ_ONLY=['Explore','Plan','web-fetch','claude-code-guide','statusline-setup','fork'];
   if(READ_ONLY.includes(t))process.exit(0);
   if(t!=='builder'&&t!=='reviewer'){
     console.error(`AGENT_TYPE_REFUSED: "${t}" has no 200K compaction cap and skips the brief gate. Use "helper" (any other job, same tools, 200K cap), "builder" (code build/fix/land) or "reviewer" (any review).`);
@@ -129,14 +157,19 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
   // ONE FULL ROUND, ONE RECHECK, THEN THE COORDINATOR (her yes to the redo plan, 4 Dec 2026, item 9; west-peek-os#657 had
   // 4 private-data rounds and 5 fix builders). Each reviewer launch on a PR is one line in the rounds log; a third is
   // refused, and the second must be a RECHECK OF: the first round's fails.
-  if(t==='reviewer'&&prs.size){
+  // Only the PR under review counts (review of #245: an aside "same as x/y#12" spent a round of #12), and only a launch
+  // that started: a row whose own tool result in its transcript is an error (refused by a later hook or by her) is no
+  // round. A row that cannot be checked counts (never a free round on nothing read).
+  const target=underReview(i.prompt||'');
+  if(t==='reviewer'&&target.size){
     const log=process.env.BRIEF_GATE_REVIEW_LOG||join(homedir(),'.claude','review-rounds.tsv');
-    let past=[];try{past=readFileSync(log,'utf8').split('\n').map(l=>l.split('\t')[1]).filter(Boolean)}catch{}
+    let past=[];try{past=readFileSync(log,'utf8').split('\n').map(l=>l.split('\t')).filter(r=>r[1]&&!refusedLaunch(r[3],r[4])).map(r=>r[1])}catch{}
+    const prs=target;
     const spent=[...prs].filter(r=>past.filter(x=>x===r).length>=2);
     if(spent.length){console.error(`REVIEW_ROUNDS_SPENT: ${spent.join(', ')} already had a full review and a recheck. A third round is not launched: the coordinator decides now (fix the named items and land on green if they are what the recheck listed, or take it to her). Her yes to the redo plan, 4 Dec 2026.`);process.exit(2);}
     const second=[...prs].filter(r=>past.includes(r));
     if(second.length&&!p.includes('RECHECK OF:')){console.error(`RECHECK_ONLY: ${second.join(', ')} had its full review. The second and last round is a recheck: put "RECHECK OF: <the failed items>" in the brief.`);process.exit(2);}
-    try{appendFileSync(log,[...prs].map(r=>`${new Date().toISOString()}\t${r}\t${p.includes('RECHECK OF:')?'recheck':'full'}\n`).join(''))}catch{console.error('REVIEW_LOG_UNWRITABLE: '+log+' could not be written, so this round would go uncounted');process.exit(2);}
+    try{appendFileSync(log,[...prs].map(r=>`${new Date().toISOString()}\t${r}\t${p.includes('RECHECK OF:')?'recheck':'full'}\t${j.tool_use_id||''}\t${j.transcript_path||''}\n`).join(''))}catch{console.error('REVIEW_LOG_UNWRITABLE: '+log+' could not be written, so this round would go uncounted');process.exit(2);}
   }
   process.exit(0);
 });

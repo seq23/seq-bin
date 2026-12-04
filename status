@@ -10,7 +10,7 @@
 //   jobs    her Mac's launchd jobs: ~/Library/LaunchAgents/*.plist, `launchctl list` (loaded, PID, last exit),
 //           `launchctl print-disabled` (paused), and each job's own log (mtime = last run, last line = last output)
 //   duties  Boss OS duties: GET /api/boss/duties/runs (standing_duties + duty_runs), passcode from the vault
-//   tasks   ~/Work/tasks/*.md line 1 (STATUS ...) for every sheet not finished (PASS/FAIL/LANDED/DONE...), touched in 7 days
+//   tasks   ~/Work/tasks/*.md line 1 (STATUS ...) for every sheet not finished (see finished()), touched in 7 days
 //   prs     her open PRs on GitHub (`gh search prs --author @me --state open`)
 // A source that cannot be read prints `UNREAD <source>: <why>` and the run exits 3 (Rule 0: never a clean status on
 // nothing read). Exit 0 when every asked source was read.
@@ -46,13 +46,16 @@ export const idle = (ms) => {
 };
 const when = (ms) => (ms == null || Number.isNaN(ms) ? 'never/unknown' : new Date(ms).toLocaleString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + ' CT');
 const cut = (s, n = 90) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-// The last line worth reading in a log: its last OUTPUT/NAMED STOP line if the tail has one, else its last non-blank line.
+// The latest run's own result line: the last OUTPUT, NAMED STOP, SKIPPED [WHY] or NOTE [NO_OUTPUT_LINE] line (a time
+// prefix allowed), else the last non-blank line. A skip is a run's result (review of #245: a paused job showed an older
+// run's NAMED STOP, because the SKIPPED [PAUSED] line after it was passed over).
+const RESULT = /^(?:\[[\d:]+\]\s*|\d{4}-\d\d-\d\d[ T][\d:]+\s+)?(?:OUTPUT\b|NAMED STOP\b|SKIPPED \[[A-Z_]+\]|NOTE \[NO_OUTPUT_LINE\])/;
 export const lastLine = (file) => {
   try {
     const size = statSync(file).size, n = Math.min(size, 8192), b = Buffer.alloc(n), fd = openSync(file, 'r');
     readSync(fd, b, 0, n, size - n); closeSync(fd);
     const lines = b.toString('utf8').split('\n').map((l) => l.trim()).filter(Boolean);
-    return [...lines].reverse().find((l) => /^(OUTPUT|NAMED STOP)\b/.test(l)) || lines.at(-1) || '(empty log)';
+    return [...lines].reverse().find((l) => RESULT.test(l)) || lines.at(-1) || '(empty log)';
   } catch { return null; }
 };
 
@@ -114,6 +117,11 @@ function duties() {
   table('DUTIES in Boss OS (standing_duties, duty_runs)', rows, ['duty', 'state', 'last', 'idle', 'output']);
 }
 
+// Finished: PASS, DONE (what post-land-check writes once the live outcome is seen), MERGED, CLOSED, RETIRED, SUPERSEDED.
+// Every LANDED form (LANDED, LANDED-UNCHECKED, LANDED_NOT_YET_PROVEN), FAIL and COULDNT-CHECK is landed-not-proven or
+// stalled work, so it stays in flight (review of #245: 29 FAIL and 33 LANDED-UNCHECKED sheets were in no section).
+export const finished = (l1) => /^STATUS:\s*(PASS|DONE|MERGED|CLOSED|RETIRED|SUPERSEDED)(?![-_\w])/i.test(l1);
+
 function tasks() {
   const dir = ENV.STATUS_TASKS_DIR || join(H, 'Work', 'tasks');
   let files;
@@ -123,7 +131,7 @@ function tasks() {
     const p = join(dir, f), st = statSync(p);
     if (NOW - st.mtimeMs > 7 * 864e5) continue;
     const l1 = readFileSync(p, 'utf8').split('\n')[0];
-    if (/^STATUS:\s*(PASS|FAIL|LANDED|DONE|MERGED|CLOSED|RETIRED)\b/i.test(l1)) continue;
+    if (finished(l1)) continue;
     rows.push({ sheet: f.replace(/\.md$/, ''), status: cut(/^STATUS:/i.test(l1) ? l1.replace(/^STATUS:\s*/i, '') : `(no STATUS line) ${l1}`, 70), idle: idle(st.mtimeMs), _at: st.mtimeMs });
   }
   rows.sort((a, b) => b._at - a._at);

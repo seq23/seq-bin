@@ -121,7 +121,7 @@ check "…and so is a marker land never asks for" eval '! covered "$W/template-r
 check "the template points nowhere else: land, land-after and README name pr-body-template.md" eval 'grep -q "pr-body-template.md" "$LAND" && grep -q "pr-body-template.md" "$HERE/land-after" && grep -q "pr-body-template.md" "$HERE/README.md"'
 UI='[{"path": "src/app.js"}, {"path": "src/client/App.tsx"}]'
 reset "$(cat "$HERE/pr-body-template.md")"; echo "$UI" > "$F/files"; chk
-check "edge: the template pasted UNTOUCHED (every <placeholder> left in) passes nothing: all five lines are still asked for (forms and outcome stop, three warn)" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "FORMS_UNDECLARED OUTCOME_UNDECLARED" ] && [ "$(wcodes)" = "MUTATION_PROOF_MISSING NOT_BUILT_UNDECLARED NOT_CLICKED_THROUGH" ]'
+check "edge: the template pasted UNTOUCHED (every <placeholder> left in) passes nothing: all five lines are still asked for (forms, outcome and the changed screen's click stop, two warn)" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "FORMS_UNDECLARED OUTCOME_UNDECLARED NOT_CLICKED_THROUGH" ] && [ "$(wcodes)" = "MUTATION_PROOF_MISSING NOT_BUILT_UNDECLARED" ]'
 check "…and its placeholder Ship-ready line is never read as a reviewer's PASS" eval '! has "STALE_PASS" && ! has "signed by"'
 FILLED="$(sed -E \
   -e 's/^Review class: none — <.*/Review class: none — a local tool with no data/' -e '/^Review class: <money/d' \

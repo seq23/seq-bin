@@ -8,6 +8,7 @@ set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 MW="$HERE/mac-window"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+export PAUSED_JOBS_FILE="$T/no-paused-list"   # never the Mac's real list (tests/test-paused-jobs.sh covers it)
 export MAC_WINDOW_LOCAL_TZ=America/Chicago   # her Mac's zone; a CI runner is on UTC (the Eastern case overrides it)
 export MAC_WINDOW_STATE="$T/state" MAC_WINDOW_AGENTS="$T/agents" LAUNCHCTL="$T/launchctl" PBS_FILL_FILE="$T/no-fill"
 mkdir -p "$T/agents"

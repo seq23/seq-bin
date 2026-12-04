@@ -7,6 +7,7 @@
 set -u
 BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T=$(cd "$(mktemp -d)" && pwd -P)  # real path: the mover only runs as a CLI when argv[1] is its real path
+export PAUSED_JOBS_FILE="$T/no-paused-list"   # never the Mac's real list (tests/test-paused-jobs.sh covers it)
 fail=0; bad(){ echo "FAIL: $1"; fail=1; }
 
 # The one mover, from boss-os (a local checkout, else main on GitHub; boss-os is public).

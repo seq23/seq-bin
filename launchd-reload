@@ -28,6 +28,7 @@ AGENTS="${LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
 STATE="${LAUNCHD_RELOAD_STATE:-$HOME/.local/state/launchd-reload}"
 FILL="${PBS_FILL_FILE:-$HOME/.peace-be-still/library-fill.active}"
 DOM="gui/$(id -u)"
+PAUSED_JOBS="${PAUSED_JOBS_BIN:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/paused-jobs}"
 mkdir -p "$STATE/good" "$STATE/pending"
 FAILED=0
 
@@ -70,6 +71,19 @@ reload_one() {
       echo "NAMED STOP [PLIST_MALFORMED] $l: not loaded and removed from LaunchAgents (there was no good file to put back)"
     fi
     FAILED=$((FAILED + 1)); return
+  fi
+  # A job on the paused list (~/.config/paused-jobs.tsv, her order 4 Dec 2026) is never loaded, and an
+  # installer that wrote its file again sees the file moved straight back out of LaunchAgents, so a
+  # reboot cannot load it. A list that cannot be read loads nothing (fail closed).
+  local why hrc
+  why="$("$PAUSED_JOBS" held "$l" 2>&1)"; hrc=$?
+  if [ $hrc -eq 3 ]; then echo "NAMED STOP [PAUSED_LIST_UNREADABLE] $l not loaded: $why"; FAILED=$((FAILED + 1)); return; fi
+  if [ $hrc -eq 0 ]; then
+    local dest; dest="$("$PAUSED_JOBS" dir "$l")"
+    if is_loaded "$l" && ! is_running "$l"; then "$LCTL" bootout "$DOM/$l" 2>/dev/null || true; fi
+    mkdir -p "$dest" && mv -f "$p" "$dest/$l.plist"; rm -f "$STATE/pending/$l"
+    echo "HELD_PAUSED $l: not loaded, file kept in $dest ($why)"
+    return
   fi
   if ! is_loaded "$l"; then
     if is_disabled "$l"; then defer "$l" DISABLED; return; fi

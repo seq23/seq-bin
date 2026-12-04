@@ -1,0 +1,47 @@
+#!/bin/bash
+# Makes every pause on ~/.config/paused-jobs.tsv real (her order 4 Dec 2026). HER COMMAND: the
+# command guard refuses `launchctl bootout` to agents, so she pastes `~/bin/apply-pauses` once after the
+# list changes. For each held job it:
+#   1. unloads it (`launchctl bootout`) when launchd has it loaded,
+#   2. moves its file out of ~/Library/LaunchAgents into ~/Library/LaunchAgents.paused (or .retired),
+#      so the next reboot or login cannot load it back,
+#   3. proves it: not loaded, and no file left in LaunchAgents. Any job that fails 3 is listed and the
+#      exit is 1.
+# Files left in the old pause folder (LaunchAgents/paused-*/) are moved the same way, so there is one
+# place. A job with no file anywhere is fine (it was never installed or is already out).
+# Read-only preview: `apply-pauses --dry-run`. Test: tests/test-paused-jobs.sh (LAUNCHCTL,
+# LAUNCH_AGENTS_DIR and PAUSED_JOBS_FILE exist for it).
+set -uo pipefail
+BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LCTL="${LAUNCHCTL:-launchctl}"
+AGENTS="${LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
+DOM="gui/$(id -u)"
+DRY=0; [ "${1:-}" = "--dry-run" ] && DRY=1
+list="$("$BIN/paused-jobs" list)" || { echo "NAMED STOP [PAUSED_LIST_UNREADABLE] nothing applied"; exit 1; }
+held=$(awk '$1 == "HELD" {print $2}' <<<"$list")
+[ -n "$held" ] || { echo "OUTPUT apply-pauses: the list holds no job; nothing to apply"; exit 0; }
+n=0 unloaded=0 moved=0 bad=""
+for l in $held; do
+  n=$((n + 1))
+  dest="$("$BIN/paused-jobs" dir "$l")"
+  if "$LCTL" print "$DOM/$l" >/dev/null 2>&1; then
+    if [ $DRY -eq 1 ]; then echo "WOULD_UNLOAD $l"
+    else "$LCTL" bootout "$DOM/$l" 2>/dev/null; unloaded=$((unloaded + 1)); fi
+  fi
+  for f in "$AGENTS/$l.plist" "$AGENTS"/paused-*/"$l.plist"; do
+    [ -f "$f" ] || continue
+    if [ $DRY -eq 1 ]; then echo "WOULD_MOVE $f -> $dest/"; continue; fi
+    mkdir -p "$dest" && mv -f "$f" "$dest/$l.plist" && moved=$((moved + 1))
+  done
+  [ $DRY -eq 1 ] && continue
+  if "$LCTL" print "$DOM/$l" >/dev/null 2>&1; then bad="$bad $l(still-loaded)"
+  elif [ -f "$AGENTS/$l.plist" ]; then bad="$bad $l(file-still-in-LaunchAgents)"; fi
+done
+[ $DRY -eq 1 ] && { echo "OUTPUT apply-pauses --dry-run: $n held job(s); nothing changed"; exit 0; }
+rmdir "$AGENTS"/paused-*/ 2>/dev/null
+echo "$(date '+%F %T') applied: $n held, $unloaded unloaded, $moved file(s) moved${bad:+, FAILED:$bad}" >> "${PAUSED_JOBS_LOG:-$HOME/.config/paused-jobs.log}"
+if [ -n "$bad" ]; then
+  echo "NAMED STOP [PAUSE_NOT_REAL] $n held, $unloaded unloaded, $moved moved; still able to run:$bad"
+  exit 1
+fi
+echo "OUTPUT apply-pauses: $n held job(s) off; $unloaded unloaded, $moved file(s) moved out of LaunchAgents; a reboot cannot load them"

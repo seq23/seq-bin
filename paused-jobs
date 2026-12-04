@@ -1,0 +1,74 @@
+#!/bin/bash
+# THE ONE LIST OF PAUSED JOBS (her order 4 Dec 2026: "make pauses real").
+#
+# WHY. Her 28 Nov pause was a `launchctl bootout` with the files left in ~/Library/LaunchAgents, so the
+# 4 Dec reboot loaded all 7 jobs back; the 4 Dec brokerage pause was `launchctl disable`, which does not
+# unload a loaded job. There were 3 lists, a folder and disabled flags, and none matched launchd.
+# Now there is ONE list, ~/.config/paused-jobs.tsv, and every part of the Mac's scheduling reads it:
+#   - apply-pauses   unloads each held job and moves its file out of ~/Library/LaunchAgents
+#                    (to ~/Library/LaunchAgents.paused, or .retired), so a reboot cannot load it back;
+#   - launchd-reload never loads a held job: an installer that writes its file again (boss-os
+#                    runtime-sync, install-launchd.sh) sees the file moved straight back out;
+#   - mac-window     never runs a held job, and catch-up drops what it owed one;
+#   - resume-paused  (daily) brings a job back on its date and takes its line off the list.
+#
+# The list: one job per line, TAB separated, `#` starts a comment.
+#   <label>  <until>  <why>
+#   until = YYYY-MM-DD   held before that Central date; resume-paused brings it back that morning
+#         = manual       held until someone deletes the line (and runs resume-paused --now <label>)
+#         = retired      gone for good; its file sits in ~/Library/LaunchAgents.retired
+#
+#   paused-jobs held <label>   exit 0 + one line when held, 1 when not, 3 when the list cannot be read
+#   paused-jobs due            the dated labels whose date has come (one per line)
+#   paused-jobs list           every line, with HELD / DUE beside it
+#   paused-jobs dir <label>    where a held job's file lives (.paused or .retired)
+# A list that exists but cannot be read, or a malformed line, is NAMED STOP exit 3: callers refuse to
+# load or run anything they cannot prove is not paused. No list at all means nothing is paused.
+# PAUSED_JOBS_FILE / PAUSED_JOBS_TODAY / LAUNCH_AGENTS_DIR are for tests/test-paused-jobs.sh only.
+set -uo pipefail
+LIST="${PAUSED_JOBS_FILE:-$HOME/.config/paused-jobs.tsv}"
+TODAY="${PAUSED_JOBS_TODAY:-$(TZ=America/Chicago date +%F)}"
+AGENTS="${LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
+
+rows() {  # prints "label<TAB>until<TAB>why" for every good line; exit 3 on an unreadable list or bad line
+  [ -e "$LIST" ] || return 0
+  [ -r "$LIST" ] || { echo "NAMED STOP [PAUSED_LIST_UNREADABLE] $LIST exists but cannot be read" >&2; return 3; }
+  local n=0 line l u w
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line="${line%%#*}"; [ -n "${line//[[:space:]]/}" ] || continue
+    IFS=$'\t' read -r l u w <<<"$line"
+    if [ -z "$l" ] || ! [[ "$u" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}|manual|retired)$ ]]; then
+      echo "NAMED STOP [PAUSED_LIST_MALFORMED] $LIST line $n: want <label><TAB><YYYY-MM-DD|manual|retired><TAB><why>" >&2
+      return 3
+    fi
+    printf '%s\t%s\t%s\n' "$l" "$u" "${w:-}"
+  done < "$LIST"
+}
+
+state() {  # until -> HELD | DUE
+  case "$1" in manual|retired) echo HELD ;; *) [[ "$TODAY" < "$1" ]] && echo HELD || echo DUE ;; esac
+}
+
+all="$(rows)"; rc=$?
+[ $rc -eq 0 ] || exit 3
+case "${1:-}" in
+  held)
+    [ -n "${2:-}" ] || { echo "usage: paused-jobs held <label>" >&2; exit 2; }
+    hit="$(awk -F'\t' -v l="$2" '$1 == l' <<<"$all" | tail -1)"
+    [ -n "$hit" ] || exit 1
+    IFS=$'\t' read -r l u w <<<"$hit"
+    [ "$(state "$u")" = HELD ] || exit 1
+    echo "PAUSED $l until $u: $w"; exit 0 ;;
+  due)
+    while IFS=$'\t' read -r l u w; do
+      [ -n "$l" ] || continue
+      [[ "$u" =~ ^[0-9] ]] && [ "$(state "$u")" = DUE ] && echo "$l"
+    done <<<"$all"; exit 0 ;;
+  dir)
+    hit="$(awk -F'\t' -v l="${2:-}" '$1 == l {print $2}' <<<"$all" | tail -1)"
+    [ "$hit" = retired ] && echo "$AGENTS.retired" || echo "$AGENTS.paused"; exit 0 ;;
+  list)
+    while IFS=$'\t' read -r l u w; do [ -n "$l" ] && printf '%-5s %-40s %-10s %s\n' "$(state "$u")" "$l" "$u" "$w"; done <<<"$all"; exit 0 ;;
+  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

@@ -155,6 +155,10 @@ mkdir -p "$H/Library/Logs/duty"; printf 'OUTPUT 3 rows\n' > "$H/Library/Logs/dut
 printf 'OUTPUT 9 rows\n' > "$H/Library/Logs/duty/risk-2026-11-29-a.log"
 rd "grep -c OUTPUT ~/Library/Logs/duty/risk-2026-11-28-*.log"; check "a * in a log name reads every match as one text (grep -h): 2" eval '[ "$RC" -eq 0 ] && [ "$OUT" = 2 ]'
 rd "cat ~/Library/Logs/duty/risk-*.log | tail -1"; check "…in name order (cat of a glob ends with the last name)" eval '[ "$RC" -eq 0 ] && [ "$OUT" = "OUTPUT 9 rows" ]'
+# A glob whose files together pass the read limit is unread too, never a count of the part that fit (4 Dec 2026 rule).
+head -n 32000 "$H/Library/Logs/big.log" > "$H/Library/Logs/duty/risk-big-1.log"; tail -n 32000 "$H/Library/Logs/big.log" > "$H/Library/Logs/duty/risk-big-2.log"   # each under the limit, together past it
+rd "grep -c TODAY ~/Library/Logs/duty/risk-big-*.log"; check "grep of a glob past the read limit is rc 4, never a count of its head" eval '[ "$RC" -eq 4 ] && grep -q "read limit" <<<"$OUT"'
+rm -f "$H/Library/Logs/duty/risk-big-"*.log
 rd "grep -c OUTPUT ~/Library/Logs/duty/none-*.log"; check "a glob that matches nothing is rc 4 'no file matches', never a 0" eval '[ "$RC" -eq 4 ] && grep -q "no file matches" <<<"$OUT"'
 ln -s "$H/.config/gh/hosts.yml" "$H/Library/Logs/duty/risk-2026-11-30-z.log"
 rd "cat ~/Library/Logs/duty/risk-*.log"; check "a glob match that is a symlink out (her gh login) is refused, nothing read" eval '[ "$RC" -eq 3 ] && ! grep -q gho_FAKE <<<"$OUT"'

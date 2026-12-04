@@ -108,9 +108,8 @@ SOURCES=(
   "bin|"
   "Library/Application Support/tz-watch|"
   "Library/Application Support/drive-backup|"
-  "Desktop|"
-  "Documents|"
-  "Downloads|"
+  # Desktop, Documents and Downloads are left out (4 Dec 2026): macOS blocks scheduled jobs from them
+  # ("Operation not permitted", run of 1 Dec), and Desktop + Documents already sync to iCloud Drive.
   "HANDOFF.md|"
 )
 CODEX_FILES=(config.toml AGENTS.md)   # ~/.codex config only, never its sessions
@@ -149,7 +148,8 @@ New Mac, step by step:
 1. Download the newest mac-snapshot-YYYY-MM-DD.dmg from sequoialtaylor@gmail.com's Drive, folder
    Mac-Snapshots. Double-click it and type the snapshot passphrase (in your password manager).
 2. Copy the folders back to your home folder (~). Each sits here at its own place under ~
-   (.boss-os, .claude, bin, Desktop, Documents, Downloads, Library/LaunchAgents, ...).
+   (.boss-os, .claude, bin, Work, Notes, Library/LaunchAgents, ...).
+   Desktop and Documents come back from iCloud Drive when you sign in to iCloud.
 3. Vault and key back. Copy .west-peek-os/vault to ~/.west-peek-os/vault, then run this in Terminal
    and, when it asks for the password, paste the one line in _vault-key/west-peek-os-vault.master-key:
      security add-generic-password -s west-peek-os-vault -a master-key -A -w

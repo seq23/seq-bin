@@ -39,10 +39,15 @@ HANDOFF="${WHATS_BROKEN_HANDOFF:-$HOME/HANDOFF.md}"
 GRID="${WHATS_BROKEN_GRID_INBOX:-$HOME/Library/Logs/ci-sweep/state/grid-inbox.tsv}"   # boss-os grid:post writes here
 GITHUB_DIR="${WHATS_BROKEN_GITHUB_DIR:-$HOME/GitHub}"
 NOW="${WHATS_BROKEN_NOW_EPOCH:-$(date +%s)}"
+OWNER="${PR_WATCH_OWNER:-seq23}"   # the night hands only her own PRs (pr-watch's rule)
 STALE_H="${WHATS_BROKEN_STALE_HOURS:-30}"
 
 say() { printf 'whats-broken: %s\n' "$*"; }
 ct() { TZ=America/Chicago date -r "$NOW" "+$1" 2>/dev/null || TZ=America/Chicago date -d "@$NOW" "+$1"; }
+central_day_before() { # YYYY-MM-DD -> the calendar day before it (a date, so no clock change can skip one)
+  date -j -v-1d -f %Y-%m-%d "$1" +%Y-%m-%d 2>/dev/null || date -d "$1 -1 day" +%Y-%m-%d 2>/dev/null
+}
+held_label() { grep -qE '(^|,)(do-not-merge|do not merge|hold|wip)(,|$)' <<<"$1"; }   # pr-watch's own list
 kv() { grep -m1 "^$2=" "$1" 2>/dev/null | cut -d= -f2-; }   # file key -> value
 
 # land's own case list: the repos it has a deploy route for (the same read as ci-sweep.sh's land_supports).
@@ -90,6 +95,25 @@ night() {
     [ -n "$line" ] || continue
     repo="$(cut -f1 <<<"$line")"; url="$(cut -f3 <<<"$line")"
     grep -qF "	$url	" "$dir/sweep-inbox.tsv" && continue
+    # A grid line (Boss OS pr_stale: any PR open 3+ days) was never read by pr-watch tonight: read its
+    # author, labels, draft and state as pr-watch does, so a wip/hold PR or another author's never reaches the workers.
+    if ! grep -qF "	$url	" "$dir/inbox.tsv" 2>/dev/null; then
+      local gv gwhy=""
+      if ! gv="$(gh pr view "$url" --json state,isDraft,author,labels -q '[.state, (.isDraft|tostring), (.author.login // "?"), ([.labels[]?.name | ascii_downcase] | join(","))] | join("\u001f")' 2>/dev/null)" || [ -z "$gv" ]; then
+        gwhy="couldn't check: GitHub did not answer for its labels and author"
+      else
+        local gst gdraft gauthor glabels; IFS=$'\x1f' read -r gst gdraft gauthor glabels <<<"$gv"
+        if [ "$gst" != OPEN ]; then gwhy="no longer open ($gst)"
+        elif [ "$gdraft" = true ]; then gwhy="a draft: left alone"
+        elif [ "$gauthor" != "$OWNER" ]; then gwhy="by $gauthor: reported only"
+        elif held_label "$glabels"; then gwhy="labelled hold/do-not-merge/wip: left alone"; fi
+      fi
+      if [ -n "$gwhy" ]; then
+        dropped=$((dropped + 1))
+        printf 'left\t%s\t%s\tgrid line not handed: %s\n' "$(sed -E 's#https://github.com/##; s#/pull/#\##' <<<"$url")" "$url" "$gwhy" >> "$dir/prs.tsv"
+        continue
+      fi
+    fi
     if land_supports "${repo#*/}" && [ -e "$GITHUB_DIR/${repo#*/}/.git" ]; then
       printf '%s\n' "$line" >> "$dir/sweep-inbox.tsv"; kept=$((kept + 1))
     else
@@ -169,6 +193,11 @@ list() {
   status="$(kv "$nt" status)"; fin="$(kv "$nt" finished)"; day="$(kv "$nt" day)"
   [[ "$fin" =~ ^[0-9]+$ ]] || not_read "last night's record has no finish time ($nt)"
   [ $(( (NOW - fin) / 3600 )) -lt "$STALE_H" ] || not_read "the last night pass finished $(( (NOW - fin) / 3600 )) h ago ($day); it did not run last night"
+  # A night that ran late (finished 01:30) is under 30 h old the morning AFTER a skipped night, so the
+  # hours alone read it as fresh: the night must have started last night or today, Central.
+  local today yday; today="$(ct %Y-%m-%d)"; yday="$(central_day_before "$today")"
+  [ -n "$yday" ] || not_read "could not work out yesterday's date in Central time"
+  [ "$day" = "$today" ] || [ "$day" = "$yday" ] || not_read "the last night pass is from the $day night, not last night ($yday); it did not run last night"
   [ "$status" = NOT-READ ] && not_read "last night's pass could not read GitHub: $(kv "$nt" why)"
   local L=() unk=0 nred=0 nrepos=0 probe work
   # Red mains: the sweep's last probe of the night (one line per lane: STATE repo workflow signature detail).
@@ -203,6 +232,10 @@ list() {
       *) L+=("- **$key** ${detail:0:200} ($url)") ;;
     esac
   done < "$dir/prs.tsv"
+  # The sweep's own PRs in a repo land has no route for: left open (never gh pr merge), hers to read.
+  while IFS=$'\t' read -r repo n url; do
+    [ -n "$n" ] && L+=("- **$repo#$n left open for you**: land has no route for $repo, so the night never merges it; read it and merge it yourself ($url)")
+  done < <(cat "$work/left-no-land-route.tsv" 2>/dev/null)
   local sweep; sweep="$(kv "$nt" sweep)"
   {
     printf '### What'"'"'s broken (06:25 list from the %s 22:00 CT night pass, %s)\n' "$day" "$status"

@@ -29,8 +29,9 @@
 #     red lanes from GitHub, what merged, what is parked) — the brief is the memory.
 #   · THE SWEEP MERGES ITS OWN FIXES, after the audit, once `gh pr checks` — read
 #     here, never an agent's report — says every check passed: `land <pr>` where
-#     land knows the repo (it deploys too), otherwise `gh pr merge --merge
-#     --delete-branch`, then main is watched to a terminal state. how-we-know
+#     land knows the repo (it deploys too), then main is watched to a terminal
+#     state. A repo land has no route for is NEVER merged with `gh pr merge`
+#     (past the review gates): left open and listed for her. how-we-know
 #     included; its live loop state is never touched.
 #   · One morning summary per run — green / fixed (PR numbers) / parked (the
 #     decision needed) / stuck — as the log's last line and a macOS banner, always.
@@ -388,39 +389,6 @@ pr_checks_state() {
   if printf '%s\n' "$buckets" | grep -qvxE 'pass|skipping'; then echo red; return; fi
   echo green
 }
-# Watch every commit this pass merged to a TERMINAL state, success AND failure, in
-# one bounded loop. Appends "repo num sha route result" to merged.tsv.
-watch_merged_main() {
-  local pending_file="$1" cap until_ts line repo num sha route runs res left
-  [ -s "$pending_file" ] || return 0
-  cap="$(capped "$MAIN_WATCH_CAP_MIN")"; until_ts=$(( $(date +%s) + cap * 60 ))
-  say "  watching main for $(grep -c . "$pending_file") merge(s) to a terminal state (cap ${cap} min)"
-  sleep "$(( POLL_SECS < 12 ? POLL_SECS : 12 ))"   # let GitHub register the push run
-  while :; do
-    left="$pending_file.left"; : > "$left"
-    while IFS=$'\t' read -r repo num sha route; do
-      [ -z "$repo" ] && continue
-      runs="$(gh run list --repo "$GH_OWNER/$repo" --commit "$sha" --limit 20 --json status,conclusion \
-                --jq '.[] | "\(.status)\t\(.conclusion)"' 2>/dev/null)"
-      if [ -z "$runs" ] || printf '%s\n' "$runs" | grep -qv '^completed'; then
-        if [ "$(date +%s)" -ge "$until_ts" ]; then
-          res="$([ -z "$runs" ] && echo "no-run" || echo "pending")"
-          printf '%s\t%s\t%s\t%s\t%s\n' "$repo" "$num" "$sha" "$route" "main:$res" >> "$WORK/merged.tsv"
-          say "  $repo#$num merged as ${sha:0:9}; main is $res at the watch cap — the probe decides"
-        else
-          printf '%s\t%s\t%s\t%s\n' "$repo" "$num" "$sha" "$route" >> "$left"
-        fi
-        continue
-      fi
-      if printf '%s\n' "$runs" | cut -f2 | grep -qvxE 'success|skipped|neutral'; then res=failure; else res=success; fi
-      printf '%s\t%s\t%s\t%s\t%s\n' "$repo" "$num" "$sha" "$route" "main:$res" >> "$WORK/merged.tsv"
-      say "  $repo#$num merged as ${sha:0:9}; main after it: $res"
-    done < "$pending_file"
-    mv "$left" "$pending_file"
-    [ -s "$pending_file" ] || return 0
-    sleep "$POLL_SECS"
-  done
-}
 # land's exit code for "GitHub did not answer, nothing merged" (land: LAND_RC_UNVERIFIED).
 # Folded in from seq-bin #14 (the land side lives there).
 LAND_RC_UNVERIFIED=75
@@ -434,9 +402,9 @@ land_pr() { # repo num -> land's rc; its output goes to the run log with a [land
   return "$rc"
 }
 merge_pass() {
-  local round="$1" repo num branch title ref st head sha route rc until_ts cap
-  local cands="$WORK/merge-candidates-$round.tsv" watch="$WORK/merge-watch-$round.tsv"
-  sweep_prs_opened_this_run | sort -u > "$cands"; : > "$watch"
+  local round="$1" repo num branch title ref st sha route rc until_ts cap
+  local cands="$WORK/merge-candidates-$round.tsv"
+  sweep_prs_opened_this_run | sort -u > "$cands"
   if [ ! -s "$cands" ]; then say "merge pass: no open PR of this run's to consider"; return 0; fi
   cap="$(capped "$MERGE_CHECKS_CAP_MIN")"; until_ts=$(( $(date +%s) + cap * 60 ))
   while IFS=$'\t' read -r repo num branch title; do
@@ -485,17 +453,12 @@ merge_pass() {
         say "  $ref: LANDED as ${sha:0:9} (land rc=$rc)"
       fi
     else
-      head="$(gh pr view "$num" --repo "$GH_OWNER/$repo" --json headRefOid --jq .headRefOid 2>/dev/null)"
-      say "  $ref: checks green (gh pr checks) — merging with gh pr merge --merge --delete-branch"
-      if gh pr merge "$num" --repo "$GH_OWNER/$repo" --merge --delete-branch ${head:+--match-head-commit "$head"} >> "$RUN_LOG" 2>&1; then
-        sha="$(gh pr view "$num" --repo "$GH_OWNER/$repo" --json mergeCommit --jq '.mergeCommit.oid' 2>/dev/null)"
-        printf '%s\t%s\t%s\t%s\n' "$repo" "$num" "${sha:-unknown}" gh >> "$watch"
-      else
-        say "  $ref: gh pr merge refused — not merged"
-      fi
+      # No land route for this repo: never `gh pr merge` (it would merge past land's review and
+      # description gates, and the candidates are any author's PRs). Left open and listed for her.
+      printf '%s\t%s\t%s\n' "$repo" "$num" "https://github.com/$GH_OWNER/$repo/pull/$num" >> "$WORK/left-no-land-route.tsv"
+      say "  $ref: land has no route for $repo — left open for her, NOT merged (never gh pr merge)"
     fi
   done < "$cands"
-  watch_merged_main "$watch"
   return 0
 }
 

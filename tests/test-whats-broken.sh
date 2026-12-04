@@ -37,6 +37,10 @@ case "$1 $2" in
     esac
     cat "$F/list" 2>/dev/null || echo '[]' ;;
   "pr view")
+    if [[ "$3" == https://* && "$*" == *isDraft* ]]; then   # whats-broken night, a grid line: state, draft, author, labels
+      k="$(sed -E 's#https://github.com/##; s#/pull/#-#; s#/#_#' <<<"$3")"
+      [ -f "$F/grid-$k" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; cat "$F/grid-$k"; exit 0
+    fi
     if [[ "$3" == https://* ]]; then   # whats-broken list: gh pr view <url> --json state -q .state
       k="$(sed -E 's#https://github.com/##; s#/pull/#-#; s#/#_#' <<<"$3")"
       [ -f "$F/state-$k" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; cat "$F/state-$k"; exit 0
@@ -75,6 +79,7 @@ F="$FAKE_DIR"; { echo "LOG_DIR=$CI_SWEEP_LOG_DIR"; echo "RUN_ID=$CI_SWEEP_RUN_ID
 cp "$CI_SWEEP_GRID_INBOX" "$F/sweep-inbox" 2>/dev/null
 mkdir -p "$CI_SWEEP_LOG_DIR/$CI_SWEEP_RUN_ID.d"
 cp "$F/probe" "$CI_SWEEP_LOG_DIR/$CI_SWEEP_RUN_ID.d/probe-1.tsv" 2>/dev/null
+cp "$F/noroute" "$CI_SWEEP_LOG_DIR/$CI_SWEEP_RUN_ID.d/left-no-land-route.tsv" 2>/dev/null
 [ -f "$F/sweep-no-verdict" ] && { echo "killed"; exit 137; }
 echo "CI-SWEEP-COMPLETE: MAIN-RED-UNFINISHED — 4 red, 0 fixed" > "$CI_SWEEP_LOG_DIR/$CI_SWEEP_RUN_ID.log"; exit 20
 SH
@@ -110,6 +115,8 @@ fleet() {
 echo "=== night, 22:00 CT: land, list for a reviewer, hand to the workers ==="
 reset; fleet
 printf 'seq23/boss-os\tpr_stale\thttps://github.com/seq23/boss-os/pull/701\tgrid-1\tdup of tonight\nseq23/dailystory\tpr_stale\thttps://github.com/seq23/dailystory/pull/90\tgrid-2\tstale\n' > "$W/grid-inbox.tsv"
+gridpr() { printf '%s\037%s\037%s\037%s\n' "$2" "$3" "$4" "$5" > "$F/grid-${1//\//_}"; }   # repo-n state draft author labels
+gridpr seq23/dailystory-90 OPEN false seq23 ""
 night
 check "exit 0, the census line names lands, reviewer and workers" eval '[ "$RC" -eq 0 ] && has "OUTPUT whats-broken night: 5 open checked" && has "1 lands started, 1 need a reviewer, 3 to the workers"'
 check "the green, complete PR: land-after started" eval 'grep -qx "seq23/dailystory#184" "$F/started" && row landing "seq23/dailystory#184"'
@@ -145,6 +152,28 @@ reset; fleet; night; AT=$((NIGHT + 40 * 3600)) list
 check "a night record 40 h old: NOT READ, exit 3" eval '[ "$LRC" -eq 3 ] && lhas "it did not run last night"'
 reset; fleet; : > "$F/probe"; night; list
 check "a probe that read 0 repos: NOT READ, exit 3" eval '[ "$LRC" -eq 3 ] && lhas "read 0 repos"'
+
+reset; fleet; night; sed -i.bak "s/^finished=.*/finished=$((NIGHT + 3 * 3600 + 30 * 60))/" "$W/logs/last-night/night.txt"
+echo MERGED > "$F/state-seq23_dailystory-184"; echo OPEN > "$F/state-seq23_boss-os-701"; echo MERGED > "$F/state-seq23_dailystory-185"
+list
+check "a night that finished at 01:30 CT is read the morning after it" eval '[ "$LRC" -eq 0 ] && ! lhas "NOT READ"'
+AT=$((MORNING + 24 * 3600)) list
+check "…but the morning after a SKIPPED night (record under 30 h old): NOT READ, exit 3, never all green" eval '[ "$LRC" -eq 3 ] && lhas "not last night" && ! lhas "none:" && ! lhas "all green:"'
+
+echo "=== the grid inbox: only her own open, un-held PRs reach the workers ==="
+reset; fleet
+printf 'seq23/boss-os\tpr_stale\thttps://github.com/seq23/boss-os/pull/678\tgrid-3\twip\nseq23/boss-os\tpr_stale\thttps://github.com/seq23/boss-os/pull/679\tgrid-4\tbot\nseq23/boss-os\tpr_stale\thttps://github.com/seq23/boss-os/pull/680\tgrid-5\tdraft\nseq23/boss-os\tpr_stale\thttps://github.com/seq23/boss-os/pull/681\tgrid-6\tno answer\nseq23/boss-os\tpr_stale\thttps://github.com/seq23/boss-os/pull/682\tgrid-7\tok\n' > "$W/grid-inbox.tsv"
+gridpr seq23/boss-os-678 OPEN false seq23 "big,wip"; gridpr seq23/boss-os-679 OPEN false dependabot ""; gridpr seq23/boss-os-680 OPEN true seq23 ""; gridpr seq23/boss-os-682 OPEN false seq23 "small"
+night
+check "#678-style wip label: never handed, left with the reason" eval '! grep -q "pull/678" "$F/sweep-inbox" && row left "seq23/boss-os#678" && grep -q "boss-os#678.*wip: left alone" "$W/logs/night/2026-12-04/prs.tsv"'
+check "another author's PR: never handed" eval '! grep -q "pull/679" "$F/sweep-inbox" && grep -q "boss-os#679.*by dependabot" "$W/logs/night/2026-12-04/prs.tsv"'
+check "a draft: never handed" eval '! grep -q "pull/680" "$F/sweep-inbox" && grep -q "boss-os#680.*a draft" "$W/logs/night/2026-12-04/prs.tsv"'
+check "GitHub won't answer for its labels: never handed, couldn't check" eval '! grep -q "pull/681" "$F/sweep-inbox" && grep -q "boss-os#681.*couldn.t check" "$W/logs/night/2026-12-04/prs.tsv"'
+check "her own open, unlabelled PR is still handed" grep -q "pull/682" "$F/sweep-inbox"
+
+echo "=== a sweep PR in a repo land can't handle is listed for her, never merged ==="
+reset; fleet; printf 'charm-nest\t12\thttps://github.com/seq23/charm-nest/pull/12\n' > "$F/noroute"; night; list
+check "the 06:25 list names it as left open for her" lhas "**charm-nest#12 left open for you**: land has no route for charm-nest"
 
 echo "=== outage: GitHub down or rate limited mid-run ==="
 for m in down ratelimit; do

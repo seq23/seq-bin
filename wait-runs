@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""wait-runs: wait on EVERY GitHub Actions run for one commit, and stop at the FIRST one that goes red.
+
+Her order, 4 Dec 2026 ("ok make sure this lesson is turned into a check or whatever"), after three store builds the
+same day waited on one run and missed a failure elsewhere: KeepMyProof waited on Android while iOS failed; A Player
+Mode waited 2 hours on a build after its device gate had failed; ApprovalPrep's Android run was cancelled at its
+own limit unnoticed. So a builder never waits on a single run or a sleep loop; it runs this.
+
+  wait-runs <owner/repo> --sha <sha> [--workflow <name>]... [--timeout <secs>] [--poll <secs>]
+
+  --sha       the commit; every workflow run GitHub has for it is watched (all events: push, pull_request, ...)
+  --workflow  watch only these workflows (by name, repeatable); a named workflow with no run yet is still waited on
+  --timeout   the bounded wait (default 3600 s)        --poll   seconds between reads (default 20)
+
+Exit, with ONE line (and for a red, the failed log's last 20 lines below it):
+  0   "all N runs green: <names>"              every watched run completed success, skipped or neutral; N >= 1
+  1   "red: <workflow> <conclusion> <url>"     the moment ANY run concludes failure, cancelled, startup_failure,
+                                               timed_out or action_required, whatever the others are still doing
+  2   "still running after <secs>s: <names>"   the bound was reached (or a named workflow never started)
+  75  "couldn't check: <why>"                  gh down, signed out, or an answer it cannot read, for the whole wait;
+                                               no run found for the commit is never green (Rule 0)
+  64  usage
+Env (tests): WAIT_RUNS_GH (default gh).
+"""
+import json, subprocess, sys, time
+
+RED = {"failure", "cancelled", "startup_failure", "timed_out", "action_required", "stale"}
+GREEN = {"success", "skipped", "neutral"}
+GH = __import__("os").environ.get("WAIT_RUNS_GH", "gh")
+
+
+def usage(msg):
+    print(f"usage: wait-runs <owner/repo> --sha <sha> [--workflow <name>]... [--timeout <secs>] [--poll <secs>] ({msg})", file=sys.stderr)
+    sys.exit(64)
+
+
+def parse(argv):
+    if not argv or "/" not in argv[0] or argv[0].startswith("-"): usage("the repo comes first, as owner/repo")
+    o = {"repo": argv[0], "sha": "", "wf": [], "timeout": 3600, "poll": 20}; i = 1
+    while i < len(argv):
+        a, v = argv[i], argv[i + 1] if i + 1 < len(argv) else None
+        if v is None: usage(f"{a} needs a value")
+        if a == "--sha": o["sha"] = v
+        elif a == "--workflow": o["wf"].append(v)
+        elif a in ("--timeout", "--poll") and v.isdigit(): o[a[2:]] = int(v)
+        else: usage(f"bad argument {a}")
+        i += 2
+    if len(o["sha"]) < 7 or not all(c in "0123456789abcdef" for c in o["sha"].lower()): usage("--sha must be a commit sha")
+    return o
+
+
+def read_runs(repo, sha):
+    """-> (runs, error). Each run: the newest attempt per workflow (a re-run replaces the run it repeats)."""
+    try:
+        r = subprocess.run([GH, "api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"],
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, str(e)
+    if r.returncode != 0: return None, (r.stderr.strip() or f"gh exit {r.returncode}").splitlines()[-1][:200]
+    try:
+        runs = json.loads(r.stdout)["workflow_runs"]
+        out = {}
+        for x in runs:
+            k = x.get("name") or str(x.get("workflow_id"))
+            if k not in out or x["id"] > out[k]["id"]: out[k] = x   # the newest run of each workflow decides
+        return list(out.values()), None
+    except (ValueError, KeyError, TypeError) as e:
+        return None, f"an answer it cannot read ({type(e).__name__})"
+
+
+def log_tail(repo, run_id):
+    try:
+        r = subprocess.run([GH, "run", "view", str(run_id), "-R", repo, "--log-failed"], capture_output=True, text=True, timeout=120)
+        lines = [l for l in r.stdout.splitlines() if l.strip()]
+        return "\n".join(lines[-20:]) if r.returncode == 0 and lines else "(its failed log could not be read: open the link)"
+    except (OSError, subprocess.TimeoutExpired):
+        return "(its failed log could not be read: open the link)"
+
+
+def main():
+    o = parse(sys.argv[1:])
+    deadline = time.time() + o["timeout"]; last_err = None; seen_ok = False
+    last, pending, missing = [], [], list(o["wf"])
+    while True:
+        runs, err = read_runs(o["repo"], o["sha"])
+        if err is None:
+            seen_ok = True
+            if o["wf"]: runs = [x for x in runs if x.get("name") in o["wf"]]
+            last = runs
+            red = [x for x in runs if x.get("status") == "completed" and x.get("conclusion") in RED]
+            if red:
+                x = red[0]
+                others = [y.get("name") for y in runs if y.get("status") != "completed"]
+                print(f"red: {x.get('name')} {x.get('conclusion')} {x.get('html_url', '')}" +
+                      (f" (still running: {', '.join(others)})" if others else ""))
+                print(log_tail(o["repo"], x["id"]))
+                return 1
+            missing = [w for w in o["wf"] if w not in {x.get("name") for x in runs}]
+            pending = [x.get("name") for x in runs if x.get("status") != "completed" or x.get("conclusion") not in GREEN]
+            if runs and not missing and not pending:
+                print(f"all {len(runs)} runs green: {', '.join(sorted(x.get('name') for x in runs))}")
+                return 0
+        else:
+            last_err = err
+        if time.time() + o["poll"] > deadline:
+            if not seen_ok: print(f"couldn't check: {last_err}"); return 75
+            if not last and not o["wf"]: print(f"couldn't check: no workflow run found for {o['sha'][:12]} after {o['timeout']}s (never green)"); return 75
+            print(f"still running after {o['timeout']}s: {', '.join(pending + [w + ' (not started)' for w in missing])}")
+            return 2
+        time.sleep(o["poll"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

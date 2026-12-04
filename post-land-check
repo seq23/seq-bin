@@ -612,6 +612,7 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
     if [ -z "$late" ]; then verdict=COULDNT; seen="its by-day '$by' cannot be read"
     elif [ "$expect" = none ]; then verdict=COULDNT; seen="no live outcome was declared: $(printf '%s' "$outc" | sed -E 's/^[Nn]one[[:space:]]*(—|–|-)*[[:space:]]*//' | mask | one_line)"
     else
+      if [ -n "$DRY" ] && [ "$expect" = infer ]; then say "[dry-run] would ask the model to write a check for $key, run it and post its final verdict"; continue; fi
       if [ -n "$DRY" ]; then   # read-only: the check runs (it can only read), no model, nothing posted
         outf="$(mktemp)"; run_check "$cmd" "${expect#>=}" "$sha" "${key%%#*}" > "$outf"; crc=$?
         if [ "$crc" -eq 3 ]; then say "[dry-run] the check would not be run: $(head -1 "$outf")"

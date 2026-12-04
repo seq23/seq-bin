@@ -16,14 +16,17 @@
 //
 // --sync <post-land-checks.md> (her words 28 Nov 2026: "there should be a fucking list on open loops … for landed not
 // yet proven"): the OTHER half, the rows' birth. Until then nothing made a `proving` row when a PR landed, so 12 rows
-// stood for ~180 DUE lines. One `proving` row per PR that has an `OUTCOME-CHECK DUE` line and no OPEN row (any
-// section) already naming it in proof_pr: title "<repo> #<n>: <outcome, short>", finish line "Next-day live check
+// stood for ~180 DUE lines. One `proving` row per PR that has an `OUTCOME-CHECK DUE` line and no row, OPEN OR
+// CLOSED (any section, any reason), already naming it in proof_pr (4 Dec 2026: a row she or I closed with its verified
+// outcome is done; counting only open rows re-made 27 closed rows in one land-after sync, and 65 on 2 Dec). The list
+// holds closed rows for 30 days (routes/openLoops.ts), so that is how long a closed row guards its PR: title "<repo> #<n>: <outcome, short>", finish line "Next-day live check
 // passes: <check>", next date the by: day, owner claude, business the repo's brain (REPO_BRAIN, else spry). A line
 // with no Outcome (her bypass) gets one too. Only DUE lines make rows; a DONE or FAIL line never does. Re-runs make
 // nothing twice (matched on proof_pr first; Boss OS also keeps one open row per title). post-land-check runs it each
 // night before its checks, and land-after after each land that owes a live check.
 //   npm run -s vault:run -- node ~/bin/open-loops-proof.mjs --sync ~/Work/tasks/post-land-checks.md [--dry-run]
-// Prints OPEN_LOOPS CREATED <pr> <id> per row, then OPEN_LOOPS SYNC <due PRs> due, <made> made, <had> had a row.
+// Prints OPEN_LOOPS CREATED <pr> <id> per row, then OPEN_LOOPS SYNC <due PRs> due, <made> made, <had> had a row (<k> closed),
+// k = due PRs whose only rows are closed: kept from a new row by the closed one.
 // Exit 0 · 2 the list is missing or unreadable · 3 Rule 0: NAMED STOP [SYNC_READ_NOTHING] (a non-empty list with no
 // OUTCOME-CHECK line, or with DUE lines of which none could be read) or [SYNC_LINES_UNREAD] (some could not be read;
 // the rest are made) · 75 NAMED STOP [OPEN_LOOPS_UNREACHABLE]: the list could not be read (nothing written) or a write
@@ -77,9 +80,9 @@ export function readDue(text) {
 
 const short = (s, n) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); if (t.length <= n) return t; const c = t.slice(0, n); return `${c.slice(0, c.lastIndexOf(" ") > n / 2 ? c.lastIndexOf(" ") : n).replace(/[\s,;:.—-]+$/, "")}…`; };
 
-/** The rows to create: one per DUE PR with no open row naming it in proof_pr. Pure. */
+/** The rows to create: one per DUE PR with no row, open or closed, naming it in proof_pr. Pure. */
 export function syncActions(loops, due) {
-  const had = new Set((loops ?? []).filter((l) => l?.status === "open" && l.proof_pr).map((l) => l.proof_pr));
+  const had = new Set((loops ?? []).filter((l) => l?.proof_pr).map((l) => l.proof_pr));
   return due.filter((d) => !had.has(d.pr)).map((d) => {
     const repo = d.pr.split("#")[0].split("/")[1], n = d.pr.split("#")[1];
     const undeclared = d.expect === "infer" || /^UNDECLARED\b/.test(d.outcome);
@@ -133,7 +136,11 @@ async function sync(a, O) {
     if (!r.ok) return stop(`made ${made} of ${acts.length} row(s), then ${x.pr} answered HTTP ${r.status}; the next sync makes the rest`);
     made++; console.log(`OPEN_LOOPS CREATED ${x.pr} ${j?.data?.loop?.id ?? "?"}${j?.data?.deduped ? " (an open row of that title was kept)" : ""}`);
   }
-  console.log(`OPEN_LOOPS SYNC ${due.length} due, ${a["dry-run"] ? `${acts.length} would be` : made} made, ${due.length - acts.length} had a row`);
+  // How many due PRs a CLOSED row alone kept from a new row (4 Dec 2026): the live proof that a row closed with its
+  // verified outcome stays closed (post-land-check logs this line; seq-bin's sync-closed-rows PR checks it).
+  const open = new Set(got.loops.filter((l) => l?.status === "open" && l.proof_pr).map((l) => l.proof_pr));
+  const closedOnly = due.filter((d) => !open.has(d.pr) && got.loops.some((l) => l?.proof_pr === d.pr)).length;
+  console.log(`OPEN_LOOPS SYNC ${due.length} due, ${a["dry-run"] ? `${acts.length} would be` : made} made, ${due.length - acts.length} had a row (${closedOnly} closed)`);
   if (unread.length) return stopRead("SYNC_LINES_UNREAD", `${unread.length} OUTCOME-CHECK line(s) could not be read, so their PRs have no row`);
   return 0;
 }

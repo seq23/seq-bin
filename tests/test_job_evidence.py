@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 import runpy
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -39,6 +41,9 @@ class JobEvidenceTest(unittest.TestCase):
         incomplete = self.file("price-missing.html", "<main>No rates yet</main>")
         with self.assertRaises(ValueError):
             evidence["listings"]([page, incomplete])
+        no_price = self.file("no-price.html", "<main>" + "<p>Call us for a quote on this rental bundle.</p>" * 10 + "</main>")
+        with self.assertRaises(ValueError):
+            evidence["listings"]([page, no_price])
 
     def test_tail_index_preserves_references_without_bulk_issue_bodies(self):
         rows = [{"number": 11, "title": "Queue skipped", "body": "Large body " * 1000},
@@ -75,3 +80,21 @@ class JobEvidenceTest(unittest.TestCase):
         self.assertEqual(evidence["round_results"](log),
                          "CI-SWEEP-WORKED: o/repo\nNAMED STOP [RUNNER_UNAVAILABLE]")
         self.assertIn("no round markers", evidence["round_results"](self.file("empty", "")))
+
+    def test_unreadable_evidence_exits_nonzero_with_nothing_on_stdout_so_callers_fall_back(self):
+        # ci-sweep.sh, pnp-listings.sh and scooter-watch.sh fall back to the full source only when the
+        # helper exits non-zero; a half-built digest on stdout with exit 0 would be read as the evidence.
+        script = str(Path(__file__).resolve().parents[1] / "job-evidence.py")
+        good = self.file("good.tsv", "RED\to/repo\tcheck\tfirst\trun #5 concluded failure\n")
+        cases = (
+            (["listings", str(self.file("a.html", "<main>No rates yet</main>")), str(good)], ""),
+            (["tail-issues"], "not json"),
+            (["probe-comparison", str(good), str(self.file("bad.tsv", "truncated"))], ""),
+            (["round-results", str(self.root / "missing.log")], ""),
+            (["unknown-command"], ""),
+        )
+        for argv, stdin in cases:
+            run = subprocess.run([sys.executable, "-B", script, *argv], input=stdin, capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0, argv)
+            self.assertEqual(run.stdout, "", argv)
+            self.assertIn("JOB_EVIDENCE_UNREAD", run.stderr, argv)

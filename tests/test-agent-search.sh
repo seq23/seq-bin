@@ -79,6 +79,14 @@ for u in "800 0 0" "0 800 0" "0 0 4000000" "5000 0 0"; do
   ok "guard at '$u' switches off, writes Notices, exit 3" '[ $rc -eq 3 ] && [ "$(setting)" = off ] && grep -q "agent-search:off:" "$T/notices" && ! echo "$out" | grep -q "GUARD UNDER"'
 done
 
+fresh off; run "$TOK" FAKE_USAGE="0 0 24988823" "$BIN/agent-search" guard
+ok "over the limit with the trial zone ALREADY off: USAGE_NOT_FROM_TRIAL, exit 2, never 'switched OFF'" \
+  '[ $rc -eq 2 ] && echo "$out" | grep -q "NAMED STOP \[USAGE_NOT_FROM_TRIAL\]" && ! echo "$out" | grep -q "SWITCHED-OFF" && grep -q "agent-search:elsewhere:" "$T/notices" && ! grep -q "agent-search:off:" "$T/notices"'
+
+fresh off; run "$TOK" FAKE_USAGE=errors AGENT_SEARCH_TODAY=2026-12-02 "$BIN/agent-search" guard
+run "$TOK" FAKE_USAGE=errors AGENT_SEARCH_TODAY=2026-12-03 "$BIN/agent-search" guard
+ok "unreadable two days with the zone already off never claims the use is from elsewhere" '! echo "$out" | grep -q USAGE_NOT_FROM_TRIAL && ! grep -q "agent-search:elsewhere:" "$T/notices"'
+
 # 6. Guard cannot read: day 1 stays on and says so; day 2 running switches off. Never UNDER.
 for mode in "FAKE_API=down" "FAKE_USAGE=errors" "FAKE_USAGE=errors_with_data" "FAKE_USAGE=partial" "FAKE_USAGE=noaccount"; do
   fresh on; run "$TOK" "$mode" AGENT_SEARCH_TODAY=2026-12-02 "$BIN/agent-search" guard

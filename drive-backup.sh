@@ -7,7 +7,7 @@
 # A folder this job no longer covers is moved to Drive's trash (never _old), so the space is really freed.
 # Changed/deleted files are kept in Mac-Backup/_old/<date> for history.
 set -u
-export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+export PATH=${DRIVE_BACKUP_TEST_BIN:+$DRIVE_BACKUP_TEST_BIN:}/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin  # the test puts a fake rclone first
 STATE=~/Library/Application\ Support/drive-backup; mkdir -p "$STATE"; SKIPF="$STATE/skip-tonight.txt"; : > "$SKIPF"
 MAXSECS=${DRIVE_BACKUP_MAX_SECS:-3600}; START=$(date +%s); BIG=${DRIVE_BACKUP_BIG_FOLDER:-2000}
 D=$(date +%Y-%m-%d); LOG=~/Library/Logs/drive-backup/$D.log; DEST=${DRIVE_BACKUP_DEST:-gdrive:Mac-Backup}
@@ -82,13 +82,22 @@ rclone copy ~/Library/LaunchAgents "$DEST/LaunchAgents" --include 'com.seq.*.pli
 rclone copyto ~/HANDOFF.md "$DEST/handoff/HANDOFF.md" --log-file "$LOG" || fail=1
 rclone delete "$DEST/handoff" --include 'HANDOFF-*.md' --log-file "$LOG" 2>/dev/null || true
 [ -d ~/Notes ] && sync ~/Notes Notes
+# A purge Drive answers with an error can still have done its job. On 3 Dec 2026 Drive trashed
+# _old/2026-11-02 and then refused one child it said this app never made (403 appNotAuthorizedToChild:
+# the remote's scope is drive.file), and the whole backup ended DRIVE_BACKUP_FAILED. So the result is
+# judged by a fresh listing of the parent: the folder gone = done, said in the log; still listed, or a
+# listing that cannot be read = a failure, as before.
+removed() { # $1 parent, $2 folder name -> rc 0 only when a fresh listing of $1 no longer holds $2
+  local l; l=$(rclone lsf --dirs-only "$1" 2>/dev/null) || return 1
+  print -r -- "$l" | grep -qxF "$2/" && return 1
+  echo "NOTE purge of $1/$2 reported an error, but the folder is gone (a fresh listing of $1 no longer holds it)" >> "$LOG"; }
 # Anything in Drive this job no longer covers goes to Drive's trash, never _old (her call 8 Nov 2026).
 TOP_KEEP=(boss-os bin Work claude handoff Notes LaunchAgents _old)
 prune() {  # $1 = Drive folder; the rest = the folder names kept there
   local dir=$1 n k keep; shift
   rclone lsf --dirs-only "$dir" 2>/dev/null | tr -d / | while read -r n; do
     keep=0; for k in "$@"; do [ "$n" = "$k" ] && keep=1; done
-    [ $keep -eq 0 ] && { rclone purge "$dir/$n" --drive-use-trash=true --log-file "$LOG" && echo "trashed $dir/$n" >> "$LOG" || fail=1; }
+    [ $keep -eq 0 ] && { rclone purge "$dir/$n" --drive-use-trash=true --log-file "$LOG" && echo "trashed $dir/$n" >> "$LOG" || removed "$dir" "$n" || fail=1; }
   done; }
 prune "$DEST" "${TOP_KEEP[@]}"
 prune "$DEST/boss-os" "${BOSS_KEEP[@]}"
@@ -98,7 +107,7 @@ done
 # Old copies (_old/<date>) are kept 30 days, then removed so Drive does not fill up.
 cut=$(date -v-30d +%Y-%m-%d)
 rclone lsf --dirs-only "$DEST/_old" 2>/dev/null | tr -d / | while read -r d; do
-  [[ "$d" == 20??-??-?? && "$d" < "$cut" ]] && { rclone purge "$DEST/_old/$d" --log-file "$LOG" || fail=1; }
+  [[ "$d" == 20??-??-?? && "$d" < "$cut" ]] && { rclone purge "$DEST/_old/$d" --log-file "$LOG" || removed "$DEST/_old" "$d" || fail=1; }
 done
 find ~/Library/Logs/drive-backup -name '*.log' -mtime +30 -delete
 # Each stop also goes into the dated log, where housekeeping.sh reads it at 03:30 CT and opens an Open Loops row.

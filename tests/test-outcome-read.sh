@@ -104,5 +104,50 @@ else
   OUT="$(HOME="$H" OUTCOME_READ_NO_SANDBOX_OK='' "$R" "cat ~/Work/tasks/acted.log | head -1" 2>&1)"; RC=$?
   check "with no sandbox (and no test override), no text tool is run: rc 4" eval '[ "$RC" -eq 4 ] && grep -q "no sandbox" <<<"$OUT"'
 fi
+github_evidence() {
+  python3 - "$R" <<'PY'
+import json
+import runpy
+import sys
+from datetime import datetime, timezone
+
+gap = runpy.run_path(sys.argv[1])["github_gap"]
+now = datetime(2026, 12, 3, 20, tzinfo=timezone.utc)
+sha = "a" * 40
+runs = "repos/o/project/actions/workflows/scheduled.yml/runs"
+checks = "repos/o/project/commits/main/check-runs"
+encoded = lambda data: json.dumps(data).encode()
+def must_not_read(path):
+    raise AssertionError(path)
+
+assert "has not opened" in gap(runs + "?created=%3E%3D2026-12-04", b"{}", now, sha, must_not_read)
+assert "no matching" in gap(runs, encoded({"workflow_runs": []}), now, sha, must_not_read)
+def filtered(path):
+    assert path.endswith("?branch=main&event=schedule")
+    return encoded({"workflow_runs": [{"status": "queued", "conclusion": None}]})
+assert "pending" in gap(runs + "?branch=main&event=schedule&status=success", encoded({"workflow_runs": []}), now, sha, filtered)
+for conclusion in ("cancelled", "skipped", "startup_failure"):
+    data = encoded({"workflow_runs": [{"status": "completed", "conclusion": conclusion}]})
+    assert "pending, skipped, or superseded" in gap(runs, data, now, sha, must_not_read)
+assert "different commit" in gap(checks, encoded({"check_runs": [{
+    "status": "completed", "conclusion": "failure", "head_sha": "b" * 40,
+}]}), now, sha, must_not_read)
+# GitHub's own words when no hosted runner took the job (seq23/seq-bin run 47376647687, 4 Dec 2026): unsure, never a failure.
+assert "runner outage or capacity" in gap(checks, encoded({"check_runs": [{
+    "status": "completed", "conclusion": "failure", "head_sha": sha,
+    "output": {"title": "", "summary": "The job was not acquired by Runner of type hosted even after multiple attempts"},
+}]}), now, sha, must_not_read)
+data = encoded({"workflow_runs": [{"status": "completed", "conclusion": "failure", "id": 42}]})
+def jobs(*steps):
+    def read(path):
+        assert path == "/repos/o/project/actions/runs/42/jobs?filter=latest&per_page=100"
+        return encoded({"jobs": [{"steps": steps}]})
+    return read
+assert "without a failed execution step" in gap(runs, data, now, sha, jobs({"name": "Set up job", "conclusion": "failure"}))
+assert gap(runs, data, now, sha, jobs({"name": "Run the checker", "conclusion": "failure"})) is None
+assert "latest commit" in gap("repos/o/project/commits?path=src/app.ts&per_page=1", b"[]", now, sha, must_not_read)
+PY
+}
+check "GitHub evidence distinguishes future, queued, skipped, superseded, runner and executed failures" github_evidence
 echo "outcome-read: $passes ok, $fails failed"
 [ "$fails" -eq 0 ]

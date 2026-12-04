@@ -107,11 +107,21 @@ def local_path(p):
     raise Refuse(f"'{p}' is outside the folders a check may read ({', '.join('~' + r[len(HOME):] for r in ROOTS)})")
 
 
-def read_file(p, run):
+def read_file(p, run, part="all"):
+    """The file's bytes. Past MAX_BYTES only head (its first bytes) and tail (its last, from a line start) read a part:
+    a cat, grep or wc of a cut file would count only its head and print a wrong number as if it were the whole log
+    (4 Dec 2026: a 6.6 MB agent-poll.log counted 0 for a line its end held), so those say "could not read"."""
     real = local_path(p)
     if not run: return b""
     try:
-        with open(real, "rb") as f: return f.read(MAX_BYTES)
+        with open(real, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            if size <= MAX_BYTES or part == "head": return f.read(MAX_BYTES)
+            if part != "tail":
+                raise CouldNot(f"{p} is {size} bytes, past the {MAX_BYTES}-byte read limit; read its end with tail -n <N> {p} first")
+            f.seek(size - MAX_BYTES)
+            data = f.read(MAX_BYTES)
+            return data[data.find(b"\n") + 1:]
     except OSError as e:
         raise CouldNot(f"could not read {p} ({e.strerror or type(e).__name__})")
 
@@ -297,7 +307,7 @@ def run_stage(stage, data, first, run):
         if name in TEXT:
             argv, file = text_args(name, args, allow_file=True)
             if file is None: raise Refuse(f"{name} comes first, so it needs the file to read (or put a read before it: gh api, curl, cat, ls)")
-            return text_tool(name, argv, read_file(file, run), run)
+            return text_tool(name, argv, read_file(file, run, name if name in ("head", "tail") else "all"), run)
         raise Refuse(f"'{name}' is not an allowed read ({TOOLS})")
     if name in TEXT:
         argv, _ = text_args(name, args, allow_file=False)

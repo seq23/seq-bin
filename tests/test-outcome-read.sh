@@ -88,6 +88,13 @@ rd "ls ~/Work/tasks | grep -c acted"; check "ls of an allowed folder piped to gr
 rd "cat ~/Work/tasks/acted.log | jq -R . | jq -s length"; check "jq reads the output so far: 4" eval '[ "$RC" -eq 0 ] && [ "$OUT" = 4 ]'
 rd "tail -n 1 ~/Work/tasks/acted.log"; check "tail -n 1: the last line" eval '[ "$RC" -eq 0 ] && [ "$OUT" = skipped ]'
 rd "grep -c acted ~/Work/tasks/gone.log"; check "a missing file is rc 4, could not read, never a count" eval '[ "$RC" -eq 4 ] && grep -q "^could not read: " <<<"$OUT"'
+# A log past the 5 MB read limit (4 Dec 2026: agent-poll.log is 6.6 MB): tail reads its END, so a line written today
+# is seen; cat, grep and wc of it would count only its head, so they are "could not read", never a wrong count.
+{ for _ in $(seq 1 60000); do printf 'old line %090d\n' 0; done; printf 'TODAY marker\n'; } > "$H/Library/Logs/big.log"
+rd "tail -n 5 ~/Library/Logs/big.log | grep -c TODAY"; check "tail of a log past the read limit reads its end" eval '[ "$RC" -eq 0 ] && [ "$OUT" = 1 ]'
+rd "head -n 1 ~/Library/Logs/big.log"; check "head of a log past the read limit reads its start" eval '[ "$RC" -eq 0 ] && grep -q "^old line" <<<"$OUT"'
+rd "grep -c TODAY ~/Library/Logs/big.log"; check "grep of a log past the read limit is rc 4, never a count of its head" eval '[ "$RC" -eq 4 ] && grep -q "read limit" <<<"$OUT"'
+rd "cat ~/Library/Logs/big.log | wc -l"; check "cat of a log past the read limit is rc 4" eval '[ "$RC" -eq 4 ] && grep -q "read limit" <<<"$OUT"'
 rd --explain "grep -c acted ~/Work/tasks/acted.log; touch $probe"; check "--explain refuses the same way" eval '[ "$RC" -eq 3 ] && [ ! -e "$probe" ]'
 rd ""; check "an empty check is refused" [ "$RC" -eq 3 ]
 if [ "$(uname)" = Darwin ]; then

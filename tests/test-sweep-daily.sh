@@ -13,7 +13,7 @@
 #     never run (owner ruling 3 Nov 2026); a Codex usage limit ends the run UNFINISHED, no claude;
 #   · every run ends with one banner; issues only for parked/stuck repos and
 #     run-level faults; a green run files nothing; nothing schedules a retry;
-#   · sleep is INTERRUPTED (not HUNG) and RESUMED on wake as the same attempt, a stall is HUNG, a TEMPFIX rejects the PR
+#   · sleep is INTERRUPTED (not HUNG) (the next night picks it up; resume-on-wake retired 4 Dec 2026), a stall is HUNG, a TEMPFIX rejects the PR
 #     without merging or closing it;
 #   · a state/pause-until date on or after today (America/Chicago) is a PAUSED row,
 #     exit 0 and NOTHING run (no lock, no probe, no gh, no codex); an expired date
@@ -261,7 +261,7 @@ check "a banner is sent even when green" grep -q '^\[notify:dry\] banner: "CI sw
 absent "a green run files no issue" grep -q 'notify:dry\] issue' "$LOGS/run-green.log"
 check "no round was run" [ "$(rounds)" -eq 0 ]
 check "no carryover is left" [ ! -f "$CARRY" ]
-check "the log names the next Tue/Sat 22:15 run, nothing more today" grep -q 'next run: 22:15 on the next Tue/Sat (launchd com.seq.ci-sweep). Nothing else runs today.' "$LOGS/run-green.log"
+check "the log names tomorrow's 22:00 night pass, nothing more today" grep -q 'next run: 22:00 CT tomorrow night (launchd com.seq.whats-broken-night). Nothing else runs today.' "$LOGS/run-green.log"
 check "nothing schedules a retry" no_retry_anywhere run-green
 
 # =============================================================================
@@ -401,29 +401,7 @@ else
 fi
 
 # =============================================================================
-echo "=== 8a. RESUME ON WAKE: the interrupted run picks up where it left off ==="
-# Owner, 12 Oct 2026: "just pick up where it left off if I close the lid and then re-open".
-# The REAL ci-sweep-resume-on-wake.sh reads scenario 8's INTERRUPTED row and execs the sweep:
-# same ledger row (one attempt for the 09:00 gate), same stop-by, its merges and dispatches.
-if [ "$(last_verdict)" != "MAIN-RED-INTERRUPTED" ]; then
-  bad "scenario 8 left no INTERRUPTED row; the resume cannot be exercised"
-else
-  setup red-a1 green
-  rows_before="$(grep -c . "$LEDGER")"
-  # sweep() puts its extra args before $SWEEP, so the resume script runs and $SWEEP is its ignored argument.
-  sweep run-resumed CI_SWEEP_BIN="$SWEEP" CI_SWEEP_TICK_SECS=1 "$ROOT/ci-sweep-resume-on-wake.sh"
-  check "the resume script decided to resume run-sleep" grep -q 'RESUMING run-sleep (attempt run-sleep) after sleep' "$LOGS/resume.log"
-  check "the resumed run says what it continues" grep -q 'RESUMED after sleep: continues run-sleep (ledger row run-sleep)' "$LOGS/run-resumed.log"
-  check "the resumed run carries the interrupted run's merges and dispatches" grep -q 'resumed from run-sleep: [0-9]* merge(s) and [0-9]* dispatch(es) carried' "$LOGS/run-resumed.log"
-  check "…and round 1 is briefed that it resumes run-sleep" grep -q 'RESUMED AFTER SLEEP' "$LOGS/run-resumed.d/carryover-1.md"
-  check "the same stop-by time as the interrupted run" [ "$(grep -oE 'stop by [0-9:]+' "$LOGS/run-sleep.log" | tail -1)" = "$(grep -oE 'stop by [0-9:]+' "$LOGS/run-resumed.log" | tail -1)" ]
-  check "the awake time already spent is carried against the hard kill" [ "$(cat "$LOGS/run-resumed.d/prior-awake-secs")" -gt 0 ]
-  check "ONE attempt: the ledger has the same number of rows" [ "$(grep -c . "$LEDGER")" -eq "$rows_before" ]
-  check "…the interrupted row now carries the resumed verdict and resumed-by" grep -qE $'\tMAIN-GREEN\trun-sleep\tresumed-by=run-resumed$' "$LEDGER"
-  absent "…and the resumed run has no row of its own" grep -qE $'\trun-resumed($|\t)' "$LEDGER"
-  CI_SWEEP_LOG_DIR="$LOGS" "$ROOT/ci-sweep-resume-on-wake.sh" > "$TMP/resume-again.out" 2>&1
-  check "a second tick after the resumed run ended green is a no-op" grep -q 'ended MAIN-GREEN — not a sleep interruption, nothing to resume' "$TMP/resume-again.out"
-fi
+# 8a (resume on wake) retired 4 Dec 2026 with com.seq.ci-sweep-resume: an interrupted run is the next night's carryover.
 
 # =============================================================================
 echo "=== 9. a stall with NO gap is HUNG, on awake time ==="
@@ -457,34 +435,22 @@ setup red-ab
 out="$(env PATH="$BIN:$PATH" CI_SWEEP_DRY_RUN=1 CI_SWEEP_LOG_DIR="$LOGS" CI_SWEEP_PROBE_BIN="$TMP/probe.sh" \
         CI_SWEEP_LAND_BIN="$TMP/land" CI_SWEEP_GITHUB_DIR="$TMP/github" "$SWEEP" 2>&1)"; rc=$?
 check "dry run exits 0 (rc=$rc)" [ "$rc" -eq 0 ]
-check "it names the schedule and the model" grep -q 'Tue+Sat 22:15 CT.*retry at 22:20' <<<"$out"
+check "it names the schedule and the model" grep -q 'nightly 22:00 CT through whats-broken night.*never retries itself' <<<"$out"
 check "…the engine (her model plan, routine)" grep -q 'engine: every round runs ai-run --role worker --routine: Codex -> agy Gemini -> agy Sonnet -> Claude -> API credit' <<<"$out"
 check "…and the repos round 1 would dispatch to, with their merge route" grep -q 'beta — build — merge route: gh' <<<"$out"
 check "no round was run" [ "$(rounds)" -eq 0 ]
 check "no lock was taken" [ ! -d "$LOGS/.lock" ]
 
 # =============================================================================
-# 13-14: the 09:00 retry note, read from the SAME ledger the standalone
-# ci-sweep-retry-if-red.sh reads (state/outcomes.tsv). The ledger accumulates
-# across every scenario above in this one test run, all dated "today" — that's
-# fine for last_verdict() (it only reads the tail), but this check counts
-# TODAY's rows, so it needs a clean ledger to mean anything.
-echo "=== 13. a non-green run that is the day's only run so far names the 22:20 retry ==="
+# 13 (4 Dec 2026): the retry slot is retired; a non-green run names tomorrow night's pass, never a retry tonight.
+echo "=== 13. a non-green run names tomorrow's 22:00 night pass, never a retry ==="
 setup green
 rm -f "$LEDGER"
 sweep run-retry1 PATH="$TMP/nogh:$BIN:$PATH"
 check "still MAIN-UNKNOWN (gh unauthenticated)" [ "$(last_verdict)" = "MAIN-UNKNOWN" ]
-check "the log names tonight's 22:20 retry, once" \
-  grep -q 'next run: 22:20 tonight, once (launchd com.seq.ci-sweep-retry -> ci-sweep-retry-if-red.sh) — this run did not end green.' \
+check "the log names tomorrow night's pass and no retry tonight" \
+  grep -q "next run: 22:00 CT tomorrow night (launchd com.seq.whats-broken-night), briefed with this run's carryover; nothing retries tonight." \
   "$LOGS/run-retry1.log"
-
-echo "=== 14. a SECOND non-green run today (the retry already ran) names the next Tue/Sat, not another retry ==="
-setup green
-sweep run-retry2 PATH="$TMP/nogh:$BIN:$PATH"
-check "still MAIN-UNKNOWN" [ "$(last_verdict)" = "MAIN-UNKNOWN" ]
-check "the log names the next Tue/Sat 22:15 run, not another retry" \
-  grep -q "next run: 22:15 on the next Tue/Sat (launchd com.seq.ci-sweep). Today's one retry already ran and was not green; nothing more today." \
-  "$LOGS/run-retry2.log"
 rm -f "$LEDGER"
 
 

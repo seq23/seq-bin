@@ -1,0 +1,5 @@
+# Retired launchd jobs: install-launchd.sh boots each out and moves its LaunchAgents copy to
+# ~/Archive/launchagents-retired/ (never deleted), and refuses to install it again. One label per line, then why.
+com.seq.ci-sweep	4 Dec 2026: replaced by com.seq.whats-broken-night (daily 22:00 CT) and com.seq.whats-broken-list (06:25 CT)
+com.seq.ci-sweep-retry	4 Dec 2026: the nightly pass runs every day, so there is no retry slot
+com.seq.ci-sweep-resume	4 Dec 2026: the nightly pass resumes from its own carryover the next night

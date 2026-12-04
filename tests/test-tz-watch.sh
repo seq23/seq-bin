@@ -20,12 +20,13 @@ for rel in scripts/ops/plist-central.mjs src/shared/boss/schedule/clock.mjs src/
 done
 
 mkdir -p "$T/src" "$T/agents" "$T/state" "$T/stubbin"
-cp "$BIN/launchd/com.seq.drive-backup.plist" "$BIN/launchd/com.seq.ci-sweep.plist" "$T/src/"
+cp "$BIN/launchd/com.seq.drive-backup.plist" "$BIN/launchd/com.seq.whats-broken-list.plist" "$BIN/launchd/retired.txt" "$T/src/"
 # Fake launchctl: records bootstraps; `list` names every installed job, PID 123 for any in $T/busy.
 cat > "$T/stubbin/launchctl" <<SH
 #!/bin/bash
 case "\$1" in
   bootstrap) echo "bootstrap \$3" >> "$T/lctl.log" ;;
+  bootout) echo "bootout \$2" >> "$T/lctl.log" ;;
   list) for f in "$T"/agents/*.plist; do l=\$(basename "\$f" .plist); if grep -qx "\$l" "$T/busy" 2>/dev/null; then printf '123\t0\t%s\n' "\$l"; else printf -- '-\t0\t%s\n' "\$l"; fi; done ;;
 esac
 exit 0
@@ -57,14 +58,21 @@ for _ in $(seq 1 300); do [ -s "$T/port" ] && break; sleep 0.1; done  # up to 30
 OPEN_LOOPS_URL="http://127.0.0.1:$(cat "$T/port")/intake"
 export LAUNCHD_RELOAD_STATE="$T/reload-state" PATH="$T/stubbin:$PATH" OPEN_LOOPS_URL BOSS_OS_REPO="$BOSS" LAUNCHCTL="$T/stubbin/launchctl" LAUNCH_AGENTS_DIR="$T/agents" LAUNCHD_SRC="$T/src" \
   TZ_WATCH_STATE="$T/state" TZ_WATCH_LOG="$T/tz.log" TZ_WATCH_NO_VAULT=1 BOSS_OPEN_LOOPS_TOKEN=olt_test
-INSTALL="seq-bin|$BIN/install-launchd.sh com.seq.drive-backup com.seq.ci-sweep"
+# A retired job still installed from before (4 Dec 2026: the CI sweep's three, launchd/retired.txt).
+printf '<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>com.seq.ci-sweep</string></dict></plist>\n' > "$T/agents/com.seq.ci-sweep.plist"
+export LAUNCHD_ARCHIVE="$T/archive"
+INSTALL="seq-bin|$BIN/install-launchd.sh com.seq.drive-backup com.seq.whats-broken-list"
 run(){ TZ_WATCH_ZONE="$1" TZ_WATCH_INSTALLERS="${2:-$INSTALL}" "$BIN/tz-watch.sh" > "$T/out" 2>&1; }
 hour(){ tr -d '\n\t ' < "$T/agents/$1.plist" | grep -o '<key>Hour</key><integer>[0-9]*</integer>' | head -1 | grep -o '[0-9]*</integer>' | grep -o '[0-9]*'; }
 boots(){ grep -c bootstrap "$T/lctl.log" 2>/dev/null || echo 0; }
 
 run America/New_York || bad "first Eastern run exited non-zero: $(tail -8 "$T/out")"
 [ "$(hour com.seq.drive-backup)" = 23 ] || bad "Eastern: 22:00 Central should be Hour 23, got $(hour com.seq.drive-backup)"
-[ "$(hour com.seq.ci-sweep)" = 23 ] || bad "Eastern: Tuesday 22:15 Central should be Hour 23, got $(hour com.seq.ci-sweep)"
+[ "$(hour com.seq.whats-broken-list)" = 7 ] || bad "Eastern: 06:25 Central should be Hour 7, got $(hour com.seq.whats-broken-list)"
+[ ! -e "$T/agents/com.seq.ci-sweep.plist" ] && grep -q "bootout gui/.*/com.seq.ci-sweep$" "$T/lctl.log" && ls "$T/archive"/com.seq.ci-sweep.plist.* >/dev/null 2>&1 \
+  || bad "the retired com.seq.ci-sweep was not booted out and archived by the installer"
+"$BIN/install-launchd.sh" com.seq.ci-sweep-retry > "$T/ret.out" 2>&1 && bad "installing a retired job exited 0"
+grep -q "NAMED STOP \[RETIRED_JOB\] com.seq.ci-sweep-retry" "$T/ret.out" || bad "installing a retired job was not NAMED STOP [RETIRED_JOB]: $(cat "$T/ret.out")"
 [ "$(cat "$T/state/seq-bin")" = "America/New_York 1" ] || bad "zone not recorded: $(cat "$T/state/seq-bin" 2>/dev/null)"
 b=$(boots); sum=$(cat "$T"/agents/*.plist | cksum)
 
@@ -75,7 +83,7 @@ grep -q "in step" "$T/out" || bad "unchanged zone did not say it was in step"
 
 run America/Chicago || bad "Central run exited non-zero"
 [ "$(hour com.seq.drive-backup)" = 22 ] || bad "Central: drive-backup should be Hour 22, got $(hour com.seq.drive-backup)"
-[ "$(hour com.seq.ci-sweep)" = 22 ] || bad "Central: ci-sweep should be Hour 22, got $(hour com.seq.ci-sweep)"
+[ "$(hour com.seq.whats-broken-list)" = 6 ] || bad "Central: whats-broken-list should be Hour 6, got $(hour com.seq.whats-broken-list)"
 
 echo com.seq.drive-backup > "$T/busy"; b=$(boots)
 run America/New_York || bad "deferred run exited non-zero"
@@ -84,7 +92,7 @@ grep -q "TZ_WATCH_DEFERRED" "$T/out" || bad "a running job did not defer the rei
 rm -f "$T/busy"
 run America/New_York || bad "back-to-Eastern run exited non-zero"
 [ "$(hour com.seq.drive-backup)" = 23 ] || bad "back to Eastern: drive-backup should be Hour 23 again, got $(hour com.seq.drive-backup)"
-[ "$(hour com.seq.ci-sweep)" = 23 ] || bad "back to Eastern: ci-sweep should be Hour 23 again"
+[ "$(hour com.seq.whats-broken-list)" = 7 ] || bad "back to Eastern: whats-broken-list should be Hour 7 again"
 
 run America/Chicago "broken|exit 7" && bad "a failing installer exited 0"
 grep -q "NAMED STOP \[TZ_WATCH_INSTALL_FAILED\] broken" "$T/out" || bad "a failing installer was not a named stop"

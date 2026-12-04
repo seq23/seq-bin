@@ -226,6 +226,11 @@ jobs:
       - name: pr-watch picks up every PR quiet 30+ min, never none-stuck on an outage, read-only on GitHub
         run: ./tests/test-pr-watch.sh
 
+      # 4 Dec 2026 (her words: "whatever in its place should also deal with stuck PRs at end of each day"): the nightly
+      # what's-broken pass and its 06:25 list replace the Tue/Sat CI sweep and its retry and resume jobs.
+      - name: whats-broken lands what is landable, hands red PRs to the workers, never lands a reviewer's PR, and its list never says green unread
+        run: ./tests/test-whats-broken.sh
+
       # 28 Nov 2026 token cuts: one-line answers for agents. A red names its check and first failing line; a gh
       # outage, an empty or unknown check list is "couldn't check", never green; test-quiet keeps the exit code.
       - name: quiet helpers (ci-status, test-quiet, pr-brief) never hide a failure
@@ -307,12 +312,6 @@ jobs:
       # Her design of 2026-09-23 (then once a day at 06:00; Mon+Fri 08:00 since 2 Oct 2026): park per repo, rounds while
       # progress, the sweep merges only what it read green, opus pinned, one summary.
       # Drives ci-sweep.sh end to end through fake claude/gh/land/probe/audit.
-      # 26 Sep 2026 (then daily 07:00/08:00): the retry gate found the primary run still in flight and lost the day's retry.
-      - name: the 09:00 retry gate waits for an in-flight run and decides from its row
-        run: ./tests/test-retry-gate.sh
-
-      - name: an interrupted sweep resumes on wake, and only that
-        run: ./tests/test-resume-on-wake.sh
       - name: ci-sweep.sh per-run design (tests/test-sweep-daily.sh) — park per repo, progress rounds, verified merges
         run: ./tests/test-sweep-daily.sh
 

@@ -162,6 +162,12 @@ discipline (worktree, tests, a PR you do not merge):
   red on it, drive its checks green — and the wrapper lands it like your own. If it is
   superseded or wrong, close it with a one-line reason instead. Either way the lane goes green
   when the PR is no longer open. Do not open a duplicate PR for the same change.
+- **The night pass hands you stuck PRs the same way** (whats-broken night, 4 Dec 2026): each line's
+  headline says what to do. Red: fix it on the PR's own branch and drive its checks green. "Land refuses
+  its description (CODES)": fill each named line truthfully from the diff, the task sheet and commands
+  you run now (`~/bin/pr-body-template.md`; `land --check <pr>` lists them); a claim you cannot prove is
+  deleted, never invented. Never write a reviewer's `Ship-ready: PASS` or `VERDICT` line, and never
+  merge a PR that needs a reviewer: `land` refuses it, and it stays open for her list.
 - **Only PRs this run opened, and grid PRs above, are merged.** To reuse yesterday's parked PR, open a new PR
   from it. A PR the audit names SUSPECT, or in a repo you parked, is left open for her.
 - **how-we-know is merged like every other repo** (her approval, 23 Sep 2026). What is

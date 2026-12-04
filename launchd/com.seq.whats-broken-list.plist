@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- What's broken (her words 4 Dec 2026: "whatever in its place should also deal with stuck PRs at end of each day"):
+     every morning 06:25 Central, whats-broken list: reads ONLY the last night pass records (red mains from its sweep probe, every stuck PR and what the night did) into the What is broken block in HANDOFF Today and one banner; a missing or stale night record is NOT READ, exit 3, never all green. MORNING class (boss-os Schedule row com.seq.whats-broken-list).
+     Versioned copy: ~/bin/launchd; install with ~/bin/install-launchd.sh com.seq.whats-broken-list. -->
+<dict>
+	<key>Label</key>
+	<string>com.seq.whats-broken-list</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>-lc</string>
+		<string>/Users/sequoiataylor/bin/whats-broken list</string>
+	</array>
+	<key>StartCalendarInterval</key>
+	<dict><key>Hour</key><integer>6</integer><key>Minute</key><integer>25</integer></dict>
+	<key>StandardOutPath</key>
+	<string>/Users/sequoiataylor/Library/Logs/whats-broken-list.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/sequoiataylor/Library/Logs/whats-broken-list.log</string>
+</dict>
+</plist>

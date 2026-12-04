@@ -547,9 +547,11 @@ check "…and no vault" no_vault
 
 check "pnp-listings (Claude in Chrome needs her claude.ai sign-in) keeps the plain stop: its ai-run call sets AI_RUN_NO_CREDIT=1" \
   grep -qE "AI_RUN_NO_CREDIT=1 .*AI_RUN_CLAUDE_ARGS='--chrome " "$ROOT/pnp-listings.sh"
-sa_worker="$(grep -E '^[^#]*"\$AI_RUN" --role worker' "$ROOT/shorts-arm.sh")"
-check "the scheduled shorts-arm worker is routine work: its one worker call passes --routine (her model plan, 4 Dec 2026)" \
-  eval '[ "$(printf "%s\n" "$sa_worker" | grep -c .)" -eq 1 ] && grep -q -- "--role worker --routine " <<<"$sa_worker"'
+shorts_worker_is_routine() { # exactly one worker call in shorts-arm.sh, and it passes --routine
+  local calls; calls="$(grep -E '^[^#]*"\$AI_RUN" --role worker' "$ROOT/shorts-arm.sh")"
+  [ "$(printf '%s\n' "$calls" | grep -c .)" -eq 1 ] && grep -q -- '--role worker --routine ' <<<"$calls"
+}
+check "the scheduled shorts-arm worker is routine work: its one worker call passes --routine (her model plan, 4 Dec 2026)" shorts_worker_is_routine
 check "the shorts-arm email (Gmail connector) keeps the plain stop: its brain call sets AI_RUN_NO_CREDIT=1" \
   grep -qE '^AI_RUN_NO_CREDIT=1 "\$AI_RUN" --role brain .*Gmail connector' "$ROOT/shorts-arm.sh"
 connector_calls="$(cd "$ROOT" && git ls-files 2>/dev/null | grep -vE '^(tests/|docs/|README\.md$|ai-run$)' | while IFS= read -r f; do

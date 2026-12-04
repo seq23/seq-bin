@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2016,SC2034  # the checks are eval strings, expanded when they run
 # lessons-adopt in a fake HOME, offline: a fake lessons-pass, ai-run, free reader, gh and decided; REAL git against a
 # local bare repo (her github.com/seq23 URL is rewritten to it), so commits, pushes and worktrees are real.
 # Proves: missing days are backfilled through lessons-pass; repeats (2+) across days become ONE PR each, biggest

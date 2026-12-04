@@ -3,7 +3,7 @@
 # into a scratch location and prove it reads"). launchd com.seq.restore-drill, the 2nd at 22:05 Central
 # (the night after the 1st's 22:05 snapshot; heavy work runs at night from 21 Nov 2026; a missed run fires on wake).
 #
-# A backup nobody has restored is a hope. Three drills, each on the newest REAL copy, in a private scratch
+# A backup nobody has restored is a hope. Four drills, each on the newest REAL copy, in a private scratch
 # folder that is deleted at the end, whatever happens:
 #   drive     the nightly Drive backup (gdrive:Mac-Backup, drive-backup.sh): ~/bin's copy comes back, rclone
 #             checks every file's MD5 against Drive on the way down, and every file the Mac has not changed
@@ -15,9 +15,13 @@
 #   d1        the Boss OS database: a fresh `wrangler d1 export` of production loads into SQLite, passes
 #             PRAGMA integrity_check, has at least DRILL_MIN_TABLES tables, and its standing_duties count
 #             equals the live database's.
+#   vault     the Boss OS NIGHTLY COPY (added 4 Dec 2026: it failed every night 6 Nov-3 Dec while this drill
+#             said "3 of 3 proven", because no drill looked at it). boss-os scripts/backup/vault-drill.mjs takes
+#             the newest complete copy from R2: no older than 2 days, the recorded size and SHA-256, restored
+#             into a scratch SQLite with every table counted back, five key tables against production.
 #
-#   ~/bin/restore-drill.sh            # all three (launchd)
-#   ~/bin/restore-drill.sh drive d1   # just these
+#   ~/bin/restore-drill.sh            # all four (launchd)
+#   ~/bin/restore-drill.sh drive d1   # just these (vault: the Boss OS nightly copy)
 #
 # Rule 0: prints `OUTPUT <n> backups restored and proven`; exit 0 only when every drill asked for passed.
 # A failed drill is NAMED STOP [RESTORE_DRILL_FAILED] (exit 1), an Open Loops row (stop RESTORE_DRILL, owner
@@ -27,6 +31,7 @@
 #
 # Test-only overrides: DRILL_HOME, DRILL_DRIVE_REMOTE, DRILL_SNAPSHOT_REMOTE, DRILL_SECURITY, DRILL_HDIUTIL,
 # DRILL_D1_EXPORT (a command that writes the SQL to $1), DRILL_D1_LIVE_COUNT (prints the live count),
+# DRILL_VAULT_CMD (stands in for vault-drill.mjs; given the scratch folder),
 # DRILL_NO_NOTIFY=1, DRILL_TODAY (YYYY-MM-DD).
 set -uo pipefail
 umask 077
@@ -138,12 +143,24 @@ drill_d1() {
   log "d1: production exported ($(( $(stat -f %z "$sql") / 1000000 )) MB) and restored: integrity ok, $tables tables, standing_duties $mine rows = live"
 }
 
+# ─── Drill 4: the Boss OS nightly copy (R2) ─────────────────────────────────────────────────────────
+drill_vault() {
+  local out rc
+  mkdir -p "$S/vault"
+  if [ -n "${DRILL_VAULT_CMD:-}" ]; then out=$("$DRILL_VAULT_CMD" "$S/vault" 2>&1); rc=$?
+  else out=$(cd "$VR" && npm run -s vault:run -- node scripts/backup/vault-drill.mjs --scratch "$S/vault" 2>&1); rc=$?; fi
+  printf '%s\n' "$out" | grep -v -i -E 'r2\.cloudflarestorage\.com|X-Amz-' >>"$LOG"
+  # Rule 0: a pass is exit 0 AND its OUTPUT line; anything else is a failed drill, never a quiet one.
+  [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q '^OUTPUT vault copy ' || { log "vault: the nightly copy did not restore (exit $rc): $(printf '%s\n' "$out" | grep -m1 'NAMED STOP')"; return 1; }
+  log "vault: $(printf '%s\n' "$out" | grep -m1 '^OUTPUT vault copy ' | sed 's/^OUTPUT //')"
+}
+
 # ─── The run ────────────────────────────────────────────────────────────────────────────────────────
-drills=("$@"); [ ${#drills[@]} -gt 0 ] || drills=(drive snapshot d1)
+drills=("$@"); [ ${#drills[@]} -gt 0 ] || drills=(drive snapshot d1 vault)
 log "=== restore drill $TODAY: ${drills[*]} (scratch $S) ==="
 passed=0; failed=()
 for d in "${drills[@]}"; do
-  case "$d" in drive|snapshot|d1) ;; *) echo "usage: restore-drill.sh [drive] [snapshot] [d1]" >&2; exit 64 ;; esac
+  case "$d" in drive|snapshot|d1|vault) ;; *) echo "usage: restore-drill.sh [drive] [snapshot] [d1] [vault]" >&2; exit 64 ;; esac
   if "drill_$d"; then passed=$((passed + 1)); else failed+=("$d"); fi
 done
 echo "OUTPUT $passed backups restored and proven" | tee -a "$LOG"

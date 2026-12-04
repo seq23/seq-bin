@@ -639,7 +639,9 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
   case "$verdict" in
     PASS)    nkey="outcome:$key:working";              ntext="$slugp $shortout: working — $seen" ;;
     FAIL)    nkey="outcome:$key:not-working";          ntext="$slugp $shortout: NOT WORKING — expected $(expected_words "$expect"); saw ${seen#saw }; look: $url" ;;
-    *)       nkey="outcome:$key:not-checked:$TODAY";   ntext="$slugp $shortout: COULDN'T CHECK — $seen; look: $url" ;;
+    # Boss OS's outcome-notice.mjs takes a not-checked line only with ": NOT CHECKED — " (its key's word); the verdict word
+    # she was promised follows it (4 Dec 2026: the first backfill's 26 COULDN'T CHECK lines were refused for lacking it).
+    *)       nkey="outcome:$key:not-checked:$TODAY";   ntext="$slugp $shortout: NOT CHECKED — COULDN'T CHECK — $seen; look: $url" ;;
   esac
   loopnote=""; lv="$verdict"
   proof_rows "$key" "$lv" "$seen" || loopnote=" (Open Loops could not be reached: a row waiting on this PR was left as it was)"

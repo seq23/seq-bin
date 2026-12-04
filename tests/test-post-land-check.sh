@@ -170,7 +170,7 @@ check "--dry-run runs no model" [ ! -f "$W/store/ai-calls" ]
 echo "=== OUTCOME-CHECK (rebuilt 27 Nov 2026): no shell, no logins; code reads, a model with NO tools judges, code posts ==="
 export POST_LAND_NOTICE="$W/bin/notice" POST_LAND_TODAY=2026-11-25
 # The stand-in keeps outcome-notice.mjs's own rule: --text is ONE line of 1 to 300 characters, else it refuses.
-printf '#!/bin/bash\n[ -z "${NOTICE_FAIL:-}" ] || exit 1\nn="$(printf "%%s" "$2" | python3 -c "import sys; t=sys.stdin.read(); print(len(t) if 0 < len(t) <= 300 and chr(10) not in t else 0)")"\n[ "$n" -gt 0 ] || { echo "outcome-notice: --text is one line of 1 to 300 characters"; exit 2; }\nprintf "%%s\\t%%s\\n" "$1" "$2" >> "%s/store/notices"\n' "$W" > "$W/bin/notice"; chmod +x "$W/bin/notice"
+printf '#!/bin/bash\n[ -z "${NOTICE_FAIL:-}" ] || exit 1\ncase "$1" in *:working) w=": working — ";; *:not-working) w=": NOT WORKING — ";; *) w=": NOT CHECKED — ";; esac\ncase "$2" in *"$w"*) ;; *) echo "outcome-notice: --text must say $w"; exit 2;; esac\nn="$(printf "%%s" "$2" | python3 -c "import sys; t=sys.stdin.read(); print(len(t) if 0 < len(t) <= 300 and chr(10) not in t else 0)")"\n[ "$n" -gt 0 ] || { echo "outcome-notice: --text is one line of 1 to 300 characters"; exit 2; }\nprintf "%%s\\t%%s\\n" "$1" "$2" >> "%s/store/notices"\n' "$W" > "$W/bin/notice"; chmod +x "$W/bin/notice"
 cat > "$W/bin/ai-run-down" <<'AI'
 #!/bin/bash
 echo x >> "$PLC_STORE/ai-calls"; echo "Claude usage limit reached" >&2; exit 1
@@ -249,7 +249,7 @@ for o in "no reader:READER_GONE" "missing file:grep -c acted ~/Work/tasks/gone.l
   if [ "$c" = READER_GONE ]; then due_list "$(oline "$FOUR")"; export POST_LAND_OUTCOME_READ="$W/nonexistent"; fi
   check "outage (${o%%:*}): exit 1, never PASS" [ "$(orun)" = 1 ]
   check "…(${o%%:*}) the line is COULDNT (closed), no model ran, the sheet's line 1 says COULDNT-CHECK" eval 'grep -q "^- OUTCOME-CHECK COULDNT o/app#5 " "$W/post-land-checks.md" && [ "$(calls)" = 0 ] && head -1 "$POST_LAND_TASKS/job5.md" | grep -q "^STATUS: COULDNT-CHECK o/app#5 aaa111 2026-11-25 — outcome not proven: "'
-  check "…(${o%%:*}) the comment says COULDNT-CHECK and the Notices line COULDN'T CHECK, in plain words" eval 'first | grep -q "^Outcome check (live): COULDNT-CHECK — " && grep -qE "^outcome:o/app#5:not-checked:2026-11-25	app #5 Noelle acts on her decisions: COULDN.T CHECK — the check (could not read the live system|printed nothing); look: https://github.com/o/app/pull/5#code$" "$W/store/notices"'
+  check "…(${o%%:*}) the comment says COULDNT-CHECK and the Notices line COULDN'T CHECK, in plain words" eval 'first | grep -q "^Outcome check (live): COULDNT-CHECK — " && grep -qE "^outcome:o/app#5:not-checked:2026-11-25	app #5 Noelle acts on her decisions: NOT CHECKED — COULDN.T CHECK — the check (could not read the live system|printed nothing); look: https://github.com/o/app/pull/5#code$" "$W/store/notices"'
   unset POST_LAND_OUTCOME_READ
 done
 check "replay of a COULDNT night: the line is closed, so a second run checks nothing and posts no second comment or Notices line" eval '[ "$(orun)" = 0 ] && [ "$(comments)" = 1 ] && [ "$(notices)" = 1 ] && [ "$(calls)" = 0 ]'
@@ -257,7 +257,7 @@ export POST_LAND_TODAY=2026-11-27
 check "…nor the next night: exactly ONE verdict for the PR, ever" eval '[ "$(orun)" = 0 ] && [ "$(comments)" = 1 ] && [ "$(notices)" = 1 ] && ! grep -q "not-checked:2026-11-27" "$W/store/notices"'
 echo "=== overdue (4 Dec 2026): a line past its by-day with no verdict gets ONE final run and closes; silence is impossible ==="
 reset; osheet; due_list "$(oline 'grep -c acted ~/Work/tasks/gone.log' '>=3' 2026-11-25)"
-check "2 days overdue, the check cannot read: exit 1, a final COULDN'T CHECK, the line closed" eval '[ "$(orun)" = 1 ] && grep -q "^- OUTCOME-CHECK COULDNT o/app#5 " "$W/post-land-checks.md" && grep -q "^outcome:o/app#5:not-checked:2026-11-27	app #5 Noelle acts on her decisions: COULDN.T CHECK — the check could not read the live system; look: " "$W/store/notices"'
+check "2 days overdue, the check cannot read: exit 1, a final COULDN'T CHECK, the line closed" eval '[ "$(orun)" = 1 ] && grep -q "^- OUTCOME-CHECK COULDNT o/app#5 " "$W/post-land-checks.md" && grep -q "^outcome:o/app#5:not-checked:2026-11-27	app #5 Noelle acts on her decisions: NOT CHECKED — COULDN.T CHECK — the check could not read the live system; look: " "$W/store/notices"'
 check "…and a banner says it was late" grep -q "^COULDN'T CHECK, 2 days late: app #5" "$W/store/banners"
 check "…the verdict log has exactly one line for it" eval '[ "$(grep -c " o/app#5 COULDN.T CHECK — the check could not read the live system — " "$W/post-land-verdicts.log")" = 1 ]'
 reset; osheet; due_list "$(oline "$FOUR" '>=3' 2026-11-24)"; export VERDICT_5="Outcome check (live): PASS — saw 4 of 4 decisions acted on"
@@ -416,7 +416,7 @@ unset POST_LAND_RETRY_SECS
 echo "=== Outcome: none (4 Dec 2026): a land that declared no outcome still ends in ONE posted verdict ==="
 reset; osheet "STATUS: PASS o/app#5 aaa111 2026-11-25"
 due_list "- OUTCOME-CHECK DUE o/app#5 aaa111 — task:job5 by:2026-11-25 expect:none — outcome: none — two operator scripts run by hand on the preview — check: none"
-check "expect:none: a final COULDN'T CHECK naming why, no check run, no model; exit 1" eval '[ "$(orun --same-day o/app#5)" = 1 ] && [ "$(calls)" = 0 ] && grep -q "^- OUTCOME-CHECK COULDNT o/app#5 " "$W/post-land-checks.md" && grep -qx "outcome:o/app#5:not-checked:2026-11-25	app #5 (Outcome: none): COULDN.T CHECK — no live outcome was declared: two operator scripts run by hand on the preview; look: https://github.com/o/app/pull/5#code" "$W/store/notices"'
+check "expect:none: a final COULDN'T CHECK naming why, no check run, no model; exit 1" eval '[ "$(orun --same-day o/app#5)" = 1 ] && [ "$(calls)" = 0 ] && grep -q "^- OUTCOME-CHECK COULDNT o/app#5 " "$W/post-land-checks.md" && grep -qx "outcome:o/app#5:not-checked:2026-11-25	app #5 (Outcome: none): NOT CHECKED — COULDN.T CHECK — no live outcome was declared: two operator scripts run by hand on the preview; look: https://github.com/o/app/pull/5#code" "$W/store/notices"'
 check "…the PR comment says nothing was checked live" eval 'first | grep -q "^Outcome check (live): COULDNT-CHECK — no live outcome was declared" && jq -r ".[-1].body" "$CJ" | grep -q "Nothing was checked live"'
 
 echo "=== outage: GitHub unreachable ends COULDN'T CHECK and exit 1, never PASS ==="

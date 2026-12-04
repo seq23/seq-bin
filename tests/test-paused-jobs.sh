@@ -48,6 +48,7 @@ grep -q 'OUTPUT apply-pauses: 4 held' <<<"$out" && ok || no "apply-pauses summar
 reboot
 for l in com.t.dated com.t.manual com.t.gone com.t.oldfolder; do loaded "$l" && no "$l loaded after reboot" || ok; done
 loaded com.t.keep && ok || no "com.t.keep (not paused) lost after reboot"
+grep -q "^.* PAUSES_REAL applied: 4 held" "$PAUSED_JOBS_LOG" && ok || no "no PAUSES_REAL log line"
 [ -f "$T/LaunchAgents.paused/com.t.dated.plist" ] && ok || no "dated file not in LaunchAgents.paused"
 [ -f "$T/LaunchAgents.retired/com.t.gone.plist" ] && ok || no "retired file not in LaunchAgents.retired"
 [ -f "$T/LaunchAgents.paused/com.t.oldfolder.plist" ] && ok || no "old pause folder file not moved to the one place"

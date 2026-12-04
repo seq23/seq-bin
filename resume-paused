@@ -14,7 +14,7 @@ BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LCTL="${LAUNCHCTL:-launchctl}"
 AGENTS="${LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
 LIST="${PAUSED_JOBS_FILE:-$HOME/.config/paused-jobs.tsv}"
-LOG="${PAUSED_JOBS_LOG:-$HOME/.config/paused-jobs.log}"
+LOG="${PAUSED_JOBS_LOG:-$HOME/Library/Logs/paused-jobs.log}"
 DOM="gui/$(id -u)"
 if [ "${1:-}" = "--now" ] && [ -n "${2:-}" ]; then due="$2"
 else due="$("$BIN/paused-jobs" due)" || { echo "NAMED STOP [PAUSED_LIST_UNREADABLE] nothing resumed"; exit 1; }; fi

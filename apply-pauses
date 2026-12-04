@@ -39,7 +39,7 @@ for l in $held; do
 done
 [ $DRY -eq 1 ] && { echo "OUTPUT apply-pauses --dry-run: $n held job(s); nothing changed"; exit 0; }
 rmdir "$AGENTS"/paused-*/ 2>/dev/null
-echo "$(date '+%F %T') applied: $n held, $unloaded unloaded, $moved file(s) moved${bad:+, FAILED:$bad}" >> "${PAUSED_JOBS_LOG:-$HOME/.config/paused-jobs.log}"
+echo "$(date '+%F %T') ${bad:+NOT_}PAUSES_REAL applied: $n held, $unloaded unloaded, $moved file(s) moved${bad:+, FAILED:$bad}" >> "${PAUSED_JOBS_LOG:-$HOME/Library/Logs/paused-jobs.log}"
 if [ -n "$bad" ]; then
   echo "NAMED STOP [PAUSE_NOT_REAL] $n held, $unloaded unloaded, $moved moved; still able to run:$bad"
   exit 1

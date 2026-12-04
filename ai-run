@@ -11,11 +11,26 @@
 #           There is NO paid OpenAI API (that is money): a Codex logged in with an API key is refused.
 #   brain   planning, deciding, reviewing, summarising for her, company-brain writes -> `claude -p`
 #           (--model opus and --dangerously-skip-permissions, as the scheduled jobs ran it).
-# A Codex usage limit hands the run to Claude (her yes 6 Nov 2026); only with AI_RUN_NO_CLAUDE_FALLBACK=1
-# does it wait for the reset: exit 75 and NAMED STOP [CODEX_LIMIT] resets <time from Codex's own message>.
-# Codex missing or not logged in with ChatGPT (callers such as ci-sweep hand that to Claude themselves):
-#   NAMED STOP [CODEX_UNAVAILABLE] ...   (exit 69)
-# A Claude usage limit (her plan's 5-hour or weekly window) runs the SAME prompt ONCE more on the free
+# THE CHAINS (her model plan, draft 3, her yes 4 Dec 2026; the order and every model id are set once, just below
+# `set -uo pipefail`). A lane that cannot answer hands the SAME prompt to the next lane; each hand-off is one usage-log
+# line (stop=<REASON>_TO_<NEXT>, lane=, next=, why=), never silent:
+#   worker  codex -> agy gemini-4-neon-high -> agy claude-sonnet-5-5-high -> claude opus (her plan) -> the API credit
+#   brain   claude opus (her plan) -> agy claude-opus-5-5-high -> agy gemini-4-neon-xhigh -> codex -> the API credit
+# Reasons: CODEX_LIMIT / CODEX_UNAVAILABLE / CODEX_EMPTY; AGY_LIMIT (agy usage shows the model's group at 0%: skipped
+# WITHOUT calling it; or agy's own "quota reached" refusal) / AGY_UNAVAILABLE / AGY_TIMEOUT / AGY_ERROR / AGY_EMPTY;
+# CLAUDE_LIMIT / CLAUDE_UNAVAILABLE. When the last lane falls, the run ends on that lane's named stop (below).
+# Antigravity (`agy`) runs non-interactively: --print, stdin /dev/null, every permission pre-approved, its Google AI
+# credits switched off for the run, bounded by AI_RUN_AGY_MAX_SECS (default AI_RUN_MAX_SECS). Its `agy usage` read is
+# bounded by AI_RUN_AGY_USAGE_SECS (default 20); a read that fails is "unknown" and the lane runs.
+# Kept as before: AI_RUN_NO_CLAUDE_FALLBACK=1 keeps a worker on Codex alone (a limit is exit 75 NAMED STOP [CODEX_LIMIT]);
+# a brain run with Claude-only settings (AI_RUN_CLAUDE_ARGS, AI_RUN_BARE, AI_RUN_NO_CREDIT) stays on Claude (then the
+# credit unless AI_RUN_NO_CREDIT), since Antigravity and Codex cannot honour them.
+# HER ASKS vs ROUTINE (--routine, or AI_RUN_ROUTINE=1; scheduled callers): a routine worker run that finds Codex out on
+# usage and both Antigravity lanes spent, with Codex back within 24 hours, ends exit 75 NAMED STOP [WAIT_FOR_CODEX_RESET]
+# instead of using Claude. A reset Codex did not give counts as within 24 hours once; the caller's next run uses Claude.
+# Her own asks (no --routine) go to Claude at once.
+# Codex missing or not logged in with ChatGPT is CODEX_UNAVAILABLE (exit 69 only when no lane follows).
+# The API credit (the last lane): after a Claude usage limit (her plan's 5-hour or weekly window), the SAME prompt runs ONCE on the free
 # $200/month API credit (her words 27 Nov 2026: "background jobs for free $200 api credit. ----only after
 # plan runs out"). The plan is always asked first; the key is the Boss OS vault's ANTHROPIC_API_KEY, read
 # by `npm run -s vault:run` for that one run and never held, printed or exported by this script. The
@@ -27,7 +42,8 @@
 #     network down, a limit of its own), or the caller set AI_RUN_NO_CREDIT=1: exit 76 and
 #       NAMED STOP [CLAUDE_LIMIT] resets <time from Claude's own message>
 #     with one line above it saying the free credit was tried once and why it did not run. Never a second
-#     try, never Codex or a free model (23 Nov 2026: "she can use claude and stop when credits run
+#     try; nothing runs after the credit (it is the last lane). Superseded for the brain role by her 4 Dec 2026 plan,
+#     which puts Antigravity and Codex before the credit; the old ruling (23 Nov 2026: "she can use claude and stop when credits run
 #     out...no need for free bad llms here"): the caller saves where it was and the next slot resumes.
 # `claude -p` may print the notice and exit 0 ("[result:success] You've hit your weekly limit · resets 9am"),
 # so the notice is read from the output: a short run (<= 600 chars) that is the notice, on any exit code.
@@ -98,6 +114,20 @@
 # Exit: the engine's own code; 75 CODEX_LIMIT / PAUSED / RUN_CAP; 76 CLAUDE_LIMIT; 124 TIME_CAP;
 # 69 CODEX_UNAVAILABLE / CLAUDE_UNAVAILABLE; 64 usage.
 set -uo pipefail
+
+# --- THE CHAINS: her model plan, draft 3 (her yes 4 Dec 2026: "ok yes go with draft 3"). Every model id is here, once. ---
+#   worker  Codex -> Antigravity Gemini -> Antigravity Claude Sonnet -> Claude Opus on her plan -> the API credit (last)
+#   brain   Claude Opus on her plan -> Antigravity Claude Opus -> Antigravity Gemini -> Codex -> the API credit (last)
+AGY_WORKER_GEMINI="gemini-4-neon-high"
+AGY_WORKER_CLAUDE="claude-sonnet-5-5-high"
+AGY_BRAIN_CLAUDE="claude-opus-5-5-high"
+AGY_BRAIN_GEMINI="gemini-4-neon-xhigh"
+CLAUDE_MODEL="${AI_RUN_CLAUDE_MODEL:-opus}"
+WORKER_CHAIN="codex agy:$AGY_WORKER_GEMINI agy:$AGY_WORKER_CLAUDE claude credit"
+BRAIN_CHAIN="claude agy:$AGY_BRAIN_CLAUDE agy:$AGY_BRAIN_GEMINI codex credit"
+# Antigravity at 0% would otherwise spend her Google AI credits ("useG1Credits": true in her agy settings; measured
+# 4 Dec 2026: a run at 0% answered, the same run with this setting was refused "Individual quota reached"). Never saved.
+AGY_SETTINGS='{"useG1Credits":false}'
 
 # --- the credit child: the ONE process that holds the key (started by vault:run, see credit_run) ----
 # vault:run puts EVERY vault secret in its child's environment. This drops each name the caller did not
@@ -187,12 +217,13 @@ if [ "${1:-}" = --signin-child ]; then
 fi
 
 usage() {
-  echo 'usage: ai-run --role worker|brain [--cwd DIR] [--network] [--out FILE] -- "<prompt>"   (or the prompt on stdin)' >&2
+  echo 'usage: ai-run --role worker|brain [--cwd DIR] [--network] [--routine] [--out FILE] -- "<prompt>"   (or the prompt on stdin)' >&2
   exit "${1:-64}"
 }
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"   # absolute: vault:run starts it from boss-os
-ROLE="" CWD="" NETWORK=0 OUT="" PROMPT="" HAVE_PROMPT=0
+ROLE="" CWD="" NETWORK=0 OUT="" PROMPT="" HAVE_PROMPT=0 ROUTINE=0
+[ "${AI_RUN_ROUTINE:-}" = 1 ] && ROUTINE=1   # the same as --routine, for a caller that can only set its environment
 while [ $# -gt 0 ]; do
   case "$1" in
     --role)    [ $# -ge 2 ] || usage; ROLE="$2"; shift 2 ;;
@@ -202,6 +233,7 @@ while [ $# -gt 0 ]; do
     --out)     [ $# -ge 2 ] || usage; OUT="$2"; shift 2 ;;
     --out=*)   OUT="${1#*=}"; shift ;;
     --network) NETWORK=1; shift ;;
+    --routine) ROUTINE=1; shift ;;
     --)        shift; if [ $# -gt 0 ]; then PROMPT="$*"; HAVE_PROMPT=1; fi; break ;;
     -h|--help) usage 0 ;;
     *)         echo "ai-run: unknown argument: $1" >&2; usage ;;
@@ -250,17 +282,12 @@ stop() { # stop <code> <NAME> <text>
   exit "$1"
 }
 
-ENGINE_KIND=""
-case "$ROLE" in
-  brain) ENGINE_KIND=claude; ENGINE=claude ;;
-  worker)
-    case "${AI_RUN_WORKER:-}" in
-      ""|codex) ENGINE_KIND=codex; ENGINE=codex ;;
-      claude)   ENGINE_KIND=claude; ENGINE=claude-override ;;
-      *) echo "ai-run: AI_RUN_WORKER must be unset, codex or claude (got '$AI_RUN_WORKER')" >&2; exit 64 ;;
-    esac ;;
+case "${AI_RUN_WORKER:-}" in
+  ""|codex|claude) ;;
+  *) echo "ai-run: AI_RUN_WORKER must be unset, codex or claude (got '$AI_RUN_WORKER')" >&2; exit 64 ;;
 esac
-# TEST ONLY: treat the plan as limited without asking it. A real job can never take this road to the credit.
+CLAUDE_FIRST=0   # the run's first lane is Claude: the brain role, or her AI_RUN_WORKER=claude override
+{ [ "$ROLE" = brain ] || [ "${AI_RUN_WORKER:-}" = claude ]; } && CLAUDE_FIRST=1
 TEST_LIMITED=0
 if [ -n "${AI_RUN_TEST_PLAN_LIMITED:-}" ]; then
   case "${AI_RUN_CALLER:-}" in
@@ -279,7 +306,7 @@ if [ -n "${AI_RUN_CREDIT_NOW:-}" ]; then
     *) echo "NAMED STOP [CREDIT_NOW_ONLY] AI_RUN_CREDIT_NOW is for her talk command only (AI_RUN_CALLER=talk); nothing ran."
        log_line 64 CREDIT_NOW_ONLY; exit 64 ;;
   esac
-  [ "$ENGINE_KIND" = claude ] && [ -z "${AI_RUN_NO_CREDIT:-}" ] ||
+  [ "$CLAUDE_FIRST" -eq 1 ] && [ -z "${AI_RUN_NO_CREDIT:-}" ] ||
     { echo "NAMED STOP [CREDIT_NOW_ONLY] AI_RUN_CREDIT_NOW needs a Claude run with the credit allowed; nothing ran."; log_line 64 CREDIT_NOW_ONLY; exit 64; }
 fi
 # AI_RUN_LIVE=<file> (with AI_RUN_CREDIT_NOW): the credit run's event stream, the key's value replaced, is
@@ -292,7 +319,7 @@ fi
 # THE PLAN FIRST, ALWAYS. A caller started under vault:run carries the vault's ANTHROPIC_API_KEY, and
 # `claude -p` would bill that key before her plan and switch her connectors off. This process drops it;
 # the only run that gets a key is the one credit_run starts, and that key comes from the vault itself.
-[ "$ENGINE_KIND" = claude ] && unset ANTHROPIC_API_KEY
+# (Dropped by lane_claude and lane_credit, just before claude starts.)
 
 # --- where the output goes ----------------------------------------------------------------------
 if [ -n "$OUT" ]; then
@@ -300,10 +327,8 @@ if [ -n "$OUT" ]; then
   mkdir -p "$(dirname "$OUT")" || { echo "NAMED STOP [NO_OUT_DIR] cannot create the directory of $OUT"; exit 64; }
   touch "$OUT" || { echo "NAMED STOP [NO_OUT_FILE] cannot write $OUT"; exit 64; }
   DEST="$OUT"
-  START_BYTES="$(wc -c < "$OUT" | tr -d ' ')"
 else
   DEST="$(mktemp "${TMPDIR:-/tmp}/ai-run.XXXXXX")"
-  START_BYTES=0
 fi
 CREDIT_DIR=""   # the credit run's private directory (credit_run); only the files this script put there are removed
 # shellcheck disable=SC2329  # invoked by the trap below
@@ -327,17 +352,16 @@ if [ "${AI_RUN_IGNORE_PAUSE:-}" != 1 ] && [ -r "$PAUSE_FILE" ]; then
     stop 75 PAUSED "the pause file $PAUSE_FILE does not hold a date (YYYY-MM-DD) — no model ran. Fix it with: ai-pause <date> or ai-pause off"
   fi
 fi
-if [ "$ENGINE_KIND" = claude ]; then
-  MAX_RUNS="${AI_RUN_MAX_RUNS:-100}"
-  [[ "$MAX_RUNS" =~ ^[0-9]+$ ]] || { echo "ai-run: AI_RUN_MAX_RUNS must be a whole number (got '$MAX_RUNS')" >&2; exit 64; }
-  if [ "$MAX_RUNS" -gt 0 ] && [ -r "$LOG" ]; then
-    RUNS_TODAY="$(awk -F'\t' -v d="$(date +%Y-%m-%d)" -v c="caller=$CALLER" \
-      'index($1, d) == 1 && $3 ~ /^engine=claude/ && $4 == c && $0 !~ /stop=(PAUSED|RUN_CAP)/ { n++ } END { print n + 0 }' "$LOG" 2>/dev/null)"
-    [ "${RUNS_TODAY:-0}" -ge "$MAX_RUNS" ] &&
-      stop 75 RUN_CAP "$CALLER has already made $RUNS_TODAY Claude runs today (cap $MAX_RUNS, AI_RUN_MAX_RUNS) — no model ran; this work waits for tomorrow."
-  fi
-fi
-
+run_cap() { # before any Claude run, the plan's or the credit's: the day's runs per caller, counted from the usage log
+  local max="${AI_RUN_MAX_RUNS:-100}" n
+  [[ "$max" =~ ^[0-9]+$ ]] || { echo "ai-run: AI_RUN_MAX_RUNS must be a whole number (got '$max')" >&2; exit 64; }
+  [ "$max" -gt 0 ] && [ -r "$LOG" ] || return 0
+  n="$(awk -F'\t' -v d="$(date +%Y-%m-%d)" -v c="caller=$CALLER" \
+    'index($1, d) == 1 && $3 ~ /^engine=claude/ && $4 == c && $0 !~ /stop=(PAUSED|RUN_CAP)/ { n++ } END { print n + 0 }' "$LOG" 2>/dev/null)"
+  [ "${n:-0}" -ge "$max" ] &&
+    stop 75 RUN_CAP "$CALLER has already made $n Claude runs today (cap $max, AI_RUN_MAX_RUNS) — no model ran; this work waits for tomorrow."
+  return 0
+}
 # --- build the command --------------------------------------------------------------------------
 toml_list() { # newline-separated paths -> ["a","b"]
   awk 'NF && !seen[$0]++ { gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); printf "%s\"%s\"", (n++ ? "," : ""), $0 } END { }' |
@@ -352,24 +376,27 @@ writable_roots() {
   fi
 }
 
-if [ "$ENGINE_KIND" = codex ]; then
-  CODEX="${AI_RUN_CODEX_BIN:-$(command -v codex || echo /opt/homebrew/bin/codex)}"
-  [ -x "$CODEX" ] || stop 69 CODEX_UNAVAILABLE "no codex CLI at $CODEX — install it (brew install codex) and run: codex login"
-  if ! STATUS="$("$CODEX" login status 2>&1 < /dev/null)"; then
-    stop 69 CODEX_UNAVAILABLE "codex is not logged in ($(printf '%s' "$STATUS" | head -1)) — run: codex login (with her ChatGPT account)"
+# Each builder sets CMD for its engine, or calls lane_fall (below) and returns 1 when that engine cannot be used.
+codex_cmd() { # codex_cmd [answer-file]: with a file, Codex's last message is written there (the brain role's answer)
+  local codex="${AI_RUN_CODEX_BIN:-$(command -v codex || echo /opt/homebrew/bin/codex)}" status roots
+  [ -x "$codex" ] || { lane_fall 69 CODEX_UNAVAILABLE "no codex CLI at $codex — install it (brew install codex) and run: codex login"; return 1; }
+  if ! status="$("$codex" login status 2>&1 < /dev/null)"; then
+    lane_fall 69 CODEX_UNAVAILABLE "codex is not logged in ($(printf '%s' "$status" | head -1)) — run: codex login (with her ChatGPT account)"; return 1
   fi
   # Her ChatGPT plan only. An API-key login bills per token, which is money (owner ruling 3 Nov 2026).
-  printf '%s' "$STATUS" | grep -qi 'chatgpt' ||
-    stop 69 CODEX_UNAVAILABLE "codex is logged in without ChatGPT ($(printf '%s' "$STATUS" | head -1)); an API key bills per token — run: codex logout && codex login"
-  CMD=("$CODEX" exec -s workspace-write --skip-git-repo-check --color never)
+  printf '%s' "$status" | grep -qi 'chatgpt' ||
+    { lane_fall 69 CODEX_UNAVAILABLE "codex is logged in without ChatGPT ($(printf '%s' "$status" | head -1)); an API key bills per token — run: codex logout && codex login"; return 1; }
+  CMD=("$codex" exec -s workspace-write --skip-git-repo-check --color never)
   [ -n "$CWD" ] && CMD+=(-C "$CWD")
   [ "$NETWORK" -eq 1 ] && CMD+=(-c sandbox_workspace_write.network_access=true)
-  ROOTS="$(writable_roots)"
-  [ -n "$ROOTS" ] && CMD+=(-c "sandbox_workspace_write.writable_roots=$(printf '%s\n' "$ROOTS" | toml_list)")
+  roots="$(writable_roots)"
+  [ -n "$roots" ] && CMD+=(-c "sandbox_workspace_write.writable_roots=$(printf '%s\n' "$roots" | toml_list)")
+  [ -n "${1:-}" ] && CMD+=(-o "$1")
   CMD+=("$PROMPT")
-else
-  CLAUDE="${AI_RUN_CLAUDE_BIN:-$(command -v claude || echo /opt/homebrew/bin/claude)}"
-  [ -x "$CLAUDE" ] || stop 69 CLAUDE_UNAVAILABLE "no claude CLI at $CLAUDE"
+}
+claude_cmd() {
+  local claude="${AI_RUN_CLAUDE_BIN:-$(command -v claude || echo /opt/homebrew/bin/claude)}"
+  [ -x "$claude" ] || { lane_fall 69 CLAUDE_UNAVAILABLE "no claude CLI at $claude"; return 1; }
   if [ -n "${AI_RUN_CLAUDE_ARGS+set}" ]; then
     set -f; read -r -a EXTRA <<< "$AI_RUN_CLAUDE_ARGS"; set +f
   else
@@ -380,31 +407,75 @@ else
     1) EXTRA=(--tools "" --setting-sources ""); AI_RUN_MCP=none ;;
     *) echo "ai-run: AI_RUN_BARE must be unset or 1 (got '$AI_RUN_BARE')" >&2; exit 64 ;;
   esac
-  CMD=("$CLAUDE" -p --model "${AI_RUN_CLAUDE_MODEL:-opus}" ${EXTRA[@]+"${EXTRA[@]}"})
+  CMD=("$claude" -p --model "$CLAUDE_MODEL" ${EXTRA[@]+"${EXTRA[@]}"})
   case "${AI_RUN_MCP:-}" in
     "") ;;
     none) CMD+=(--strict-mcp-config --mcp-config '{"mcpServers":{}}') ;;
     *) echo "ai-run: AI_RUN_MCP must be unset or none (got '$AI_RUN_MCP')" >&2; exit 64 ;;
   esac
-fi
-
+}
+# Antigravity runs non-interactively: --print (one prompt, then it exits), stdin /dev/null, every tool permission
+# auto-approved (as Claude's runs are) so it can edit and commit in the worktree and never waits for a person, its own
+# --print-timeout plus this script's watchdog, and $AGY_SETTINGS so it never spends her Google AI credits.
+agy_cmd() { # agy_cmd <agy> <model>
+  local d
+  CMD=("$1" --model "$2" --dangerously-skip-permissions --settings "$AGY_SETTINGS" --print-timeout "${AGY_SECS}s")
+  while IFS= read -r d; do [ -n "$d" ] && CMD+=(--add-dir "$d"); done < <(writable_roots | awk '!seen[$0]++')
+  CMD+=("--print=$PROMPT")   # attached with =: a prompt that starts with "-" is never read as a flag
+}
+# agy usage: "ok", "out <group> <window> 0%, resets <time>", or "unknown <why>". Bounded by AGY_USAGE_SECS; a read
+# that fails is "unknown", never "has room" (the lane then runs, and agy's own quota refusal is read from its output).
+agy_quota() { # agy_quota <agy> <gemini|claude>
+  local node f p w rc
+  node="$(command -v node || echo /opt/homebrew/bin/node)"
+  [ -x "$node" ] || { echo "unknown (no node to read agy usage)"; return 0; }
+  f="$(mktemp "${TMPDIR:-/tmp}/ai-run-agy.XXXXXX")" || { echo "unknown (no temp file)"; return 0; }
+  "$1" usage --json < /dev/null > "$f" 2> /dev/null & p=$!
+  ( sleep "$AGY_USAGE_SECS" & SL=$!; trap 'kill $SL 2>/dev/null; exit 0' TERM; wait $SL; kill -TERM "$p" 2>/dev/null ) & w=$!
+  wait "$p"; rc=$?
+  kill -TERM "$w" 2>/dev/null; wait "$w" 2>/dev/null
+  if [ "$rc" -ne 0 ]; then rm -f "$f"; echo "unknown (agy usage exit $rc)"; return 0; fi
+  read -r -d '' _airun_quota <<'JS'
+const fs = require("fs"), [f, want] = process.argv.slice(1);
+const say = (s) => { console.log(String(s).replace(/\s+/g, " ").slice(0, 200)); process.exit(0); };
+let j; try { j = JSON.parse(fs.readFileSync(f, "utf8")); } catch { say("unknown (agy usage was not JSON)"); }
+const groups = j && j.command && j.command.data && j.command.data.groups;
+if (!Array.isArray(groups)) say("unknown (agy usage listed no groups)");
+const g = groups.find((x) => x && typeof x.name === "string" && (want === "gemini" ? /gemini/i : /claude/i).test(x.name));
+if (!g || !Array.isArray(g.buckets) || !g.buckets.length) say(`unknown (agy usage has no ${want} group)`);
+const live = g.buckets.filter((b) => b && !b.disabled);
+const out = live.find((b) => typeof b.remaining_fraction === "number" && b.remaining_fraction <= 0);
+if (out) say(`out ${g.name} ${out.name || out.window || "limit"} 0%, resets ${out.reset_time || "unknown"}`);
+if (live.length && live.every((b) => typeof b.remaining_fraction === "number" && b.remaining_fraction > 0)) say("ok");
+say(`unknown (agy usage gave no readable ${want} allowance)`);
+JS
+  "$node" -e "$_airun_quota" "$f" "$2" 2> /dev/null || echo "unknown (agy usage could not be read)"
+  rm -f "$f"
+}
 # --- run it, forwarding a kill to the engine (a watchdog or a cap kills THIS pid) ----------------
 CHILD="" RC=0 CAPPED=""
 MAX_SECS="${AI_RUN_MAX_SECS:-3600}"
 [[ "$MAX_SECS" =~ ^[0-9]+$ ]] || MAX_SECS=3600
+# Antigravity is always bounded (a night run must never hang on it): its own --print-timeout and the watchdog below.
+AGY_SECS="${AI_RUN_AGY_MAX_SECS:-$MAX_SECS}"
+[[ "$AGY_SECS" =~ ^[1-9][0-9]*$ ]] || AGY_SECS=3600
+AGY_USAGE_SECS="${AI_RUN_AGY_USAGE_SECS:-20}"
+[[ "$AGY_USAGE_SECS" =~ ^[1-9][0-9]*$ ]] || AGY_USAGE_SECS=20
 # shellcheck disable=SC2329  # invoked by the traps below and by the time cap in wait_child
 forward() { # the credit run's claude sits under npm and vault:run, which pass no signal on, so it is killed by its own pid
   [ -n "$CHILD" ] && kill -TERM "$CHILD" 2>/dev/null
   [ -n "$CREDIT_DIR" ] && [ -s "$CREDIT_DIR/pid" ] && kill -TERM "$(cat "$CREDIT_DIR/pid")" 2>/dev/null
 }
 wait_child() { # waits for $CHILD to end, through any trap; sets RC, and CAPPED when the time cap stopped it
-  local watch="" marker=""
+  local watch="" marker="" cap=0
   CAPPED=""
-  # The time cap (Claude runs only, the plan's and the credit's alike): a watchdog stops the engine at the cap
-  # and leaves a marker, so a capped run is named as one, never mistaken for the engine's own failure.
-  if [ "$ENGINE_KIND" = claude ] && [ "$MAX_SECS" -gt 0 ]; then
+  # The time cap (Claude runs, the plan's and the credit's alike, and Antigravity runs; never Codex, her ChatGPT plan):
+  # a watchdog stops the engine at the cap and leaves a marker, so a capped run is named as one, never mistaken for
+  # the engine's own failure.
+  case "$ENGINE_KIND" in claude) cap="$MAX_SECS" ;; agy) cap="$AGY_SECS" ;; esac
+  if [ "$cap" -gt 0 ]; then
     marker="$(mktemp "${TMPDIR:-/tmp}/ai-run-cap.XXXXXX")"; rm -f "$marker"
-    ( sleep "$MAX_SECS" & SL=$!; trap 'kill $SL 2>/dev/null; exit 0' TERM; wait $SL
+    ( sleep "$cap" & SL=$!; trap 'kill $SL 2>/dev/null; exit 0' TERM; wait $SL
       kill -0 "$CHILD" 2>/dev/null && { : > "$marker"; forward; } ) &
     watch=$!
   fi
@@ -423,19 +494,6 @@ wait_child() { # waits for $CHILD to end, through any trap; sets RC, and CAPPED 
   [ -n "$watch" ] && { kill -TERM "$watch" 2>/dev/null; wait "$watch" 2>/dev/null; }
   if [ -n "$marker" ] && [ -e "$marker" ]; then rm -f "$marker"; CAPPED=1; fi
 }
-if [ -n "$CWD" ]; then cd "$CWD" || exit 64; fi
-T0=$SECONDS
-trap forward TERM INT HUP
-if [ "$ENGINE_KIND" = codex ]; then
-  "${CMD[@]}" < /dev/null >> "$DEST" 2>&1 &
-  CHILD=$!; wait_child
-elif [ "$TEST_LIMITED" -eq 0 ] && [ "$CREDIT_NOW" -eq 0 ]; then
-  printf '%s' "$PROMPT" | "${CMD[@]}" >> "$DEST" 2>&1 &   # $! is claude itself, the last in the pipe
-  CHILD=$!; wait_child
-fi
-trap - TERM INT HUP
-END_BYTES="$(wc -c < "$DEST" | tr -d ' ')"
-
 # --- the Mac's Claude sign-in has ended: ONCE more on the vault's one-year sign-in --------------------
 # Her `claude setup-token` (saved 28 Nov 2026 as the vault's ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN, one year) is her
 # PLAN, never the API key. It is used only when the Mac's own sign-in has ended, because a run on it has no
@@ -478,53 +536,6 @@ vault_signin() { # sets SIGNIN to the vault's Claude sign-in (rc 0), or SIGNIN_W
   [ -n "$SIGNIN_WHY" ] || SIGNIN_WHY="VAULT_UNREADABLE: the Boss OS vault did not open or did not answer within $secs s"
   return 1
 }
-if [ "$ENGINE_KIND" = claude ] && [ "$TEST_LIMITED" -eq 0 ] && [ "$CREDIT_NOW" -eq 0 ] && [ -z "$CAPPED" ] &&
-   tail -c +"$((START_BYTES + 1))" "$DEST" | signed_out; then
-  if vault_signin; then
-    # The notice goes (the caller would read it as the answer), cut only while the file still ends with what this run wrote.
-    [ "$(wc -c < "$DEST" | tr -d ' ')" = "$END_BYTES" ] && dd if=/dev/null of="$DEST" bs=1 seek="$START_BYTES" 2>/dev/null
-    trap forward TERM INT HUP
-    printf '%s' "$PROMPT" | CLAUDE_CODE_OAUTH_TOKEN="$SIGNIN" "${CMD[@]}" >> "$DEST" 2>&1 &
-    CHILD=$!; SIGNIN=""; wait_child
-    trap - TERM INT HUP
-    END_BYTES="$(wc -c < "$DEST" | tr -d ' ')"
-    LOG_EXTRA="signin=vault"
-  else
-    echo "The Mac's Claude sign-in has ended and the vault's one-year sign-in was not used: ${SIGNIN_WHY#*: }." >> "$DEST"
-    END_BYTES="$(wc -c < "$DEST" | tr -d ' ')"
-    LOG_EXTRA="signin=${SIGNIN_WHY%%:*}"
-  fi
-fi
-
-# Claude's output is printed further down, once it is known not to be a limit notice that the credit run replaces.
-[ -n "$OUT" ] || [ "$ENGINE_KIND" = claude ] || cat "$DEST"
-if [ -n "$CAPPED" ]; then
-  [ -n "$OUT" ] || cat "$DEST"
-  stop 124 TIME_CAP "the Claude run for $CALLER was stopped at its $MAX_SECS-second cap (AI_RUN_MAX_SECS) — what it printed before then is kept."
-fi
-
-# --- a Codex usage limit: the work waits for the reset -------------------------------------------
-# Only Codex's own error line counts, and only on a failed exit, near the end: a run that merely
-# PRINTED such a line (a test fixture, this file) and finished is not a limit.
-if [ "$ENGINE_KIND" = codex ] && [ "$RC" -ne 0 ]; then
-  LIMIT_LINE="$(tail -c +"$((START_BYTES + 1))" "$DEST" | tail -n 60 |
-    grep -iE '^(\[[^]]*\])?[^[:alpha:]]*(error:)?[[:space:]]*(you.{1,3}ve hit your usage limit|.*usage_limit_reached)' | tail -1)"
-  if [ -n "$LIMIT_LINE" ]; then
-    RESET="$(printf '%s' "$LIMIT_LINE" | grep -oiE 'try again (at|in) [^.]+' | head -1 | sed -E 's/^[Tt]ry again (at )?//')"
-    # 6 Nov 2026, her yes: a Codex usage limit HANDS THE WORK TO CLAUDE (then the job's free routes); it never
-    # waits for the reset. AI_RUN_NO_CLAUDE_FALLBACK=1 keeps the old wait (tests, or a job that must not use Claude).
-    if [ -z "${AI_RUN_NO_CLAUDE_FALLBACK:-}" ] && [ "${AI_RUN_WORKER:-}" != claude ]; then
-      log_line "$RC" CODEX_LIMIT_TO_CLAUDE
-      echo "Codex is out of usage (resets ${RESET:-unknown}); handing this run to Claude." >> "$DEST"
-      [ -n "$OUT" ] || echo "Codex is out of usage (resets ${RESET:-unknown}); handing this run to Claude."
-      FB=(--role "$ROLE"); [ -n "$CWD" ] && FB+=(--cwd "$CWD"); [ -n "$OUT" ] && FB+=(--out "$OUT"); [ "$NETWORK" -eq 1 ] && FB+=(--network)
-      printf '%s' "$PROMPT" | AI_RUN_WORKER=claude AI_RUN_CALLER="$CALLER" "$0" "${FB[@]}"
-      exit $?
-    fi
-    stop 75 CODEX_LIMIT "resets ${RESET:-unknown (Codex gave no reset time: $(printf '%s' "$LIMIT_LINE" | cut -c1-160))} — the work waits for the reset (Claude fallback switched off for this job)."
-  fi
-fi
-
 # --- a Claude usage limit: ONCE more on the free API credit, then the named stop ------------------
 # Only a SHORT run counts (a real answer that discusses limits runs to paragraphs), and only Claude's
 # own wording: "You've hit your weekly limit · resets Oct 30 at 9am (America/New_York)", "5-hour limit
@@ -592,55 +603,259 @@ credit_run() {
   CREDIT=ok
 }
 
-if [ "$ENGINE_KIND" = claude ]; then
-  LIMITED=0 TRIMMED="" RESET=""
-  if [ "$TEST_LIMITED" -eq 1 ]; then
-    LIMITED=1; RESET="unknown (test-only switch: the plan was not asked)"
-  elif [ "$CREDIT_NOW" -eq 1 ]; then
-    LIMITED=1; RESET="n/a (talk: the plan was not asked)"
-  elif TRIMMED="$(tail -c +"$((START_BYTES + 1))" "$DEST" | claude_limit)"; then
-    LIMITED=1
-    RESET="$(printf '%s' "$TRIMMED" | grep -oiE 'resets? (at |in )?[^|]{1,60}' | head -1 | sed -E 's/^[Rr]esets? (at )?//; s/[[:space:]]+$//')"
-    if [ -z "$RESET" ]; then
-      EPOCH="$(printf '%s' "$TRIMMED" | grep -oE '\|[[:space:]]*[0-9]{10}' | grep -oE '[0-9]{10}' | head -1)"
-      [ -n "$EPOCH" ] && RESET="$(date -r "$EPOCH" '+%b %-d at %-I:%M%p %Z' 2>/dev/null || date -d "@$EPOCH" '+%b %-d at %-I:%M%p %Z' 2>/dev/null)"
-    fi
+# --- the lanes --------------------------------------------------------------------------------------
+# Each lane runs the prompt at most once and ends one of two ways: LANE_RESULT=answered (its exit code is the run's and its
+# output the answer), or lane_fall: it could not answer, FALL_NAME says why, and FALL_CODE/FALL_TEXT are the named stop the
+# run ends with when no lane is left. The loop at the bottom logs every fall (lane, reason, next lane) and moves on.
+LANE_RESULT="" FALL_CODE="" FALL_NAME="" FALL_TEXT="" FALL_NOTE="" LANE_START=0 END_BYTES=0
+CODEX_LIMITED=0 CODEX_RESET="" CLAUDE_RESET="" CLAUDE_TRIMMED="" CHAIN_TRIED=""
+lane_fall() { LANE_RESULT=fall FALL_CODE="$1" FALL_NAME="$2" FALL_TEXT="$3"; }
+size_of() { wc -c < "$1" | tr -d ' '; }
+start_engine() { # start_engine prompt|null: CMD, its stdin the prompt or /dev/null, appended to DEST; a kill reaches it
+  trap forward TERM INT HUP
+  if [ "$1" = prompt ]; then
+    printf '%s' "$PROMPT" | "${CMD[@]}" >> "$DEST" 2>&1 &   # $! is the engine itself, the last in the pipe
+  else
+    "${CMD[@]}" < /dev/null >> "$DEST" 2>&1 &
   fi
-  if [ "$LIMITED" -eq 1 ]; then
-    WAITS="resets ${RESET:-unknown (Claude gave no reset time: $(printf '%s' "$TRIMMED" | cut -c1-160))} — the work waits for the reset; no Codex or free fallback."
-    if [ -n "${AI_RUN_NO_CREDIT:-}" ]; then   # the job needs her claude.ai sign-in, which a key does not carry
-      [ -n "$OUT" ] || cat "$DEST"
-      stop 76 CLAUDE_LIMIT "$WAITS"
-    fi
-    [ "$CREDIT_NOW" -eq 1 ] || log_line "$RC" "$([ "$TEST_LIMITED" -eq 1 ] && echo TEST_PLAN_LIMITED_TO_CREDIT || echo CLAUDE_LIMIT_TO_CREDIT)"
-    ENGINE=claude-credit
-    if credit_run; then
-      # The answer IS the job's output. The plan's notice goes: the caller's own limit check would read it
-      # as a limit. In --out it is cut only while the file still ends with exactly what this run's plan
-      # try wrote; if anything else has been added since, nothing is cut and the answer is appended.
-      if [ -n "$OUT" ]; then
-        [ "$(wc -c < "$OUT" | tr -d ' ')" = "$END_BYTES" ] && dd if=/dev/null of="$OUT" bs=1 seek="$START_BYTES" 2>/dev/null
-        cat "$CREDIT_DIR/answer" >> "$OUT"
-      else
-        cat "$CREDIT_DIR/answer"
-      fi
-      LOG_EXTRA="$(printf 'cost_usd=%s\tkey_source=%s\tprompt=restarted' "$CREDIT_COST" "$CREDIT_SRC")"
-      log_line 0
-      exit 0
-    fi
-    # A run that started on the key may have spent some of the credit: its cost goes in the record too, as
-    # the number Claude reported or "unknown" (a stopped run reports none), never as nothing.
-    LOG_EXTRA="credit=$CREDIT"
-    [ -z "$CREDIT_RAN" ] || LOG_EXTRA="$(printf 'credit=%s\tcost_usd=%s' "$CREDIT" "$CREDIT_COST")"
-    [ "$CREDIT_NOW" -eq 0 ] || stop 76 CREDIT_STOP "the free API credit did not answer: $CREDIT_WHY"
-    [ -n "$OUT" ] || cat "$DEST"
-    NOTE="The free API credit was tried once and did not run: $CREDIT_WHY"
-    echo "$NOTE"
-    [ -n "$OUT" ] && echo "$NOTE" >> "$OUT"
-    stop 76 CLAUDE_LIMIT "$WAITS"
-  fi
-  [ -n "$OUT" ] || cat "$DEST"
-fi
+  CHILD=$!; wait_child
+  trap - TERM INT HUP
+  END_BYTES="$(size_of "$DEST")"
+}
+lane_out() { tail -c +"$((LANE_START + 1))" "$DEST"; }   # what this lane printed
 
-log_line "$RC"
-exit "$RC"
+lane_codex() {
+  local answer="" line reset
+  ENGINE=codex ENGINE_KIND=codex
+  # The brain role's answer is Codex's last message, never its transcript (a caller reads it as the answer).
+  [ "$ROLE" = brain ] && { answer="$(mktemp "${TMPDIR:-/tmp}/ai-run-answer.XXXXXX")" || answer=""; }
+  codex_cmd "$answer" || { [ -n "$answer" ] && rm -f "$answer"; return 0; }
+  start_engine null
+  # Only Codex's own error line counts, and only on a failed exit, near the end: a run that merely
+  # PRINTED such a line (a test fixture, this file) and finished is not a limit.
+  if [ "$RC" -ne 0 ]; then
+    line="$(lane_out | tail -n 60 |
+      grep -iE '^(\[[^]]*\])?[^[:alpha:]]*(error:)?[[:space:]]*(you.{1,3}ve hit your usage limit|.*usage_limit_reached)' | tail -1)"
+    if [ -n "$line" ]; then
+      reset="$(printf '%s' "$line" | grep -oiE 'try again (at|in) [^.]+' | head -1 | sed -E 's/^[Tt]ry again (at )?//')"
+      CODEX_LIMITED=1 CODEX_RESET="$reset"
+      lane_fall 75 CODEX_LIMIT "resets ${reset:-unknown (Codex gave no reset time: $(printf '%s' "$line" | cut -c1-160))} — the work waits for the reset (Claude fallback switched off for this job)."
+      [ -n "$answer" ] && rm -f "$answer"
+      return 0
+    fi
+  fi
+  if [ -n "$answer" ]; then
+    if [ "$RC" -eq 0 ] && ! grep -q '[^[:space:]]' "$answer" 2>/dev/null; then
+      rm -f "$answer"; lane_fall 69 CODEX_EMPTY "Codex finished but answered nothing"; return 0
+    fi
+    if [ -s "$answer" ] && [ "$(size_of "$DEST")" = "$END_BYTES" ]; then
+      dd if=/dev/null of="$DEST" bs=1 seek="$LANE_START" 2>/dev/null; cat "$answer" >> "$DEST"
+    fi
+    rm -f "$answer"
+  fi
+  LANE_RESULT=answered   # any other Codex failure is the job's own, and its exit code is passed through
+}
+
+lane_agy() { # lane_agy <model>
+  local model="$1" agy group q line
+  ENGINE="agy:$model" ENGINE_KIND=agy
+  agy="${AI_RUN_AGY_BIN:-$(command -v agy || echo "$HOME/.local/bin/agy")}"
+  [ -x "$agy" ] || { lane_fall 69 AGY_UNAVAILABLE "no agy CLI at $agy"; return 0; }
+  case "$model" in gemini-*) group=gemini ;; *) group=claude ;; esac   # agy usage: "Gemini Models", "Claude and GPT models"
+  q="$(agy_quota "$agy" "$group")"
+  case "$q" in
+    out\ *) lane_fall 75 AGY_LIMIT "agy usage shows ${q#out } — skipped, not called"; return 0 ;;
+    ok) ;;
+    *) LOG_EXTRA="usage=${q#unknown }" ;;
+  esac
+  agy_cmd "$agy" "$model"
+  start_engine null
+  [ -z "$CAPPED" ] || { lane_fall 124 AGY_TIMEOUT "agy was still running at its $AGY_SECS-second cap and was stopped"; return 0; }
+  if [ "$RC" -ne 0 ]; then
+    # agy's own refusal, on a failed exit: "error: Individual quota reached…" and "AGY_ERROR: {…RESOURCE_EXHAUSTED (code 429)…}".
+    line="$(lane_out | tail -n 40 | grep -iE '^(error:|AGY_ERROR:).*(RESOURCE_EXHAUSTED|quota reached|code 429)' | head -1 | cut -c1-160)"
+    if [ -n "$line" ]; then lane_fall 75 AGY_LIMIT "agy refused: $line"
+    else lane_fall "$RC" AGY_ERROR "agy exit $RC: $(lane_out | grep -m1 '[^[:space:]]' | cut -c1-160)"; fi
+    return 0
+  fi
+  lane_out | grep -q '[^[:space:]]' || { lane_fall 69 AGY_EMPTY "agy finished but answered nothing"; return 0; }
+  LANE_RESULT=answered
+}
+
+lane_claude() {
+  local line
+  ENGINE=claude ENGINE_KIND=claude
+  [ "$ROLE" = worker ] && [ "${AI_RUN_WORKER:-}" = claude ] && ENGINE="claude-override"
+  unset ANTHROPIC_API_KEY   # THE PLAN FIRST: a key from the caller's environment never reaches claude (see credit_run)
+  run_cap
+  claude_cmd || return 0
+  start_engine prompt
+  # The Mac's Claude sign-in has ended: ONCE more on the vault's one-year sign-in (see vault_signin above).
+  if [ -z "$CAPPED" ] && lane_out | signed_out; then
+    if vault_signin; then
+      # The notice goes (the caller would read it as the answer), cut only while the file still ends with what this run wrote.
+      [ "$(size_of "$DEST")" = "$END_BYTES" ] && dd if=/dev/null of="$DEST" bs=1 seek="$LANE_START" 2>/dev/null
+      trap forward TERM INT HUP
+      printf '%s' "$PROMPT" | CLAUDE_CODE_OAUTH_TOKEN="$SIGNIN" "${CMD[@]}" >> "$DEST" 2>&1 &
+      CHILD=$!; SIGNIN=""; wait_child
+      trap - TERM INT HUP
+      END_BYTES="$(size_of "$DEST")"
+      LOG_EXTRA="signin=vault"
+    else
+      echo "The Mac's Claude sign-in has ended and the vault's one-year sign-in was not used: ${SIGNIN_WHY#*: }." >> "$DEST"
+      END_BYTES="$(size_of "$DEST")"
+      LOG_EXTRA="signin=${SIGNIN_WHY%%:*}"
+    fi
+  fi
+  if [ -n "$CAPPED" ]; then
+    [ -n "$OUT" ] || cat "$DEST"
+    stop 124 TIME_CAP "the Claude run for $CALLER was stopped at its $MAX_SECS-second cap (AI_RUN_MAX_SECS) — what it printed before then is kept."
+  fi
+  # A Claude usage limit: only a SHORT run in Claude's own wording counts (claude_limit above).
+  if line="$(lane_out | claude_limit)"; then
+    CLAUDE_TRIMMED="$line"
+    CLAUDE_RESET="$(printf '%s' "$line" | grep -oiE 'resets? (at |in )?[^|]{1,60}' | head -1 | sed -E 's/^[Rr]esets? (at )?//; s/[[:space:]]+$//')"
+    if [ -z "$CLAUDE_RESET" ]; then
+      EPOCH="$(printf '%s' "$line" | grep -oE '\|[[:space:]]*[0-9]{10}' | grep -oE '[0-9]{10}' | head -1)"
+      [ -n "$EPOCH" ] && CLAUDE_RESET="$(date -r "$EPOCH" '+%b %-d at %-I:%M%p %Z' 2>/dev/null || date -d "@$EPOCH" '+%b %-d at %-I:%M%p %Z' 2>/dev/null)"
+    fi
+    lane_fall 76 CLAUDE_LIMIT "$(waits_text)"
+    return 0
+  fi
+  LANE_RESULT=answered
+}
+waits_text() { # the CLAUDE_LIMIT stop's text: Claude's own reset time, and what else was tried
+  local tail="no Codex or free fallback."
+  case " $CHAIN " in *" codex "*|*" agy:"*) tail="every lane was tried ($CHAIN_TRIED)." ;; esac
+  printf 'resets %s — the work waits for the reset; %s' \
+    "${CLAUDE_RESET:-unknown (Claude gave no reset time: $(printf '%s' "$CLAUDE_TRIMMED" | cut -c1-160))}" "$tail"
+}
+
+# THE LAST LANE: the same prompt ONCE on the free API credit (see credit_run). Never a second try. Part B of the model
+# plan (Boss OS) adds the monthly credit ledger and cap; HOOK: its check goes here, before credit_run, and reads the
+# cost_usd this lane writes to the usage log.
+lane_credit() {
+  ENGINE=claude ENGINE_KIND=claude
+  unset ANTHROPIC_API_KEY
+  run_cap
+  claude_cmd || return 0
+  if [ "$TEST_LIMITED" -eq 1 ]; then
+    CLAUDE_RESET="unknown (test-only switch: the plan was not asked)"
+    log_line 0 TEST_PLAN_LIMITED_TO_CREDIT
+  elif [ "$CREDIT_NOW" -eq 1 ]; then
+    CLAUDE_RESET="n/a (talk: the plan was not asked)"
+  fi
+  ENGINE="claude-credit"
+  if credit_run; then
+    cat "$CREDIT_DIR/answer" >> "$DEST"   # the answer IS the job's output
+    LOG_EXTRA="$(printf 'cost_usd=%s\tkey_source=%s\tprompt=restarted' "$CREDIT_COST" "$CREDIT_SRC")"
+    RC=0; LANE_RESULT=answered
+    return 0
+  fi
+  # A run that started on the key may have spent some of the credit: its cost goes in the record too, as
+  # the number Claude reported or "unknown" (a stopped run reports none), never as nothing.
+  LOG_EXTRA="credit=$CREDIT"
+  [ -z "$CREDIT_RAN" ] || LOG_EXTRA="$(printf 'credit=%s\tcost_usd=%s' "$CREDIT" "$CREDIT_COST")"
+  [ "$CREDIT_NOW" -eq 0 ] || stop 76 CREDIT_STOP "the free API credit did not answer: $CREDIT_WHY"
+  FALL_NOTE="The free API credit was tried once and did not run: $CREDIT_WHY"
+  lane_fall 76 CLAUDE_LIMIT "$(waits_text)"
+}
+
+# --- her asks vs routine work (her plan, 4 Dec 2026) ---------------------------------------------------
+# A --routine worker run that finds Codex out on usage and every free lane spent does not use Claude when Codex is back
+# within 24 hours: exit 75, NAMED STOP [WAIT_FOR_CODEX_RESET]. A reset Codex did not give is taken as within 24 hours ONCE:
+# when this caller's last run ended on that unknown-reset wait, this run goes on to Claude. Her own asks never wait.
+reset_secs() { # Codex's reset text -> seconds from now, or nothing when it cannot be read
+  local t="${1//,/}" n u s=0 any=0 when now
+  now="$(date +%s)"
+  case "$t" in
+    in\ *)
+      set -f; set -- ${t#in }; set +f
+      while [ $# -ge 2 ]; do
+        n="$1" u="$2"; shift 2
+        [[ "$n" =~ ^[0-9]+$ ]] || return 0
+        case "$u" in day*) s=$((s + n * 86400)) ;; hour*|hr*) s=$((s + n * 3600)) ;; min*) s=$((s + n * 60)) ;; sec*) ;; *) return 0 ;; esac
+        any=1
+      done
+      [ $# -eq 0 ] && [ "$any" -eq 1 ] && echo "$s"
+      return 0 ;;
+  esac
+  t="$(printf '%s' "$t" | sed -E 's/([0-9])(st|nd|rd|th)/\1/; s/[[:space:]]+$//')"
+  case "$t" in
+    *[0-9][0-9][0-9][0-9]*)   # "Nov 7 2026 3:05 PM"
+      when="$(date -j -f '%b %d %Y %I:%M %p' "$t" +%s 2>/dev/null || date -d "$t" +%s 2>/dev/null)" ;;
+    *)                        # "3:05 PM": the next time the clock shows it
+      when="$(date -j -f '%I:%M %p' "$t" +%s 2>/dev/null || date -d "$t" +%s 2>/dev/null)"
+      [ -n "$when" ] && [ "$when" -lt "$now" ] && when=$((when + 86400)) ;;
+  esac
+  [[ "$when" =~ ^[0-9]+$ ]] || return 0
+  [ "$when" -lt "$now" ] && when="$now"
+  echo $((when - now))
+}
+routine_wait() { # called just before the worker's Claude lane
+  local secs prev
+  [ "$ROUTINE" -eq 1 ] && [ "$CODEX_LIMITED" -eq 1 ] || return 0
+  ENGINE="" LOG_EXTRA=""
+  secs="$(reset_secs "$CODEX_RESET")"
+  if [ -n "$secs" ]; then
+    [ "$secs" -le 86400 ] || return 0
+    LOG_EXTRA="reset=$CODEX_RESET"
+    stop 75 WAIT_FOR_CODEX_RESET "Codex resets ${CODEX_RESET} (within 24 hours) and every free lane is out ($CHAIN_TRIED); this routine run waits for Codex instead of using Claude."
+  fi
+  prev="$(awk -F'\t' -v c="caller=$CALLER" '$4 == c && $0 !~ /\tnext=/ { l = $0 } END { print l }' "$LOG" 2>/dev/null)"
+  case "$prev" in *"	stop=WAIT_FOR_CODEX_RESET	reset=unknown"*) return 0 ;; esac
+  LOG_EXTRA="reset=unknown"
+  stop 75 WAIT_FOR_CODEX_RESET "Codex gave no reset time, so it is taken as within 24 hours this once and every free lane is out ($CHAIN_TRIED); this routine run waits, and the next one goes to Claude."
+}
+
+# --- the chain ---------------------------------------------------------------------------------------
+# A brain run with Claude-only settings (its own flags, no tools, or her claude.ai sign-in) stays on Claude: Antigravity
+# and Codex cannot honour them. AI_RUN_NO_CLAUDE_FALLBACK=1 keeps a worker on Codex alone; AI_RUN_NO_CREDIT=1 drops the credit.
+if [ "$CREDIT_NOW" -eq 1 ] || [ "$TEST_LIMITED" -eq 1 ]; then CHAIN="credit"
+elif [ "$ROLE" = worker ] && [ "${AI_RUN_WORKER:-}" = claude ]; then CHAIN="claude credit"
+elif [ "$ROLE" = worker ] && [ -n "${AI_RUN_NO_CLAUDE_FALLBACK:-}" ]; then CHAIN="codex"
+elif [ "$ROLE" = worker ]; then CHAIN="$WORKER_CHAIN"
+elif [ -n "${AI_RUN_CLAUDE_ARGS+set}${AI_RUN_BARE:-}${AI_RUN_NO_CREDIT:-}" ]; then CHAIN="claude credit"
+else CHAIN="$BRAIN_CHAIN"; fi
+[ -z "${AI_RUN_NO_CREDIT:-}" ] || CHAIN="${CHAIN% credit}"
+[ "$CHAIN" = credit ] && [ -n "${AI_RUN_NO_CREDIT:-}" ] && { ENGINE=claude; stop 76 CLAUDE_LIMIT "resets unknown (test-only switch: the plan was not asked) — the work waits for the reset; no Codex or free fallback."; }
+set -f; read -r -a LANES <<< "$CHAIN"; set +f
+
+if [ -n "$CWD" ]; then cd "$CWD" || exit 64; fi
+i=0
+while [ "$i" -lt "${#LANES[@]}" ]; do
+  LANE="${LANES[$i]}" NEXT="${LANES[$((i + 1))]:-}"
+  LANE_RESULT="" FALL_NOTE="" LOG_EXTRA="" CAPPED="" RC=0 T0=$SECONDS
+  LANE_START="$(size_of "$DEST")"; END_BYTES="$LANE_START"
+  [ "$LANE" = claude ] && [ "$ROLE" = worker ] && routine_wait
+  case "$LANE" in
+    codex) lane_codex ;;
+    claude) lane_claude ;;
+    credit) lane_credit ;;
+    agy:*) lane_agy "${LANE#agy:}" ;;
+  esac
+  CHAIN_TRIED="${CHAIN_TRIED:+$CHAIN_TRIED, }$LANE ${FALL_NAME:-}"
+  [ "$LANE_RESULT" = answered ] && break
+  [ -n "$NEXT" ] || break
+  # No silent fallthrough: one usage-log line names this lane, why it could not answer, and the next lane.
+  WHY="$(printf '%s' "$FALL_TEXT" | tr '\t\n' '  ' | cut -c1-200)"
+  case "$NEXT" in agy:*) NEXT_KIND=AGY ;; *) NEXT_KIND="$(printf '%s' "$NEXT" | tr '[:lower:]' '[:upper:]')" ;; esac
+  LOG_EXTRA="${LOG_EXTRA:+$LOG_EXTRA	}lane=$LANE	next=$NEXT	why=$WHY"
+  log_line "$RC" "${FALL_NAME}_TO_$NEXT_KIND"
+  # Its output goes (a caller would read a limit notice as the answer), cut only while the file still ends with it.
+  [ "$(size_of "$DEST")" = "$END_BYTES" ] && dd if=/dev/null of="$DEST" bs=1 seek="$LANE_START" 2>/dev/null
+  NOTE="ai-run: lane $LANE could not answer ($FALL_NAME: $WHY); next lane: $NEXT."
+  # A worker's output is a transcript, so the hand-off is in it; a brain's is the answer, so the hand-off goes to stderr.
+  if [ "$ROLE" = worker ]; then echo "$NOTE" >> "$DEST"; else echo "$NOTE" >&2; fi
+  FALL_NAME=""
+  i=$((i + 1))
+done
+if [ "$LANE_RESULT" = answered ]; then
+  [ -n "$OUT" ] || cat "$DEST"
+  log_line "$RC"
+  exit "$RC"
+fi
+# Every lane fell: the run ends on the last lane's named stop, with what it printed.
+[ -n "$OUT" ] || cat "$DEST"
+if [ -n "$FALL_NOTE" ]; then echo "$FALL_NOTE"; [ -n "$OUT" ] && echo "$FALL_NOTE" >> "$OUT"; fi
+stop "$FALL_CODE" "$FALL_NAME" "$FALL_TEXT"

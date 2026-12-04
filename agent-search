@@ -124,7 +124,12 @@ notice() { # $1 key $2 text -> rc 0 written
   local m; m="$STATE/notice-$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
   [ -e "$m" ] && return 0
   if [ -n "${AGENT_SEARCH_NOTICE:-}" ]; then "$AGENT_SEARCH_NOTICE" "$1" "$2" </dev/null
-  else (cd "$BOSS" && npm run --silent vault:run -- node scripts/ops/outcome-notice.mjs --key "$1" --text "$2" </dev/null)
+  # Straight into the morning email's notices section through its one writer (addMorningLines, which keeps it
+  # in Boss OS too). Until 4 Dec 2026 this went through outcome-notice.mjs, which takes only post-land-check's
+  # outcome:<repo>#<pr> keys, so every agent-search:* line was refused and the guard ended NOTICE_UNWRITTEN daily.
+  else (cd "$BOSS" && npm run --silent vault:run -- node --input-type=module -e \
+    'import { addMorningLines } from "./src/shared/boss/mail/morning.mjs"; const [key, text] = process.argv.slice(1); addMorningLines("notices", { lines: [{ text, key, links: [] }] });' \
+    "$1" "$2" </dev/null)
   fi >/dev/null 2>&1 || { say "NAMED STOP [NOTICE_UNWRITTEN] the Notices line $1 could not be written: $2"; return 1; }
   : > "$m"; say "Notices: $2"
 }
@@ -189,8 +194,16 @@ disable)
 
 guard)
   fails="$STATE/guard-fails"     # one line per UTC day the read failed, since the last good read
-  switch_off() { # $1 why -> exit 3 when off, 2 when it could not be switched off
+  switch_off() { # $1 why, $2 'over' when usage read over the limit -> exit 3 when off, 2 when it could not be switched off or was already off
     local id=""
+    # Already off: the usage is the account's, so it comes from AI Search instances the guard does not own
+    # (4 Dec 2026: 11 other instances kept ingesting while this zone had been off since 29 Nov, and the guard
+    # said "switched OFF" every morning). Saying so, never "switched off", is the only true line.
+    if [ "${2:-}" = over ] && [ -n "$TOKEN" ] && id=$(zone_id "$TRIAL_ZONE") && [ -n "$id" ] && [ "$(setting "$id")" = off ]; then
+      say "NAMED STOP [USAGE_NOT_FROM_TRIAL] $1, and $TRIAL_ZONE was already off"
+      notice "agent-search:elsewhere:$today" "AI Search use on the Cloudflare account is over the money guard's limit ($1), but Search for Agents on $TRIAL_ZONE was already off: the use is from other AI Search instances on the account, which this guard does not switch off. See Cloudflare, AI Search."
+      exit 2
+    fi
     if [ -n "$TOKEN" ] && id=$(zone_id "$TRIAL_ZONE") && [ -n "$id" ] && set_setting "$id" off; then
       say "GUARD SWITCHED-OFF $TRIAL_ZONE: $1"
       notice "agent-search:off:$today" "Search for Agents switched OFF on $TRIAL_ZONE by its money guard: $1. Turn it back on only after a look: agent-search enable $TRIAL_ZONE."
@@ -204,7 +217,7 @@ guard)
     read -r sem ft tok <<<"$u"; rm -f "$fails"
     say "OUTPUT 1 usage read: $sem semantic, $ft full-text queries, $tok ingestion tokens (trailing 31 days to $today)"
     if [ "$sem" -ge "$QUERY_LIMIT" ] || [ "$ft" -ge "$QUERY_LIMIT" ] || [ "$tok" -ge "$TOKEN_LIMIT" ]; then
-      switch_off "usage $sem semantic / $ft full-text queries (limit $QUERY_LIMIT of $FREE_QUERIES free), $tok tokens (limit $TOKEN_LIMIT)"
+      switch_off "usage $sem semantic / $ft full-text queries (limit $QUERY_LIMIT of $FREE_QUERIES free), $tok tokens (limit $TOKEN_LIMIT)" over
     fi
     say "GUARD UNDER $TRIAL_ZONE: $sem/$QUERY_LIMIT semantic, $ft/$QUERY_LIMIT full-text, $tok/$TOKEN_LIMIT tokens"
     exit 0

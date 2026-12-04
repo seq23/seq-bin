@@ -15,13 +15,13 @@ ok=0; bad() { echo "FAIL: $1"; ok=1; }
 PASS="test-pass-$RANDOM-Zq7"; KEY="vaultkey-$RANDOM$RANDOM-base64=="
 F=$T/home; mkdir -p "$F"/.west-peek-os/vault "$F"/.claude/projects/p/memory "$F"/.claude/skills/s "$F"/.boss-os/deck \
   "$F"/.boss-os/trailers/x/music "$F"/.boss-os/asmr-voice/venv "$F"/.boss-os/runtime "$F"/bin/launchd "$F"/Library/LaunchAgents \
-  "$F/Documents/My Folder" "$F"/.codex/sessions "$F"/Work/claude-work/tts "$F"/Work/Misc/node_modules/m "$F"/Work/kit/.venv "$F"/Work/kit/env
+  "$F/Notes/My Folder" "$F"/.codex/sessions "$F"/Work/claude-work/tts "$F"/Work/Misc/node_modules/m "$F"/Work/kit/.venv "$F"/Work/kit/env
 echo enc > "$F"/.west-peek-os/vault/OPENAI.enc; echo rule > "$F"/.claude/CLAUDE.md; echo mem > "$F"/.claude/projects/p/memory/m.md
 echo chat > "$F"/.claude/projects/p/chat.jsonl; echo skill > "$F"/.claude/skills/s/SKILL.md; echo deck > "$F"/.boss-os/deck/d.md
 head -c 50000 /dev/urandom > "$F"/.boss-os/trailers/x/music/score.mp3; echo render > "$F"/.boss-os/trailers/x/out.mp4
 head -c 20000 /dev/urandom > "$F"/.boss-os/asmr-voice/whisper-sample.m4a; touch "$F"/.boss-os/asmr-voice/venv/pyvenv.cfg "$F"/.boss-os/asmr-voice/venv/lib.so
 echo code > "$F"/.boss-os/runtime/x.ts; echo '#!/bin/sh' > "$F"/bin/job.sh; echo '<plist/>' > "$F"/Library/LaunchAgents/com.seq.job.plist
-echo '<plist/>' > "$F"/Library/LaunchAgents/com.other.plist; echo doc > "$F/Documents/My Folder/a b.txt"
+echo '<plist/>' > "$F"/Library/LaunchAgents/com.other.plist; echo doc > "$F/Notes/My Folder/a b.txt"
 echo 'model = "x"' > "$F"/.codex/config.toml; echo sess > "$F"/.codex/sessions/s.jsonl
 echo model > "$F"/Work/claude-work/tts/kokoro-v1.0.onnx; echo voices > "$F"/Work/claude-work/tts/voices-v1.0.bin; echo py > "$F"/Work/claude-work/tts/render.py; echo dep > "$F"/Work/Misc/node_modules/m/i.js
 mkdir -p "$F"/claude-work; echo stale > "$F"/claude-work/left-behind.txt   # an old top-level copy is not a source
@@ -81,7 +81,7 @@ if printf '%s' "$PASS" | hdiutil attach -stdinpass -readonly -nobrowse -mountpoi
   MNT=$T/m2; R=$T/m2
   for f in .west-peek-os/vault/OPENAI.enc .claude/CLAUDE.md .claude/projects/p/memory/m.md .claude/skills/s/SKILL.md .boss-os/deck/d.md \
            .boss-os/trailers/x/music/score.mp3 .boss-os/asmr-voice/whisper-sample.m4a bin/job.sh Library/LaunchAgents/com.seq.job.plist \
-           "Documents/My Folder/a b.txt" .codex/config.toml Work/claude-work/tts/render.py HANDOFF.md Work/kit/notes.md; do
+           "Notes/My Folder/a b.txt" .codex/config.toml Work/claude-work/tts/render.py HANDOFF.md Work/kit/notes.md; do
     cmp -s "$F/$f" "$R/$f" || bad "not restored byte-identical: $f"
   done
   for f in .claude/projects/p/chat.jsonl .boss-os/trailers/x/out.mp4 .boss-os/asmr-voice/venv/lib.so .boss-os/runtime/x.ts \
@@ -98,4 +98,7 @@ else bad "image did not open with the passphrase"; fi
 # 7. No secret in the log or stdout.
 grep -rqF "$PASS" "$T/logs" "$T/stdout" && bad "passphrase appears in the log or stdout"
 grep -rqF "$KEY" "$T/logs" "$T/stdout" && bad "vault key appears in the log or stdout"
+# macOS blocks scheduled jobs from these folders (run of 1 Dec 2026 stopped on Desktop): never a source.
+src=$(sed -n '/^SOURCES=(/,/^)/p' "$(dirname "$0")/../mac-snapshot.sh")
+if grep -qE '"(Desktop|Documents|Downloads)\|' <<<"$src"; then bad "a macOS-protected folder is a snapshot source"; fi
 [ $ok -eq 0 ] && echo "test-mac-snapshot: ok"; exit $ok

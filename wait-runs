@@ -8,9 +8,11 @@ own limit unnoticed. So a builder never waits on a single run or a sleep loop; i
 
   wait-runs <owner/repo> --sha <sha> [--workflow <name>]... [--timeout <secs>] [--poll <secs>]
 
-  --sha       the commit; every workflow run GitHub has for it is watched (all events: push, pull_request, ...)
+  --sha       the commit; a short sha is resolved to the full 40 characters first (GitHub matches only those);
+              every workflow run GitHub has for it is watched, each run on its own: a workflow that runs on both
+              push and pull_request has two runs for one commit and BOTH must go green
   --workflow  watch only these workflows (by name, repeatable); a named workflow with no run yet is still waited on
-  --timeout   the bounded wait (default 3600 s)        --poll   seconds between reads (default 20)
+  --timeout   the bounded wait (default 3600 s)        --poll   seconds between reads (default 20, minimum 5)
 
 Exit, with ONE line (and for a red, the failed log's last 20 lines below it):
   0   "all N runs green: <names>"              every watched run completed success, skipped or neutral; N >= 1
@@ -20,13 +22,15 @@ Exit, with ONE line (and for a red, the failed log's last 20 lines below it):
   75  "couldn't check: <why>"                  gh down, signed out, or an answer it cannot read, for the whole wait;
                                                no run found for the commit is never green (Rule 0)
   64  usage
-Env (tests): WAIT_RUNS_GH (default gh).
+Env (tests only): WAIT_RUNS_GH (default gh), WAIT_RUNS_MIN_POLL (default 5).
 """
-import json, subprocess, sys, time
+import json, os, subprocess, sys, time
 
 RED = {"failure", "cancelled", "startup_failure", "timed_out", "action_required", "stale"}
 GREEN = {"success", "skipped", "neutral"}
-GH = __import__("os").environ.get("WAIT_RUNS_GH", "gh")
+GH = os.environ.get("WAIT_RUNS_GH", "gh")
+MIN_POLL = int(os.environ.get("WAIT_RUNS_MIN_POLL", "5"))
+PAGES = 10   # 1,000 runs for one commit is far past any real repo; more is named, never silently cut
 
 
 def usage(msg):
@@ -45,27 +49,56 @@ def parse(argv):
         elif a in ("--timeout", "--poll") and v.isdigit(): o[a[2:]] = int(v)
         else: usage(f"bad argument {a}")
         i += 2
-    if len(o["sha"]) < 7 or not all(c in "0123456789abcdef" for c in o["sha"].lower()): usage("--sha must be a commit sha")
+    if len(o["sha"]) < 7 or len(o["sha"]) > 40 or not all(c in "0123456789abcdef" for c in o["sha"].lower()): usage("--sha must be a commit sha")
+    if o["poll"] < MIN_POLL: usage(f"--poll must be at least {MIN_POLL} seconds")
     return o
 
 
-def read_runs(repo, sha):
-    """-> (runs, error). Each run: the newest attempt per workflow (a re-run replaces the run it repeats)."""
+def gh_api(path):
+    """-> (stdout, error)."""
     try:
-        r = subprocess.run([GH, "api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"],
-                           capture_output=True, text=True, timeout=60)
+        r = subprocess.run([GH, "api", path], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, str(e)
     if r.returncode != 0: return None, (r.stderr.strip() or f"gh exit {r.returncode}").splitlines()[-1][:200]
+    return r.stdout, None
+
+
+def full_sha(repo, sha):
+    """GitHub's head_sha filter matches only all 40 characters: a short sha is resolved first. -> (sha, error)."""
+    if len(sha) == 40: return sha.lower(), None
+    out, err = gh_api(f"repos/{repo}/commits/{sha}")
+    if err: return None, f"could not resolve the short sha {sha}: {err}"
     try:
-        runs = json.loads(r.stdout)["workflow_runs"]
-        out = {}
-        for x in runs:
-            k = x.get("name") or str(x.get("workflow_id"))
-            if k not in out or x["id"] > out[k]["id"]: out[k] = x   # the newest run of each workflow decides
-        return list(out.values()), None
-    except (ValueError, KeyError, TypeError) as e:
-        return None, f"an answer it cannot read ({type(e).__name__})"
+        full = json.loads(out)["sha"]
+    except (ValueError, KeyError, TypeError):
+        return None, f"could not resolve the short sha {sha}: an answer it cannot read"
+    if not (isinstance(full, str) and len(full) == 40 and full.lower().startswith(sha.lower())):
+        return None, f"could not resolve the short sha {sha}: GitHub answered {str(full)[:40]}"
+    return full.lower(), None
+
+
+def read_runs(repo, sha):
+    """-> (runs, error). EVERY run for the commit counts on its own, keyed by run id: one workflow on push and on
+    pull_request is two runs, and the older one still running or red is never hidden by the newer one. (A GitHub
+    re-run keeps its run id and this answer shows its latest attempt, so nothing older needs dropping.)"""
+    out = {}
+    for page in range(1, PAGES + 1):
+        text, err = gh_api(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100&page={page}")
+        if err: return None, err
+        try:
+            body = json.loads(text); runs = body["workflow_runs"]
+            for x in runs: out[int(x["id"])] = x
+        except (ValueError, KeyError, TypeError) as e:
+            return None, f"an answer it cannot read ({type(e).__name__})"
+        if len(runs) < 100: return list(out.values()), None
+    return None, f"more than {PAGES * 100} runs for one commit: not all could be read"
+
+
+def label(x, runs):
+    """A run's name, with its event when another run of the commit shares that name."""
+    n = x.get("name") or str(x.get("workflow_id"))
+    return f"{n} ({x.get('event')})" if sum(1 for y in runs if y.get("name") == x.get("name")) > 1 else n
 
 
 def log_tail(repo, run_id):
@@ -79,6 +112,9 @@ def log_tail(repo, run_id):
 
 def main():
     o = parse(sys.argv[1:])
+    sha, err = full_sha(o["repo"], o["sha"])
+    if err: print(f"couldn't check: {err}"); return 75
+    o["sha"] = sha
     deadline = time.time() + o["timeout"]; last_err = None; seen_ok = False
     last, pending, missing = [], [], list(o["wf"])
     while True:
@@ -90,15 +126,15 @@ def main():
             red = [x for x in runs if x.get("status") == "completed" and x.get("conclusion") in RED]
             if red:
                 x = red[0]
-                others = [y.get("name") for y in runs if y.get("status") != "completed"]
-                print(f"red: {x.get('name')} {x.get('conclusion')} {x.get('html_url', '')}" +
+                others = [label(y, runs) for y in runs if y.get("status") != "completed"]
+                print(f"red: {label(x, runs)} {x.get('conclusion')} {x.get('html_url', '')}" +
                       (f" (still running: {', '.join(others)})" if others else ""))
                 print(log_tail(o["repo"], x["id"]))
                 return 1
             missing = [w for w in o["wf"] if w not in {x.get("name") for x in runs}]
-            pending = [x.get("name") for x in runs if x.get("status") != "completed" or x.get("conclusion") not in GREEN]
+            pending = [label(x, runs) for x in runs if x.get("status") != "completed" or x.get("conclusion") not in GREEN]
             if runs and not missing and not pending:
-                print(f"all {len(runs)} runs green: {', '.join(sorted(x.get('name') for x in runs))}")
+                print(f"all {len(runs)} runs green: {', '.join(sorted(label(x, runs) for x in runs))}")
                 return 0
         else:
             last_err = err

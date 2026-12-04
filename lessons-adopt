@@ -310,8 +310,13 @@ def main():
         groups = groups_in_window(o["days"])
         cands = [g for g in groups if g["id"] not in consumed]
         report += [f"Groups read: {len(groups)} in the window, {len(groups) - len(cands)} already used by an adopted theme, {len(cands)} new.", ""]
+        if not groups:   # Rule 0: zero examined is a stop, never a green "nothing new"
+            report += [f"**NAMED STOP [NO_GROUPS_READ]** no lesson group in the last {o['days']} days: lessons-pass wrote empty days "
+                       "or none at all, so nothing could be adopted.", ""]
+            return finish(report, date, 4)
         if not cands:
-            report += ["**Nothing new to adopt.**", ""]; return finish(report, date, 0)
+            report += [f"**Nothing new to adopt**: all {len(groups)} groups are already used by an adopted theme.", ""]
+            return finish(report, date, 0, groups=len(groups))
         repos = allowed_repos()
         lane, ans = ask_themes(cands, ledger, repos, work)
         if lane is None:
@@ -325,6 +330,7 @@ def main():
             state = t.get("why_not") or ("over today's cap" if t not in go else "to build")
             report.append(f"- **{t['count']}×** {t['name']} — {t['kind']} in {t['repo']}: {t['change']} ({state})")
         report += ["", "## Built"]
+        opened = 0
         for t in go:
             if o["dry"]:
                 report.append(f"- {t['name']}: dry run, not built"); continue
@@ -333,23 +339,24 @@ def main():
             entry.update(date=date, pr=url or None, status="opened" if url else "refused", why=why or None)
             ledger["themes"].append(entry); save_ledger(ledger)   # written before the next build: a crash never reopens it
             if url:
+                opened += 1
                 ok, err = decided(t, url)
                 report.append(f"- {t['repo']}: {url} — {t['name']}" + ("" if ok else f" (NOT logged to Decided for you: {err})"))
                 if not ok: rc = max(rc, 3)
             else:
                 report.append(f"- {t['repo']}: NOT opened — {t['name']}: {why}"); rc = max(rc, 3)
         if not go: report.append("- none qualified today")
-        return finish(report, date, rc)
+        return finish(report, date, rc, groups=len(groups), opened=opened)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def finish(report, date, rc):
+def finish(report, date, rc, groups=0, opened=0):
     path = os.path.join(OUT, f"adopt-{date}.md")
     fd, tmp = tempfile.mkstemp(dir=OUT, prefix=".adopt-", suffix=".tmp")
     with os.fdopen(fd, "w") as f: f.write("\n".join(report) + "\n")
     os.replace(tmp, path)
-    print(f"OUTPUT 1 adopt-report {path} (exit {rc})")
+    print(f"OUTPUT {opened} adopt-prs opened from {groups} groups examined; report {path} (exit {rc})")
     if rc: print(f"NAMED STOP [ADOPT_INCOMPLETE] see {path}")
     return rc
 

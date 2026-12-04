@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- lessons-adopt (her ask 4 Dec 2026: "nightly checks that turn repeated things in to skills"): every morning
+     05:00 Central, lessons-adopt backfills any missing lessons day (lessons-pass), groups the last 7 days, and
+     opens one worker PR per lesson seen 2x+ that adds a code check (ledger ~/Work/tasks/lessons/adopted.json,
+     each logged to Decided for you). Report: ~/Work/tasks/lessons/adopt-<Central date>.md. HEAVY class, inside the
+     Mac's 22:00-07:00 window; an ai-run job, so it stays on the Mac. install-launchd.sh moves the Hour to the Mac's
+     zone (plist-central.mjs) and wraps it in `mac-window run HEAVY` from the boss-os Schedule row
+     com.seq.lessons-adopt. A Mac asleep at 05:00 runs it on wake. Versioned copy: ~/bin/launchd; install with
+     ~/bin/install-launchd.sh com.seq.lessons-adopt. -->
+<dict>
+	<key>Label</key>
+	<string>com.seq.lessons-adopt</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/zsh</string>
+		<string>-lc</string>
+		<string>/Users/sequoiataylor/bin/lessons-adopt</string>
+	</array>
+	<key>StartCalendarInterval</key>
+	<dict><key>Hour</key><integer>5</integer><key>Minute</key><integer>0</integer></dict>
+	<key>StandardOutPath</key>
+	<string>/Users/sequoiataylor/Library/Logs/lessons-adopt.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/sequoiataylor/Library/Logs/lessons-adopt.log</string>
+</dict>
+</plist>

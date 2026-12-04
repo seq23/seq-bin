@@ -96,6 +96,7 @@ fixture "$THEMES"; rm -f "$L/2026-11-29.md"; rc="$(la)"
 check "the missing day and the incomplete day in the window are backfilled through lessons-pass (and only those)" \
   eval '[ "$(cat "$S/lp-calls" | tr "\n" ";")" = "2026-11-29 max=11;2026-11-30 max=11;" ]'
 check "the 6× theme is built: one PR, exit 0, the report names its URL" eval '[ "$rc" = 0 ] && [ "$(grep -c "^pr create" "$S/gh-calls")" = 1 ] && grep -q "demo: https://github.com/seq23/demo/pull/41 — checker gives no verdict" "$R"'
+check "…the census line counts the PR opened and the groups examined" eval 'grep -q "^OUTPUT 1 adopt-prs opened from 6 groups examined" "$W/out"'
 check "…a theme seen once is listed, never built" grep -q "\*\*1×\*\* land stopped once.*(seen once)" "$R"
 check "…the branch really reached the remote with the worker's check, and CLAUDE.md is untouched" \
   eval 'git --git-dir="$W/remote/demo.git" show "lessons-adopt/checker-gives-no-verdict:tests/new-check.sh" >/dev/null && [ "$(git --git-dir="$W/remote/demo.git" show "lessons-adopt/checker-gives-no-verdict:CLAUDE.md")" = rules ]'
@@ -163,7 +164,8 @@ check "Decided for you unreachable: the PR stands, the report says it was NOT lo
 
 echo "=== Rule 0 and dry run ==="
 fixture "$THEMES"; rm -f "$L"/2026-12-0[123].md; rc="$(la)"
-check "no groups at all: the report is still written, 'Nothing new', exit 0" eval '[ "$rc" = 0 ] && grep -q "Nothing new to adopt" "$R"'
+check "no groups at all (Rule 0): a NAMED STOP, exit 4, the report still written, OUTPUT 0" \
+  eval '[ "$rc" = 4 ] && grep -q "NAMED STOP \[NO_GROUPS_READ\]" "$R" && grep -q "^OUTPUT 0 adopt-prs opened from 0 groups" "$W/out"'
 fixture "$THEMES"; rc="$(la --dry-run)"
 check "--dry-run sorts and reports but opens, pushes and logs nothing" \
   eval '[ "$rc" = 0 ] && grep -q "DRY RUN" "$R" && [ ! -f "$S/gh-calls" ] && [ ! -f "$S/decided-calls" ] && [ ! -f "$L/adopted.json" ]'

@@ -28,8 +28,18 @@ case "${FAKE_MODE:-ok}" in
   down) echo "NAMED STOP [CLAUDE_LIMIT] resets 9am"; echo "NAMED STOP [CLAUDE_LIMIT] resets 9am" >> "$out"; exit 76 ;;
   junk) echo "I could not do that." >> "$out" ;;
   partial) printf 'GROUP 1 | x | CHECK: y\n' >> "$out"; exit 124 ;;
+  chat) printf 'GROUP 1, 2, 6 | the same schedule mistake, and she corrected it in chat | CHECK: a schedule test\nGROUP 3 | a land stopped | CHECK: land names it\nSKIP 7, 8, 1, 4\n' >> "$out" ;;
 esac
 AI
+cat > "$W/bin/free-read" <<'FR'
+#!/bin/bash
+# Stands in for boss-os free-read.mjs: records the source it was handed; answers per FAKE_FREE.
+S="$FAKE_STORE"; echo x >> "$S/free-calls"; cat > "$S/free-src"; echo "args=$*" > "$S/free-how"
+case "${FAKE_FREE:-down}" in
+  ok)   printf 'GROUP 1, 2 | schedule mistake | CHECK: a schedule test\nGROUP 6, 3 | land stop | CHECK: land names it\n' ;;
+  down) echo "NAMED STOP [FREE_ALLOWANCE_EXHAUSTED] both free days spent" >&2; exit 3 ;;
+esac
+FR
 cat > "$W/bin/gh" <<'GH'
 #!/bin/bash
 [ -n "${FAKE_GH_DOWN:-}" ] && { echo "HTTP 502" >&2; exit 1; }
@@ -39,8 +49,8 @@ case "$2" in
   *) exit 1 ;;
 esac
 GH
-chmod +x "$W/bin/ai-run" "$W/bin/gh"
-export FAKE_STORE="$S" LESSONS_AI_RUN="$W/bin/ai-run" LESSONS_GH="$W/bin/gh" HOME="$H"
+chmod +x "$W/bin/ai-run" "$W/bin/gh" "$W/bin/free-read"
+export FAKE_STORE="$S" LESSONS_AI_RUN="$W/bin/ai-run" LESSONS_GH="$W/bin/gh" LESSONS_FREE_READ="$W/bin/free-read" HOME="$H"
 ctime() { TZ=America/Chicago touch -t "$1" "$2"; }   # $1 YYYYMMDDhhmm Central
 
 fixture() {
@@ -104,13 +114,13 @@ check "GROUP 1,1,1,99 counts 1 (repeats and out-of-range numbers dropped)" eval 
 echo "=== outage: never a blank 'nothing failed' ==="
 fixture; rc="$(FAKE_MODE=down lp)"
 check "model at its usage limit: ai-run's exit (76), the stop named, every failure listed, not complete" \
-  eval '[ "$rc" = 76 ] && grep -q "MODEL DID NOT SORT THESE\*\* (NAMED STOP \[CLAUDE_LIMIT\] resets 9am)" "$F" && [ "$(grep -cE "^[0-9]+\. \[" "$F")" = 5 ] && ! grep -q "lessons-pass:complete\|No failures" "$F"'
+  eval '[ "$rc" = 76 ] && grep -q "MODEL DID NOT SORT THESE\*\* (NAMED STOP \[CLAUDE_LIMIT\] resets 9am; Free lane: NAMED STOP \[FREE_ALLOWANCE_EXHAUSTED\]" "$F" && [ "$(grep -cE "^[0-9]+\. \[" "$F")" = 5 ] && ! grep -q "lessons-pass:complete\|No failures" "$F"'
 check "…and the next run tries again (an incomplete file is not 'already complete')" eval '[ "$(FAKE_MODE=ok lp)" = 0 ] && grep -q "lessons-pass:complete" "$F"'
 fixture; rc="$(FAKE_MODE=junk lp)"
 check "model answers junk: exit 1, named, unsorted list kept" eval '[ "$rc" = 1 ] && grep -q "the model answered nothing in the GROUP shape" "$F" && [ "$(grep -cE "^[0-9]+\. \[" "$F")" = 5 ]'
 fixture; rc="$(FAKE_MODE=partial lp)"
 check "model stopped by its time cap after a partial answer: exit 124, the partial groups are not trusted" \
-  eval '[ "$rc" = 124 ] && grep -q "MODEL DID NOT SORT THESE\*\* (ai-run exit 124)" "$F" && ! grep -q "Draft check" "$F"'
+  eval '[ "$rc" = 124 ] && grep -q "MODEL DID NOT SORT THESE\*\* (ai-run exit 124; Free lane:" "$F" && ! grep -q "Draft check" "$F"'
 printf '#!/bin/bash\necho x >> "$FAKE_STORE/ai-calls"\n' > "$W/bin/old-ai-run"; chmod +x "$W/bin/old-ai-run"
 fixture; rc="$(LESSONS_AI_RUN="$W/bin/old-ai-run" lp)"
 check "an ai-run with no AI_RUN_BARE mode (it would start Claude WITH tools) is never run: exit 69, named" \
@@ -119,10 +129,78 @@ check "a missing ai-run is not a pass" eval 'fixture; [ "$(LESSONS_AI_RUN="$W/no
 fixture; rc="$(FAKE_GH_DOWN=1 FAKE_MODE=ok lp)"
 check "gh down: the reason is named unreadable and the night still sorts" eval '[ "$rc" = 0 ] && grep -q "verdict: (its verdict comment could not be read)" "$S/prompt"'
 
+echo "=== her chat: only her typed messages that Central day, masked before any model ==="
+chat_fixture() {
+  local P="$H/.claude/projects/proj"; mkdir -p "$P" "$H/.claude/projects/other"
+  python3 - "$P/s1.jsonl" "$H/.claude/projects/other/s2.jsonl" <<'PY'
+import json, sys
+a, b = sys.argv[1], sys.argv[2]
+def u(text, ts="2026-11-26T15:00:00.000Z", **kw):
+    d = {"type": "user", "userType": "external", "isSidechain": False, "promptSource": "typed", "turnOrigin": "human",
+         "entrypoint": "cli", "timestamp": ts, "message": {"role": "user", "content": text}}
+    d.update(kw); return json.dumps(d)
+L = [
+  u("you forgot the dark mode screenshot AGAIN, i told u to check 320px"),                       # 6 correction
+  u("can you start the reels build now"),                                                         # 7 instruction
+  u("thanks", promptSource="queued"),                                                             # 8 queued, kept
+  u("why did you ask me for a yes on a test email sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWx my password: hunter22 ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 mail me at someone@example.com token 9f8e7d6c5b4a39281706f5e4d3c2b1a0ffee"),  # 9 masked
+  u("SIDECHAIN agent prompt", isSidechain=True),
+  u("META caveat", isMeta=True),
+  u("SDK agent brief text", promptSource="sdk", turnOrigin="sdk", entrypoint="sdk-cli"),
+  u("SUGGESTION accepted", promptSource="suggestion_accepted"),
+  u("<command-name>/clear</command-name>"),
+  u("[Image #1] pasted"),
+  u("PASTE " + "x" * 3100),
+  u("YESTERDAY in Central", ts="2026-11-26T05:00:00.000Z"),
+  u("TOMORROW in Central", ts="2026-11-27T07:00:00.000Z"),
+  json.dumps({"type": "user", "userType": "external", "timestamp": "2026-11-26T15:00:00Z", "message": {"content": [{"type": "tool_result", "content": "TOOLRESULT text"}]}}),
+  json.dumps({"type": "assistant", "userType": "external", "timestamp": "2026-11-26T15:00:00Z", "message": {"content": "ASSISTANT words"}}),
+  '{"type":"user","userType":"external", this line is broken',
+]
+open(a, "w").write("\n".join(L) + "\n")
+open(b, "w").write(u("you forgot the dark mode screenshot AGAIN, i told u to check 320px") + "\n")   # a resumed copy: one message
+PY
+  ctime 202611262300 "$P/s1.jsonl"; ctime 202611262300 "$H/.claude/projects/other/s2.jsonl"
+  printf '{"type":"user","userType":"external","promptSource":"typed","turnOrigin":"human","timestamp":"2026-11-26T15:00:00Z","message":{"content":"OLDFILE never read"}}\n' > "$P/old.jsonl"
+  ctime 202611251200 "$P/old.jsonl"
+}
+fixture; chat_fixture; rc="$(FAKE_MODE=chat lp)"
+check "4 of her messages that day are gathered after the 5 failures (typed and queued; a resumed copy is one)" \
+  eval '[ "$(grep -c "^[0-9]*\. \[her chat\]" "$S/prompt")" = 4 ] && grep -q "^6\. \[her chat\] you forgot the dark mode" "$S/prompt" && grep -q "^8\. \[her chat\] thanks" "$S/prompt"'
+check "…never a sidechain, isMeta, SDK prompt, suggestion, <command>, [Image], a 3000+ paste, a tool result, the assistant, another Central day or an old file" \
+  eval '! grep -qE "SIDECHAIN|META caveat|SDK agent|SUGGESTION|command-name|Image #1|PASTE|YESTERDAY|TOMORROW|TOOLRESULT|ASSISTANT|OLDFILE" "$S/prompt"'
+check "…a malformed line is skipped and counted, never fatal" grep -q "her chat (2 session logs changed since, 4 typed messages that day, 1 malformed lines skipped)" "$F"
+check "keys, tokens, passwords, emails and long random strings are masked before the model sees them" \
+  eval '! grep -qE "sk-ant-api03|hunter22|ghp_ABCD|someone@example|9f8e7d6c5b4a" "$S/prompt" "$F" && [ "$(grep "^9\. " "$S/prompt" | grep -o "\[secret\]" | wc -l | tr -d " ")" -ge 4 ]'
+check "a chat correction counts in its group (3×), first, with code doing the count" \
+  eval '[ "$rc" = 0 ] && grep -q "^1\. \*\*3×\*\* the same schedule mistake, and she corrected it in chat (failures 1, 2, 6)" "$F"'
+check "…chat lines set aside as not a correction stay out of the file; a failure named in SKIP is never dropped" \
+  eval '! grep -q "start the reels build\|^8\. \[her chat\]" "$F" && grep -q "\*\*1×\*\* (the model did not group this one) (failures 4)" "$F" && grep -q "2 chat message(s) set aside" "$F"'
+check "…a chat line the model did not place is counted, never listed as a failure" \
+  eval 'grep -q "1 chat message(s) the model did not place" "$F" && ! grep -q "^9\. \[her chat\]" "$F"'
+
+echo "=== Claude down falls through to the free reader, which never sees her chat ==="
+fixture; chat_fixture; rc="$(FAKE_MODE=down FAKE_FREE=ok lp)"
+check "the free reader sorted the 5 failures and was handed no chat line" \
+  eval '[ "$(grep -cE "^[0-9]+\. \[" "$S/free-src")" = 5 ] && ! grep -qE "^[0-9]+\. \[her chat\]|dark mode" "$S/free-src" && grep -q "^1\. \*\*2×\*\* schedule mistake" "$F"'
+check "…a chat number in its answer is ignored (it never saw line 6): land stop counts 1×" grep -q "\*\*1×\*\* land stop (failures 3)" "$F"
+check "…the file names the lane and that her chat was NOT read; exit 3, not complete, so the next run retries" \
+  eval '[ "$rc" = 3 ] && grep -q "shared free reader.*NOT read today" "$F" && ! grep -q "lessons-pass:complete" "$F" && grep -q "LESSONS_CHAT_UNREAD" "$W/out"'
+fixture; rc="$(FAKE_MODE=down FAKE_FREE=ok lp)"
+check "with no chat that day, a free-lane sort is complete (exit 0)" eval '[ "$rc" = 0 ] && grep -q "lessons-pass:complete" "$F"'
+fixture; chat_fixture; rc="$(FAKE_MODE=down FAKE_FREE=down lp)"
+check "both lanes down: unsorted, both stops named, ai-run's exit, chat counted as not read" \
+  eval '[ "$rc" = 76 ] && grep -q "CLAUDE_LIMIT.*Free lane: NAMED STOP \[FREE_ALLOWANCE_EXHAUSTED\].*Her 4 chat message(s) were not read" "$F" && ! grep -q "lessons-pass:complete" "$F"'
+fixture; chat_fixture; FAKE_MODE=chat lp >/dev/null
+check "Claude answering: the free reader is never called" eval '[ ! -f "$S/free-calls" ]'
+fixture; FAKE_MODE=junk FAKE_FREE=ok lp >/dev/null
+check "Claude answering junk (exit 0, no GROUP) also falls through" eval '[ -f "$S/free-calls" ] && grep -q "schedule mistake" "$F"'
+check "LESSONS_MAX_RUNS raises ai-run's daily cap for a backfill" eval 'fixture; LESSONS_MAX_RUNS=9 FAKE_MODE=ok lp >/dev/null; grep -q "runs=9 " "$S/ai-how"'
+
 echo "=== Rule 0: a clean day and an unreadable day ==="
 fixture; rc="$(LESSONS_DAY=2026-11-20 FAKE_MODE=ok lp)"
 check "no failures that day: exit 0, no model call, the file says so and lists each source read" \
-  eval '[ "$rc" = 0 ] && [ "$(calls)" = 0 ] && grep -q "No failures on 2026-11-20" "$T/lessons/2026-11-20.md" && grep -q "logs/post-land-check.log (0 lines that day" "$T/lessons/2026-11-20.md" && grep -q "^- task sheets (5 read" "$T/lessons/2026-11-20.md"'
+  eval '[ "$rc" = 0 ] && [ "$(calls)" = 0 ] && grep -q "No failures and no chat messages on 2026-11-20" "$T/lessons/2026-11-20.md" && grep -q "logs/post-land-check.log (0 lines that day" "$T/lessons/2026-11-20.md" && grep -q "^- task sheets (5 read" "$T/lessons/2026-11-20.md"'
 fixture; rm "$T/logs/post-land-check.log"; LESSONS_DAY=2026-11-20 lp >/dev/null
 check "a missing source is named in the file" grep -q "^- logs/post-land-check.log (No such file or directory)" "$T/lessons/2026-11-20.md"
 rm -rf "$H"; mkdir -p "$H"; export rc; rc="$(LESSONS_OUT="$W/out-dir" lp)"

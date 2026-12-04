@@ -183,6 +183,9 @@ jobs:
       # 27 Nov 2026 (her row #17): the nightly lessons pass only DRAFTS check lines; a model down is never "no failures".
       - name: lessons-pass sorts the day's failures with a no-tools model, counts repeats in code and never touches a rule
         run: shellcheck lessons-pass && ./tests/test-lessons-pass.sh
+      # 4 Dec 2026 (her ruling: repeats are adopted): each repeat becomes one PR; never twice, never CLAUDE.md.
+      - name: lessons-adopt turns repeats into one PR each, never the same twice, never touching CLAUDE.md
+        run: ./tests/test-lessons-adopt.sh
       # 27 Nov 2026 (her item 3): the weekly skill check. A limit, sign-out or empty answer is never a pass; 0 asks is exit 2.
       - name: skill-check passes only a right load, and an outage or 0 asks is never a pass
         run: ./tests/test-skill-check.sh

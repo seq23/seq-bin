@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""lessons-adopt: each morning, every repeat in the lessons files becomes ONE builder-ready PR.
+
+Her ruling 4 Dec 2026 (personal brain; "we wer supposed to adopt nightly checks that turn repeated things in to
+skills etc..."): it replaces "drafts only". launchd 05:00 Central (com.seq.lessons-adopt, HEAVY window).
+
+  lessons-adopt [--days N] [--cap N] [--dry-run]
+    --days   how far back to read and backfill (default 7; 14 for the first run over 20 Nov-4 Dec)
+    --cap    the most PRs this run opens (default 5, biggest repeats first)
+    --dry-run  backfill and sort, write the report, open nothing and log nothing
+
+1. BACKFILL (the fix for the missing 29 Nov-1 Dec files): every day in the window with no complete lessons file is
+   written now by `lessons-pass` (LESSONS_DAY=<day>), whatever stopped the nightly run.
+2. GROUPS: CODE reads every group from the window's files (its count is lessons-pass's code count). A group already
+   used by an adopted theme (the ledger, ~/Work/tasks/lessons/adopted.json) is never used again, so the same
+   evidence can never open a second PR.
+3. THEMES: ONE no-tools model call (Claude Haiku through `ai-run --role brain`, AI_RUN_BARE=1; Claude giving
+   nothing usable falls through to the shared free reader, never a stop) joins groups that share one cause across
+   days, says if a theme is the SAME AS one already adopted, and names ONE change: a code check (preferred) in one
+   repo, or a skill line. It is handed only the groups' own plain-words summaries (no raw chat, no failure lines).
+   CODE adds the counts; a theme counts only at 2+, never SAME AS an adopted theme, never a slug in the ledger.
+4. BUILD: for each theme, biggest first, at most --cap: a fresh worktree of the repo from origin/main, ONE
+   `ai-run --role worker` run (Codex on her ChatGPT plan, per the model plan) told to add the check, prove it
+   passes on current main and write the PR body. CODE then refuses the change when it is empty, touches CLAUDE.md
+   or rules-history (anywhere), or has no `CHECK-RAN: <command> -> exit 0` line; otherwise it commits, pushes,
+   opens the PR (never a draft), writes the ledger and logs it with `npm run decided -- --kind business-rule` so
+   it shows in Decided for you. A skill-line theme is listed in the report only: skills are in no repo.
+5. RULE 0: every run writes ~/Work/tasks/lessons/adopt-<date>.md (what qualified, what opened, what was refused and
+   why), even with nothing to adopt. Exit 0 every step ran · 1 the model gave nothing usable · 2 nothing readable ·
+   3 a qualifying theme could not be built or opened (named in the report) · 64 usage.
+
+Env (tests): LESSONS_TASKS, LESSONS_OUT, LESSONS_PASS, LESSONS_AI_RUN, LESSONS_FREE_READ, ADOPT_GH, ADOPT_GIT,
+ADOPT_DECIDED (a command given the decided flags), ADOPT_REPOS (dir of checkouts, default ~/GitHub), ADOPT_SEQ_BIN
+(the seq-bin checkout, default ~/bin), ADOPT_WT (worktree parent, default ~/GitHub), LESSONS_NOW (YYYY-MM-DDTHH:MM CT).
+"""
+import datetime, glob, json, os, re, shutil, subprocess, sys, tempfile, zoneinfo
+
+CT = zoneinfo.ZoneInfo("America/Chicago")
+HOME = os.path.expanduser("~")
+TASKS = os.environ.get("LESSONS_TASKS") or os.path.join(HOME, "Work", "tasks")
+OUT = os.environ.get("LESSONS_OUT") or os.path.join(TASKS, "lessons")
+HERE = os.path.dirname(os.path.abspath(__file__))
+LESSONS_PASS = os.environ.get("LESSONS_PASS") or os.path.join(HERE, "lessons-pass")
+AI_RUN = os.environ.get("LESSONS_AI_RUN") or os.path.join(HOME, "bin", "ai-run")
+GH = os.environ.get("ADOPT_GH") or "gh"
+GIT = os.environ.get("ADOPT_GIT") or "git"
+REPOS = os.environ.get("ADOPT_REPOS") or os.path.join(HOME, "GitHub")
+SEQ_BIN = os.environ.get("ADOPT_SEQ_BIN") or os.path.join(HOME, "bin")
+WT = os.environ.get("ADOPT_WT") or os.path.join(HOME, "GitHub")
+LEDGER = os.path.join(OUT, "adopted.json")
+FORBIDDEN = re.compile(r"(^|/)(CLAUDE\.md|rules-history\.md)$", re.I)
+GROUP_LINE = re.compile(r"^(\d+)\. \*\*(\d+)×\*\* (.+) \(failures ([\d, ]+)\)$")
+
+
+def usage(msg=""):
+    if msg: print(msg, file=sys.stderr)
+    print("usage: lessons-adopt [--days N] [--cap N] [--dry-run]", file=sys.stderr); sys.exit(64)
+
+
+def args(argv):
+    o = {"days": 7, "cap": 5, "dry": False}; i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--dry-run": o["dry"] = True
+        elif a in ("--days", "--cap") and i + 1 < len(argv) and argv[i + 1].isdigit() and 0 < int(argv[i + 1]) <= 31:
+            o[a[2:]] = int(argv[i + 1]); i += 1
+        else: usage(f"lessons-adopt: bad argument {a}")
+        i += 1
+    return o
+
+
+def today():
+    now = os.environ.get("LESSONS_NOW")
+    t = datetime.datetime.fromisoformat(now).replace(tzinfo=CT) if now else datetime.datetime.now(CT)
+    return t.date()
+
+
+def slug(s):
+    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", s.lower())).strip("-")[:48] or "theme"
+
+
+def run(cmd, **kw):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, **kw)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess(cmd, 127, "", str(e))
+
+
+# --- 1. backfill ------------------------------------------------------------------------------------------------
+def backfill(days, report):
+    t = today(); done = []
+    for k in range(days, 0, -1):
+        d = (t - datetime.timedelta(days=k)).isoformat()
+        f = os.path.join(OUT, d + ".md")
+        try:
+            if "<!-- lessons-pass:complete -->" in open(f, encoding="utf-8", errors="replace").read(): continue
+        except OSError:
+            pass
+        env = dict(os.environ, LESSONS_DAY=d, LESSONS_MAX_RUNS=str(days + 4))
+        r = run([LESSONS_PASS], env=env, timeout=1200)
+        done.append(f"- {d}: lessons-pass exit {r.returncode}" + (f" ({(r.stdout + r.stderr).strip().splitlines()[-1][:200]})" if (r.stdout + r.stderr).strip() else ""))
+    report += ["## Backfill (days with no complete lessons file)"] + (done or ["- none: every day in the window was complete"]) + [""]
+
+
+# --- 2. groups ----------------------------------------------------------------------------------------------------
+def groups_in_window(days):
+    t = today(); out = []
+    for k in range(days, -1, -1):
+        d = (t - datetime.timedelta(days=k)).isoformat()
+        try: lines = open(os.path.join(OUT, d + ".md"), encoding="utf-8", errors="replace").read().splitlines()
+        except OSError: continue
+        for i, l in enumerate(lines):
+            m = GROUP_LINE.match(l)
+            if not m or m.group(3).startswith("(the model did not group"): continue
+            check = lines[i + 1].split("Draft check:", 1)[1].strip() if i + 1 < len(lines) and "Draft check:" in lines[i + 1] else ""
+            out.append({"id": f"{d}#{m.group(1)}", "day": d, "count": int(m.group(2)), "what": m.group(3), "check": check})
+    return out
+
+
+def load_ledger():
+    try:
+        d = json.load(open(LEDGER))
+        return d if isinstance(d, dict) and isinstance(d.get("themes"), list) else None
+    except FileNotFoundError:
+        return {"themes": []}
+    except (OSError, ValueError):
+        return None
+
+
+def save_ledger(led):
+    fd, tmp = tempfile.mkstemp(dir=OUT, prefix=".adopted-", suffix=".tmp")
+    with os.fdopen(fd, "w") as f: json.dump(led, f, indent=1)
+    os.replace(tmp, LEDGER)
+
+
+# --- 3. themes ----------------------------------------------------------------------------------------------------
+def allowed_repos():
+    """repo name -> local checkout, for her own repos only (origin is github.com/seq23/<name>)."""
+    out = {}
+    cands = [os.path.join(REPOS, n) for n in sorted(os.listdir(REPOS))] if os.path.isdir(REPOS) else []
+    for p in cands + [SEQ_BIN]:
+        if os.path.basename(p).startswith(".") or not os.path.isdir(os.path.join(p, ".git")): continue
+        r = run([GIT, "-C", p, "config", "--get", "remote.origin.url"], timeout=20)
+        m = re.search(r"github\.com[:/]seq23/([A-Za-z0-9_.-]+?)(?:\.git)?$", r.stdout.strip())
+        if r.returncode == 0 and m: out.setdefault(m.group(1), p)
+    return out
+
+
+def ask_themes(cands, ledger, repos, work):
+    lines = [f"G{i}. [{g['count']}x, {g['day']}] {g['what']} | draft check: {g['check']}" for i, g in enumerate(cands, 1)]
+    adopted = [f"A{i}. {t['name']}" for i, t in enumerate(ledger["themes"], 1)]
+    prompt = f"""You join recurring mistakes from an automated build-and-land system into themes, so each theme becomes
+ONE check that stops it happening again. You change nothing; you only answer in text.
+
+Below are groups (G) of failures and owner corrections already found on single days, and themes (A) already
+adopted. Join groups that share ONE cause, across days, into a theme. For each theme say if it is the same cause
+as an adopted theme (SAME-AS A<n>) or new (SAME-AS none), and name ONE change: KIND code (a test, gate or check in
+one repo: preferred) or KIND skill (a line in an assistant skill, only when no code can check it). REPO is one of:
+{", ".join(sorted(repos))} (or none for a skill). CHANGE is one builder-ready sentence: what to check, where, and
+what it must refuse. A check must not refuse work that is fine today. Plain words; no names of people.
+
+Answer one line per theme and nothing else, exactly:
+THEME <G numbers, comma-separated> | <short name> | SAME-AS <A number or none> | KIND <code or skill> | REPO <repo or none> | CHANGE: <sentence>
+
+Every G number at most once.
+
+Groups:
+""" + "\n".join(lines) + "\n\nAdopted themes:\n" + ("\n".join(adopted) or "(none yet)") + "\n"
+    open(os.path.join(work, "prompt"), "w").write(prompt)
+    env = dict(os.environ, AI_RUN_BARE="1", AI_RUN_CLAUDE_MODEL="haiku", AI_RUN_MAX_SECS="300", AI_RUN_MAX_RUNS="4",
+               AI_RUN_CALLER="lessons-adopt")
+    if run(["grep", "-q", "AI_RUN_BARE", AI_RUN]).returncode != 0:
+        lane, ans = "claude", f"NAMED STOP [BARE_UNSUPPORTED] {AI_RUN} has no no-tools mode"
+    else:
+        r = run([AI_RUN, "--role", "brain", "--out", os.path.join(work, "answer")], input=prompt, env=env, cwd=work, timeout=420)
+        try: ans = open(os.path.join(work, "answer"), encoding="utf-8", errors="replace").read()
+        except OSError: ans = ""
+        ans += r.stdout; lane = "claude"
+        if r.returncode == 0 and re.search(r"^\s*THEME\s+G?\d", ans, re.M): return lane, ans
+    # Claude gave nothing usable: the shared free reader, once, on the same summaries (no raw chat, no failure lines)
+    ins = os.path.join(work, "free-ins")
+    open(ins, "w").write("Follow the instructions at the top of the text you are given. Answer only in the THEME line shape it asks for.\n")
+    fr = os.environ.get("LESSONS_FREE_READ")
+    cmd = [fr] if fr else ["npm", "run", "--silent", "vault:run", "--", "node", "scripts/ops/free-read.mjs"]
+    r = run(cmd + ["--worker", "danielle", "--instruction-file", ins, "--require", "THEME"], input=prompt,
+            cwd=None if fr else os.path.join(HOME, ".boss-os", "runtime"), timeout=420)
+    if r.returncode == 0 and re.search(r"^\s*THEME\s+G?\d", r.stdout, re.M): return "free", r.stdout
+    stop = next((l for l in (ans + "\n" + r.stderr).splitlines() if "NAMED STOP" in l), f"free reader exit {r.returncode}")
+    return None, stop.strip()
+
+
+def parse_themes(ans, cands, ledger, repos):
+    used, themes = set(), []
+    known = {t.get("slug") for t in ledger["themes"]}
+    rx = re.compile(r"^\s*THEME\s+([G0-9 ,]+?)\s*\|\s*(.+?)\s*\|\s*SAME-AS\s+(\S+)\s*\|\s*KIND\s+(\w+)\s*\|\s*REPO\s+(\S+)\s*\|\s*CHANGE:\s*(.+?)\s*$")
+    for line in ans.splitlines():
+        m = rx.match(line)
+        if not m: continue
+        ids = []
+        for x in re.findall(r"\d+", m.group(1)):
+            i = int(x)
+            if 1 <= i <= len(cands) and i not in used and i not in ids: ids.append(i)
+        if not ids: continue
+        used.update(ids)
+        gs = [cands[i - 1] for i in ids]
+        t = {"name": m.group(2)[:120], "slug": slug(m.group(2)), "same_as": m.group(3), "kind": m.group(4).lower(),
+             "repo": m.group(5), "change": m.group(6)[:600], "groups": [g["id"] for g in gs],
+             "count": sum(g["count"] for g in gs), "days": sorted({g["day"] for g in gs})}
+        if t["count"] < 2: t["why_not"] = "seen once"
+        elif t["same_as"].lower() not in ("none", "-"): t["why_not"] = f"same cause as adopted theme {t['same_as']}"
+        elif t["slug"] in known: t["why_not"] = "a theme of this name is already in the ledger"
+        elif t["kind"] == "skill": t["why_not"] = "a skill line: skills live in no repo, so no PR (listed for the coordinator)"
+        elif t["repo"] not in repos: t["why_not"] = f"repo '{t['repo']}' is not one of her local checkouts"
+        themes.append(t)
+    themes.sort(key=lambda t: (-t["count"], t["name"]))
+    return themes
+
+
+# --- 4. build one theme -----------------------------------------------------------------------------------------
+def build(t, repos, date, work, report):
+    repo = t["repo"]; src = repos[repo]; branch = f"lessons-adopt/{t['slug']}"
+    wt = os.path.join(WT, f".wt-adopt-{t['slug']}"[:60])
+    open_prs = run([GH, "pr", "list", "-R", f"seq23/{repo}", "--state", "all", "--head", branch, "--json", "url", "-q", ".[].url"], timeout=60)
+    if open_prs.returncode != 0: return None, f"could not ask GitHub whether {branch} already has a PR ({open_prs.stderr.strip()[:120]})"
+    if open_prs.stdout.strip(): return None, f"{branch} already has a PR: {open_prs.stdout.split()[0]}"
+    if os.path.exists(wt): return None, f"the worktree {wt} already exists"
+    r = run([GIT, "-C", src, "fetch", "-q", "origin", "main"], timeout=120)
+    r = r if r.returncode else run([GIT, "-C", src, "worktree", "add", "-q", wt, "-b", branch, "origin/main"], timeout=120)
+    if r.returncode: return None, f"no worktree: {(r.stderr or r.stdout).strip()[:160]}"
+    def drop():
+        run([GIT, "-C", src, "worktree", "remove", "--force", wt], timeout=60); run([GIT, "-C", src, "branch", "-D", branch], timeout=30)
+    brief = f"""EXPERT POV: staff reliability engineer turning a repeated failure into one guard (blameless postmortem action item).
+You are in a fresh git worktree of seq23/{repo} on branch {branch}, made from origin/main. Build ONE change:
+
+THEME: {t['name']} (seen {t['count']} times on {', '.join(t['days'])})
+CHANGE: {t['change']}
+
+Rules: add a code check (a test, gate or validator) in THIS repo that refuses this mistake. It must PASS on the code as
+it is now (it refuses only the mistake, never work that is fine today): run it and the repo's own tests for the files
+you touched. Prove it bites: break the guarded thing on purpose once, see it go red, then undo that. Never edit any
+CLAUDE.md or rules-history.md file, never change a price, password, access code, who can get in, accepted file types,
+or remove anything people use. A new test file needs a step in the repo's CI workflow. Do not commit or push.
+When done, write .adopt/PR_BODY.md with: one line on what it adds; `Review class: none — a check only, no money, data
+or public surface`; `Forms: none — no form page or server path touched`; `Outcome: <real output> — check:
+<read-only command> — expect: <minimum> — by: <date>`; `## Self-review` (one line per claim: the command and what it
+printed); `## Mutation proof` (the break you made and the test that went red); `## Not built` (or `Nothing cut.`).
+Last line of your answer, exactly: CHECK-RAN: <the command that runs the new check> -> exit 0
+"""
+    out = os.path.join(work, f"worker-{t['slug']}.log")
+    env = dict(os.environ, AI_RUN_CALLER="lessons-adopt", AI_RUN_MAX_SECS="2400")
+    w = run([AI_RUN, "--role", "worker", "--cwd", wt, "--out", out], input=brief, env=env, timeout=2700)
+    try: said = open(out, encoding="utf-8", errors="replace").read() + w.stdout
+    except OSError: said = w.stdout
+    if w.returncode != 0:
+        drop(); return None, f"the worker stopped (ai-run exit {w.returncode}: " + next((l for l in said.splitlines() if "NAMED STOP" in l), "no named stop")[:160] + ")"
+    ran = re.findall(r"CHECK-RAN:\s*(.+?)\s*->\s*exit\s*0\s*$", said, re.M)
+    body_path = os.path.join(wt, ".adopt", "PR_BODY.md")
+    body = open(body_path, encoding="utf-8", errors="replace").read() if os.path.isfile(body_path) else ""
+    shutil.rmtree(os.path.join(wt, ".adopt"), ignore_errors=True)
+    st = run([GIT, "-C", wt, "status", "--porcelain", "--untracked-files=all"], timeout=60)
+    files = [l[3:].split(" -> ")[-1].strip('"') for l in st.stdout.splitlines() if l.strip()]
+    bad = [f for f in files if FORBIDDEN.search(f)]
+    why = ("the worker changed nothing" if not files else f"it touched {', '.join(bad)}, which only she changes" if bad
+           else "the worker did not prove the check passes on current main (no CHECK-RAN line)" if not ran
+           else "the worker wrote no PR body" if not body.strip() else "")
+    if why: drop(); return None, why
+    head = (f"Opened by `lessons-adopt` on {date}: **{t['name']}** was seen {t['count']} times ({', '.join(t['days'])}; "
+            f"groups {', '.join(t['groups'])} in ~/Work/tasks/lessons). Worker check: `{ran[-1]}` exit 0.\n\n")
+    tail = "\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n"
+    bf = os.path.join(work, f"body-{t['slug']}.md"); open(bf, "w").write(head + body.strip() + tail)
+    for cmd in ([GIT, "-C", wt, "add", "-A"],
+                [GIT, "-C", wt, "commit", "-q", "-m", f"lessons-adopt: {t['name']}"[:72]],
+                [GIT, "-C", wt, "push", "-q", "-u", "origin", branch]):
+        r = run(cmd, timeout=180)
+        if r.returncode: drop(); return None, f"{' '.join(cmd[3:5])} failed: {(r.stderr or r.stdout).strip()[:160]}"
+    pr = run([GH, "pr", "create", "-R", f"seq23/{repo}", "--head", branch, "--base", "main",
+              "--title", f"{t['name']} (lessons-adopt)"[:100], "--body-file", bf], timeout=120)
+    url = (re.findall(r"https://github\.com/\S+/pull/\d+", pr.stdout) or [""])[-1]
+    if pr.returncode or not url: return None, f"pushed {branch} but gh pr create failed: {(pr.stderr or pr.stdout).strip()[:160]}"
+    return url, ""
+
+
+def decided(t, url):
+    cmd = os.environ.get("ADOPT_DECIDED")
+    flags = ["--by", "lessons-adopt", "--what", f"Opened a check PR for a repeat: {t['name']}"[:200],
+             "--why", f"Seen {t['count']} times ({', '.join(t['days'])}); her 4 Dec 2026 ruling: repeats become checks",
+             "--undo", f"Close {url} without merging", "--kind", "business-rule", "--link", url,
+             "--ref", f"lessons-adopt-{t['slug']}", "--source", "pr"]
+    if cmd: r = run([cmd] + flags, timeout=120)
+    else: r = run(["npm", "run", "-s", "decided", "--"] + flags, cwd=os.path.join(HOME, "GitHub", "boss-os"), timeout=120)
+    return r.returncode == 0, (r.stdout + r.stderr).strip().splitlines()[-1:] if r.returncode else []
+
+
+# --- main -----------------------------------------------------------------------------------------------------------
+def main():
+    o = args(sys.argv[1:])
+    date = today().isoformat()
+    if not os.path.isdir(TASKS): print(f"NAMED STOP [ADOPT_NOT_READ] no task folder {TASKS}"); return 2
+    os.makedirs(OUT, exist_ok=True)
+    report = [f"# Lessons adopted on {date} (Central)", "",
+              f"Window: the last {o['days']} days. Cap: {o['cap']} PRs." + (" DRY RUN: nothing opened or logged." if o["dry"] else ""), ""]
+    rc = 0; work = tempfile.mkdtemp(prefix="lessons-adopt.")
+    try:
+        backfill(o["days"], report)
+        ledger = load_ledger()
+        if ledger is None:
+            report += ["**NAMED STOP [LEDGER_UNREADABLE]** adopted.json cannot be read, so nothing is opened (it could open a PR twice).", ""]
+            return finish(report, date, 3)
+        consumed = {g for t in ledger["themes"] for g in t.get("groups", [])}
+        groups = groups_in_window(o["days"])
+        cands = [g for g in groups if g["id"] not in consumed]
+        report += [f"Groups read: {len(groups)} in the window, {len(groups) - len(cands)} already used by an adopted theme, {len(cands)} new.", ""]
+        if not cands:
+            report += ["**Nothing new to adopt.**", ""]; return finish(report, date, 0)
+        repos = allowed_repos()
+        lane, ans = ask_themes(cands, ledger, repos, work)
+        if lane is None:
+            report += [f"**MODEL DID NOT SORT THESE** ({ans}); nothing is opened today, the groups wait for tomorrow.", ""]
+            return finish(report, date, 1)
+        themes = parse_themes(ans, cands, ledger, repos)
+        go = [t for t in themes if "why_not" not in t][:o["cap"]]
+        report += [f"Model: {'Claude Haiku (no tools)' if lane == 'claude' else 'the shared free reader (Claude gave nothing usable)'}. "
+                   f"{len(themes)} theme(s); {len(go)} to build.", "", "## Themes, biggest first"]
+        for t in themes:
+            state = t.get("why_not") or ("over today's cap" if t not in go else "to build")
+            report.append(f"- **{t['count']}×** {t['name']} — {t['kind']} in {t['repo']}: {t['change']} ({state})")
+        report += ["", "## Built"]
+        for t in go:
+            if o["dry"]:
+                report.append(f"- {t['name']}: dry run, not built"); continue
+            url, why = build(t, repos, date, work, report)
+            entry = {k: t[k] for k in ("name", "slug", "repo", "kind", "change", "groups", "count", "days")}
+            entry.update(date=date, pr=url or None, status="opened" if url else "refused", why=why or None)
+            ledger["themes"].append(entry); save_ledger(ledger)   # written before the next build: a crash never reopens it
+            if url:
+                ok, err = decided(t, url)
+                report.append(f"- {t['repo']}: {url} — {t['name']}" + ("" if ok else f" (NOT logged to Decided for you: {err})"))
+                if not ok: rc = max(rc, 3)
+            else:
+                report.append(f"- {t['repo']}: NOT opened — {t['name']}: {why}"); rc = max(rc, 3)
+        if not go: report.append("- none qualified today")
+        return finish(report, date, rc)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def finish(report, date, rc):
+    path = os.path.join(OUT, f"adopt-{date}.md")
+    fd, tmp = tempfile.mkstemp(dir=OUT, prefix=".adopt-", suffix=".tmp")
+    with os.fdopen(fd, "w") as f: f.write("\n".join(report) + "\n")
+    os.replace(tmp, path)
+    print(f"OUTPUT 1 adopt-report {path} (exit {rc})")
+    if rc: print(f"NAMED STOP [ADOPT_INCOMPLETE] see {path}")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

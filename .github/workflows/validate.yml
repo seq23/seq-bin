@@ -137,6 +137,11 @@ jobs:
       # post-land-check RUNS each due outcome check itself through outcome-read (rebuilt 27 Nov 2026): no shell, none of
       # her logins, only fixed read tools; a model with NO tools judges the output and code posts its verdict. It
       # refuses a PASS below the floor, and an outage, no verdict or ai-run down stays DUE, NOT CHECKED, exit non-zero.
+      # 4 Dec 2026 (her order): a build wait watches every run for the commit and stops at the first red.
+      - name: wait-runs stops at the first red run of any workflow, never waiting on one run
+        env:
+          WR_SKIP_BUILDER_MD: "1"
+        run: ./tests/test-wait-runs.sh
       - name: post-land-check never calls an unchecked outcome working
         run: ./tests/test-post-land-check.sh
       - name: outcome-read runs a check with no shell and no logins, and refuses everything but its read tools

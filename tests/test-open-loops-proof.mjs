@@ -39,6 +39,11 @@ test("PASS closes with the check's words; FAIL returns it dated today, marked NO
   assert.deepEqual(fail, { id: "olp_a", act: "return", body: { section: "not_finished", next_date: "2026-11-28", next_step: "NOT WORKING (2026-11-28): saw 0, needed at least 1 — Check it kept the entry." } });
 });
 
+test("COULDNT (a final COULDN'T CHECK, 4 Dec 2026) returns the row to the main list, worded COULDN'T CHECK, never NOT WORKING", () => {
+  const [c] = proofActions([row("olp_a")], PR, "COULDNT", "the check could not read the live system", "2026-12-04");
+  assert.deepEqual(c, { id: "olp_a", act: "return", body: { section: "not_finished", next_date: "2026-12-04", next_step: "COULDN'T CHECK (2026-12-04): the check could not read the live system — Check it kept the entry." } });
+});
+
 /** A fake Boss OS: `mode` = ok | list500 | write500. Records every write. */
 async function fake(mode) {
   const writes = [];

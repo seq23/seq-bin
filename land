@@ -1845,7 +1845,7 @@ $b"; then echo "$f"; fi
 # The check runs with NO shell and NONE of her logins (rebuilt 27 Nov 2026): outcome_parse asks the one reader that
 # will run it (`outcome-read --explain`, beside this land: LAND_DIR), never a copy of its rules; a check it would
 # refuse is rc 3, NAMED STOP [OUTCOME_CHECK_NOT_READ_ONLY], saying why. A reader that cannot be run refuses too.
-outcome_parse() { # $1 PR  $2 PR body + owner comments  $3 job files  $4 today (YYYY-MM-DD) -> rc 0 stdout "none" | "<by>\t<N>\t<outcome>\t<check>"; rc 1 one plain line; rc 3 the check is not read-only
+outcome_parse() { # $1 PR  $2 PR body + owner comments  $3 job files  $4 today (YYYY-MM-DD) -> rc 0 stdout "none\t<the none line>" | "<by>\t<N>\t<outcome>\t<check>"; rc 1 one plain line; rc 3 the check is not read-only
   python3 - "$1" "$2" "$3" "$4" "${LAND_DIR:-$HOME/bin}/outcome-read" <<'PY'
 import re, sys, datetime, subprocess
 pr, text, jobs, today = sys.argv[1], sys.argv[2], [j for j in sys.argv[3].splitlines() if j.strip()], sys.argv[4]
@@ -1874,11 +1874,12 @@ if good:
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", by):
         try: d = datetime.date.fromisoformat(by)
         except ValueError: d = None
+    elif re.fullmatch(r"(?i)(same[ -]day|today|the same day|on landing)", by): d = d0   # on request: checked right after the deploy
     elif re.fullmatch(r"(?i)(next day|tomorrow|the next day|day after landing)", by): d = d0 + datetime.timedelta(days=1)
     elif re.fullmatch(r"(?i)(?:in\s+|\+)?(\d{1,2})\s+days?(?:\s+after landing)?", by): d = d0 + datetime.timedelta(days=int(re.search(r"\d+", by).group()))
     else: d = None
     if d is None or d < d0 or d > d0 + datetime.timedelta(days=14):
-        print(f"PR #{pr}'s Outcome says 'by: {by}': give a day from today to 14 days out, as YYYY-MM-DD, 'next day' or 'N days'."); sys.exit(1)
+        print(f"PR #{pr}'s Outcome says 'by: {by}': give a day from today to 14 days out, as YYYY-MM-DD, 'same day', 'next day' or 'N days'."); sys.exit(1)
     if int(m.group("n")) < 1:
         print(f"PR #{pr}'s Outcome says 'expect: >= {m.group('n')}', which any empty output passes: the floor is at least 1 ({add})."); sys.exit(1)
     try:
@@ -1907,7 +1908,7 @@ if any(none.match(l) for l in lines):
     if jobs:
         print(f"PR #{pr} says 'Outcome: none' but changes a scheduled job, pipeline or agent ({', '.join(jobs[:6])}): "
               "name the real output it produces and the check that proves it tomorrow, as 'Outcome: <the real output> — check: <cmd> — expect: >= <N>'."); sys.exit(1)
-    print("none"); sys.exit(0)
+    print("none\t" + next(l for l in lines if none.match(l))); sys.exit(0)
 print(f"PR #{pr} says nothing about its outcome: {add}."); sys.exit(1)
 PY
 }
@@ -1968,9 +1969,11 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
 }(GitHub cut the file list short: unread files count as a job)"
   today="${LAND_TODAY:-$(TZ=America/Chicago date +%F)}"
   out="$(outcome_parse "$1" "$text" "$jobs" "$today")"; rc=$?
-  if [ "$rc" -eq 0 ] && [ "$out" != none ]; then
+  if [ "$rc" -eq 0 ] && [ "${out%%$'\t'*}" != none ]; then
     OUTCOME_DUE="$out"; body_note "outcome: $(cut -f3 <<<"$out") — checked live by post-land-check from $(cut -f1 <<<"$out") (expect >= $(cut -f2 <<<"$out"))"
-  elif [ "$rc" -eq 0 ]; then body_note "outcome: none (no job, pipeline or agent changed)"
+  elif [ "$rc" -eq 0 ]; then
+    # EVERY LAND ENDS IN ONE POSTED VERDICT (4 Dec 2026): "none" too, as COULDN'T CHECK naming why, posted right after the land.
+    OUTCOME_DUE="$today	none	$(cut -f2- <<<"$out")	none"; body_note "outcome: none (no job, pipeline or agent changed); her Notices line gets COULDN'T CHECK with the reason once it lands"
   elif [ -n "$bypass" ]; then
     [ "$rc" -eq 3 ] && body_note "outcome check refused, never run: $out"
     body_note "Outcome: UNDECLARED (owner bypass)"
@@ -2067,10 +2070,22 @@ note_outcome_check() { # $1 "<by>\t<N|infer>\t<outcome>\t<check|infer>" (outcome
   IFS=$'\t' read -r by n out cmd <<<"$1"
   slug="$(printf '%s' "$REMOTE_URL" | sed -nE 's#\.git$##; s#.*github\.com[:/]([^/]+/[^/]+)$#\1#p')"; slug="${slug:-seq23/$NAME}"
   sha="${MERGESHA:-$(gh pr view "$PR" --json mergeCommit -q '.mergeCommit.oid // empty' 2>/dev/null)}"
-  case "$n" in infer) n=infer ;; *) n=">=$n" ;; esac
+  case "$n" in infer|none) ;; *) n=">=$n" ;; esac
   line="OUTCOME-CHECK DUE $slug#$PR ${sha:-merge-sha-unread} — task:${LAND_TASK:--} by:$by expect:$n — outcome: $(printf %s "$out" | tr '\n' ' ') — check: $(printf %s "$cmd" | tr '\n' ' ')"
   LAND_ENG_LINE="$line" note_eng_check line || return 1
-  echo "     OUTCOME: check due $by — $out"
+  # SAME DAY (her yes 4 Dec 2026: "anything that works on request gets its live check the same day it lands"). This runs in
+  # land's exit trap, after the deploy and smoke ended green, so the check never reads the old deploy. A line due today
+  # (`by: same day`, or Outcome: none) is checked now, detached, with one retry 10 minutes on; post-land-check posts ONE verdict.
+  local runner="${LAND_POST_CHECK:-${LAND_DIR:-$HOME/bin}/post-land-check}" today="${LAND_TODAY:-$(TZ=America/Chicago date +%F)}"
+  if [ "$n" = none ]; then echo "     OUTCOME: none declared ($out); its verdict, COULDN'T CHECK with that reason, is posted now"
+  else echo "     OUTCOME: check due $by — $out"; fi
+  [ "$by" = "$today" ] || return 0
+  if [ -x "$runner" ]; then
+    POST_LAND_DUE_FILE="${LAND_DUE_FILE:-$HOME/Work/tasks/post-land-checks.md}" nohup "$runner" --same-day "$slug#$PR" >/dev/null 2>&1 </dev/null &
+    echo "     same-day outcome check started (post-land-check --same-day $slug#$PR; one retry after 10 minutes; verdict on her Notices line)"
+  else
+    echo "     post-land-check is not installed at $runner: tonight's run gives the verdict"
+  fi
 }
 # --- live_add begin (tests/test-land-gates.sh evals this block) ---
 # THE LAUNCH PATH WRITES live-repos.json, NOTHING ELSE DOES (23 Nov 2026). Once a PR with a fresh reviewer's

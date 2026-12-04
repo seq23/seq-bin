@@ -39,6 +39,9 @@ W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 # land writes its post-land-check lines into a list (27 Nov 2026: ~/Work/tasks/post-land-checks.md, no longer
 # HANDOFF's Today): never her real list from a test (case 21 points it elsewhere)
 export LAND_DUE_FILE="$W/post-land-checks.md"
+# land starts post-land-check right after a land (form proofs; since 4 Dec 2026 also the same-day outcome verdict, Outcome: none
+# included). A test never starts the real one: it would comment on a real PR and write her Notices line.
+printf '#!/bin/bash\necho "$*" >> "%s/plc-default-calls"\n' "$W" > "$W/plc-default"; chmod +x "$W/plc-default"; export LAND_POST_CHECK="$W/plc-default"
 # land reads live-repos.json beside itself (LAND_DIR = $W, where its fixture copy runs): o/r has launched, so its
 # PRs land on green CI unless a case makes them review-class.
 printf '{"live": ["o/r", "seq23/boss-os"]}\n' > "$W/live-repos.json"
@@ -1038,7 +1041,7 @@ check "a changed screen with no review, under --owner: rc 0, merged" eval '[ "$R
 check "…her words went on the PR" eval 'jq -r .body "$FAKE/pr-meta" | grep -q "^Owner override: \"the important thing is our rules"'
 check "…NOTHING was posted to Open Loops (stub intake: zero posts)" no_posts
 check "…ONE line, ENG-CHECK DUE <repo>#<pr> <merge sha>, in the list" eval '[ "$(due_lines)" -eq 1 ] && due_list | grep -q "^- ENG-CHECK DUE seq23/approvalprep#7 $MERGESHA — landed under her bypass "'
-check "…the list and its folder did not exist: land made them, the line under a heading that says what the list is" eval 'head -1 "$LAND_DUE_FILE" | grep -qx "# Post-land checks" && tail -1 "$LAND_DUE_FILE" | grep -q "^- ENG-CHECK DUE seq23/approvalprep#7 " && [ -z "$(ls "$W/hh/Work/tasks" | grep -v "^post-land-checks.md$")" ]'
+check "…the list and its folder did not exist: land made them, the line under a heading that says what the list is" eval 'head -1 "$LAND_DUE_FILE" | grep -qx "# Post-land checks" && grep -q "^- ENG-CHECK DUE seq23/approvalprep#7 " "$LAND_DUE_FILE" && grep -qx -- "- OUTCOME-CHECK DUE seq23/approvalprep#7 $MERGESHA — task:- by:$(TZ=America/Chicago date +%F) expect:none — outcome: none — a fixture change that runs nothing — check: none" "$LAND_DUE_FILE" && [ -z "$(ls "$W/hh/Work/tasks" | grep -v "^post-land-checks.md$")" ]'
 check "…HANDOFF.md is not touched: byte for byte as it was" cmp -s "$HH" "$W/hh/before"
 check "…and land prints the line" has "ENG-CHECK DUE seq23/approvalprep#7 $MERGESHA"
 # post-land-check (the real one) reads the line land just wrote, from the same file: its one batched engineering
@@ -1093,7 +1096,7 @@ check "no HANDOFF.md at all: the line is still in the list, and land creates no 
 handoff_fixture; mkdir -p "$W/hh/Work/tasks"; printf '# Post-land checks\n\n- ENG-CHECK DUE seq23/other#3 0000000 — an older line\n- FORM-PROOF DONE seq23/approvalprep#7 1111111 — forms: x → https://x' > "$LAND_DUE_FILE"; fixture approvalprep
 echo '{"files":[{"path":"README.md"}],"body":"","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep '--owner=land it deploy it finish it'
-check "a list that already has lines (the last with no line end): the new line is added at the END on its own line, the old ones exactly as they were" eval '[ "$RC" -eq 0 ] && [ "$(due_lines)" -eq 2 ] && tail -1 "$LAND_DUE_FILE" | grep -q "^- ENG-CHECK DUE seq23/approvalprep#7 $MERGESHA " && [ "$(sed -n 3p "$LAND_DUE_FILE")" = "- ENG-CHECK DUE seq23/other#3 0000000 — an older line" ] && [ "$(sed -n 4p "$LAND_DUE_FILE")" = "- FORM-PROOF DONE seq23/approvalprep#7 1111111 — forms: x → https://x" ] && [ "$(wc -l < "$LAND_DUE_FILE" | tr -d " ")" -eq 5 ]'
+check "a list that already has lines (the last with no line end): the new line is added at the END on its own line, the old ones exactly as they were" eval '[ "$RC" -eq 0 ] && [ "$(due_lines)" -eq 2 ] && sed -n 5p "$LAND_DUE_FILE" | grep -q "^- ENG-CHECK DUE seq23/approvalprep#7 $MERGESHA " && tail -1 "$LAND_DUE_FILE" | grep -q "^- OUTCOME-CHECK DUE seq23/approvalprep#7 $MERGESHA .* expect:none " && [ "$(sed -n 3p "$LAND_DUE_FILE")" = "- ENG-CHECK DUE seq23/other#3 0000000 — an older line" ] && [ "$(sed -n 4p "$LAND_DUE_FILE")" = "- FORM-PROOF DONE seq23/approvalprep#7 1111111 — forms: x → https://x" ] && [ "$(wc -l < "$LAND_DUE_FILE" | tr -d " ")" -eq 6 ]'
 # Outage: the list cannot be written. The PR IS landed; the land must not end a silent 0.
 handoff_fixture; mkdir -p "$W/hh/Work/tasks"; printf '# Post-land checks\n\n' > "$LAND_DUE_FILE"; chmod 555 "$W/hh/Work/tasks"; chmod 444 "$LAND_DUE_FILE"; fixture approvalprep
 echo '{"files":[{"path":"README.md"}],"body":"","comments":[]}' > "$FAKE/pr-meta"
@@ -1135,7 +1138,7 @@ handoff_fixture; fixture approvalprep; rm -f "$W/plc-calls"; touch "$FAKE/no-for
 echo '{"files":[{"path":"README.md"}],"body":"","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep '--owner=land it deploy it finish it'
 sleep 1
-check "forms under her bypass, diff touches no form: lands rc 0, NO FORM-PROOF line, no form test started" eval '[ "$RC" -eq 0 ] && merge_called && [ "$(form_lines)" -eq 0 ] && has "the diff touches no form, so no form test runs" && [ ! -s "$W/plc-calls" ]'
+check "forms under her bypass, diff touches no form: lands rc 0, NO FORM-PROOF line, no form test started (only the Outcome: none verdict, same day)" eval '[ "$RC" -eq 0 ] && merge_called && [ "$(form_lines)" -eq 0 ] && has "the diff touches no form, so no form test runs" && ! grep -q -- "--now" "$W/plc-calls" && grep -q -- "^--same-day seq23/" "$W/plc-calls"'
 # The same bypass on a PR whose head adds a page with a <form>: the form test is owed and started.
 handoff_fixture; fixture approvalprep; rm -f "$W/plc-calls"; touch "$FAKE/no-forms"
 git -C "$W/pusher" checkout -q pr; mkdir -p "$W/pusher/site"; echo '<form method="post" action="/api/lead"></form>' > "$W/pusher/site/contact.html"
@@ -1162,8 +1165,8 @@ check "a touched form proven on the preview: lands rc 0, FORM-PROOF DUE names it
 handoff_fixture; fixture approvalprep; rm -f "$W/plc-calls"
 run_land approvalprep
 sleep 1
-check "Forms: none lands with no FORM-PROOF line and starts nothing" eval '[ "$RC" -eq 0 ] && [ "$(form_lines)" -eq 0 ] && [ ! -f "$W/plc-calls" ]'
-rm -f "$FAKE/no-forms"; unset LAND_POST_CHECK
+check "Forms: none lands with no FORM-PROOF line and starts no form test (only the Outcome: none verdict, same day)" eval '[ "$RC" -eq 0 ] && [ "$(form_lines)" -eq 0 ] && ! grep -q -- "--now" "$W/plc-calls" && grep -q -- "^--same-day seq23/" "$W/plc-calls"'
+rm -f "$FAKE/no-forms"; export LAND_POST_CHECK="$W/plc-default"
 # Outcome and Not built (her order 24 Nov 2026, after Noelle landed green and acted on 0 of 11 decisions): no Outcome,
 # no Not built, an Outcome with no check or no expect, and "Outcome: none" on a plist are each refused by name and
 # not merged; a real Outcome lands and writes ONE OUTCOME-CHECK DUE line carrying the task slug; her bypass is never
@@ -1202,6 +1205,12 @@ check "outcome: a real Outcome lands rc 0 and writes ONE OUTCOME-CHECK DUE line 
 check "…and prints the Not built section word for word between its markers" eval 'sed -n "/^--- NOT BUILT (PR #7, word for word) ---$/,/^--- END NOT BUILT ---$/p" <<<"$OUT" | sed "1d;\$d" | diff - <(printf "%s\n" "- the job-target lever (G1)" "- G19, the sales reader") >/dev/null'
 run_land approvalprep
 check "…a re-run on the merged PR adds no second OUTCOME-CHECK line" eval '[ "$(outcome_lines)" -eq 1 ]'
+check "…a next-day Outcome starts no same-day check at land" eval '! grep -q -- "--same-day seq23/approvalprep#7" "$W/plc-default-calls" 2>/dev/null'
+# SAME DAY (4 Dec 2026): an Outcome due the day it lands is checked right after the deploy, from land's exit trap.
+handoff_fixture; fixture approvalprep; rm -f "$W/plc-default-calls"
+echo '{"files":[{"path":"src/page.ts"}],"labels":[],"body":"Outcome: the page answers 200 — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n## Not built\nNothing cut.'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
+run_land approvalprep
+check "same day: the line is due today, and land starts post-land-check --same-day for it once the land ended green" eval '[ "$RC" -eq 0 ] && due_list | grep -qF -- "- OUTCOME-CHECK DUE seq23/approvalprep#7 $MERGESHA — task:noelle-levers by:2026-11-24 expect:>=1 — outcome: the page answers 200" && grep -qx -- "--same-day seq23/approvalprep#7" "$W/plc-default-calls" && has "same-day outcome check started"'
 handoff_fixture; fixture approvalprep
 echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"Outcome: Noelle acts — check: echo ok && curl -s -d x=1 https://e.x/api | wc -l — expect: >= 1\n\n## Not built\nNothing cut.'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep

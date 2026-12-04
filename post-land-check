@@ -17,6 +17,9 @@
 #   post-land-check                 every DUE line: each FORM-PROOF on its own, then all ENG-CHECKs in ONE batch,
 #                                   then each OUTCOME-CHECK whose by-day has come
 #   post-land-check --now <key>     only the FORM-PROOF line for <owner/repo>#<pr> (land starts this, detached)
+#   post-land-check --same-day <key>  only that OUTCOME-CHECK line, now (land starts it, detached, right after the
+#                                   deploy of a PR whose Outcome says `by: same day`); one retry after 10 minutes
+#   post-land-check --outcomes-only every OUTCOME-CHECK line, no form proof or engineering check (a backfill)
 #   post-land-check --dry-run       print what would run, run nothing
 #
 # Meaning is a model's job: each check is ONE `ai-run --role brain` (a fresh Claude that never built the PR).
@@ -48,9 +51,10 @@
 # expect:infer) first asks the same no-tools model to WRITE one check in outcome-read's tools; code runs it the same
 # way. (3) PASS → the line DONE, the task sheet's line 1 DONE (moved to done/), a
 # Notices line "<repo> #<pr> <outcome>: working — <seen>". FAIL → FAIL, line 1 FAIL, a banner, "… NOT WORKING —
-# <seen>". COULDNT-CHECK → the line stays DUE, exit 1, a "… NOT CHECKED — <seen>" Notices line each day, and a
-# banner once it is 2+ days past its by-day. One try per line per night (a replay posts nothing twice). Public
-# comments and Notices carry counts only (emails masked); the check's raw output stays in the local log.
+# <seen>". COULDNT-CHECK on or after the by-day is FINAL too (4 Dec 2026): the line turns COULDNT, line 1 COULDNT-CHECK,
+# ONE "… COULDN'T CHECK — <why>" Notices line, exit 1. Before the by-day only a PASS is posted. Every final verdict is
+# also a line in ~/Work/tasks/logs/post-land-verdicts.log. See "EVERY LANDED ITEM ENDS IN EXACTLY ONE POSTED VERDICT".
+# Public comments and Notices carry counts only (emails masked); the check's raw output stays in the local log.
 #
 # OPEN LOOPS "LANDED, NOT YET PROVEN": before any check, each nightly run (never --now) runs open-loops-proof.mjs
 # --sync on the list, so every PR with an OUTCOME-CHECK DUE line has its `proving` row (28 Nov 2026). A failed sync
@@ -83,13 +87,13 @@ LOG="${POST_LAND_LOG:-$HOME/Work/tasks/logs/post-land-check.log}"
 # ONE PAUSE FILE (27 Nov 2026): the same date file ai-run reads (`ai-pause <date>`), so one pause covers every
 # scheduled AI job; this script's own skip-until file is gone.
 SKIP_FILE="${POST_LAND_SKIP:-${AI_RUN_PAUSE_FILE:-$HOME/.boss-os/ai-pause-until}}"
+# Since 4 Dec 2026 the pause holds only the checks that run on her Claude usage (form proofs and the engineering batch,
+# both ai-run): the outcome checks read on the model plan's reading order and still post their verdicts, so a pause
+# never again leaves landed work with no verdict (her yes 4 Dec 2026; the 28 Nov pause left 29 Nov-1 Dec with none).
+PAUSED_UNTIL=""
 if [ "${POST_LAND_FORCE:-}" != 1 ] && [ -r "$SKIP_FILE" ]; then
   skip_until="$(tr -d '[:space:]' < "$SKIP_FILE")"
-  if [[ "$skip_until" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [[ "$(date +%Y-%m-%d)" < "$skip_until" ]]; then
-    msg="post-land-check: PAUSED by the owner until $skip_until ($SKIP_FILE); no check ran, every DUE line stays DUE"
-    echo "$msg"; mkdir -p "$(dirname "$LOG")" 2>/dev/null; echo "$(date '+%F %T') $msg" >> "$LOG" 2>/dev/null
-    exit 0
-  fi
+  if [[ "$skip_until" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [[ "$(date +%Y-%m-%d)" < "$skip_until" ]]; then PAUSED_UNTIL="$skip_until"; fi
 fi
 # THE CHECK HAS NO SHELL AND NO LOGINS (rebuilt 27 Nov 2026; her finish line: "runs every night with no shell, only
 # allowed read tools, and no access to her logins"). The first design handed the check to `bash -c` with her gh and
@@ -101,10 +105,12 @@ fi
 OUTCOME_READ="${POST_LAND_OUTCOME_READ:-$(cd "$(dirname "$0")" && pwd)/outcome-read}"
 PROOF_JS="$(cd "$(dirname "$0")" && pwd)/open-loops-proof.mjs"   # Open Loops: the rows' birth (--sync) and their verdicts
 TASKS="${POST_LAND_TASKS:-$HOME/Work/tasks}"
-NOW_KEY=""; DRY=""
+NOW_KEY=""; DRY=""; SAME_KEY=""; OUTCOMES_ONLY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --now) NOW_KEY="${2:-}"; shift ;;
+    --same-day) SAME_KEY="${2:-}"; shift ;;
+    --outcomes-only) OUTCOMES_ONLY=1 ;;
     --dry-run) DRY=1 ;;
     -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
     *) echo "post-land-check: unknown argument $1" >&2; exit 64 ;;
@@ -118,6 +124,7 @@ notify() {
   osascript -e "display notification \"${1//\"/\'}\" with title \"Post-land check\"" >/dev/null 2>&1 || true
 }
 
+[ -n "$PAUSED_UNTIL" ] && say "post-land-check: PAUSED by the owner until $PAUSED_UNTIL ($SKIP_FILE): no form proof or engineering check runs on her Claude usage (those lines stay DUE); outcome checks still run and post their verdicts"
 [ -f "$DUE_FILE" ] && [ -r "$DUE_FILE" ] || { say "NAMED STOP [DUE_FILE_UNREADABLE] $DUE_FILE is missing or cannot be read: no DUE line could be checked"; notify "Post-land check could not read its list, $DUE_FILE"; exit 2; }
 
 # An engineering FAIL's fix sheet. One per PR: an existing open or done sheet is never overwritten. Line 1
@@ -239,10 +246,10 @@ take() { # $1 key -> rc 1 when another run holds it
 }
 # On the way out of a nightly run (every exit below, "nothing due" included), after the verdicts: lessons-pass drafts
 # check lines from the day's failures. Its exit never changes this script's (an EXIT trap keeps the exit code).
-trap 'for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; [ -n "$NOW_KEY$DRY" ] || "${POST_LAND_LESSONS:-$HOME/bin/lessons-pass}" >> "$LOG" 2>&1 || { say "NAMED STOP [LESSONS_NOT_WRITTEN] lessons-pass did not finish; see ~/Work/tasks/lessons"; notify "Lessons pass did not finish: see ~/Work/tasks/lessons"; }' EXIT
+trap 'for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; [ -n "$NOW_KEY$DRY$SAME_KEY$OUTCOMES_ONLY" ] || "${POST_LAND_LESSONS:-$HOME/bin/lessons-pass}" >> "$LOG" 2>&1 || { say "NAMED STOP [LESSONS_NOT_WRITTEN] lessons-pass did not finish; see ~/Work/tasks/lessons"; notify "Lessons pass did not finish: see ~/Work/tasks/lessons"; }' EXIT
 
 # The fixes earlier FAILs still owe, before any new check (and on nights with nothing due).
-if [ -z "$NOW_KEY" ] && [ -z "$DRY" ]; then
+if [ -z "$NOW_KEY$SAME_KEY" ] && [ -z "$DRY" ]; then
   owed="$(open_fixes | tr '\n' ' ' | sed 's/ $//')"
   if [ -n "$owed" ]; then
     say "engineering-check fixes still open: $owed"
@@ -255,7 +262,7 @@ fails=0; unproved=0; ran=0
 # proven"): every nightly run first gives each PR with an OUTCOME-CHECK DUE line its "Landed, not yet proven" row
 # (open-loops-proof.mjs --sync; idempotent). It fails alone: the checks still run, the night exits 1 and says why.
 SYNC_BAD=0
-if [ -z "$NOW_KEY" ]; then
+if [ -z "$NOW_KEY$SAME_KEY" ]; then
   if [ -n "$DRY" ]; then say "[dry-run] would give each DUE outcome check its Open Loops row (open-loops-proof.mjs --sync)"
   else
     if [ -n "${POST_LAND_SYNC:-}" ]; then sync_out="$("$POST_LAND_SYNC" "$DUE_FILE" </dev/null 2>&1)"; src=$?
@@ -272,7 +279,8 @@ if [ -z "$NOW_KEY" ]; then
 fi
 LINES="$(due_lines)"
 [ -n "$NOW_KEY" ] && LINES="$(awk -F'\t' -v k="$NOW_KEY" '$1 == "FORM-PROOF" && $2 == k' <<<"$LINES")"
-if [ -z "$LINES" ] && { [ -n "$NOW_KEY" ] || ! grep -q '^- OUTCOME-CHECK DUE ' "$DUE_FILE"; }; then say "nothing due${NOW_KEY:+ for $NOW_KEY} in $DUE_FILE"; exit "$SYNC_BAD"; fi
+[ -n "$SAME_KEY$OUTCOMES_ONLY$PAUSED_UNTIL" ] && LINES=""   # outcome checks only (same-day, a backfill, or her pause)
+if [ -z "$LINES" ] && [ -z "$SAME_KEY" ] && { [ -n "$NOW_KEY" ] || ! grep -q '^- OUTCOME-CHECK DUE ' "$DUE_FILE"; }; then say "nothing due${NOW_KEY:+ for $NOW_KEY} in $DUE_FILE"; exit "$SYNC_BAD"; fi
 
 # 1. Each form on its own, first: a broken live form is the urgent one.
 while IFS=$'\t' read -r kind key sha rest; do
@@ -332,7 +340,7 @@ fi
 #    the Notices line says NOT CHECKED, the exit is 1.
 TODAY="${POST_LAND_TODAY:-$(TZ=America/Chicago date +%F)}"
 outcome_lines() { # key <TAB> sha <TAB> task <TAB> by <TAB> expect <TAB> outcome <TAB> check
-  sed -nE 's/^- OUTCOME-CHECK DUE ([^ ]+#[0-9]+) ([^ ]+) — task:([^ ]*) by:([0-9]{4}-[0-9]{2}-[0-9]{2}) expect:(>=[0-9]+|infer) — outcome: (.*) — check: (.*)$/\1\t\2\t\3\t\4\t\5\t\6\t\7/p' "$DUE_FILE" \
+  sed -nE 's/^- OUTCOME-CHECK DUE ([^ ]+#[0-9]+) ([^ ]+) — task:([^ ]*) by:([0-9]{4}-[0-9]{2}-[0-9]{2}) expect:(>=[0-9]+|infer|none) — outcome: (.*) — check: (.*)$/\1\t\2\t\3\t\4\t\5\t\6\t\7/p' "$DUE_FILE" \
     | sed -E 's/[[:space:]]+$//'
 }
 expected_words() { # $1 ">=N" | infer -> the expected part of a notice
@@ -497,121 +505,166 @@ outcome_source() { # $1 output(path) $2 the PR as text $3 task sheet text
     "$(head -80 "$1" | cut -c1-600)" "${2:-(its text could not be read)}" "${3:-(none)}"
 }
 
-oruns=0; ofails=0; ounproved=0
-OUTL=""; [ -z "$NOW_KEY" ] && OUTL="$(outcome_lines)"
-while IFS=$'\t' read -r key sha task by expect outc cmd; do
-  [ -n "$key" ] || continue
-  late="$(days_since "$by" "$TODAY" 2>/dev/null)" || {
-    ounproved=$((ounproved + 1)); oruns=$((oruns + 1))
-    say "outcome: $key has an unreadable by-day '$by'; NOT CHECKED"; continue
-  }
-  [ "$late" -ge 0 ] || { say "outcome: $key is due $by, not yet"; continue; }
-  slugp="$(printf '%s' "$key" | sed -E 's#^[^/]+/##; s/#/ #/')"   # "boss-os #557"
-  shortout="$(printf '%s' "$outc" | one_line | cut -c1-90)"
-  take "outcome-$key" || { say "outcome: $key is being checked by another run"; continue; }
-  tried="$LOCKS/tried-$(printf '%s' "$key" | tr -c 'A-Za-z0-9._-' '_')-$TODAY"
-  oruns=$((oruns + 1))
-  if [ -e "$tried" ]; then   # replay: tonight's run already said NOT CHECKED, with its comment and Notices line
-    ounproved=$((ounproved + 1)); say "outcome: $key already tried today and still NOT CHECKED; no second comment"; continue
-  fi
-  say "outcome: $key ($outc; check: $cmd; expect $expect; by $by)"
-  verdict=""; seen=""; url=""; outf="$(mktemp)"; ranline=""
-  sheet_text=""; [ -n "$task" ] && [ -r "$TASKS/$task.md" ] && sheet_text="$(head -40 "$TASKS/$task.md")"
+# EVERY LANDED ITEM ENDS IN EXACTLY ONE POSTED VERDICT (her yes 4 Dec 2026: "make sure these things are being fixed /or
+# codified now in our system"). Until then a COULDNT-CHECK left its line DUE for ever and posted a fresh NOT CHECKED line
+# each night (117 lines DUE on 4 Dec, 23 of them 2+ days late), so "landed, not yet proven" never ended. Now:
+#   - before its by-day a line is checked each run, and only a PASS is posted (a scheduled job's first real run proves it);
+#     anything else waits, silently, for the by-day;
+#   - on or after its by-day the check's answer is FINAL: PASS, NOT WORKING or COULDN'T CHECK (with the reason), posted
+#     once as a PR comment and her Notices line, written to the verdict log, and the line leaves DUE (DONE|FAIL|COULDNT);
+#     an overdue line (a night was missed) gets the same one final run, so silence is impossible;
+#   - `expect:none` (a PR that declared `Outcome: none`) is COULDN'T CHECK at once, naming why nothing was checked;
+#   - --same-day <key> (land starts it right after the deploy, for `by: same day`): the check now, and when that is not a
+#     PASS one more try after POST_LAND_RETRY_SECS (600); the second answer is final. Only one answer is ever posted;
+#   - a verdict is final only once her Notices line holds it. Decided and commented but Boss OS down: the verdict is kept
+#     in $LOCKS/verdict-<key>, the line stays DUE, the run exits 1, and the next run posts that same verdict (never a
+#     second check, never a second comment).
+VERDICT_LOG="${POST_LAND_VERDICT_LOG:-$(dirname "$LOG")/post-land-verdicts.log}"
+RETRY_SECS="${POST_LAND_RETRY_SECS:-600}"
+safe_key() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'; }
+cbody_of() { # $1 verdict  $2 seen  $3 why-or-empty -> the comment code posts (uses outc cmd expect ranline n judged)
+  local word; case "$1" in COULDNT) word=COULDNT-CHECK ;; *) word="$1" ;; esac
+  printf 'Outcome check (live): %s — %s\n' "$word" "$2"
+  [ -n "$3" ] && printf '%s\n' "$3"
+  [ -n "$ranline" ] && printf '%s\n' "$ranline"
+  printf 'Outcome: %s\n' "$(printf '%s' "$outc" | mask)"
+  if [ "$expect" = none ]; then printf 'Nothing was checked live: the PR declared no outcome. Decided by code, on %s.\n' "$TODAY"
+  elif [ -n "$judged" ]; then printf 'Check: `%s` (expect %s), run by post-land-check on %s with no shell and no sign-in; it counted %s.\nJudged by a model with no tools, from that output alone.\n' "$(printf '%s' "$cmd" | mask)" "$expect" "$TODAY" "$n"
+  else printf 'Check: `%s` (expect %s), on %s; no shell, no sign-in; decided by code, no model.\n' "$(printf '%s' "$cmd" | mask)" "$expect" "$TODAY"; fi
+}
+evaluate() { # one attempt at the line in key sha task by expect outc cmd -> sets verdict seen why judged n; never posts
+  verdict=""; seen=""; why=""; judged=""; n=""; ranline=""
+  local outf crc count_kind lines_out prt ians icmd ifloor io ans arc v
   if [ "$expect" = infer ]; then   # her bypass: no Outcome was declared, so a model with no tools writes the check; code runs it
-    if [ -n "$DRY" ]; then say "[dry-run] would ask the model to write a check for $key"; rm -f "$outf"; continue; fi
-    if ! prt="$(pr_text "$key" diff)"; then verdict=COULDNT; seen="the PR could not be read from GitHub"
-    else
-      ians="$(ask_model "$(infer_prompt "$key" "$sha")" "$(infer_source "$prt" "$sheet_text")" "Check:")"
-      icmd="$(printf '%s\n' "$ians" | answer_line Check)" || icmd=""
-      ifloor="$(printf '%s\n' "$ians" | answer_line Expect | grep -oE '[0-9]+' | head -1)"
-      if [ -z "$icmd" ]; then verdict=COULDNT; seen="the checker gave no check (it was down, out of its usage limit, or answered nothing)"
-      elif printf '%s' "$icmd" | grep -qiE '^none\b'; then
-        verdict=COULDNT; seen="no check can see its output without a sign-in: $(printf '%s' "$icmd" | sed -E 's/^[Nn]one[[:space:]]*(—|–|-)*[[:space:]]*//')"
-      elif [ -z "$ifloor" ] || [ "$ifloor" -lt 1 ]; then verdict=COULDNT; seen="the checker gave no count to expect, so nothing it saw is proven"
-      else
-        cmd="$icmd"; expect=">=$ifloor"; ranline="Ran: \`$(printf '%s' "$cmd" | mask)\`"
-        io="$(printf '%s\n' "$ians" | answer_line Outcome)" && outc="$io" && shortout="$(printf '%s' "$outc" | one_line | cut -c1-90)"
-      fi
-    fi
-    if [ -n "$verdict" ]; then
-      url="$(post_comment "$key" "Outcome check (live): COULDNT-CHECK — $(printf '%s' "$seen" | mask | one_line)
-No Outcome was declared (owner bypass); post-land-check on $TODAY asked a model with no tools to write a check. Decided by code.")" || url="(comment not posted)"
-    fi
+    if ! prt="$(pr_text "$key" diff)"; then verdict=COULDNT; seen="the PR could not be read from GitHub"; return; fi
+    ians="$(ask_model "$(infer_prompt "$key" "$sha")" "$(infer_source "$prt" "$sheet_text")" "Check:")"
+    icmd="$(printf '%s\n' "$ians" | answer_line Check)" || icmd=""
+    ifloor="$(printf '%s\n' "$ians" | answer_line Expect | grep -oE '[0-9]+' | head -1)"
+    if [ -z "$icmd" ]; then verdict=COULDNT; seen="the checker gave no check (it was down, out of its usage limit, or answered nothing)"; return
+    elif printf '%s' "$icmd" | grep -qiE '^none\b'; then
+      verdict=COULDNT; seen="no check can see its output without a sign-in: $(printf '%s' "$icmd" | sed -E 's/^[Nn]one[[:space:]]*(—|–|-)*[[:space:]]*//')"; return
+    elif [ -z "$ifloor" ] || [ "$ifloor" -lt 1 ]; then verdict=COULDNT; seen="the checker gave no count to expect, so nothing it saw is proven"; return; fi
+    cmd="$icmd"; expect=">=$ifloor"; ranline="Ran: \`$(printf '%s' "$cmd" | mask)\`"
+    io="$(printf '%s\n' "$ians" | answer_line Outcome)" && outc="$io" && shortout="$(printf '%s' "$outc" | one_line | cut -c1-90)"
   fi
-  if [ -z "$verdict" ]; then
-    run_check "$cmd" "${expect#>=}" "$sha" "${key%%#*}" > "$outf"; crc=$?
-    printf '=== outcome check %s: %s (exit %s)\n' "$key" "$cmd" "$crc" >> "$LOG"; head -200 "$outf" >> "$LOG"   # raw output: the local log only
-    IFS=$'\t' read -r n count_kind <<<"$(count_of < "$outf")"
-    lines_out="$(grep -c '[^[:space:]]' "$outf")"
-    if [ -n "$DRY" ]; then
-      if [ "$crc" -eq 3 ]; then say "[dry-run] the check would not be run: $(head -1 "$outf")"
-      elif [ "$crc" -eq 5 ]; then say "[dry-run] evidence is inconclusive: $(head -1 "$outf")"
-      else say "[dry-run] the check printed $n (exit $crc)"; fi
-      rm -f "$outf"; continue
-    fi
-    why=""
-    if [ "$crc" -eq 3 ]; then   # refused: outside the allowed read tools. Nothing was read. Code's own verdict.
-      verdict=COULDNT; seen="the check was not run, because it needs something outside the allowed read tools"
-      why="Refused by outcome-read: $(head -1 "$outf" | mask)"
-    elif [ "$crc" -eq 5 ]; then
-      verdict=COULDNT; seen="$(head -1 "$outf" | mask | one_line)"
-    elif [ "$crc" -ne 0 ] || [ "$lines_out" -eq 0 ]; then   # could not read, or silent: unknown, never a count. A printed 0 is a reading (below).
-      verdict=COULDNT; seen="the check could not read the live system"   # plain words: her Notices line carries no exit codes (N6)
-      [ "$crc" -eq 124 ] && seen="the check took longer than 5 minutes and was stopped"
-      [ "$crc" -eq 0 ] && seen="the check printed nothing"
-      [ "$crc" -eq 4 ] && why="outcome-read: $(head -1 "$outf" | mask | cut -c1-200)"
-    elif [ "$n" -lt "${expect#>=}" ]; then
-      if [ "$count_kind" = integer ]; then
-        verdict=FAIL; seen="saw $n, needed at least ${expect#>=}"
-      else
-        verdict=COULDNT; seen="the output has $n lines without an explicit count of the promised result"
-      fi
-    fi
-    if [ -n "$verdict" ]; then   # code's own verdict: no model run, no PASS possible
-      url="$(post_comment "$key" "Outcome check (live): $([ "$verdict" = COULDNT ] && echo COULDNT-CHECK || echo FAIL) — $seen
-${why:+$why
-}Outcome: $(printf '%s' "$outc" | mask)
-Check: \`$(printf '%s' "$cmd" | mask)\` (expect ${expect}), on $TODAY; no shell, no sign-in; decided by code, no model.")" || url="(comment not posted)"
-    fi
+  outf="$(mktemp)"
+  run_check "$cmd" "${expect#>=}" "$sha" "${key%%#*}" > "$outf"; crc=$?
+  printf '=== outcome check %s: %s (exit %s)\n' "$key" "$cmd" "$crc" >> "$LOG"; head -200 "$outf" >> "$LOG"   # raw output: the local log only
+  IFS=$'\t' read -r n count_kind <<<"$(count_of < "$outf")"
+  lines_out="$(grep -c '[^[:space:]]' "$outf")"
+  if [ "$crc" -eq 3 ]; then   # refused: outside the allowed read tools. Nothing was read. Code's own verdict.
+    verdict=COULDNT; seen="the check was not run, because it needs something outside the allowed read tools"
+    why="Refused by outcome-read: $(head -1 "$outf" | mask)"
+  elif [ "$crc" -eq 5 ]; then
+    verdict=COULDNT; seen="$(head -1 "$outf" | mask | one_line)"
+  elif [ "$crc" -ne 0 ] || [ "$lines_out" -eq 0 ]; then   # could not read, or silent: unknown, never a count. A printed 0 is a reading (below).
+    verdict=COULDNT; seen="the check could not read the live system"   # plain words: her Notices line carries no exit codes (N6)
+    [ "$crc" -eq 124 ] && seen="the check took longer than 5 minutes and was stopped"
+    [ "$crc" -eq 0 ] && seen="the check printed nothing"
+    [ "$crc" -eq 4 ] && why="outcome-read: $(head -1 "$outf" | mask | cut -c1-200)"
+  elif [ "$n" -lt "${expect#>=}" ]; then
+    if [ "$count_kind" = integer ]; then verdict=FAIL; seen="saw $n, needed at least ${expect#>=}"
+    else verdict=COULDNT; seen="the output has $n lines without an explicit count of the promised result"; fi
   fi
   if [ -z "$verdict" ]; then   # the floor is met: ONE model with no tools judges what the output means; code posts its verdict
     ans="$(ask_model "$(outcome_prompt "$key" "$sha" "$outc" "$cmd" "$expect" "$n")" "$(outcome_source "$outf" "$(pr_text "$key")" "$sheet_text")" "Outcome check (live):")"; arc=$?
-    if v="$(printf '%s\n' "$ans" | verdict_of)"; then
-      IFS=$'\t' read -r verdict seen <<<"$v"
-      seen="$(printf '%s' "$seen" | mask | one_line)"
-      url="$(post_comment "$key" "Outcome check (live): $([ "$verdict" = COULDNT ] && echo COULDNT-CHECK || echo "$verdict") — $seen
-${ranline:+$ranline
-}Outcome: $(printf '%s' "$outc" | mask)
-Check: \`$(printf '%s' "$cmd" | mask)\` (expect ${expect}), run by post-land-check on $TODAY with no shell and no sign-in; it counted $n.
-Judged by a model with no tools, from that output alone.")" || { url="(comment not posted)"; [ "$verdict" = COULDNT ] || { verdict=COULDNT; seen="the verdict could not be posted to the PR"; }; }
+    if v="$(printf '%s\n' "$ans" | verdict_of)"; then IFS=$'\t' read -r verdict seen <<<"$v"; judged=1
     else
-      printf '=== outcome check %s: no verdict line (ai-run exit %s)\n' "$key" "$arc" >> "$LOG"
-      verdict=COULDNT; seen="the checker gave no verdict (it was down, out of its usage limit, or answered nothing)"; url="(no comment)"
+      printf '=== outcome check %s: no verdict line (reader exit %s)\n' "$key" "$arc" >> "$LOG"
+      verdict=COULDNT; seen="the checker gave no verdict (it was down, out of its usage limit, or answered nothing)"
     fi
   fi
   rm -f "$outf"
   seen="$(printf '%s' "$seen" | mask | one_line)"
+}
+
+oruns=0; ofails=0; ounproved=0; owaiting=0
+OUTL=""
+if [ -n "$SAME_KEY" ]; then OUTL="$(outcome_lines | awk -F'\t' -v k="$SAME_KEY" '$1 == k')"
+  [ -n "$OUTL" ] || say "same-day: no OUTCOME-CHECK DUE line for $SAME_KEY (already decided, or never written)"
+elif [ -z "$NOW_KEY" ]; then OUTL="$(outcome_lines)"
+  # A DUE line the reader cannot parse would be skipped for ever: named, counted as unproven, never silent.
+  nbad=$(( $(grep -c '^- OUTCOME-CHECK DUE ' "$DUE_FILE") - $(printf '%s' "$OUTL" | grep -c .) ))
+  if [ "$nbad" -gt 0 ]; then
+    ounproved=$((ounproved + nbad)); oruns=$((oruns + nbad))
+    say "NAMED STOP [DUE_LINE_UNREADABLE] $nbad OUTCOME-CHECK DUE line(s) in $DUE_FILE do not read as land writes them, so no check ran for them"
+    notify "Post-land check: $nbad outcome line(s) could not be read; see $LOG"
+  fi
+fi
+while IFS=$'\t' read -r key sha task by expect outc cmd; do
+  [ -n "$key" ] || continue
+  slugp="$(printf '%s' "$key" | sed -E 's#^[^/]+/##; s/#/ #/')"   # "boss-os #557"
+  shortout="$(printf '%s' "$outc" | one_line | cut -c1-90)"
+  [ "$expect" = none ] && shortout="(Outcome: none)"
+  vf="$LOCKS/verdict-$(safe_key "$key")"
+  late="$(days_since "$by" "$TODAY" 2>/dev/null)" || late=""
+  final=1; [ -n "$late" ] && [ "$late" -lt 0 ] && final=""
+  if [ -z "$final" ] && { [ "$expect" = infer ] || [ -n "$DRY" ]; }; then say "outcome: $key is due $by, not yet"; continue; fi
+  take "outcome-$key" || { say "outcome: $key is being checked by another run"; continue; }
+  oruns=$((oruns + 1)); url=""
+  sheet_text=""; [ -n "$task" ] && [ -r "$TASKS/$task.md" ] && sheet_text="$(head -40 "$TASKS/$task.md")"
+  if [ -s "$vf" ]; then   # decided and commented on an earlier run; only her Notices line is left to write
+    IFS=$'\t' read -r verdict seen url < "$vf"
+    say "outcome: $key was decided on an earlier run ($verdict); posting that verdict, no new check"
+  else
+    say "outcome: $key ($outc; check: $cmd; expect $expect; by $by)"
+    ranline=""; judged=""; n=""; why=""
+    if [ -z "$late" ]; then verdict=COULDNT; seen="its by-day '$by' cannot be read"
+    elif [ "$expect" = none ]; then verdict=COULDNT; seen="no live outcome was declared: $(printf '%s' "$outc" | sed -E 's/^[Nn]one[[:space:]]*(—|–|-)*[[:space:]]*//' | mask | one_line)"
+    else
+      if [ -n "$DRY" ]; then   # read-only: the check runs (it can only read), no model, nothing posted
+        outf="$(mktemp)"; run_check "$cmd" "${expect#>=}" "$sha" "${key%%#*}" > "$outf"; crc=$?
+        if [ "$crc" -eq 3 ]; then say "[dry-run] the check would not be run: $(head -1 "$outf")"
+        elif [ "$crc" -eq 5 ]; then say "[dry-run] evidence is inconclusive: $(head -1 "$outf")"
+        else say "[dry-run] the check printed $(count_of < "$outf" | cut -f1) (exit $crc); its final verdict would be posted now"; fi
+        rm -f "$outf"; continue
+      fi
+      evaluate
+      if [ -n "$SAME_KEY" ] && [ "$verdict" != PASS ]; then   # right after the deploy: one more try, then that answer is final
+        say "  same-day first try: $verdict — $seen; one more try in ${RETRY_SECS}s, nothing posted yet"
+        sleep "$RETRY_SECS"; evaluate
+      fi
+    fi
+    if [ -z "$final" ] && [ "$verdict" != PASS ]; then
+      oruns=$((oruns - 1)); owaiting=$((owaiting + 1)); say "  not yet ($verdict: $seen); waits for its by-day $by, nothing posted"; continue
+    fi
+    if ! url="$(post_comment "$key" "$(cbody_of "$verdict" "$seen" "$why")")"; then
+      url="(comment not posted)"
+      if [ -z "$final" ]; then oruns=$((oruns - 1)); owaiting=$((owaiting + 1)); say "  PASS seen but the PR comment could not be posted; waits for its by-day $by"; continue; fi
+      [ "$verdict" = COULDNT ] || { verdict=COULDNT; seen="the verdict could not be posted to the PR (GitHub did not answer)"; }
+    fi
+    printf '%s\t%s\t%s\n' "$verdict" "$seen" "$url" > "$vf"
+  fi
   case "$verdict" in
-    PASS)
-      outcome_mark "$key" DONE "$url"; say "  PASS $key $url — $seen"
-      sheet_set "$task" "$key" "STATUS: DONE $key $sha $TODAY — outcome checked live: $seen ($url)" 1
-      loopnote=""; proof_rows "$key" PASS "$seen" || loopnote=" (Open Loops could not be reached: a row waiting on this PR was left as it was)"
-      notice "outcome:$key:working" "$slugp $shortout: working — $seen$loopnote" || ounproved=$((ounproved + 1)) ;;
-    FAIL)
-      outcome_mark "$key" FAIL "$url"; ofails=$((ofails + 1)); say "  FAIL $key $url — $seen"
-      sheet_set "$task" "$key" "STATUS: FAIL $key $sha $TODAY — outcome NOT WORKING: $seen ($url)"
-      # Three parts (her yes 25 Nov 2026): what was expected, what was seen, where to look.
-      notify "NOT WORKING: $slugp $shortout — expected $(expected_words "$expect"); saw ${seen#saw }; look: $url"
-      loopnote=""; proof_rows "$key" FAIL "$seen" || loopnote=" (Open Loops could not be reached: a row waiting on this PR was left as it was)"
-      notice "outcome:$key:not-working" "$slugp $shortout: NOT WORKING — expected $(expected_words "$expect"); saw ${seen#saw }; look: $url$loopnote" || ounproved=$((ounproved + 1)) ;;
-    *)
-      ounproved=$((ounproved + 1)); : > "$tried"
-      say "  COULDNT-CHECK $key — $seen; the line stays DUE"
-      # NOT CHECKED is never a failed test: the check never gave a reading. It still says where to look.
-      [ "$late" -ge 2 ] && notify "NOT CHECKED for $late days: $slugp $shortout — the check never gave a reading: $seen; look: $url"
-      notice "outcome:$key:not-checked:$TODAY" "$slugp $shortout: NOT CHECKED — the check never gave a reading: $seen; look: $url" || true ;;
+    PASS)    nkey="outcome:$key:working";              ntext="$slugp $shortout: working — $seen" ;;
+    FAIL)    nkey="outcome:$key:not-working";          ntext="$slugp $shortout: NOT WORKING — expected $(expected_words "$expect"); saw ${seen#saw }; look: $url" ;;
+    *)       nkey="outcome:$key:not-checked:$TODAY";   ntext="$slugp $shortout: COULDN'T CHECK — $seen; look: $url" ;;
   esac
+  loopnote=""; lv="$verdict"
+  proof_rows "$key" "$lv" "$seen" || loopnote=" (Open Loops could not be reached: a row waiting on this PR was left as it was)"
+  if ! notice "$nkey" "$ntext$loopnote"; then
+    ounproved=$((ounproved + 1))
+    say "  COULDN'T CHECK posted for $key: its verdict ($verdict) is not on her Notices line yet (Boss OS did not answer); the line stays DUE and the next run posts this same verdict"
+    continue
+  fi
+  case "$verdict" in
+    PASS) outcome_mark "$key" DONE "$url"; say "  PASS $key $url — $seen"
+          sheet_set "$task" "$key" "STATUS: DONE $key $sha $TODAY — outcome checked live: $seen ($url)" 1
+          vword=PASS ;;
+    FAIL) outcome_mark "$key" FAIL "$url"; ofails=$((ofails + 1)); say "  FAIL $key $url — $seen"
+          sheet_set "$task" "$key" "STATUS: FAIL $key $sha $TODAY — outcome NOT WORKING: $seen ($url)"
+          # Three parts (her yes 25 Nov 2026): what was expected, what was seen, where to look.
+          notify "NOT WORKING: $slugp $shortout — expected $(expected_words "$expect"); saw ${seen#saw }; look: $url"
+          vword="NOT WORKING" ;;
+    *)    mark OUTCOME-CHECK "$key" COULDNT "$url"; ounproved=$((ounproved + 1)); say "  COULDNT-CHECK $key — $seen (final)"
+          sheet_set "$task" "$key" "STATUS: COULDNT-CHECK $key $sha $TODAY — outcome not proven: $seen ($url)"
+          [ -n "$late" ] && [ "$late" -ge 2 ] && notify "COULDN'T CHECK, $late days late: $slugp $shortout — $seen; look: $url"
+          vword="COULDN'T CHECK" ;;
+  esac
+  printf '%s %s %s — %s — %s\n' "$(TZ=America/Chicago date '+%F %H:%M')" "$key" "$vword" "$seen" "$url" >> "$VERDICT_LOG"
+  rm -f "$vf"
 done <<<"$OUTL"
+[ "$owaiting" -eq 0 ] || say "outcome: $owaiting line(s) before their by-day showed no PASS yet; they wait, silently, for it"
 ran=$((ran + oruns)); fails=$((fails + ofails)); unproved=$((unproved + ounproved))
 
 [ "$ran" -gt 0 ] || { say "nothing due${NOW_KEY:+ for $NOW_KEY}"; exit "$SYNC_BAD"; }

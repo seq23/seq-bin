@@ -43,9 +43,11 @@ export function proofActions(loops, pr, verdict, seen, today) {
   const rows = (loops ?? []).filter((l) => l?.status === "open" && l.section === "proving" && l.proof_pr === pr);
   const [repo, n] = [pr.split("#")[0].split("/")[1], pr.split("#")[1]];
   const saw = String(seen ?? "").replace(/\s+/g, " ").trim();
+  // COULDNT (4 Dec 2026): a COULDN'T CHECK verdict is final too, so its row goes back to the main list, worded as what it is.
+  const word = verdict === "COULDNT" ? "COULDN'T CHECK" : "NOT WORKING";
   return rows.map((l) => verdict === "PASS"
     ? { id: l.id, act: "close", body: { reason: `${repo} #${n} live check passed ${today}: ${saw}`.slice(0, 400) } }
-    : { id: l.id, act: "return", body: { section: "not_finished", next_date: today, next_step: `NOT WORKING (${today}): ${saw} — ${l.next_step ?? ""}`.trim().slice(0, 400) } });
+    : { id: l.id, act: "return", body: { section: "not_finished", next_date: today, next_step: `${word} (${today}): ${saw} — ${l.next_step ?? ""}`.trim().slice(0, 400) } });
 }
 
 // The repo's brain (a slug Boss OS accepts as `business`). Repo names are public; anything unlisted is Spry Labs.
@@ -152,8 +154,8 @@ async function main() {
     if (a.sync === true) { console.log("usage: open-loops-proof.mjs --sync <post-land-checks.md> [--dry-run]"); return 2; }
     return sync(a, O);
   }
-  if (!PR_RE.test(String(a.pr ?? "")) || !["PASS", "FAIL"].includes(a.verdict) || !DAY_RE.test(String(a.today ?? ""))) {
-    console.log("usage: open-loops-proof.mjs --pr owner/repo#N --verdict PASS|FAIL --seen <text> --today YYYY-MM-DD"); return 2;
+  if (!PR_RE.test(String(a.pr ?? "")) || !["PASS", "FAIL", "COULDNT"].includes(a.verdict) || !DAY_RE.test(String(a.today ?? ""))) {
+    console.log("usage: open-loops-proof.mjs --pr owner/repo#N --verdict PASS|FAIL|COULDNT --seen <text> --today YYYY-MM-DD"); return 2;
   }
   const stop = (why) => { console.log(`NAMED STOP [OPEN_LOOPS_UNREACHABLE] ${why}; every row waiting on ${a.pr} not yet updated is left as it was`); return 75; };
   const got = await readLoops(O);

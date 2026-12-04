@@ -149,5 +149,49 @@ assert "latest commit" in gap("repos/o/project/commits?path=src/app.ts&per_page=
 PY
 }
 check "GitHub evidence distinguishes future, queued, skipped, superseded, runner and executed failures" github_evidence
+
+echo "=== 4 Dec 2026: the reads 3 Dec's unread checks needed (globs, base64 -d, the PR's own files, curl as curl) ==="
+mkdir -p "$H/Library/Logs/duty"; printf 'OUTPUT 3 rows\n' > "$H/Library/Logs/duty/risk-2026-11-28-a.log"; printf 'OUTPUT 5 rows\nx\n' > "$H/Library/Logs/duty/risk-2026-11-28-b.log"
+printf 'OUTPUT 9 rows\n' > "$H/Library/Logs/duty/risk-2026-11-29-a.log"
+rd "grep -c OUTPUT ~/Library/Logs/duty/risk-2026-11-28-*.log"; check "a * in a log name reads every match as one text (grep -h): 2" eval '[ "$RC" -eq 0 ] && [ "$OUT" = 2 ]'
+rd "cat ~/Library/Logs/duty/risk-*.log | tail -1"; check "…in name order (cat of a glob ends with the last name)" eval '[ "$RC" -eq 0 ] && [ "$OUT" = "OUTPUT 9 rows" ]'
+rd "grep -c OUTPUT ~/Library/Logs/duty/none-*.log"; check "a glob that matches nothing is rc 4 'no file matches', never a 0" eval '[ "$RC" -eq 4 ] && grep -q "no file matches" <<<"$OUT"'
+ln -s "$H/.config/gh/hosts.yml" "$H/Library/Logs/duty/risk-2026-11-30-z.log"
+rd "cat ~/Library/Logs/duty/risk-*.log"; check "a glob match that is a symlink out (her gh login) is refused, nothing read" eval '[ "$RC" -eq 3 ] && ! grep -q gho_FAKE <<<"$OUT"'
+rm -f "$H/Library/Logs/duty/risk-2026-11-30-z.log"
+refused "cat ~/.config/gh/*.yml" "outside the folders"
+refused "cat ~/*/gh/hosts.yml" "outside the folders"
+printf 'aGVsbG8gcG9zdGVyLTEKcG9zdGVyLTIK\n' > "$H/Work/tasks/b64.txt"
+rd "cat ~/Work/tasks/b64.txt | base64 -d | grep -c poster-"; check "base64 -d decodes a contents read's .content after a pipe: 2" eval '[ "$RC" -eq 0 ] && [ "$OUT" = 2 ]'
+refused "cat ~/Work/tasks/b64.txt | base64" "only as base64 -d"
+refused "cat release/device-gate.json" "is not a full path"
+OUT="$(HOME="$H" OUTCOME_READ_REPO=seq23/keepmyproof "$R" "cat ../../.config/gh/hosts.yml" 2>&1)"; RC=$?
+check "with the PR's repo named, a relative path with .. is refused" eval '[ "$RC" -eq 3 ] && grep -q "not a plain path inside seq23/keepmyproof" <<<"$OUT"'
+OUT="$(HOME="$H" OUTCOME_READ_REPO=seq23/keepmyproof "$R" --explain "cat release/device-gate.json | jq -r .ownerWaiver.build" 2>&1)"; RC=$?
+check "with the PR's repo named, a relative path is allowed (read from GitHub, nothing local)" eval '[ "$RC" -eq 0 ]'
+curl_semantics() { # the GET itself is faked (no network here): only how outcome-read treats an answer is checked
+  python3 - "$R" <<'PY'
+import importlib.machinery, importlib.util, io, sys
+spec = importlib.util.spec_from_loader("orx", importlib.machinery.SourceFileLoader("orx", sys.argv[1])); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.public_host = lambda h: None
+class Opener:
+    def open(self, req, timeout=None):
+        raise m.urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b'{"error":"NOT_FOUND"}'))
+built = []
+m.urllib.request.build_opener = lambda *h: (built.append(h), Opener())[1]
+ok = m.get("https://p.test/api", "a", True, False, False) == b'{"error":"NOT_FOUND"}'          # curl -s: the body
+try: m.get("https://p.test/api", "a", True, False, True); ok = False                          # curl -f: unread
+except m.CouldNot: pass
+seen = []
+m.get = lambda url, agent, follow=True, status_only=False, fail=True: (seen.append((follow, status_only, fail)), b"")[1]
+m.src_curl(["-s", "https://p.test/a"], True); m.src_curl(["-fsS", "https://p.test/a"], True)
+m.src_curl(["-s", "-o", "/dev/null", "-w", "%{http_code}", "https://p.test/a"], True)
+m.src_curl(["-sL", "-o", "/dev/null", "-w", "%{http_code}", "https://p.test/a"], True)
+ok &= seen == [(True, False, False), (True, False, True), (False, True, False), (True, True, False)]
+print("" if ok else f"seen {seen}")
+sys.exit(0 if ok else 1)
+PY
+}
+check "curl as curl: without -f an error page is the reading, -f makes it unread, a page read follows a redirect and the status form does not" curl_semantics
 echo "outcome-read: $passes ok, $fails failed"
 [ "$fails" -eq 0 ]

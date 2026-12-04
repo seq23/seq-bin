@@ -57,11 +57,11 @@ AI
 cat > "$W/bin/free-read" <<'FR'
 #!/bin/bash
 S="$PLC_STORE"; echo x >> "$S/ai-calls"; n="$(wc -l < "$S/ai-calls" | tr -d ' ')"
-worker=""; ifile=""; req=""; a=("$@"); for ((i = 0; i < ${#a[@]}; i++)); do case "${a[i]}" in --worker) worker="${a[i+1]}";; --instruction-file) ifile="${a[i+1]}";; --require) req="${a[i+1]}";; esac; done
+worker=""; ifile=""; req=""; kind=""; a=("$@"); for ((i = 0; i < ${#a[@]}; i++)); do case "${a[i]}" in --worker) worker="${a[i+1]}";; --instruction-file) ifile="${a[i+1]}";; --require) req="${a[i+1]}";; --kind) kind="${a[i+1]}";; esac; done
 src="$(timeout 5 cat)"; prompt="$(cat "$ifile")
 $src"
 printf '%s\n' "$prompt" > "$S/ai-prompt"; printf '%s\n' "$prompt" > "$S/ai-prompt-$n"
-echo "worker=$worker require=$req" >> "$S/ai-how"
+echo "worker=$worker require=$req kind=$kind" >> "$S/ai-how"
 pr="$(grep -oE '[a-z0-9-]+/[a-z0-9-]+#[0-9]+' <<<"$prompt" | head -1)"; pr="${pr##*#}"
 if grep -q "write ONE check" <<<"$prompt"; then vn="INFER_${pr}"; else vn="VERDICT_${pr}"; fi
 [ -n "${!vn:-}" ] || { echo "NAMED STOP [FREE_READER_UNCERTAIN] no usable answer" >&2; exit 3; }
@@ -193,7 +193,7 @@ calls() { if [ -f "$W/store/ai-calls" ]; then wc -l < "$W/store/ai-calls" | tr -
 reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): PASS — saw 4 of 4 decisions acted on. all from today"
 check "outcome PASS: exit 0" [ "$(orun)" = 0 ]
 check "…ONE model run judged it" [ "$(calls)" = 1 ]
-check "…that model was the shared free reader as Danielle, required to carry the verdict line (no tools, no ai-run)" eval 'grep -qx "worker=danielle require=Outcome check (live):" "$W/store/ai-how" && [ ! -s "$W/store/ai-env" ]'
+check "…that model was the shared free reader as Danielle, required to carry the verdict line (no tools, no ai-run)" eval 'grep -qx "worker=danielle require=Outcome check (live): kind=3" "$W/store/ai-how" && [ ! -s "$W/store/ai-env" ]'
 check "…it was handed the check's real output, the count, and the PR's text" eval 'grep -qx "4" "$W/store/ai-prompt" && grep -q "It counted 4" "$W/store/ai-prompt" && grep -q "PR body text" "$W/store/ai-prompt"'
 check "…CODE posted the model's verdict as the PR comment (first line exact)" eval '[ "$(comments)" = 1 ] && [ "$(first)" = "Outcome check (live): PASS — saw 4 of 4 decisions acted on; all from today" ]'
 check "…the line in the list is DONE with the comment's link" grep -q '^- OUTCOME-CHECK DONE o/app#5 aaa111 — task:job5 .* → https://github.com/o/app/pull/5#code$' "$W/post-land-checks.md"
@@ -234,6 +234,14 @@ READER
 chmod +x "$W/inconclusive-reader"
 due_list "$(oline "$FOUR")"
 check "a deferred GitHub observation stays DUE and reaches Notices without a red alarm" eval '[ "$(POST_LAND_OUTCOME_READ="$W/inconclusive-reader" orun)" = 1 ] && grep -q "^- OUTCOME-CHECK DUE " "$W/post-land-checks.md" && grep -q "attempt is pending, skipped, or superseded" "$W/store/notices" && ! grep -q "NOT WORKING" "$W/store/notices"'
+
+reset; osheet
+cat > "$W/repo-reader" <<'READER'
+#!/bin/bash
+printf '%s\n' "${OUTCOME_READ_REPO:-unset}" > "$PLC_STORE/reader-repo"; echo 5
+READER
+chmod +x "$W/repo-reader"; due_list "$(oline "$FOUR")"; POST_LAND_OUTCOME_READ="$W/repo-reader" orun >/dev/null
+check "the check is run with the PR's own repo named (a relative path in it is that repo's file)" eval '[ "$(cat "$W/store/reader-repo")" = o/app ]'
 
 for o in "no reader:READER_GONE" "missing file:grep -c acted ~/Work/tasks/gone.log" "empty output:cat ~/Work/tasks/empty.log"; do
   c="${o#*:}"; reset; osheet; due_list "$(oline "$c")"; export VERDICT_5="Outcome check (live): PASS — fine"

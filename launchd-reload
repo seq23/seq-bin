@@ -20,6 +20,8 @@
 #                                     (installers run this first, before they write anything)
 #   launchd-reload --status          the pending list
 #
+# A job on the paused list is unloaded; one caught mid-run is never killed: it is unloaded by the first
+# launchd-reload after that run ends (tz-watch runs `--pending` hourly), so its schedule stops within the hour.
 # Never enables, disables, kickstarts or moves a held file. Test: tests/test-launchd-reload.sh
 # (LAUNCHCTL / LAUNCH_AGENTS_DIR / LAUNCHD_RELOAD_STATE / PBS_FILL_FILE exist for it only).
 set -uo pipefail
@@ -75,14 +77,21 @@ reload_one() {
   # A job on the paused list (~/.config/paused-jobs.tsv, her order 4 Dec 2026) is never loaded, and an
   # installer that wrote its file again sees the file moved straight back out of LaunchAgents, so a
   # reboot cannot load it. A list that cannot be read loads nothing (fail closed).
-  local why hrc
-  why="$("$PAUSED_JOBS" held "$l" 2>&1)"; hrc=$?
-  if [ $hrc -eq 3 ]; then echo "NAMED STOP [PAUSED_LIST_UNREADABLE] $l not loaded: $why"; FAILED=$((FAILED + 1)); return; fi
+  # A bad line elsewhere on the list is only a warning here; only the job it names is refused (rc 3).
+  local why hrc errf warn
+  errf="$(mktemp)"; why="$("$PAUSED_JOBS" held "$l" 2>"$errf")"; hrc=$?; warn="$(head -1 "$errf")"; rm -f "$errf"
+  if [ $hrc -eq 3 ]; then echo "NAMED STOP [PAUSED_LIST_UNREADABLE] $l not loaded: $warn"; FAILED=$((FAILED + 1)); return; fi
+  [ -n "$warn" ] && echo "$warn"
   if [ $hrc -eq 0 ]; then
-    local dest; dest="$("$PAUSED_JOBS" dir "$l")"
-    if is_loaded "$l" && ! is_running "$l"; then "$LCTL" bootout "$DOM/$l" 2>/dev/null || true; fi
+    local dest later=""; dest="$("$PAUSED_JOBS" dir "$l")"
+    if is_loaded "$l"; then
+      # A run in progress is never killed: the job is marked, and the next launchd-reload run after that
+      # run ends unloads it (sweep_held_running), so its schedule cannot keep firing until a reboot.
+      if is_running "$l"; then mkdir -p "$STATE/held-running"; : > "$STATE/held-running/$l"; later=" after its current run ends"
+      else "$LCTL" bootout "$DOM/$l" 2>/dev/null || true; fi
+    fi
     mkdir -p "$dest" && mv -f "$p" "$dest/$l.plist"; rm -f "$STATE/pending/$l"
-    echo "HELD_PAUSED $l: not loaded, file kept in $dest ($why)"
+    echo "HELD_PAUSED $l: not loaded${later}, file kept in $dest ($why)"
     return
   fi
   if ! is_loaded "$l"; then
@@ -115,6 +124,17 @@ reload_one() {
   echo "NAMED STOP [JOB_MISSING] $l: neither the new nor the last good file would load. Load it by hand: launchctl bootstrap $DOM $p"
 }
 
+sweep_held_running() {  # held jobs that were mid-run when last seen: unload each once its run has ended
+  local f l
+  for f in "$STATE"/held-running/*; do
+    [ -f "$f" ] || continue; l="${f##*/}"
+    "$PAUSED_JOBS" held "$l" >/dev/null 2>&1 || { rm -f "$f"; continue; }   # no longer held: nothing owed
+    is_loaded "$l" || { rm -f "$f"; continue; }
+    is_running "$l" && continue
+    "$LCTL" bootout "$DOM/$l" 2>/dev/null; is_loaded "$l" || { rm -f "$f"; echo "HELD_UNLOADED $l: its run ended; unloaded"; }
+  done
+}
+
 pending() {
   local f l n=0 done=0
   for f in "$STATE/pending"/*; do
@@ -135,4 +155,5 @@ case "${1:-}" in
   ""|-h|--help) sed -n 2,26p "$0"; exit 2 ;;
   *) for p in "$@"; do reload_one "$p"; done ;;
 esac
+sweep_held_running
 [ "$FAILED" = 0 ] || exit 1

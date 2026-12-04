@@ -9,6 +9,9 @@
 #      exit is 1.
 # Files left in the old pause folder (LaunchAgents/paused-*/) are moved the same way, so there is one
 # place. A job with no file anywhere is fine (it was never installed or is already out).
+# Before any of that it loads com.seq.resume-paused (the daily resumer) and refuses PAUSES_REAL until
+# launchd shows it loaded; until then dated jobs and the old one-time resumer are left as they are.
+# A list line naming a never-paused job, or one that cannot be read, is named and makes the exit 1.
 # Read-only preview: `apply-pauses --dry-run`. Test: tests/test-paused-jobs.sh (LAUNCHCTL,
 # LAUNCH_AGENTS_DIR and PAUSED_JOBS_FILE exist for it).
 set -uo pipefail
@@ -17,10 +20,33 @@ LCTL="${LAUNCHCTL:-launchctl}"
 AGENTS="${LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
 DOM="gui/$(id -u)"
 DRY=0; [ "${1:-}" = "--dry-run" ] && DRY=1
+RESUMER=com.seq.resume-paused OLD_RESUMER=com.seq.resume-2026-12-11
 list="$("$BIN/paused-jobs" list)" || { echo "NAMED STOP [PAUSED_LIST_UNREADABLE] nothing applied"; exit 1; }
-held=$(awk '$1 == "HELD" {print $2}' <<<"$list")
-[ -n "$held" ] || { echo "OUTPUT apply-pauses: the list holds no job; nothing to apply"; exit 0; }
-n=0 unloaded=0 moved=0 bad=""
+bad=""
+# Lines the list refused (a never-paused job) or could not read are named; the rest still apply.
+for l in $(awk '$1 == "REFUSED" {print $2}' <<<"$list"); do bad="$bad $l(never-paused:delete-its-line)"; done
+for l in $(awk '$1 == "BAD" {print $2}' <<<"$list"); do bad="$bad $l(bad-line)"; done
+
+# THE RESUMER FIRST. Dated jobs only come back if com.seq.resume-paused is loaded. Until it is, no dated
+# job's file is moved and the old one-time resumer (which loads the 28 Nov jobs from LaunchAgents on
+# 11 Dec) is kept, so nothing paused today can be stranded.
+resumer_up() { "$LCTL" print "$DOM/$RESUMER" >/dev/null 2>&1; }
+if [ $DRY -eq 0 ] && ! resumer_up; then
+  if [ -f "$AGENTS/$RESUMER.plist" ]; then "${LAUNCHD_RELOAD:-$BIN/launchd-reload}" "$AGENTS/$RESUMER.plist" >/dev/null 2>&1
+  else "${INSTALL_LAUNCHD:-$BIN/install-launchd.sh}" "$RESUMER" >/dev/null 2>&1; fi
+fi
+if [ $DRY -eq 1 ] || resumer_up; then resumer=1; else resumer=0; bad="$bad $RESUMER(not-loaded)"; fi
+
+held=""
+while read -r st l u _; do
+  [ "$st" = HELD ] || continue
+  if [ $resumer -eq 0 ] && { [[ "$u" =~ ^[0-9] ]] || [ "$l" = "$OLD_RESUMER" ]; }; then
+    echo "KEPT $l: left as it is until $RESUMER is loaded"; continue
+  fi
+  held="$held $l"
+done <<<"$list"
+[ -n "$held$bad" ] || { echo "OUTPUT apply-pauses: the list holds no job; nothing to apply"; exit 0; }
+n=0 unloaded=0 moved=0
 for l in $held; do
   n=$((n + 1))
   dest="$("$BIN/paused-jobs" dir "$l")"
@@ -41,7 +67,7 @@ done
 rmdir "$AGENTS"/paused-*/ 2>/dev/null
 echo "$(date '+%F %T') ${bad:+NOT_}PAUSES_REAL applied: $n held, $unloaded unloaded, $moved file(s) moved${bad:+, FAILED:$bad}" >> "${PAUSED_JOBS_LOG:-$HOME/Library/Logs/paused-jobs.log}"
 if [ -n "$bad" ]; then
-  echo "NAMED STOP [PAUSE_NOT_REAL] $n held, $unloaded unloaded, $moved moved; still able to run:$bad"
+  echo "NAMED STOP [PAUSE_NOT_REAL] $n held, $unloaded unloaded, $moved moved; not done:$bad"
   exit 1
 fi
-echo "OUTPUT apply-pauses: $n held job(s) off; $unloaded unloaded, $moved file(s) moved out of LaunchAgents; a reboot cannot load them"
+echo "OUTPUT apply-pauses: $n held job(s) off; $unloaded unloaded, $moved file(s) moved out of LaunchAgents; a reboot cannot load them; $RESUMER loaded"

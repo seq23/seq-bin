@@ -8,6 +8,11 @@
 //   summary + jump links → "Yours" (🟡 waiting on your yes, 🔴 only you can do it) → Overdue → Open, by date →
 //   "Parked, no date" → "Landed, not yet proven" (one short line each, grouped by check date). Every list is a
 //   plain open list (her 28 Nov ruling: both lists are lists, never folded shut); rows are one or two lines, no cards.
+// HER VIEW (her words 4 Dec 2026: "onluy incl me when i absolutey have to click a button"; the 30-day plan, "i like all
+//   of this"): open on the page are only "Yours" (every open row she owns) and "Long builds" (rows marked long_build in
+//   Boss OS: a store build, a release, a device check, whoever owns them). Every other row is the agents' own work and
+//   sits behind ONE fold, "Agent work", which holds the old lists (overdue, open by date, growth, parked, not yet proven).
+//   The same rule as Boss OS's page (src/shared/boss/openLoops/openLoops.mjs herView).
 // Env (tests): OPEN_LOOPS_MIRROR_DIR, BOSS_ORIGIN.
 import fs from "node:fs"; import crypto from "node:crypto"; import os from "node:os";
 const DIR = process.env.OPEN_LOOPS_MIRROR_DIR || `${os.homedir()}/.boss-os/open-loops-mirror`; fs.mkdirSync(DIR, { recursive: true });
@@ -29,40 +34,46 @@ const biz = (l) => BIZ[l.business] ?? l.business ?? "";
 const prWords = (p) => { const m = /^[^/]+\/([^#]+)#(\d+)$/.exec(String(p ?? "")); return m ? `${m[1]} #${m[2]}` : "no PR named"; };
 // 🟡 = a decision waiting on her yes; 🔴 = a task only she can do (sign-in, payment, a call). Display only; nothing acts on it.
 const isYes = (l) => /\b(decide|decision|your yes|her yes|yes\/no|yes or no|go or no-go|go\/no-go|she decides|you decide)\b/i.test(`${l.title} ${l.next_step ?? ""}`);
-const mark = (l) => (l.owner === "sequoia" ? (isYes(l) ? "🟡 " : "🔴 ") : "");
+const mark = (l) => (l.owner === "sequoia" && l.section === "not_finished" ? (isYes(l) ? "🟡 " : "🔴 ") : "");
+const isLong = (l) => l.long_build === 1 || l.long_build === true;
+const SECTION_WORDS = { parked: "parked", growth: "growth, parked", proving: "landed, waiting on its live check" };
 
-const line = (l, { date = true, who = true } = {}) => {
-  const meta = [who ? WHO[l.owner] ?? l.owner : "", biz(l), date && l.next_date ? day(l.next_date) : ""].filter(Boolean).join(" · ");
+const line = (l, { date = true, who = true, where = false } = {}) => {
+  const meta = [who ? WHO[l.owner] ?? l.owner : "", biz(l), date && l.next_date ? day(l.next_date) : "", where ? SECTION_WORDS[l.section] ?? "" : ""].filter(Boolean).join(" · ");
   const next = l.next_step ? `<span class="n">${esc(l.next_step)}</span>` : "";
   return `<li><span class="t">${mark(l)}${esc(l.title)}</span><span class="m">${esc(meta)}</span>${next}</li>`;
 };
 const proofLine = (l) => `<li class="p"><span class="t">${esc(l.title)}</span><span class="m">${esc(prWords(l.proof_pr))}</span></li>`;
 
 const byDate = (a, b) => (a.next_date || "9").localeCompare(b.next_date || "9") || a.title.localeCompare(b.title);
-const active = L.filter((l) => l.section === "not_finished").sort(byDate);
-const parked = L.filter((l) => l.section === "parked").sort((a, b) => a.title.localeCompare(b.title));
-const proving = L.filter((l) => l.section === "proving").sort(byDate);
-const growth = L.filter((l) => l.section === "growth").sort((a, b) => a.business.localeCompare(b.business) || a.title.localeCompare(b.title));
-const yours = active.filter((l) => l.owner === "sequoia");
-const others = active.filter((l) => l.owner !== "sequoia");
+const yours = L.filter((l) => l.owner === "sequoia");
+const yoursActive = yours.filter((l) => l.section === "not_finished").sort(byDate);
+const yoursRest = yours.filter((l) => l.section !== "not_finished").sort(byDate);
+const longs = L.filter((l) => isLong(l) && l.owner !== "sequoia").sort(byDate);
+const agent = L.filter((l) => l.owner !== "sequoia" && !isLong(l));
+const others = agent.filter((l) => l.section === "not_finished").sort(byDate);
+const parked = agent.filter((l) => l.section === "parked").sort((a, b) => a.title.localeCompare(b.title));
+const proving = agent.filter((l) => l.section === "proving").sort(byDate);
+const growth = agent.filter((l) => l.section === "growth").sort((a, b) => a.business.localeCompare(b.business) || a.title.localeCompare(b.title));
 const overdue = others.filter((l) => l.next_date && l.next_date < today);
 const upcoming = others.filter((l) => !(l.next_date && l.next_date < today));
 const group = (rows, key) => { const g = new Map(); for (const l of rows) { const k = key(l); if (!g.has(k)) g.set(k, []); g.get(k).push(l); } return g; };
-const yesN = yours.filter(isYes).length;
-const lateN = active.filter((l) => l.next_date && l.next_date < today).length;
+const yesN = yoursActive.filter(isYes).length;
 
-let body = `<p class="sum">${active.length} open · ${lateN} overdue · ${yours.length} yours (🟡 ${yesN} your yes · 🔴 ${yours.length - yesN} only you) · ${proving.length} landed, not yet proven · ${parked.length} parked</p>`;
-body += `<nav><a href="#yours">Yours ${yours.length}</a><a href="#open">Open ${others.length}</a><a href="#growth">Growth ${growth.length}</a><a href="#parked">Parked ${parked.length}</a><a href="#proving">Not yet proven ${proving.length}</a></nav>`;
-body += `<h2 id="yours">Yours <small>${yours.length}</small></h2><p class="key">🟡 waiting on your yes · 🔴 only you can do it</p><ul>${[...yours.filter(isYes), ...yours.filter((l) => !isYes(l))].map((l) => line(l, { who: false })).join("") || '<li class="none">Nothing waiting on you.</li>'}</ul>`;
-body += `<h2 id="open">Open <small>${others.length}</small></h2>`;
-if (overdue.length) body += `<h3 class="late">Overdue <small>${overdue.length}</small></h3><ul>${overdue.map((l) => line(l)).join("")}</ul>`;
-for (const [k, rows] of group(upcoming, (l) => l.next_date || "no date")) body += `<h3>${k === "no date" ? "No date" : day(k) + (k === today ? " · today" : "")} <small>${rows.length}</small></h3><ul>${rows.map((l) => line(l, { date: false })).join("")}</ul>`;
-if (!others.length) body += `<ul><li class="none">Nothing open.</li></ul>`;
-body += `<details id="growth" class="acc"><summary><h2>Growth, parked until Noelle's plan <small>${growth.length}</small></h2></summary><p class="key">Every growth row in one place. Noelle is paused; nothing here is dated or chased until you plan her purview and turn her on.</p><ul>${growth.map((l) => line(l, { date: false })).join("") || '<li class="none">No growth rows.</li>'}</ul></details>`;
-body += `<h2 id="parked">Parked, no date <small>${parked.length}</small></h2><ul>${parked.map((l) => line(l, { date: false })).join("") || '<li class="none">Nothing parked.</li>'}</ul>`;
-body += `<h2 id="proving">Landed, not yet proven <small>${proving.length}</small></h2><p class="key">Each landed; its next-day live check closes it, or brings it back as NOT WORKING.</p>`;
-if (proving.length) for (const [k, rows] of group(proving, (l) => l.next_date || "no date")) body += `<h3>${k === "no date" ? "Check date not set" : "Check " + day(k)} <small>${rows.length}</small></h3><ul>${rows.map(proofLine).join("")}</ul>`;
-else body += `<ul><li class="none">Nothing waiting on a live check.</li></ul>`;
+let body = `<p class="sum">${yours.length} yours (🟡 ${yesN} your yes · 🔴 ${yoursActive.length - yesN} only you) · ${longs.length} long builds · ${agent.length} agent work, folded below</p>`;
+body += `<nav><a href="#yours">Yours ${yours.length}</a><a href="#long">Long builds ${longs.length}</a><a href="#agent">Agent work ${agent.length}</a></nav>`;
+body += `<h2 id="yours">Yours <small>${yours.length}</small></h2><p class="key">🟡 waiting on your yes · 🔴 only you can do it</p><ul>${[...yoursActive.filter(isYes), ...yoursActive.filter((l) => !isYes(l)), ...yoursRest].map((l) => line(l, { who: false, where: true })).join("") || '<li class="none">Nothing waiting on you.</li>'}</ul>`;
+body += `<h2 id="long">Long builds <small>${longs.length}</small></h2><p class="key">Store builds, releases and device checks: they take days, so they stay in view whoever does them.</p><ul>${longs.map((l) => line(l, { where: true })).join("") || '<li class="none">No long build running.</li>'}</ul>`;
+let inner = `<h3>Open <small>${others.length}</small></h3>`;
+if (overdue.length) inner += `<h3 class="late">Overdue <small>${overdue.length}</small></h3><ul>${overdue.map((l) => line(l)).join("")}</ul>`;
+for (const [k, rows] of group(upcoming, (l) => l.next_date || "no date")) inner += `<h3>${k === "no date" ? "No date" : day(k) + (k === today ? " · today" : "")} <small>${rows.length}</small></h3><ul>${rows.map((l) => line(l, { date: false })).join("")}</ul>`;
+if (!others.length) inner += `<ul><li class="none">Nothing open.</li></ul>`;
+inner += `<h3 id="growth">Growth, parked until Noelle's plan <small>${growth.length}</small></h3><ul>${growth.map((l) => line(l, { date: false })).join("") || '<li class="none">No growth rows.</li>'}</ul>`;
+inner += `<h3 id="parked">Parked, no date <small>${parked.length}</small></h3><ul>${parked.map((l) => line(l, { date: false })).join("") || '<li class="none">Nothing parked.</li>'}</ul>`;
+inner += `<h3 id="proving">Landed, not yet proven <small>${proving.length}</small></h3><p class="key">Each landed; a passing next-day live check closes it by itself, a fail brings it back as NOT WORKING.</p>`;
+if (proving.length) for (const [k, rows] of group(proving, (l) => l.next_date || "no date")) inner += `<h3>${k === "no date" ? "Check date not set" : "Check " + day(k)} <small>${rows.length}</small></h3><ul>${rows.map(proofLine).join("")}</ul>`;
+else inner += `<ul><li class="none">Nothing waiting on a live check.</li></ul>`;
+body += `<details id="agent" class="acc"><summary><h2>Agent work <small>${agent.length}</small></h2></summary><p class="key">The agents' own rows: nothing here needs you.</p>${inner}</details>`;
 
 const hash = crypto.createHash("sha256").update(body).digest("hex").slice(0, 16);
 const stamp = new Date().toLocaleString("en-US", { timeZone: tz, weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });

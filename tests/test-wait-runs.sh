@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2016,SC2034,SC2119,SC2120  # the checks are eval strings, expanded when they run
 # wait-runs against a fake gh that answers one scripted reading per poll, offline.
 # Proves (her order 4 Dec 2026, after three store builds waited on one run and missed a red elsewhere): one run red
 # while another is still running exits 1 AT ONCE, naming the red run and its failed-log tail; cancelled and

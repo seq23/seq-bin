@@ -418,7 +418,7 @@ reset "$GOOD"; printf '%s' "$FAILC" > "$FAKE/comments"
 la 35 --task voided
 check "a PASS in the body before an owner VERDICT: fail: refused, nothing started (the newest verdict still wins)" eval '[ "$RC" -eq 4 ] && [ ! -f "$FAKE/land-ran" ] && [ ! -e "$T/voided.md" ]'
 check "…the refusal says the PASS is voided by the later fail, and when" eval 'has "PASS in the PR body does not count" && has "later VERDICT: fail comment (22 Nov 14:00 UTC) voids it"'
-check "…and gives the fix: the PASS again as a new comment, at the head" eval 'has "gh pr comment 35 -R t/fixture" && has " at ${HEADSHA:0:8}; Engineering: PASS"'
+check "…and gives the fix: the PASS again as a new comment, at the head" eval 'has "gh pr comment 35 -R t/fixture" && has " at $(sha_name "$HEADSHA"); Engineering: PASS"'
 reset "Fixes it."; jq -nc --arg b "$GOOD" '[{authorAssociation: "NONE", createdAt: "2026-11-22T13:00:00Z", body: $b}, {authorAssociation: "OWNER", createdAt: "2026-11-22T14:00:00Z", body: "VERDICT: fail"}]' > "$FAKE/comments"
 la 36 --task voided-stranger
 check "abuse: a stranger's PASS before an owner fail is never named as voided (it never counted): the plain refusal" eval '[ "$RC" -eq 4 ] && has "no fresh reviewer" && has "Ship-ready PASS line stands for it" && ! has "does not count" && ! has "session_rev123"'

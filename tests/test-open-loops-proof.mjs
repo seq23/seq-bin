@@ -119,7 +119,7 @@ test("readDue: only OUTCOME-CHECK DUE lines, one per PR; DONE, FAIL and other ki
   assert.equal(odd.due.length, 0); assert.equal(odd.unread.length, 2, "a DUE line out of shape, or an unknown status word, is unread, never skipped");
 });
 
-test("syncActions: the row's fields; an open row naming the PR (any section) means none; a closed one does not", () => {
+test("syncActions: the row's fields; a row naming the PR, open or closed, in any section, means none", () => {
   const { due } = readDue(LIST);
   const [a, b] = syncActions([], due);
   assert.deepEqual(a, { pr: "seq23/seq-bin#301", body: { title: "seq-bin #301: TEST the page lists 3 rows", finish_line: "Next-day live check passes: grep -c x ~/Work/tasks/a.md",
@@ -127,7 +127,10 @@ test("syncActions: the row's fields; an open row naming the PR (any section) mea
   assert.equal(b.body.title, "p-n-p #7: outcome undeclared — landed under her bypass"); assert.equal(b.body.business, "porch-and-party"); assert.equal(b.body.next_date, "2026-11-26");
   assert.equal(syncActions([], [{ ...due[0], pr: "seq23/keepmyproof#88" }])[0].body.business, "spry", "an unlisted repo falls back to spry");
   assert.deepEqual(syncActions([{ status: "open", section: "not_finished", proof_pr: "seq23/seq-bin#301" }], due).map((x) => x.pr), ["seq23/p-n-p#7"]);
-  assert.deepEqual(syncActions([{ status: "closed", section: "proving", proof_pr: "seq23/seq-bin#301" }], due).map((x) => x.pr), ["seq23/seq-bin#301", "seq23/p-n-p#7"]);
+  // 4 Dec 2026: a row closed by hand with its verified outcome stays closed; the sync never makes it again.
+  assert.deepEqual(syncActions([{ status: "closed", section: "proving", closed_reason: "verified live: 3 rows", proof_pr: "seq23/seq-bin#301" }], due).map((x) => x.pr), ["seq23/p-n-p#7"]);
+  assert.deepEqual(syncActions([{ status: "closed", section: "not_finished", closed_reason: null, proof_pr: "seq23/p-n-p#7" }], due).map((x) => x.pr), ["seq23/seq-bin#301"]);
+  assert.deepEqual(syncActions([{ status: "closed", section: "proving", proof_pr: "seq23/seq-bin#999" }], due).map((x) => x.pr), ["seq23/seq-bin#301", "seq23/p-n-p#7"], "a closed row for another PR guards nothing");
   const long = syncActions([], [{ ...due[0], outcome: "word ".repeat(80) }])[0].body.title;
   assert.ok(long.length <= 200 && long.endsWith("…"), long);
 });
@@ -167,7 +170,15 @@ test("sync through the API: one proving row per DUE PR, and a second run makes n
   assert.match(r1.out, /OPEN_LOOPS SYNC 2 due, 2 made, 0 had a row/);
   const r2 = await runSync(f.origin, file); await f.close();
   assert.equal(r2.status, 0, r2.out); assert.equal(f.posts.length, 2, "no duplicate on re-run");
-  assert.match(r2.out, /OPEN_LOOPS SYNC 2 due, 0 made, 2 had a row/);
+  assert.match(r2.out, /OPEN_LOOPS SYNC 2 due, 0 made, 2 had a row \(0 closed\)/);
+});
+
+test("sync through the API: a row closed by hand with its verified outcome is never made again (4 Dec 2026)", async () => {
+  const f = await store("ok", [{ id: "olp_done", status: "closed", section: "proving", closed_reason: "verified live by hand", proof_pr: "seq23/seq-bin#301" }]);
+  const r = await runSync(f.origin, listFile(LIST)); await f.close();
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(f.posts.map((p) => p.proof_pr), ["seq23/p-n-p#7"], "only the PR with no row at all gets one");
+  assert.match(r.out, /OPEN_LOOPS SYNC 2 due, 1 made, 1 had a row \(1 closed\)/);
 });
 
 test("sync outage: unreachable or a failed read is exit 75 with nothing written; a failed write stops and says how many were made", async () => {

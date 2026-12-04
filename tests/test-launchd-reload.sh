@@ -8,6 +8,7 @@
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+export PAUSED_JOBS_FILE="$T/no-paused-list"   # never the Mac's real list (tests/test-paused-jobs.sh covers it)
 export LAUNCH_AGENTS_DIR="$T/agents" LAUNCHD_RELOAD_STATE="$T/state" LAUNCHCTL="$T/launchctl" PBS_FILL_FILE="$T/fill"
 mkdir -p "$T/agents" "$T/ld/loaded" "$T/ld/disabled" "$T/ld/running"
 cat > "$T/launchctl" <<EOF

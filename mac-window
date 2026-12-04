@@ -20,7 +20,8 @@ pending record (~/.local/state/mac-window/pending/<label>) and prints a named li
 and every 30 minutes) starts each pending job ONCE when its window opens, with `launchctl kickstart`
 (which never restarts a running job). NO DOUBLE RUN: a guarded run that starts inside its window
 clears the record first, and catch-up leaves a record alone when the job's own next slot falls inside
-the window that is open now (that slot runs it). Paused jobs are never woken: a disabled label, or a
+the window that is open now (that slot runs it). A job on the paused list (~/bin/paused-jobs) is never run
+and catch-up drops what it owed it. Paused jobs are never woken: a disabled label, or a
 YouTube job while the Peace Be Still fill holds the channels, stays pending.
 
 THE MORNING BLOCK (owner 21 Nov 2026: "do not let my ... morning email /briefs suffer"). Every MORNING job is
@@ -286,7 +287,40 @@ def run_morning(label, cmd, m):
 
 
 # ─── run ────────────────────────────────────────────────────────────────────
+NEVER_PAUSE = ("com.seq.post-land-check", "com.seq.resume-paused")
+
+
+def on_paused_list(label):
+    """(held, line) from ~/bin/paused-jobs, the one paused list (her order 4 Dec 2026).
+    held is None when the list cannot be read: the job then does not run (fail closed)."""
+    # Never paused, whatever the tool does (missing, crashed, a bad list): the same set as paused-jobs'
+    # NEVER_PAUSE, kept here so a broken paused-jobs cannot stop a land's live verdict or the resumer.
+    if label in NEVER_PAUSE:
+        return False, ""
+    tool = os.environ.get("PAUSED_JOBS_BIN") or os.path.join(os.path.dirname(os.path.realpath(__file__)), "paused-jobs")
+    try:
+        r = subprocess.run([tool, "held", label], capture_output=True, text=True)
+    except OSError as e:
+        return None, str(e)
+    if r.returncode in (0, 1) and r.stderr.strip():
+        # A skipped bad line or a refused never-pause line: said in this job's log, never a stop for it.
+        say(r.stderr.strip().splitlines()[0])
+    if r.returncode == 0:
+        return True, r.stdout.strip()
+    if r.returncode == 1:
+        return False, ""
+    return None, (r.stderr or r.stdout).strip()
+
+
 def run(cls, label, cmd, no_wait):
+    held, line = on_paused_list(label)
+    if held is None:
+        say("NAMED STOP [PAUSED_LIST_UNREADABLE] %s not run: %s" % (label, line))
+        return 1
+    if held:
+        clear_pending(label)
+        say("SKIPPED [PAUSED] %s: %s; not run, nothing owed" % (label, line))
+        return 0
     t = now_central()
     m = minute(t)
     sweep_morning_flag(m)
@@ -495,6 +529,13 @@ def catch_up(dry):
         if not inside(cls, m):
             waiting += 1
             say("PENDING_WAITS %s %s: its window opens at %s" % (label, cls, opens(cls, m)))
+            continue
+        held, _ = on_paused_list(label)
+        if held is not False:
+            if held:
+                clear_pending(label)
+            paused += 1
+            say("PENDING_PAUSED %s: %s" % (label, "on the paused list; dropped, never woken" if held else "paused list unreadable; left pending"))
             continue
         if label in dis or youtube_paused(label):
             paused += 1

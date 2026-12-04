@@ -1,0 +1,92 @@
+#!/bin/bash
+# THE ONE LIST OF PAUSED JOBS (her order 4 Dec 2026: "make pauses real").
+#
+# WHY. Her 28 Nov pause was a `launchctl bootout` with the files left in ~/Library/LaunchAgents, so the
+# 4 Dec reboot loaded all 7 jobs back; the 4 Dec brokerage pause was `launchctl disable`, which does not
+# unload a loaded job. There were 3 lists, a folder and disabled flags, and none matched launchd.
+# Now there is ONE list, ~/.config/paused-jobs.tsv, and every part of the Mac's scheduling reads it:
+#   - apply-pauses   unloads each held job and moves its file out of ~/Library/LaunchAgents
+#                    (to ~/Library/LaunchAgents.paused, or .retired), so a reboot cannot load it back;
+#   - launchd-reload never loads a held job: an installer that writes its file again (boss-os
+#                    runtime-sync, install-launchd.sh) sees the file moved straight back out;
+#   - mac-window     never runs a held job, and catch-up drops what it owed one;
+#   - resume-paused  (daily) brings a job back on its date and takes its line off the list.
+#
+# The list: one job per line, TAB separated, `#` starts a comment.
+#   <label>  <until>  <why>
+#   until = YYYY-MM-DD   held before that Central date; resume-paused brings it back that morning
+#         = manual       held until someone deletes the line (and runs resume-paused --now <label>)
+#         = retired      gone for good; its file sits in ~/Library/LaunchAgents.retired
+#
+#   paused-jobs held <label>   exit 0 + one line when held, 1 when not, 3 when the list cannot be read
+#   paused-jobs due            the dated labels whose date has come (one per line)
+#   paused-jobs list           every line, with HELD / DUE beside it
+#   paused-jobs dir <label>    where a held job's file lives (.paused or .retired)
+# NEVER PAUSED: com.seq.post-land-check (every land's live verdict) and com.seq.resume-paused (the only
+# thing that brings dated jobs back). `held` answers "not held" for them whatever the list says, even when
+# it cannot be read, and a line naming one is refused: NAMED STOP [NEVER_PAUSE] on stderr, the line ignored,
+# `list` shows it as REFUSED (apply-pauses then exits 1).
+# A malformed line (spaces for a TAB, a bad date) is skipped with WARN [PAUSED_LIST_BAD_LINE] on stderr and
+# never stops any other job: only the label it seems to name answers 3 (unknown, so that one job is not
+# loaded or run), and `list` shows it as BAD. A list that exists but cannot be read is exit 3 for every
+# job except the never-paused ones. No list at all means nothing is paused.
+# PAUSED_JOBS_FILE / PAUSED_JOBS_TODAY / LAUNCH_AGENTS_DIR are for tests/test-paused-jobs.sh only.
+set -uo pipefail
+LIST="${PAUSED_JOBS_FILE:-$HOME/.config/paused-jobs.tsv}"
+TODAY="${PAUSED_JOBS_TODAY:-$(TZ=America/Chicago date +%F)}"
+AGENTS="${LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
+
+NEVER_PAUSE="com.seq.post-land-check com.seq.resume-paused"
+never() { [[ " $NEVER_PAUSE " == *" $1 "* ]]; }
+
+rows() {  # "label<TAB>until<TAB>why" for every good line; "label<TAB>BAD|REFUSED<TAB>line n" for the rest.
+  # Exit 3 only when the list exists but cannot be read; a bad line is skipped, loudly.
+  [ -e "$LIST" ] || return 0
+  [ -r "$LIST" ] || { echo "NAMED STOP [PAUSED_LIST_UNREADABLE] $LIST exists but cannot be read" >&2; return 3; }
+  local n=0 line l u w
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line="${line%%#*}"; [ -n "${line//[[:space:]]/}" ] || continue
+    IFS=$'\t' read -r l u w <<<"$line"
+    if [ -z "$l" ] || [[ "$l" =~ [[:space:]] ]] || ! [[ "$u" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}|manual|retired)$ ]]; then
+      l="$(awk '{print $1}' <<<"$line")"
+      echo "WARN [PAUSED_LIST_BAD_LINE] $LIST line $n skipped (want <label><TAB><YYYY-MM-DD|manual|retired><TAB><why>); only ${l:-?} is treated as unknown" >&2
+      printf '%s\tBAD\tline %s\n' "$l" "$n"; continue
+    fi
+    if never "$l"; then
+      echo "NAMED STOP [NEVER_PAUSE] $LIST line $n names $l, which is never paused; the line is ignored. Delete it." >&2
+      printf '%s\tREFUSED\tline %s\n' "$l" "$n"; continue
+    fi
+    printf '%s\t%s\t%s\n' "$l" "$u" "${w:-}"
+  done < "$LIST"
+}
+
+state() {  # until -> HELD | DUE | BAD | REFUSED
+  case "$1" in manual|retired) echo HELD ;; BAD|REFUSED) echo "$1" ;; *) [[ "$TODAY" < "$1" ]] && echo HELD || echo DUE ;; esac
+}
+
+# A never-paused job is answered before the list is even read: nothing in the list can stop it.
+[ "${1:-}" = held ] && [ -n "${2:-}" ] && never "$2" && exit 1
+all="$(rows)"; rc=$?
+[ $rc -eq 0 ] || exit 3
+case "${1:-}" in
+  held)
+    [ -n "${2:-}" ] || { echo "usage: paused-jobs held <label>" >&2; exit 2; }
+    hit="$(awk -F'\t' -v l="$2" '$1 == l' <<<"$all" | tail -1)"
+    [ -n "$hit" ] || exit 1
+    IFS=$'\t' read -r l u w <<<"$hit"
+    [ "$u" = BAD ] && { echo "NAMED STOP [PAUSED_LIST_MALFORMED] $l: its line ($w) cannot be read, so it is not known whether it is paused" >&2; exit 3; }
+    [ "$(state "$u")" = HELD ] || exit 1
+    echo "PAUSED $l until $u: $w"; exit 0 ;;
+  due)
+    while IFS=$'\t' read -r l u w; do
+      [ -n "$l" ] || continue
+      [[ "$u" =~ ^[0-9] ]] && [ "$(state "$u")" = DUE ] && echo "$l"
+    done <<<"$all"; exit 0 ;;
+  dir)
+    hit="$(awk -F'\t' -v l="${2:-}" '$1 == l {print $2}' <<<"$all" | tail -1)"
+    [ "$hit" = retired ] && echo "$AGENTS.retired" || echo "$AGENTS.paused"; exit 0 ;;
+  list)
+    while IFS=$'\t' read -r l u w; do [ -n "$l" ] && printf '%-5s %-40s %-10s %s\n' "$(state "$u")" "$l" "$u" "$w"; done <<<"$all"; exit 0 ;;
+  *) awk 'NR > 1 && !/^#/ {exit} NR > 1 {sub(/^# ?/, ""); print}' "$0"; exit 2 ;;
+esac

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- Brings paused jobs back on the date written on ~/.config/paused-jobs.tsv (her order 4 Dec 2026).
+     Daily 06:40 Central, before the Mac's 07:00-10:00 rest; a quiet day is one OUTPUT line. -->
+<dict>
+	<key>Label</key>
+	<string>com.seq.resume-paused</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/zsh</string>
+		<string>-lc</string>
+		<string>/Users/sequoiataylor/bin/resume-paused</string>
+	</array>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>6</integer>
+		<key>Minute</key>
+		<integer>40</integer>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>/Users/sequoiataylor/Library/Logs/resume-paused.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/sequoiataylor/Library/Logs/resume-paused.log</string>
+</dict>
+</plist>

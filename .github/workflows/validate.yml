@@ -371,3 +371,6 @@ jobs:
         run: ./tests/test-mac-window.sh
       - name: a reload never unpauses, kills or loses a job, and a failed one keeps the old schedule
         run: ./tests/test-launchd-reload.sh
+      # 4 Dec 2026 (her order: make pauses real): one paused list; a paused job stays off through a reboot.
+      - name: a paused job stays off through a reboot, a reinstall and catch-up, and comes back on its date
+        run: ./tests/test-paused-jobs.sh

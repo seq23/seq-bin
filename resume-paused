@@ -1,0 +1,40 @@
+#!/bin/bash
+# Brings paused jobs back on their date (her order 4 Dec 2026; replaces the one-shot
+# ~/Work/tasks/resume-2026-12-11.sh and com.seq.resume-paused-jobs, which loaded jobs from files a
+# real pause has moved). Daily at 06:40 Central (com.seq.resume-paused). For each job on
+# ~/.config/paused-jobs.tsv whose date has come:
+#   1. its file moves back from ~/Library/LaunchAgents.paused into ~/Library/LaunchAgents,
+#   2. `launchctl enable` clears an old disable flag, and launchd-reload loads it,
+#   3. its line comes off the list only once launchd shows it loaded.
+# `resume-paused --now <label>` does the same for one job at once (after its line was deleted or
+# its date changed). A job due with no file anywhere is NAMED STOP [RESUME_NO_FILE], exit 1.
+# Nothing due is a quiet day: one OUTPUT line, exit 0. Test: tests/test-paused-jobs.sh.
+set -uo pipefail
+BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LCTL="${LAUNCHCTL:-launchctl}"
+AGENTS="${LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
+LIST="${PAUSED_JOBS_FILE:-$HOME/.config/paused-jobs.tsv}"
+LOG="${PAUSED_JOBS_LOG:-$HOME/Library/Logs/paused-jobs.log}"
+DOM="gui/$(id -u)"
+if [ "${1:-}" = "--now" ] && [ -n "${2:-}" ]; then due="$2"
+else due="$("$BIN/paused-jobs" due)" || { echo "NAMED STOP [PAUSED_LIST_UNREADABLE] nothing resumed"; exit 1; }; fi
+[ -n "$due" ] || { echo "OUTPUT resume-paused: 0 jobs due today; nothing to resume"; exit 0; }
+n=0 ok=0 bad=""
+for l in $due; do
+  n=$((n + 1))
+  if [ ! -f "$AGENTS/$l.plist" ]; then
+    if [ -f "$AGENTS.paused/$l.plist" ]; then mv "$AGENTS.paused/$l.plist" "$AGENTS/$l.plist"
+    else bad="$bad $l(no-file)"; echo "NAMED STOP [RESUME_NO_FILE] $l: no file in $AGENTS.paused or $AGENTS"; continue; fi
+  fi
+  # Its line comes off first: launchd-reload refuses a job the list still holds.
+  if [ -f "$LIST" ]; then
+    awk -F'\t' -v l="$l" '$1 != l' "$LIST" > "$LIST.tmp" && mv "$LIST.tmp" "$LIST"
+  fi
+  "$LCTL" enable "$DOM/$l" 2>/dev/null
+  "${LAUNCHD_RELOAD:-$BIN/launchd-reload}" "$AGENTS/$l.plist" >/dev/null
+  if "$LCTL" print "$DOM/$l" >/dev/null 2>&1; then ok=$((ok + 1)); echo "RESUMED $l"
+  else bad="$bad $l(not-loaded)"; echo "NAMED STOP [RESUME_NOT_LOADED] $l: file is back but launchd did not load it"; fi
+done
+echo "$(date '+%F %T') resumed $ok of $n${bad:+, FAILED:$bad}" >> "$LOG"
+[ -z "$bad" ] || { echo "NAMED STOP [RESUME_FAILED] resumed $ok of $n; failed:$bad"; exit 1; }
+echo "OUTPUT resume-paused: $ok of $n due job(s) loaded again"

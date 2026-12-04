@@ -42,7 +42,7 @@ export LAND_DUE_FILE="$W/post-land-checks.md"
 # land starts post-land-check right after a land (form proofs; since 4 Dec 2026 also the same-day outcome verdict, Outcome: none
 # included). A test never starts the real one: it would comment on a real PR and write her Notices line.
 # land starts it detached, so a check waits (bounded, 5 s) for the call to be written before it reads the calls.
-plc_wait() { local i; for i in $(seq 50); do grep -qE -- "$2" "$1" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
+plc_wait() { local _i; for _i in $(seq 50); do grep -qE -- "$2" "$1" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
 printf '#!/bin/bash\necho "$*" >> "%s/plc-default-calls"\n' "$W" > "$W/plc-default"; chmod +x "$W/plc-default"; export LAND_POST_CHECK="$W/plc-default"
 # land reads live-repos.json beside itself (LAND_DIR = $W, where its fixture copy runs): o/r has launched, so its
 # PRs land on green CI unless a case makes them review-class.

@@ -1,12 +1,14 @@
 // Agent launch gate (her rulings 21-22 Nov 2026; weekend post-mortem 22 Nov: 59% of Fri-Sun spend was general-purpose
 // agents, which skipped this gate and the builder/reviewer 200K compaction cap and ran to 417K context).
 //  1. Work agents must be `builder`, `reviewer`, `helper`, `claude` or `general-purpose` (all carry autoCompactWindow 200K in ~/.claude/agents since 25 Nov 2026; helper added that day for any one-off job). Read-only helpers pass.
-//  2. A builder brief must carry the reviewer-POV sections (agent-brief skill) and its REVIEW CLASS line
-//     (`REVIEW CLASS: none — <why>` or one of land's classes — <why>; the words are land's ONE list, REVIEW_CLASSES, read
-//     from the land beside this file: money|private-data|delete|store|launch|outreach since her final list of 27 Nov
-//     2026), which the builder copies into the PR body as `Review class: ...` (pr-body-template.md carries the form).
+//  2. A builder brief needs only three things (her yes to the redo plan, 4 Dec 2026): ASKED FOR: "<her words>", a
+//     SCOPE: (or Build:) list, and its REVIEW CLASS line (`REVIEW CLASS: none — <why>` or one of land's classes — <why>;
+//     the words are land's ONE list, REVIEW_CLASSES, read from the land beside this file), which the builder copies into
+//     the PR body as `Review class: ...`. Plus ASK-FIRST (askFirst below): a new agent, seat, persona name or business,
+//     or a build after a "discuss" or a diagnosis, needs HER YES: "<her words>" naming it. build-phases runs the same.
 //  3. A review of a PR whose task sheet says FAIL is a re-check: the brief must carry "RECHECK OF:" (the failed items
-//     only, her ruling 21 Nov 2026), never a fresh full review (42% of the weekend went on reviews and redos).
+//     only, her ruling 21 Nov 2026), never a fresh full review (42% of the weekend went on reviews and redos). Since
+//     4 Dec 2026 a PR gets one full round and one recheck, then the coordinator decides (REVIEW_ROUNDS_SPENT).
 //  4. CLAIMS PROVEN (her order 24 Nov 2026, "do this now", after both builder fails that day were PR-body claims nobody
 //     had run: "writes are refused" when they ran, "runner on @main" with the old pin still in the file): a reviewer is
 //     not launched on a PR whose `## Self-review` has an unproven line. Every bullet or table row there must carry the
@@ -14,7 +16,7 @@
 //     Structure only: whether the proof is honest is the reviewer's call (it re-runs the commands). A PR body that
 //     cannot be read refuses the launch (Rule 0: never a pass on nothing read).
 // No limit on how many agents run (her words 22 Nov 2026: "i dont want to cap the agents. i just want to make them work efficiently").
-import { readdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -33,11 +35,77 @@ export const unproven=(body)=>{const L=String(body).split('\n');const i=L.findIn
     const proof=/`[^`]{3,}`[^`]*?(→|->)\s*\S/.test(l);
     if(!na&&!proof)bad.push(l.slice(0,90));}
   return rows?bad:null};
+// ASK-FIRST IN CODE (her yes to the redo plan, 4 Dec 2026, item 8; review 3 failures 5 and 6: five seats with names,
+// portraits and mail landed from "i like all of this" on a diagnosis, and "discuss" became a builder). A builder brief
+// that CREATES a new agent, seat, persona name or business, or builds on a discussion or diagnosis, must quote her yes
+// for that exact thing: a HER YES: "<quote>" whose words name the kind (seat, agent...) or the new name.
+// Deliberately a plain-text screen, not a model: it runs on every launch and must answer in milliseconds, and a false
+// hit costs one reworded line; a negation in the same clause ("do not add agents", "refuse to create a new seat") is
+// not a creation. Returns [] when nothing needs asking, else one reason per hit.
+const KIND='agents?|seats?|personas?|persona names?|businesses|business|companies|company|brands?|general managers?|chiefs? of staff|directors?|owners?';
+const NOT_A_THING='map|maps|line|lines|rule|rules|record|records|facts?|brain|brains|data|file|files|list|lists|check|checks|script|scripts|logic|type|types|email|mail|run|runs|launcher|gate|gates|tests?|class|hours|days?|kit|kits|keys?|model|models|plan|plans|loop|loops|report|reports|reply|replies|card|cards|status|sheet|sheets|job|jobs|brief|briefs|launch|launches|pass|page|pages|screen|screens|tab|tabs|view|views|section|sections|column|columns|table|tables|rows?|fields?|buttons?|forms?';
+// "Build" is the verb a builder brief uses, and "Build:"/"SCOPE:" the header the gate itself asks for (review of #245).
+const VERB='build(?:s|ing)?|built|writ(?:e|es|ing)|wir(?:e|es|ed|ing) up|create[sd]?|creating|add(?:s|ed|ing)?|make|making|spin(?:s|ning)? up|set(?:s|ting)? up|stand(?:s|ing)? up|hire[sd]?|hiring|introduc(?:e|es|ing)|launch(?:es|ing)?|give (?:it|her|them|each \\w+) (?:a|an)|scope';
+const CREATE=new RegExp(`\\b(?:${VERB})\\b\\s*:?[^.;:\\n]{0,40}?\\bnew\\b[^.;:\\n]{0,20}?\\b(${KIND})\\b(?!\\s+(?:${NOT_A_THING})\\b)(?:[^.;:\\n]{0,30}?\\b(?:named|called)\\s+["“']?([A-Z][a-z]+))?`,'i');
+// A scope list item with no verb at all ("SCOPE: 1. a new seat for leads", "- new agent for replies") builds it too.
+const LISTED=new RegExp(`^\\s*(?:[-*+]\\s+|\\d+[.)]\\s+)?(?:an?\\s+)?new\\s+(${KIND})\\b(?!\\s+(?:${NOT_A_THING})\\b)(?:[^.;:\\n]{0,30}?\\b(?:named|called)\\s+["“']?([A-Z][a-z]+))?`,'i');
+const NEW_NAMED=new RegExp(`\\bnew\\s+(${KIND})\\s+(?:named|called)\\s+["“']?([A-Z][a-z]+)`,'i');
+// No "new" said, but a seat per business all the same (the 4 Dec builder was titled "Business kit, owner agents").
+// Singular too: "Give each business an owner agent" (review of #245).
+const PER_EACH=/\b((?:owner|manager|business) (?:agents|seats)|(?:agents?|seats?|general managers?) (?:for|per) (?:each |every )?(?:business|brand|app|site)|(?:each|every) (?:business|brand|app|site)(?:\s+(?:gets|has))?\s+(?:an?|its own|one)\s+(?:(?:owner|manager|business)\s+)?(?:agent|seat|general manager))\b/i;
+const NEGATED=/\b(not|never|no|don'?t|doesn'?t|won'?t|without|unless|refuses?|refusing|refused|stop|block|prevent|forbid|cannot|can'?t)\b[^.;:\n]{0,40}$/i;
+// A negation cancels only within its own clause: "Without touching the brain, create a new seat" creates one.
+const negated=(before)=>NEGATED.test(String(before).split(/,|\s[—–]\s|\b(?:and|but|then|so|while)\b/i).pop());
+// Her yes covers a thing only when it affirms it: "no new seats please" names seats and refuses them.
+const affirms=(q,w)=>{for(let i=q.indexOf(w);i>=0;i=q.indexOf(w,i+1))if(!negated(q.slice(0,i)))return true;return false};
+// "a brief creating a new seat ... is refused" describes a brief or a check; it creates nothing.
+const DESCRIBES=/\b(briefs?|PRs?|tests?|gates?|checks?|launchers?)\s+(that\s+|which\s+)?$/i;
+const AFTER_TALK=/\b(discuss(?:ion|ed|ing)?|diagnos(?:is|e|ed|ing)|discovery|research|let'?s talk|what do you think|thoughts on)\b/i;
+const quotes=(txt,label)=>[...txt.matchAll(new RegExp(`${label}:\\s*["“]([^"”]+)["”]`,'gi'))].map(m=>m[1]);
+export const askFirst=(txt,{talk=true}={})=>{
+  const T=String(txt);const yes=quotes(T,'HER YES').map(q=>q.toLowerCase());const asked=quotes(T,'ASKED FOR').concat(quotes(T,'HER WORDS'));
+  // Her own quoted words are hers, not the brief's plan: screen the brief with them blanked out.
+  const plan=T.replace(/(ASKED FOR|HER WORDS|HER YES):\s*["“][^"”]*["”]/gi,'$1: ""');
+  const out=[];
+  for(const sentence of plan.split(/(?<=[.;!?])\s+|\n+/)){
+    const c=sentence.match(CREATE)||sentence.match(LISTED),n=c?null:sentence.match(NEW_NAMED),e=c||n?null:sentence.match(PER_EACH);const m=c||n||e;if(!m)continue;
+    if(negated(sentence.slice(0,m.index))||DESCRIBES.test(sentence.slice(0,m.index)))continue;
+    const kind=(c||n?m[1]:(m[1].match(/agent|seat|general manager/i)||['seat'])[0]).toLowerCase();const name=((c||n?m[2]:'')||'').toLowerCase();
+    const stem=kind.split(' ').pop().slice(0,5);
+    const covered=yes.some(q=>affirms(q,stem)||(name&&affirms(q,name)));
+    if(!covered)out.push(`the brief creates a new ${kind}${name?` ("${name}")`:''} ("${m[0].trim().slice(0,80)}") with no HER YES: "<her words>" naming it`);}
+  if(talk&&(asked.some(a=>AFTER_TALK.test(a))||/\b(from|after|per|on) (the|this|her|my|our|today'?s) (discussion|diagnosis|discovery)\b/i.test(plan))){
+    const fresh=yes.filter(q=>!asked.some(a=>a.toLowerCase()===q));
+    if(!fresh.length)out.push('her words ask to discuss, research or diagnose, and a build needs her separate yes to build it ("i like this" on a diagnosis is a yes to the diagnosis): no HER YES: "<her words>" beyond the ASKED FOR quote');}
+  return out};
+// The PR(s) a reviewer brief reviews: each owner/repo#N that a "review"/"recheck" word leads to on its own line (no other
+// PR between), else the first PR named. Asides ("same as x/y#12") are not the PR under review.
+export const underReview=(prompt)=>{const out=new Set();
+  for(const m of String(prompt).matchAll(/\b(?:re-?view(?:s|ing|ed)?|re-?check(?:s|ing|ed)?)\b[^\n#]{0,60}?([\w.-]+\/[\w.-]+)#(\d+)/gi))out.add((m[1]+'#'+m[2]).toLowerCase());
+  if(!out.size){const f=String(prompt).match(/([\w.-]+\/[\w.-]+)#(\d+)/);if(f)out.add((f[1]+'#'+f[2]).toLowerCase())}
+  return out};
+// true only when the launch's transcript holds its own tool result marked as an error (it never started).
+const seen=new Map();
+const refusedLaunch=(id,transcript)=>{if(!id||!transcript)return false;
+  if(!seen.has(transcript)){let t=null;try{t=readFileSync(transcript,'utf8')}catch{}seen.set(transcript,t)}
+  const t=seen.get(transcript);if(!t)return false;
+  for(const line of t.split('\n')){if(!line.includes(id)||!line.includes('tool_result'))continue;
+    try{const c=JSON.parse(line)?.message?.content;if(Array.isArray(c)&&c.some(x=>x?.type==='tool_result'&&x.tool_use_id===id&&x.is_error===true))return true}catch{}}
+  return false};
+// The Codex launcher (build-phases) runs the same screen on its brief file: `node brief-gate.mjs --ask-first <file>`
+// prints each hit and exits 2, or exits 0; an unreadable file exits 2 (never a pass on nothing read).
+if(process.argv[2]==='--ask-first'){let txt;try{txt=readFileSync(process.argv[3],'utf8')}catch{console.error(`ASK_FIRST: the brief ${process.argv[3]||'(none given)'} could not be read`);process.exit(2)}
+  const a=askFirst(txt);if(a.length){console.error('ASK_FIRST: '+a.join('; '));process.exit(2)}process.exit(0)}
 let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
   let j;try{j=JSON.parse(s)}catch{process.exit(0)}
   if(j.tool_name!=='Agent')process.exit(0);
   const i=j.tool_input||{};const t=i.subagent_type||'general-purpose';
-  const READ_ONLY=['helper','claude','general-purpose','Explore','Plan','web-fetch','claude-code-guide','statusline-setup','fork'];
+  // helper, claude and general-purpose carry every tool, so a brief there could build a seat too: the creation screen
+  // runs on them (review of #245); the rest of the builder checks do not (they are not code builds).
+  if(['helper','claude','general-purpose'].includes(t)){const ask=askFirst(i.prompt||'',{talk:false});
+    if(ask.length){console.error(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business is HER call, whichever agent type builds it (her yes to the redo plan 4 Dec 2026). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation, reword it.`);process.exit(2);}
+    process.exit(0);}
+  const READ_ONLY=['Explore','Plan','web-fetch','claude-code-guide','statusline-setup','fork'];
   if(READ_ONLY.includes(t))process.exit(0);
   if(t!=='builder'&&t!=='reviewer'){
     console.error(`AGENT_TYPE_REFUSED: "${t}" has no 200K compaction cap and skips the brief gate. Use "helper" (any other job, same tools, 200K cap), "builder" (code build/fix/land) or "reviewer" (any review).`);
@@ -45,21 +113,21 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
   }
   const p=(i.prompt||'').toUpperCase();
   if(t==='builder'){
-    const need=['THE REVIEW YOU WILL FACE','HOW IT BREAKS','SELF-PROOF','HER WORDS'].filter(k=>!p.includes(k));
+    const need=[];
+    // LIGHTER (her yes to the redo plan, 4 Dec 2026, item 9: "a brief needs only your words and the scope"): her words,
+    // the scope and the review class. The reviewer-POV sections, EXPERT POV, NOT ASKED FOR and HER YES are the
+    // agent-brief skill's advice, no longer launch stops (35 launches were refused for them on 4 Dec).
+    if(!/ASKED FOR:\s*["“][^"”]{8,}["”]/.test(p))need.push('ASKED FOR: "<her own words, verbatim, in quotes>" (what she asked for, never my summary)');
+    if(!/(^|\n|\s)(SCOPE|BUILD)\s*:\s*\S/.test(p))need.push('SCOPE: <what this builds, item by item> (a "Build:" list counts)');
     // The class words are land's ONE list (REVIEW_CLASSES in the land beside this file). Unreadable: any one word passes,
     // since the line itself is what the builder needs, and land still reads an unknown word as a class.
     let classes=null;
     try{const m=readFileSync(new URL('./land',import.meta.url),'utf8').match(/^REVIEW_CLASSES="([a-z|-]+)"$/m);if(m)classes=m[1].toUpperCase().split('|');}catch{}
     const cls=(p.match(/REVIEW CLASS:\s*([A-Z-]+)\s*(?:—|–|--|-|:)\s*\S/)||[])[1];
     if(!cls||(cls!=='NONE'&&classes&&!classes.includes(cls)))need.push(`REVIEW CLASS: none|${(classes||['<class>']).join('|').toLowerCase()} — <why> (the builder copies it into the PR body as Review class: ...; pr-body-template.md carries the form)`);
-    // 4. Built from HER words, not mine (her words 24 Nov 2026: "I TOLD U THE FUCKING BRIEFS WERE WRONG TO BEGIN WITH IVE
-    //    COMPLAINED ABOUT BRIEFS COUNTLESS TIMES"; Noelle was built wrong twice, and extras nobody asked for burned her week).
-    if(!/ASKED FOR:\s*["“][^"”]{8,}["”]/.test(p))need.push('ASKED FOR: "<her own words, verbatim, in quotes>" (what she asked for, never my summary)');
-    if(!/NOT ASKED FOR:\s*\S/.test(p))need.push('NOT ASKED FOR: <every item I added on my own, or "none">');
-    // Her words 29 Nov 2026: "u r supposed to enact the correct POV everytime u do a job so it gives a veteran's touch" (store screenshots shipped at 3-4 per store, price screen first).
-    if(!/EXPERT POV:\s*\S{3,}/.test(p))need.push('EXPERT POV: <the named expert who judges "good" and the top competitors\x27 real output they compare against>');
-    if(!/HER YES:\s*["“][^"”]{1,}["”]/.test(p))need.push('HER YES: "<her reply, verbatim>" to the 5-line "what this builds" preview I sent her in chat before launch');
-    if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. Write it from the agent-brief skill (reviewer checks first, promise audit, same value everywhere, outage test per external read).');process.exit(2);}
+    if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class); the agent-brief skill has the rest as advice.');process.exit(2);}
+    const ask=askFirst(i.prompt||'');
+    if(ask.length){console.error(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business, and any build that follows a "discuss" or a diagnosis, is HER call (CLAUDE.md ask-first list, her yes to the redo plan 4 Dec 2026, after the 5 seats nobody asked for). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation (a negation the gate misread), reword it.`);process.exit(2);}
   }
   const prs=new Set([...(i.prompt||'').matchAll(/([\w.-]+\/[\w.-]+)#(\d+)/g)].map(m=>(m[1]+'#'+m[2]).toLowerCase()));
   if(t==='reviewer'){
@@ -85,6 +153,23 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
       console.error(`RECHECK_ONLY: ${failed.join(', ')} already failed review. A re-check covers only the failed items and the diff since, in 15 minutes or less (her ruling 21 Nov 2026). Put "RECHECK OF: <the failed items>" in the brief. A fresh full review is right only when new code went in beyond the fixes: then say so in the RECHECK OF: line.`);
       process.exit(2);
     }
+  }
+  // ONE FULL ROUND, ONE RECHECK, THEN THE COORDINATOR (her yes to the redo plan, 4 Dec 2026, item 9; west-peek-os#657 had
+  // 4 private-data rounds and 5 fix builders). Each reviewer launch on a PR is one line in the rounds log; a third is
+  // refused, and the second must be a RECHECK OF: the first round's fails.
+  // Only the PR under review counts (review of #245: an aside "same as x/y#12" spent a round of #12), and only a launch
+  // that started: a row whose own tool result in its transcript is an error (refused by a later hook or by her) is no
+  // round. A row that cannot be checked counts (never a free round on nothing read).
+  const target=underReview(i.prompt||'');
+  if(t==='reviewer'&&target.size){
+    const log=process.env.BRIEF_GATE_REVIEW_LOG||join(homedir(),'.claude','review-rounds.tsv');
+    let past=[];try{past=readFileSync(log,'utf8').split('\n').map(l=>l.split('\t')).filter(r=>r[1]&&!refusedLaunch(r[3],r[4])).map(r=>r[1])}catch{}
+    const prs=target;
+    const spent=[...prs].filter(r=>past.filter(x=>x===r).length>=2);
+    if(spent.length){console.error(`REVIEW_ROUNDS_SPENT: ${spent.join(', ')} already had a full review and a recheck. A third round is not launched: the coordinator decides now (fix the named items and land on green if they are what the recheck listed, or take it to her). Her yes to the redo plan, 4 Dec 2026.`);process.exit(2);}
+    const second=[...prs].filter(r=>past.includes(r));
+    if(second.length&&!p.includes('RECHECK OF:')){console.error(`RECHECK_ONLY: ${second.join(', ')} had its full review. The second and last round is a recheck: put "RECHECK OF: <the failed items>" in the brief.`);process.exit(2);}
+    try{appendFileSync(log,[...prs].map(r=>`${new Date().toISOString()}\t${r}\t${p.includes('RECHECK OF:')?'recheck':'full'}\t${j.tool_use_id||''}\t${j.transcript_path||''}\n`).join(''))}catch{console.error('REVIEW_LOG_UNWRITABLE: '+log+' could not be written, so this round would go uncounted');process.exit(2);}
   }
   process.exit(0);
 });

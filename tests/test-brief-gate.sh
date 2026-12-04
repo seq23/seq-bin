@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # brief-gate: every refusal and every pass, each proven (weekend post-mortem 22 Nov 2026).
+# shellcheck disable=SC1111  # the curly quotes are her real quote marks, which the gate must accept
 set -u; cd "$(dirname "$0")/.." || exit 1; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; fail=0
 mkdir -p "$T/tasks" "$T/s/subagents"
 printf 'STATUS: FAIL seq23/boss-os#539 abc 2026-11-22\n' > "$T/tasks/job.md"
@@ -15,7 +16,7 @@ mkdir -p "$T/b"; good='## Self-review
 for n in 539 540 5390; do printf '%s\n' "$good" > "$T/b/seq23_boss-os_$n.md"; done
 body(){ printf '%s\n' "$2" > "$T/b/seq23_boss-os_$1.md"; }
 rev(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os#%s"}}' "$1"; }
-run(){ echo "$2" | TASK_SHEETS_DIR="$T/tasks" BRIEF_GATE_PR_BODIES="$T/b" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
+run(){ echo "$2" | TASK_SHEETS_DIR="$T/tasks" BRIEF_GATE_PR_BODIES="$T/b" BRIEF_GATE_REVIEW_LOG="$T/rounds.tsv" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
 full='THE REVIEW YOU WILL FACE HOW IT BREAKS SELF-PROOF HER WORDS ASKED FOR: “build noelle as she said” NOT ASKED FOR: none EXPERT POV: senior app-store marketer vs top 5 HER YES: “yes go” CLAUDE BECAUSE: needs the browser REVIEW CLASS: none — log wording only'
 run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"some-uncapped-type","prompt":"x"}}' "an agent type with no 200K cap refused"
 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"helper","prompt":"x"}}' "helper (200K cap) passes"
@@ -23,26 +24,57 @@ run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"general-purpose","pro
 run 0 '{"tool_name":"Agent","tool_input":{"prompt":"x"}}' "no type = general-purpose (200K cap), passes"
 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"Explore","prompt":"x"}}' "read-only helper passes"
 run 0 '{"tool_name":"Bash","tool_input":{}}' "not an Agent call"
-run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"builder","prompt":"x"}}' "builder brief missing sections"
-run 0 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"builder\",\"prompt\":\"$full\"}}" "full builder brief passes"
-nocls='THE REVIEW YOU WILL FACE HOW IT BREAKS SELF-PROOF HER WORDS ASKED FOR: “build noelle as she said” NOT ASKED FOR: none EXPERT POV: senior app-store marketer vs top 5 HER YES: “yes go” CLAUDE BECAUSE: needs the browser'
-run 2 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"builder\",\"prompt\":\"$nocls\"}}" "builder brief with no REVIEW CLASS line refused"
-run 2 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"builder\",\"prompt\":\"$nocls REVIEW CLASS: maybe\"}}" "a REVIEW CLASS that is no class refused"
-run 0 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"builder\",\"prompt\":\"$nocls Review class: money -- moves payouts\"}}" "a named class passes"
+b(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"builder","prompt":"%s"}}' "$1"; }
+run 2 "$(b x)" "builder brief missing everything refused"
+# LIGHTER (her yes to the redo plan, 4 Dec 2026): her words + scope + review class is a whole brief.
+min='ASKED FOR: “yes to all plan changes” SCOPE: 1. the business map REVIEW CLASS: none — internal tooling'
+run 0 "$(b "$min")" "a brief with only ASKED FOR + SCOPE + REVIEW CLASS passes"
+run 0 "$(b "${min/SCOPE:/Build:}")" "a Build: list counts as the scope"
+run 2 "$(b "${min/SCOPE: 1. the business map /}")" "no scope refused"
+run 2 "$(b "${min/ASKED FOR: “yes to all plan changes” /}")" "no ASKED FOR in her words refused"
+run 2 "$(b "${min/ASKED FOR: “yes to all plan changes”/ASKED FOR: my summary of it}")" "an ASKED FOR that is not quoted (my summary) refused"
+nocls="${min/REVIEW CLASS: none — internal tooling/}"
+run 2 "$(b "$nocls")" "builder brief with no REVIEW CLASS line refused"
+run 2 "$(b "$nocls REVIEW CLASS: maybe")" "a REVIEW CLASS that is no class refused"
+run 0 "$(b "$nocls Review class: money -- moves payouts")" "a named class passes"
 for cls in private-data delete store launch outreach; do
-  run 0 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"builder\",\"prompt\":\"$nocls REVIEW CLASS: $cls — the brief says why\"}}" "land's class '$cls' passes (her list of 27 Nov 2026; the words are read from land's REVIEW_CLASSES)"
+  run 0 "$(b "$nocls REVIEW CLASS: $cls — the brief says why")" "land's class '$cls' passes (her list of 27 Nov 2026; the words are read from land's REVIEW_CLASSES)"
 done
-run 2 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"builder\",\"prompt\":\"$nocls REVIEW CLASS: children — the old class word\"}}" "a class word land no longer lists (children: now private-data) is refused, naming the list"
-nomine="${nocls/ASKED FOR: “build noelle as she said” /}"
-run 2 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"builder\",\"prompt\":\"$nomine REVIEW CLASS: none — x\"}}" "builder brief without her verbatim ASKED FOR refused"
-noyes="${nocls/HER YES: “yes go” /}"
-run 2 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"builder\",\"prompt\":\"$noyes REVIEW CLASS: none — x\"}}" "builder brief without HER YES to the preview refused"
-noextra="${nocls/NOT ASKED FOR: none /}"
-run 2 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"builder\",\"prompt\":\"$noextra REVIEW CLASS: none — x\"}}" "builder brief without NOT ASKED FOR refused"
-nopov="${nocls/EXPERT POV: senior app-store marketer vs top 5 /}"
-run 2 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"builder\",\"prompt\":\"$nopov REVIEW CLASS: none — x\"}}" "builder brief without EXPERT POV refused (her words 29 Nov 2026)"
-nocodex="${nocls/CLAUDE BECAUSE: needs the browser/}"
-run 0 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"builder\",\"prompt\":\"$nocodex REVIEW CLASS: none — x\"}}" "Claude builder with no CLAUDE BECAUSE line passes (her ruling 25 Nov 2026: Codex is a default, not a hard rule)"
+run 2 "$(b "$nocls REVIEW CLASS: children — the old class word")" "a class word land no longer lists (children: now private-data) is refused, naming the list"
+run 0 "$(b "$full SCOPE: the build")" "the old full brief (every advised section) still passes"
+# ASK-FIRST (item 8): a new seat, agent, persona name or business, or a build after a discussion, needs her quoted yes.
+run 2 "$(b "$min 2. Create a new seat named Ruth for KDP books.")" "a brief creating a new seat with no quoted yes refused"
+run 2 "$(b "$min 2. Create a new seat named Ruth. HER YES: “yes go”")" "a yes that does not name the seat refused"
+run 0 "$(b "$min 2. Create a new seat named Ruth. HER YES: “yes make Ruth the KDP seat”")" "her yes naming the seat passes"
+run 2 "$(b "$min 2. Business kit, owner agents for WKYS and T2R.")" "owner agents per business (the 4 Dec shape) refused"
+run 2 "$(b "$min 2. set up a new business for Horse.")" "a new business refused"
+run 0 "$(b "$min Do not add agents, seats or tables. 8. the launcher refuses to create a new agent, seat or business.")" "negations are not creations"
+run 0 "$(b "$min THE REVIEW YOU WILL FACE: a brief creating a new seat without her quoted yes is refused.")" "a check that describes a brief creating a seat creates nothing"
+run 0 "$(b "$min 2. add a new business line to the morning email.")" "a new business LINE is not a new business"
+talk='ASKED FOR: “lets discuss noelle and really spend time on this” SCOPE: make Noelle a full agent REVIEW CLASS: none — x'
+run 2 "$(b "$talk")" "a build on her discuss words with no separate yes refused"
+run 0 "$(b "$talk HER YES: “ok build it now”")" "a separate yes to build passes"
+run 2 "$(b "$min 3. build everything from the diagnosis.")" "a build from the diagnosis with no separate yes refused"
+# Review of #245, fail 1: "Build" is a creating verb, a negation holds only in its own clause, singular per-business,
+# a yes must affirm the thing, and every agent type with all tools is screened.
+run 2 "$(b "$min Build: a new seat for West Peek leads.")" "a Build: header item creating a new seat refused"
+run 2 "$(b "$min 2. Build a new agent for lead replies.")" "build a new agent refused"
+run 2 "$(b "$min 2. wire up a new agent for replies.")" "wire up a new agent refused"
+run 2 "$(b "$min 2. Without touching the brain, create a new seat for leads.")" "a negation in an earlier clause does not cancel the creation"
+run 2 "$(b "$min Give each business an owner agent.")" "each business an owner agent (singular) refused"
+run 2 "$(b "$min 2. Create a new seat. HER YES: “no new seats please”")" "a yes that refuses the seat is no yes"
+run 2 "$(b "$min 2. Create a new seat. HER YES: “yes, but no new seats”")" "a yes whose seat clause is negated is no yes"
+run 2 "$(b "$min\\n- new agent for lead replies")" "a scope list item with no verb (new agent) refused"
+run 0 "$(b "$min 2. Build the new agents page.")" "a new agents PAGE is not a new agent"
+for ty in helper claude general-purpose; do
+  run 2 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"$ty\",\"prompt\":\"Create a new seat for leads.\"}}" "$ty launch creating a new seat refused"
+  run 0 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"$ty\",\"prompt\":\"read the duties list after the discussion\"}}" "$ty lookup passes (no discussion screen outside builds)"
+done
+run 2 '{"tool_name":"Agent","tool_input":{"prompt":"Create a new seat for leads."}}' "no type (general-purpose) creating a new seat refused"
+printf 'SCOPE: create a new agent named Ruth\n' > "$T/brief.md"; printf 'SCOPE: fix the tests\n' > "$T/ok.md"
+node brief-gate.mjs --ask-first "$T/brief.md" </dev/null >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL the launcher (build-phases) check passes a new agent"; fail=1; }
+node brief-gate.mjs --ask-first "$T/ok.md" </dev/null >/dev/null 2>&1 || { echo "FAIL the launcher check refuses a plain brief"; fail=1; }
+node brief-gate.mjs --ask-first "$T/missing.md" </dev/null >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL an unreadable brief file passes the launcher check"; fail=1; }
 run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os#539"}}' "full review of a FAILed PR refused"
 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 F2 on seq23/boss-os#539"}}' "re-check of a FAILed PR passes"
 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os#540"}}' "review of a PASSed PR passes"
@@ -81,4 +113,24 @@ run 0 "$(rev 609)" "-> counts like →"
 run 2 "$(rev 610)" "a PR body that cannot be read refuses (never a review on nothing read)"
 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"hostile-review this brief file"}}' "a review naming no PR is not checked"
 run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 on seq23/boss-os#601"}}' "a re-check is checked too"
-[ $fail = 0 ] && echo "brief-gate: 26/26 ok"; exit $fail
+# ONE FULL ROUND + ONE RECHECK, then the coordinator (item 9).
+body 700 "$good"
+run 0 "$(rev 700)" "first full review passes"
+run 2 "$(rev 700)" "a second FULL review of the same PR refused (the second round is a recheck)"
+run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 on seq23/boss-os#700"}}' "the one recheck passes"
+run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 on seq23/boss-os#700"}}' "a third round refused: the coordinator decides"
+body 701 "$good"; run 0 "$(rev 701)" "another PR is not affected"
+# Review of #245, note: only the PR under review spends a round, and only a launch that started.
+body 702 "$good"; body 703 "$good"
+run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os#702; the gate is the same as seq23/boss-os#703"}}' "a review naming an aside PR passes"
+run 0 "$(rev 703)" "the aside PR's own first full review is not spent by the aside"
+body 704 "$good"; tr=$T/transcript.jsonl
+printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_ok","content":"x"},{"type":"tool_result","tool_use_id":"toolu_refused","is_error":true,"content":"refused"}]}}\n' > "$tr"
+rj(){ printf '{"tool_name":"Agent","tool_use_id":"%s","transcript_path":"%s","tool_input":{"subagent_type":"reviewer","prompt":"%s seq23/boss-os#704"}}' "$1" "$tr" "$2"; }
+run 0 "$(rj toolu_refused 'review')" "a first review launch (later refused) passes the gate"
+run 0 "$(rj toolu_ok 'review')" "a refused launch is no round: the next full review is still the first"
+run 0 "$(rj toolu_x 'RECHECK OF: F1 on')" "the recheck passes"
+run 2 "$(rj toolu_y 'RECHECK OF: F1 on')" "two started rounds spent: a third refused"
+printf 'x\tseq23/boss-os#705\tfull\ttoolu_z\t%s\n' "$T/missing.jsonl" > "$T/rounds2.tsv"; printf 'x\tseq23/boss-os#705\trecheck\n' >> "$T/rounds2.tsv"; body 705 "$good"
+echo '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F2 on seq23/boss-os#705"}}' | TASK_SHEETS_DIR="$T/tasks" BRIEF_GATE_PR_BODIES="$T/b" BRIEF_GATE_REVIEW_LOG="$T/rounds2.tsv" node brief-gate.mjs >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL a round whose transcript cannot be read was not counted"; fail=1; }
+[ $fail = 0 ] && echo "brief-gate: all ok"; exit $fail

@@ -1,0 +1,157 @@
+#!/usr/bin/env node
+// status — what is really running, read from the systems, never from memory or a cached list (her yes to the redo
+// plan, 4 Dec 2026, item 10; review 3 failures 4 and 9: an overnight list built from job names, a KET job that last ran
+// 3 Dec, six builders stalled for hours that she found herself).
+//
+//   status                 every section
+//   status jobs|duties|tasks|prs   one section
+//
+// Each row: what it is, last run, idle time, last output. Sources, each read live on every call (no cache):
+//   jobs    her Mac's launchd jobs: ~/Library/LaunchAgents/*.plist, `launchctl list` (loaded, PID, last exit),
+//           `launchctl print-disabled` (paused), and each job's own log (mtime = last run, last line = last output)
+//   duties  Boss OS duties: GET /api/boss/duties/runs (standing_duties + duty_runs), passcode from the vault
+//   tasks   ~/Work/tasks/*.md line 1 (STATUS ...) for every sheet not finished (see finished()), touched in 7 days
+//   prs     her open PRs on GitHub (`gh search prs --author @me --state open`)
+// A source that cannot be read prints `UNREAD <source>: <why>` and the run exits 3 (Rule 0: never a clean status on
+// nothing read). Exit 0 when every asked source was read.
+import { execFileSync } from 'node:child_process';
+import { existsSync, openSync, readSync, closeSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const H = homedir();
+const ENV = process.env;
+const NOW = ENV.STATUS_NOW ? Date.parse(ENV.STATUS_NOW) : Date.now();
+const ORIGIN = ENV.BOSS_ORIGIN || 'https://boss.sequoiataylor.com';
+const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+
+// --read-duties: the child run under the vault (BOSS_PASSCODE in env). Prints the duties JSON, nothing else.
+if (process.argv[2] === '--read-duties') {
+  const pass = ENV.BOSS_PASSCODE;
+  if (!pass) { console.error('BOSS_PASSCODE is not set'); process.exit(3); }
+  const u = await fetch(`${ORIGIN}/api/boss/auth/unlock`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ passcode: pass }) });
+  if (!u.ok) { console.error(`unlock refused (${u.status})`); process.exit(3); }
+  const cookie = (u.headers.get('set-cookie') ?? '').split(';')[0];
+  const r = await fetch(`${ORIGIN}/api/boss/duties/runs`, { headers: { cookie } });
+  if (!r.ok) { console.error(`duties read ${r.status}`); process.exit(3); }
+  process.stdout.write(await r.text());
+  process.exit(0);
+}
+
+export const idle = (ms) => {
+  if (ms == null || Number.isNaN(ms)) return 'unknown';
+  const m = Math.max(0, Math.round((NOW - ms) / 60000));
+  return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
+};
+const when = (ms) => (ms == null || Number.isNaN(ms) ? 'never/unknown' : new Date(ms).toLocaleString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + ' CT');
+const cut = (s, n = 90) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+// The latest run's own result line: the last OUTPUT, NAMED STOP, SKIPPED [WHY] or NOTE [NO_OUTPUT_LINE] line (a time
+// prefix allowed), else the last non-blank line. A skip is a run's result (review of #245: a paused job showed an older
+// run's NAMED STOP, because the SKIPPED [PAUSED] line after it was passed over).
+const RESULT = /^(?:\[[\d:]+\]\s*|\d{4}-\d\d-\d\d[ T][\d:]+\s+)?(?:OUTPUT\b|NAMED STOP\b|SKIPPED \[[A-Z_]+\]|NOTE \[NO_OUTPUT_LINE\])/;
+export const lastLine = (file) => {
+  try {
+    const size = statSync(file).size, n = Math.min(size, 8192), b = Buffer.alloc(n), fd = openSync(file, 'r');
+    readSync(fd, b, 0, n, size - n); closeSync(fd);
+    const lines = b.toString('utf8').split('\n').map((l) => l.trim()).filter(Boolean);
+    return [...lines].reverse().find((l) => RESULT.test(l)) || lines.at(-1) || '(empty log)';
+  } catch { return null; }
+};
+
+const unread = [];
+const out = [];
+const table = (title, rows, cols) => {
+  out.push(`\n${title} (${rows.length})`);
+  if (!rows.length) { out.push('  none'); return; }
+  const w = cols.map((c) => Math.min(44, Math.max(c.length, ...rows.map((r) => String(r[c] ?? '').length))));
+  out.push('  ' + cols.map((c, i) => c.toUpperCase().padEnd(w[i])).join('  '));
+  for (const r of rows) out.push('  ' + cols.map((c, i) => (i === cols.length - 1 ? String(r[c] ?? '') : cut(r[c], w[i]).padEnd(w[i]))).join('  '));
+};
+
+function jobs() {
+  const dir = ENV.STATUS_AGENTS_DIR || join(H, 'Library', 'LaunchAgents');
+  const lc = ENV.STATUS_LAUNCHCTL || 'launchctl';
+  let list, disabled;
+  try { list = run(lc, ['list']); } catch (e) { unread.push(`jobs: launchctl list failed (${cut(e.message, 60)})`); return; }
+  try { disabled = run(lc, ['print-disabled', `gui/${process.getuid()}`]); } catch { disabled = null; }
+  const loaded = new Map();
+  for (const l of list.split('\n').slice(1)) { const [pid, st, label] = l.split('\t'); if (label) loaded.set(label.trim(), { pid, st }); }
+  const off = new Set([...(disabled || '').matchAll(/"([^"]+)"\s*=>\s*(true|disabled)/g)].map((m) => m[1]));
+  let files;
+  try { files = readdirSync(dir).filter((f) => f.endsWith('.plist')); } catch (e) { unread.push(`jobs: ${dir} unreadable`); return; }
+  const rows = [];
+  for (const f of files) {
+    let p;
+    try { p = JSON.parse(run(ENV.STATUS_PLUTIL || 'plutil', ['-convert', 'json', '-o', '-', join(dir, f)])); } catch { rows.push({ job: f.replace(/\.plist$/, ''), state: 'plist unreadable', last: 'unknown', idle: 'unknown', output: '' }); continue; }
+    const label = p.Label || f.replace(/\.plist$/, '');
+    const L = loaded.get(label);
+    const logs = [p.StandardOutPath, p.StandardErrorPath].filter(Boolean).filter((x) => existsSync(x));
+    const at = logs.length ? Math.max(...logs.map((x) => statSync(x).mtimeMs)) : null;
+    const newest = logs.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+    const state = off.has(label) ? 'paused (disabled)' : !L ? 'not loaded' : L.pid && L.pid !== '-' ? `running pid ${L.pid}` : `loaded, last exit ${L.st}`;
+    rows.push({ job: label, state, last: logs.length ? when(at) : 'no log', idle: logs.length ? idle(at) : 'unknown', output: newest ? cut(lastLine(newest)) : '(no log file)', _at: at ?? -1 });
+  }
+  rows.sort((a, b) => b._at - a._at);
+  table('JOBS on the Mac (launchd)', rows, ['job', 'state', 'last', 'idle', 'output']);
+}
+
+function duties() {
+  let txt;
+  try {
+    if (ENV.STATUS_DUTIES_JSON) txt = readFileSync(ENV.STATUS_DUTIES_JSON, 'utf8');
+    else if (ENV.BOSS_PASSCODE) txt = run(process.execPath, [fileURLToPath(import.meta.url), '--read-duties'], { env: ENV });
+    else {
+      const boss = ENV.STATUS_BOSS_DIR || join(H, 'GitHub', 'boss-os');
+      txt = run(process.execPath, ['scripts/vault/vault.mjs', 'run', '--', process.execPath, fileURLToPath(import.meta.url), '--read-duties'], { cwd: boss, timeout: 60000 });
+    }
+  } catch (e) { unread.push(`duties: Boss OS could not be read (${cut((e.stderr || e.message || '').toString(), 80)})`); return; }
+  let d;
+  try { d = JSON.parse(txt.slice(txt.indexOf('{'))).data; if (!Array.isArray(d?.duties)) throw 0; } catch { unread.push('duties: Boss OS answered without a duties list'); return; }
+  const rows = d.duties.map((x) => ({
+    duty: x.id, state: x.suspended ? 'suspended' : `${x.executor || ''}`.trim() || 'on',
+    last: when(x.last_run_at), idle: idle(x.last_run_at),
+    output: cut(x.last_outcome ? `${x.last_outcome}${x.last_failure_reason ? ': ' + x.last_failure_reason : ''}` : x.runs_recorded ? 'no outcome written' : 'no runs recorded'),
+    _at: x.last_run_at ?? -1,
+  })).sort((a, b) => b._at - a._at);
+  table('DUTIES in Boss OS (standing_duties, duty_runs)', rows, ['duty', 'state', 'last', 'idle', 'output']);
+}
+
+// Finished: PASS, DONE (what post-land-check writes once the live outcome is seen), MERGED, CLOSED, RETIRED, SUPERSEDED.
+// Every LANDED form (LANDED, LANDED-UNCHECKED, LANDED_NOT_YET_PROVEN), FAIL and COULDNT-CHECK is landed-not-proven or
+// stalled work, so it stays in flight (review of #245: 29 FAIL and 33 LANDED-UNCHECKED sheets were in no section).
+export const finished = (l1) => /^STATUS:\s*(PASS|DONE|MERGED|CLOSED|RETIRED|SUPERSEDED)(?![-_\w])/i.test(l1);
+
+function tasks() {
+  const dir = ENV.STATUS_TASKS_DIR || join(H, 'Work', 'tasks');
+  let files;
+  try { files = readdirSync(dir).filter((f) => f.endsWith('.md')); } catch { unread.push(`tasks: ${dir} unreadable`); return; }
+  const rows = [];
+  for (const f of files) {
+    const p = join(dir, f), st = statSync(p);
+    if (NOW - st.mtimeMs > 7 * 864e5) continue;
+    const l1 = readFileSync(p, 'utf8').split('\n')[0];
+    if (finished(l1)) continue;
+    rows.push({ sheet: f.replace(/\.md$/, ''), status: cut(/^STATUS:/i.test(l1) ? l1.replace(/^STATUS:\s*/i, '') : `(no STATUS line) ${l1}`, 70), idle: idle(st.mtimeMs), _at: st.mtimeMs });
+  }
+  rows.sort((a, b) => b._at - a._at);
+  table('IN FLIGHT (task sheets, line 1, not finished, touched in the last 7 days)', rows, ['sheet', 'idle', 'status']);
+}
+
+function prs() {
+  let j;
+  try { j = JSON.parse(run(ENV.STATUS_GH || 'gh', ['search', 'prs', '--author', '@me', '--state', 'open', '--limit', '100', '--json', 'repository,number,title,updatedAt,isDraft'])); }
+  catch (e) { unread.push(`prs: gh could not be read (${cut((e.stderr || e.message || '').toString(), 60)})`); return; }
+  const rows = j.map((p) => ({ pr: `${p.repository?.nameWithOwner || p.repository?.name}#${p.number}`, idle: idle(Date.parse(p.updatedAt)), title: cut((p.isDraft ? '[draft] ' : '') + p.title, 70), _at: Date.parse(p.updatedAt) }))
+    .sort((a, b) => b._at - a._at);
+  table('OPEN PRs (GitHub)', rows, ['pr', 'idle', 'title']);
+}
+
+const want = process.argv[2];
+const all = { jobs, duties, tasks, prs };
+if (want && !all[want]) { console.error('usage: status [jobs|duties|tasks|prs]'); process.exit(64); }
+out.push(`status at ${when(NOW)} — read live, nothing cached`);
+for (const [k, f] of Object.entries(all)) if (!want || want === k) f();
+for (const u of unread) out.push(`UNREAD ${u}`);
+console.log(out.join('\n'));
+process.exit(unread.length ? 3 : 0);

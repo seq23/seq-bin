@@ -199,6 +199,9 @@ jobs:
         run: ./tests/test-chatgpt-searches.sh
       - name: the agent launch gate refuses general agents and full re-reviews of a failed PR, and never caps agents
         run: ./tests/test-brief-gate.sh
+      # status reads every row live (launchd, Boss OS duties, task sheets, gh); an unread source is UNREAD, exit 3.
+      - name: status prints last run, idle and last output from the systems, never a clean list on nothing read
+        run: ./tests/test-status.sh
       # 1 Nov 2026 (owner: "the listings should show more of OUR REAL WORK"): the photo step of the
       # Marketplace listings job, against a stand-in for wrangler. A store it cannot read is a named stop.
       - name: pnp-real-work.mjs lists real job photos newest first and never passes quietly on an unread store

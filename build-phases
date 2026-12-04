@@ -18,7 +18,7 @@
 # Worktree ~/GitHub/.wt-<name>-phase-N (or the one already on --branch), branch codex/<name>-phase-N
 # unless --branch names an existing one; one PR per phase.
 # Last line (OUTPUT): READY <pr-url> | STUCK | ROUND_CAP | CODEX_LIMIT | NAMED STOP …
-# Exit: 0 ready · 3 stuck/cap · 75 Codex limit · 64 usage.
+# Exit: 0 ready · 3 stuck/cap · 75 Codex limit · 64 usage or ASK_FIRST (a new seat/agent/business with no quoted yes).
 set -uo pipefail
 REPO="" BRIEFS="" PHASE="" ROUNDS=8 BRANCH=""
 while [ $# -gt 0 ]; do case "$1" in
@@ -26,6 +26,15 @@ while [ $# -gt 0 ]; do case "$1" in
   --phase) PHASE="$2"; shift 2;; --rounds) ROUNDS="$2"; shift 2;; --branch) BRANCH="$2"; shift 2;;
   *) echo "usage: build-phases --repo OWNER/NAME --briefs DIR --phase N [--rounds 8]"; exit 64;; esac; done
 [ -n "$REPO" ] && [ -d "$BRIEFS" ] && [ -n "$PHASE" ] || { echo "NAMED STOP [USAGE] --repo, --briefs and --phase are required"; exit 64; }
+# ASK-FIRST (her yes to the redo plan, 4 Dec 2026, item 8): the same screen the Agent launch hook runs. A phase brief that
+# creates a new agent, seat, persona name or business, or builds on a discussion, without HER YES: "<her words>" naming
+# it, never starts. An unreadable brief refuses too.
+GATE="${BUILD_PHASES_GATE:-$(cd "$(dirname "$0")" && pwd)/brief-gate.mjs}"
+for f in "$BRIEFS/PHASES.md" "$BRIEFS/COMMON.md"; do
+  [ -e "$f" ] || [ "$f" = "$BRIEFS/COMMON.md" ] || { echo "NAMED STOP [ASK_FIRST] $f is missing, so the brief cannot be screened"; exit 64; }
+  [ -e "$f" ] || continue
+  why="$(node "$GATE" --ask-first "$f" </dev/null 2>&1)" || { echo "NAMED STOP [ASK_FIRST] ${why#ASK_FIRST: } ($f)"; exit 64; }
+done
 NAME="${REPO#*/}"; CLONE="${BUILD_PHASES_CLONE:-$HOME/GitHub/$NAME}"
 BR="${BRANCH:-codex/$NAME-phase-$PHASE}"
 # a worktree already on the branch is reused (a phase started before this runner existed)

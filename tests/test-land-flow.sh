@@ -305,7 +305,7 @@ echo "=== 1d. a changed screen lands only once it was clicked through (olp_m6qyb
 fixture approvalprep
 echo '{"files":[{"path":"src/client/boss/pages/Updates.tsx"},{"path":"tests/x.test.ts"}],"labels":[],"body":"Adds the page.\n## Mutation proof\n| Mutation | Red |\n|---|---|\n| undo the fix in the page | tests/x.test.ts goes red |","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep
-check "rc 1: stopped" [ "$RC" -eq 1 ]
+check "rc 1: stopped (a changed screen still needs its click, ruling on the #245 review)" [ "$RC" -eq 1 ]
 check "a named stop that names the screen" has "NAMED STOP [NOT_CLICKED_THROUGH]"
 check "…and the file" has "src/client/boss/pages/Updates.tsx"
 check "nothing was merged" eval '! merge_called'
@@ -401,7 +401,7 @@ Review class: $cls — the brief put it in this class$(printf "$MP")"
 done
 fixture approvalprep fast; : > "$FAKE/same-tree"; : > "$FAKE/no-class"; : > "$FAKE/no-outcome"; : > "$FAKE/no-notbuilt"; code_pr "Fixes the sync." '.files = [{path: "src/billing/charge.ts"}]'
 run_land approvalprep
-check "ONE pass (27 Nov 2026): a description lacking four lines is told ALL four in one run, each with its line, then stopped ONCE, not merged" eval '[ "$RC" -eq 1 ] && has "4 problem(s) to fix" && has "1. [REVIEW_CLASS_UNDECLARED]" && has "2. [MUTATION_PROOF_MISSING]" && has "3. [OUTCOME_UNDECLARED]" && has "4. [NOT_BUILT_UNDECLARED]" && has "add: ## Mutation proof" && has "add: Outcome: none — <" && has "add: ## Not built" && [ "$(grep -c "STOPPED:" <<<"$OUT")" -eq 1 ] && has "And 3 more (MUTATION_PROOF_MISSING, OUTCOME_UNDECLARED, NOT_BUILT_UNDECLARED)" && ! merge_called'
+check "ONE pass (27 Nov 2026): a description lacking four lines is told ALL four in one run, each with its line (class and outcome stop, the other two warn), then stopped ONCE, not merged" eval '[ "$RC" -eq 1 ] && has "2 problem(s) to fix" && has "1. [REVIEW_CLASS_UNDECLARED]" && has "2. [OUTCOME_UNDECLARED]" && has "warn [MUTATION_PROOF_MISSING]" && has "warn [NOT_BUILT_UNDECLARED]" && has "add: ## Mutation proof" && has "add: Outcome: none — <" && has "add: ## Not built" && [ "$(grep -c "STOPPED:" <<<"$OUT")" -eq 1 ] && has "And 1 more (OUTCOME_UNDECLARED)" && ! merge_called'
 fixture approvalprep fast; : > "$FAKE/same-tree"; code_pr "Fixes the sync.$(printf "$MP")" '.url = "https://github.com/O/R/pull/7"'
 run_land approvalprep
 check "promise: a listed repo is not slowed, whatever GitHub's case (rc 0, merged)" eval '[ "$RC" -eq 0 ] && merge_called'
@@ -1183,11 +1183,11 @@ check "outcome: no Outcome line is refused rc 1 by NAMED STOP [OUTCOME_UNDECLARE
 handoff_fixture; fixture approvalprep; rm -f "$FAKE/no-outcome"; touch "$FAKE/no-notbuilt"
 echo '{"files":[{"path":"README.md"}],"labels":[],"body":"","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep
-check "not built: no '## Not built' section is refused rc 1 by NAMED STOP [NOT_BUILT_UNDECLARED], not merged" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [NOT_BUILT_UNDECLARED]" && has "Nothing cut." && ! merge_called'
+check "not built: no '## Not built' section is WARNED with its line, never a stop (4 Dec 2026)" eval '! has "NAMED STOP [NOT_BUILT_UNDECLARED]" && has "warn [NOT_BUILT_UNDECLARED]" && has "Nothing cut."'
 handoff_fixture; fixture approvalprep
 echo '{"files":[{"path":"README.md"}],"labels":[],"body":"Fixes it.\n\n## Not built\n\n## Mutation proof\nnone","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep
-check "not built: an EMPTY '## Not built' section is refused the same way" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [NOT_BUILT_UNDECLARED]" && ! merge_called'
+check "not built: an EMPTY '## Not built' section is warned the same way" eval '! has "NAMED STOP [NOT_BUILT_UNDECLARED]" && has "warn [NOT_BUILT_UNDECLARED]"'
 handoff_fixture; fixture approvalprep; rm -f "$FAKE/no-notbuilt"
 echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"Moves the run to 23:15.'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep

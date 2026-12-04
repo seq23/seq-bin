@@ -15,9 +15,18 @@ takes the access away instead, so there is nothing to spot:
                                       public, so the public API answers; a private thing answers 404 (could not read).
       curl [-fsSL] [-A <agent>] <https url>…          one GET each, no cookies, no sign-in, public hosts only.
       curl -s -o /dev/null -w '%{http_code}' <url>    the status code only (a 401 or 429 is then a reading).
+                                                      A redirect to another public https address is followed (a
+                                                      check means the page, not its 301). Without -f an error page's
+                                                      body is the output, as curl prints it; with -f it is "could not
+                                                      read" (4 Dec 2026: 5 of 3 Dec's 13 unread checks were these).
       cat|grep|wc|head|tail <file>, ls <folder>       only inside the folders in ROOTS below (task sheets, job logs,
                                                       ~/bin, ~/HANDOFF.md): never a config, key or vault folder.
-  * After a `|`, a text tool reads the output so far: grep, jq, wc, head, tail, sort, uniq, cut, tr. Each is the real
+                                                      A * or ? in a file name is matched here (inside those folders
+                                                      only), the files read in name order as one text (grep -h).
+      cat|grep|… <relative/path>                      a file in the PR's own repo (OUTCOME_READ_REPO, set by
+                                                      post-land-check), read from its default branch on GitHub with
+                                                      no token, the way the live checkout has it (4 Dec 2026).
+  * After a `|`, a text tool reads the output so far: grep, jq, wc, head, tail, sort, uniq, cut, tr, base64 -d. Each is the real
     program, started by exact path with an exact list of flags, given no file to open, an empty environment, and (on
     the Mac) a sandbox with no network, no file writes and no reads of anything under /Users.
   * Nothing here holds, reads or passes on a login: no gh token, no wrangler, no vault, no cookies, no ~/.netrc.
@@ -30,7 +39,7 @@ Exit: 0 it ran (stdout is the output; `grep -c` finding nothing prints 0 and is 
       4 could not read: a site, GitHub or a file did not answer (one plain line why). An outage, never a count.
       5 the run evidence is inconclusive (post-land-check's --floor mode only).
 """
-import ipaddress, json, os, re, socket, subprocess, sys, urllib.error, urllib.parse, urllib.request
+import glob, ipaddress, json, os, re, socket, subprocess, sys, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 
 HOME = os.path.expanduser("~")
@@ -41,7 +50,8 @@ MAX_BYTES = 5_000_000
 NET_TIMEOUT = 60
 # The text tools' sandbox on the Mac: they get the output so far on stdin and need nothing else.
 SANDBOX = '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal "/dev/null"))(deny file-read* (subpath "/Users"))'
-TOOLS = "gh api, curl, cat, ls, grep, jq, wc, head, tail, sort, uniq, cut, tr"
+TOOLS = "gh api, curl, cat, ls, grep, jq, wc, head, tail, sort, uniq, cut, tr, base64 -d"
+REPO = os.environ.get("OUTCOME_READ_REPO", "")   # the PR's owner/repo: a relative path is a file in it, read from GitHub
 
 
 class Refuse(Exception):   # exit 3: outside the allowed read tools; nothing was read
@@ -113,12 +123,40 @@ def local_path(p):
     raise Refuse(f"'{p}' is outside the folders a check may read ({', '.join('~' + r[len(HOME):] for r in ROOTS)})")
 
 
+def repo_file(p, run):
+    """A relative path is a file in the PR's repo, read from its default branch on GitHub (no token)."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", REPO): raise Refuse(f"'{p}' is not a full path, and no repo is named for it; local files are named from ~/")
+    parts = p.split("/")
+    if p.startswith("~") or any(x in ("", ".", "..") for x in parts) or not re.fullmatch(r"[A-Za-z0-9_./@+-]+", p):
+        raise Refuse(f"'{p}' is not a plain path inside {REPO}")
+    return get(f"https://raw.githubusercontent.com/{REPO}/HEAD/{p}", "outcome-read", True, False, True) if run else b""
+
+
 def read_file(p, run, part="all"):
     """The file's bytes. Past MAX_BYTES only head (its first bytes) and tail (its last, from a line start) read a part:
     a cat, grep or wc of a cut file would count only its head and print a wrong number as if it were the whole log
     (4 Dec 2026: a 6.6 MB agent-poll.log counted 0 for a line its end held), so those say "could not read"."""
+    if not p.startswith("/") and REPO: return repo_file(p, run)
+    if any(c in p for c in "*?["):
+        local_path(os.path.dirname(p) or "/")   # the folder is judged before anything is matched
+        found = sorted(glob.glob(p))
+        reals = [local_path(f) for f in found]   # every match is inside the folders too (a symlink out is refused)
+        if not run: return b""
+        if not reals: raise CouldNot(f"no file matches {p}")
+        # Each match is read by the one-file rule below, and the whole stays under the same limit: a cut
+        # whole would count only part of the logs, so past it only head or tail reads (4 Dec 2026 rule).
+        out = b"".join(one_file(f, f, part) for f in reals)
+        if len(out) > MAX_BYTES and part == "head": return out[:MAX_BYTES]
+        if len(out) > MAX_BYTES and part == "tail": out = out[-MAX_BYTES:]; return out[out.find(b"\n") + 1:]
+        if len(out) > MAX_BYTES: raise CouldNot(f"{p} matches {len(reals)} files, past the {MAX_BYTES}-byte read limit together; read their end with tail -n <N> first")
+        return out
     real = local_path(p)
     if not run: return b""
+    return one_file(p, real, part)
+
+
+def one_file(p, real, part):
+    """One file's bytes under the MAX_BYTES rule (head and tail may read a part; anything else past it is unread)."""
     try:
         with open(real, "rb") as f:
             size = os.fstat(f.fileno()).st_size
@@ -152,7 +190,7 @@ class NoRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a): return None
 
 
-def get(url, agent, follow=True, status_only=False):
+def get(url, agent, follow=True, status_only=False, fail=True):
     """ONE GET. No token, no cookies, no proxy settings from the environment."""
     u = urllib.parse.urlsplit(url)
     if u.scheme != "https" or not u.hostname: raise Refuse(f"'{url}' is not an https address")
@@ -165,6 +203,9 @@ def get(url, agent, follow=True, status_only=False):
             return str(r.status).encode() if status_only else r.read(MAX_BYTES)
     except urllib.error.HTTPError as e:
         if status_only: return str(e.code).encode()
+        if not fail:   # curl without -f prints the error page's body and exits 0: that body is the reading
+            try: return e.read(MAX_BYTES)
+            except Exception: raise CouldNot(f"{u.hostname} answered {e.code} and its page could not be read")
         extra = ""
         if u.hostname == "api.github.com" and e.code in (403, 429) and e.headers.get("x-ratelimit-remaining") == "0":
             extra = " (GitHub's limit for reads without a sign-in is used up for this hour)"
@@ -291,7 +332,7 @@ def github_gap(path, response, as_of, merge_sha, read):
 
 
 def src_curl(args, run):
-    agent, urls, follow, status, devnull, i = "outcome-read", [], False, False, False, 0
+    agent, urls, loc, status, devnull, fail, i = "outcome-read", [], False, False, False, False, 0
     while i < len(args):
         a = args[i]
         if a in ("-A", "--user-agent"): agent = take(args, i, a); i += 2
@@ -302,17 +343,18 @@ def src_curl(args, run):
             if take(args, i, a) != "%{http_code}": raise Refuse("curl -w is allowed only as -w '%{http_code}'")
             status = True; i += 2
         elif a in ("-m", "--max-time"): take(args, i, a); i += 2
-        elif a in ("--fail", "--silent", "--show-error", "--location"): follow = follow or a == "--location"; i += 1
-        elif re.fullmatch(r"-[fsSL]+", a): follow = follow or "L" in a; i += 1
+        elif a in ("--fail", "--silent", "--show-error", "--location"): fail, loc = fail or a == "--fail", loc or a == "--location"; i += 1
+        elif re.fullmatch(r"-[fsSL]+", a): fail, loc = fail or "f" in a, loc or "L" in a; i += 1
         elif a.startswith("-"): raise Refuse(f"curl {a} is not allowed: a check is a plain GET (-f -s -S -L -A, or -o /dev/null -w '%{{http_code}}')")
         else: urls.append(a); i += 1
     if not urls: raise Refuse("curl has no address")
+    follow = loc or not status   # a page read follows redirects; the status form reports the 301 unless -L
     if status != devnull: raise Refuse("curl's status form is -o /dev/null -w '%{http_code}', both together")
     if status and len(urls) != 1: raise Refuse("curl's status form takes one address")
     for u in urls:   # every address is judged before any is fetched
         s = urllib.parse.urlsplit(u)
         if s.scheme != "https" or not s.hostname or s.username: raise Refuse(f"'{u}' is not a plain https address")
-    return b"".join(get(u, agent, follow, status) for u in urls) if run else b""
+    return b"".join(get(u, agent, follow, status, fail) for u in urls) if run else b""
 
 
 def src_ls(args, run):
@@ -336,12 +378,15 @@ TEXT = {
     "uniq": ("cd",         {},                          (0, 0)),
     "cut":  ("",           {"-d": r".", "-f": r"[\d,-]+", "-c": r"[\d,-]+"}, (0, 0)),
     "tr":   ("ds",         {},                          (1, 2)),
+    "base64": ("dD",       {},                          (0, 0)),   # decode only: a GitHub contents read's .content
 }
 
 
 def text_args(name, args, allow_file):
     """-> (argv flags and words, file or None). Every flag is on the tool's own list or the check is refused."""
     letters, valued, (lo, hi) = TEXT[name]
+    if name == "base64" and not any(a.startswith("-") and not a.startswith("--") and set(a[1:]) & set("dD") for a in args):
+        raise Refuse("base64 is allowed only as base64 -d (decode)")
     out, plain, i, only_plain = [], [], 0, False
     while i < len(args):
         a = args[i]

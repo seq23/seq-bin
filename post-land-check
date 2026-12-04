@@ -343,7 +343,8 @@ mask() { sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[email]/g'; } 
 one_line() { tr '\n\t' '  ' | sed -E 's/\. +/; /g; s/[[:space:]]+/ /g; s/^ //; s/ $//' | cut -c1-220; }
 run_check() { # $1 check $2 floor $3 merge sha -> output; rc 3 refused · 4 unread · 5 inconclusive · 124 timed out
   [ -x "$OUTCOME_READ" ] || { echo "could not read: outcome-read is missing at $OUTCOME_READ, so no check is run"; return 4; }
-  timeout 300 "$OUTCOME_READ" --floor "$2" "$3" "$1" </dev/null 2>&1
+  # The PR's own repo is named, so a relative path in its check is read from that repo on GitHub (4 Dec 2026).
+  OUTCOME_READ_REPO="${4:-}" timeout 300 "$OUTCOME_READ" --floor "$2" "$3" "$1" </dev/null 2>&1
 }
 count_of() { # stdin output -> number<TAB>integer|lines, keeping a last-row number distinct from a scalar
   awk 'NF { n++; last=$0 } END {
@@ -357,12 +358,15 @@ ask_model() { # $1 instruction  $2 source  $3 a literal the answer must carry ->
   # (system role) and the source (user role, evidence only) and answers in text, through boss-os
   # scripts/ops/free-read.mjs run in the vault. No shell, no files, no connectors, none of her settings or logins.
   # Its exit 3 (free reader down, allowance spent, no usable answer) prints nothing, so the line is COULDNT-CHECK.
+  # --kind 3 (4 Dec 2026, model plan draft 3): the read walks THE ONE MODEL ORDER (boss-os chains.json kind 3: the free
+  # lanes, then Antigravity, her Claude seat, the capped API last), so a spent free allowance falls through to the next
+  # lane instead of ending the read (10 of 3 Dec's 47 unchecked lines were FREE_ALLOWANCE_EXHAUSTED).
   local o i rc; o="$(mktemp)"; i="$(mktemp)"; printf '%s\n' "$1" > "$i"
   if [ -n "${POST_LAND_FREE_READ:-}" ]; then
-    printf '%s\n' "$2" | "$POST_LAND_FREE_READ" --worker danielle --instruction-file "$i" --require "$3" > "$o" 2>>"$LOG"; rc=$?
+    printf '%s\n' "$2" | "$POST_LAND_FREE_READ" --worker danielle --kind 3 --instruction-file "$i" --require "$3" > "$o" 2>>"$LOG"; rc=$?
   else
     printf '%s\n' "$2" | (cd "$HOME/.boss-os/runtime" && npm run --silent vault:run -- node scripts/ops/free-read.mjs \
-      --worker danielle --instruction-file "$i" --require "$3") > "$o" 2>>"$LOG"; rc=$?
+      --worker danielle --kind 3 --instruction-file "$i" --require "$3") > "$o" 2>>"$LOG"; rc=$?
   fi
   cat "$o" >> "$LOG" 2>/dev/null; cat "$o"; rm -f "$o" "$i"; return "$rc"
 }
@@ -535,7 +539,7 @@ No Outcome was declared (owner bypass); post-land-check on $TODAY asked a model 
     fi
   fi
   if [ -z "$verdict" ]; then
-    run_check "$cmd" "${expect#>=}" "$sha" > "$outf"; crc=$?
+    run_check "$cmd" "${expect#>=}" "$sha" "${key%%#*}" > "$outf"; crc=$?
     printf '=== outcome check %s: %s (exit %s)\n' "$key" "$cmd" "$crc" >> "$LOG"; head -200 "$outf" >> "$LOG"   # raw output: the local log only
     IFS=$'\t' read -r n count_kind <<<"$(count_of < "$outf")"
     lines_out="$(grep -c '[^[:space:]]' "$outf")"

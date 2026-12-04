@@ -39,38 +39,44 @@ async function mirror(status, loops) {
   return { ...out, html: fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "" };
 }
 
-test("yours first with 🟡/🔴, then open by date, parked, and proving last; counts equal the rows sent", async () => {
+test("her view: yours (every section) and long builds open, everything else in ONE Agent work fold; counts equal the rows sent", async () => {
   const loops = [...LOOPS, L("yes_row", { section: "not_finished", owner: "sequoia", title: "TEST Decide: keep it", next_date: "2999-01-02" }),
-    L("dollar", { section: "proving", next_date: "2020-01-02", proof_pr: "seq23/x#1", title: "TEST check $' and $& stay text" })];
+    L("dollar", { section: "proving", next_date: "2020-01-02", proof_pr: "seq23/x#1", title: "TEST check $' and $& stay text" }),
+    L("store", { section: "not_finished", next_date: "2999-01-03", long_build: 1, title: "TEST App Store build 1.2" }),
+    L("growth_row", { section: "growth", next_date: null, title: "TEST growth idea" })];
   const { code, html } = await mirror(200, loops);
   assert.equal(code, 0);
-  assert.match(html, /<p class="sum">3 open · 1 overdue · 2 yours \(🟡 1 your yes · 🔴 1 only you\) · 2 landed, not yet proven · 2 parked<\/p>/);
+  // her rows 3 (main_soon, proof_late, yes_row), long builds 1, agent 5 (main_late, idea, idea_dated, dollar, growth_row)
+  assert.match(html, /<p class="sum">3 yours \(🟡 1 your yes · 🔴 1 only you\) · 1 long builds · 5 agent work, folded below<\/p>/);
   const at = (s) => html.indexOf(s);
-  const yours = at('<h2 id="yours">'), open = at('<h2 id="open">'), parked = at('<h2 id="parked">'), proving = at('<h2 id="proving">');
-  assert.ok(at('<p class="sum">') < yours && yours < open && open < parked && parked < proving, "order");
-  const ys = html.slice(yours, open);
+  const [yours, long, agent] = [at('<h2 id="yours">'), at('<h2 id="long">'), at('<details id="agent"')];
+  assert.ok(at('<p class="sum">') < yours && yours < long && long < agent, "order: yours, long builds, then the fold");
+  const ys = html.slice(yours, long);
   assert.ok(ys.indexOf("🟡 TEST Decide: keep it") > 0 && ys.indexOf("🟡 TEST Decide") < ys.indexOf("🔴 TEST main_soon"), "🟡 rows lead, 🔴 after");
-  assert.ok(!html.slice(open, parked).includes("main_soon"), "her rows are not repeated in Open");
-  assert.match(html.slice(open, parked), /<h3 class="late">Overdue <small>1<\/small><\/h3>[\s\S]*TEST main_late/);
-  const pk = html.slice(parked, proving);
+  assert.match(ys, /TEST form keeps nothing<\/span><span class="m">Spry Labs · Wed 1 Jan · landed, waiting on its live check/, "her proving row shows in Yours, unmarked, with its section");
+  assert.match(html.slice(long, agent), /TEST App Store build 1.2<\/span><span class="m">Claude · Spry Labs/);
+  const fold = html.slice(agent, html.indexOf("</details>", agent));
+  for (const t of ["TEST main_late", "TEST idea", "TEST parked but holding a date", "TEST growth idea"]) assert.ok(fold.includes(t), `${t} is in the fold`);
+  for (const t of ["TEST main_soon", "TEST Decide", "TEST App Store build", "TEST form keeps nothing"]) assert.ok(!fold.includes(t), `${t} is not repeated in the fold`);
+  assert.match(fold, /<summary><h2>Agent work <small>5<\/small><\/h2><\/summary>/);
+  assert.match(fold, /<h3 class="late">Overdue <small>1<\/small><\/h3>[\s\S]*TEST main_late/);
+  const pk = fold.slice(fold.indexOf('id="parked"'), fold.indexOf('id="proving"'));
   assert.match(pk, /TEST parked but holding a date<\/span><span class="m">Claude · Spry Labs<\/span>/);
   assert.ok(!/\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} [A-Z][a-z]{2}\b/.test(pk), "no date in parked");
-  const pv = html.slice(proving);
-  assert.match(pv, /Check Wed 1 Jan <small>1<\/small><\/h3><ul><li class="p"><span class="t">TEST form keeps nothing<\/span><span class="m">seq-bin #198<\/span>/);
+  const pv = fold.slice(fold.indexOf('id="proving"'));
+  assert.match(pv, /Check Thu 2 Jan <small>1<\/small><\/h3><ul><li class="p"><span class="t">TEST check/);
   assert.ok(pv.includes("TEST check $&#39; and $&amp; stay text") || pv.includes("TEST check $' and $&amp; stay text"), "row text with $' is kept as text");
   assert.equal((html.match(/<h1>/g) ?? []).length, 1, "the page is not copied into itself");
-  assert.equal((html.match(/<li class="p">/g) ?? []).length, 2);
-  // Only Growth is folded (her words 2 Dec 2026: "an accordian to see allof them"); every other section stays open.
-  assert.equal((html.match(/<details/g) ?? []).length, 1, "only the Growth section is folded");
-  assert.ok(html.includes('<details id="growth"'), "the fold is the Growth section");
+  assert.equal((html.match(/<details/g) ?? []).length, 1, "ONE fold, the agents' work");
 });
 
 test("empty lists still show their heading with 0 and a plain line, never a missing section", async () => {
   const { code, html } = await mirror(200, LOOPS.filter((l) => l.section === "not_finished" && l.owner !== "sequoia"));
   assert.equal(code, 0);
   assert.match(html, /Yours <small>0<\/small><\/h2>[\s\S]*Nothing waiting on you\./);
-  assert.match(html, /Landed, not yet proven <small>0<\/small><\/h2>[\s\S]*Nothing waiting on a live check\./);
-  assert.match(html, /Parked, no date <small>0<\/small><\/h2><ul><li class="none">Nothing parked\.<\/li>/);
+  assert.match(html, /Long builds <small>0<\/small><\/h2>[\s\S]*No long build running\./);
+  assert.match(html, /Landed, not yet proven <small>0<\/small><\/h3>[\s\S]*Nothing waiting on a live check\./);
+  assert.match(html, /Parked, no date <small>0<\/small><\/h3><ul><li class="none">Nothing parked\.<\/li>/);
 });
 
 test("an unreadable list is a NAMED STOP and writes no page", async () => {

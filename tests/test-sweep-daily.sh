@@ -43,6 +43,9 @@ while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep '^CI_SWEEP_')
 [ -z "$(compgen -e | grep '^CI_SWEEP_')" ] || { echo "NAMED STOP [ENV_LEAK] a CI_SWEEP_* variable survived the reset."; exit 3; }
 
 ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+if [ -f "$ROOT/tests/test_job_evidence.py" ]; then
+  python3 -B -m unittest discover -s "$ROOT/tests" -p test_job_evidence.py || exit 1
+fi
 SWEEP="$ROOT/ci-sweep.sh"
 for f in "$SWEEP" "$ROOT/ci-sweep-notify.sh" "$ROOT/ai-run"; do
   [ -x "$f" ] || { echo "NAMED STOP [MISSING] $f is missing or not executable."; exit 3; }

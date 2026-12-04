@@ -1,19 +1,29 @@
 #!/bin/bash
-# lessons-pass — each night, one short list of the day's failures, repeats counted, each with a DRAFTED check line,
-# for the coordinator to read in the morning (her row #17, 27 Nov 2026: "add a step to the existing nightly run on the
-# cheaper model with a usage cap that drafts checks and never edits rules"). It only DRAFTS: her 25 Nov rejection of
-# the automatic version ("Dreaming") stands, so nothing here writes a rule, a skill, CLAUDE.md or rules-history.
+# lessons-pass — each night, one short list of the day's failures AND her chat corrections, repeats counted, each
+# with a drafted check line. Her ruling 4 Dec 2026 (personal brain; "we wer supposed to adopt nightly checks that turn
+# repeated things in to skills etc...") replaced "drafts only": `lessons-adopt` reads these files each morning and
+# turns every group seen 2+ times into ONE PR. This script still writes nothing but the day's file: never a rule, a
+# skill, CLAUDE.md or rules-history.
 #
 #   lessons-pass            the Central day just ended (run at or after 18:00 CT: today; before: yesterday)
 #   lessons-pass --force    write the day's file again even when it is already complete
 #
 # Runs at the end of post-land-check (launchd 23:15 Central), after its verdicts; its exit never changes
-# post-land-check's.
+# post-land-check's. NOT ONLY THERE (cause of the missing 29 Nov, 30 Nov and 1 Dec files, 4 Dec 2026): her low-usage
+# ruling of 28 Nov unloaded post-land-check from 29 Nov 00:25 until it was loaded again on 2 Dec, and an ai-pause exits
+# post-land-check before its exit trap, so on those nights this never ran. `lessons-adopt` (its own launchd job each
+# morning) first runs this for every one of the last 7 days that has no complete file, so a night missed for any
+# reason is written the next morning.
 #
-# HOW. CODE gathers the day's failure lines from fixed sources and masks every email address. ONE model call, a fresh
-# Claude Haiku through `ai-run --role brain` with AI_RUN_BARE=1 (no tools: no shell, no files, no connectors, so it can
-# write nothing; it only answers in text), a 300-second cap and at most 2 runs a day, groups lines that share a cause
-# and drafts one check line per group. CODE parses its answer, counts each group from the item numbers (the model never
+# HOW. CODE gathers the day's failure lines and her typed chat messages from fixed sources and masks every email
+# address and anything secret-shaped (keys, tokens, passwords, long random strings) BEFORE any model sees them. ONE
+# model call, a fresh Claude Haiku through `ai-run --role brain` with AI_RUN_BARE=1 (no tools: no shell, no files, no
+# connectors, so it can write nothing; it only answers in text), a 300-second cap and at most LESSONS_MAX_RUNS (2) runs
+# a day, groups lines that share a cause, sets aside chat messages that are not a correction (SKIP; a model reads what
+# she meant, never a keyword), and drafts one check line per group. CLAUDE DOWN FALLS THROUGH, NEVER STOPS: when that
+# call gives nothing usable (usage limit, pause, junk), the failure lines (never her chat: her messages can carry
+# private names, so they go to her paid Claude plan only) go once to the shared free reader (boss-os
+# scripts/ops/free-read.mjs, no tools); only when that is down too is the file left unsorted. CODE parses its answer, counts each group from the item numbers (the model never
 # supplies a count), and writes ONE file: ~/Work/tasks/lessons/<YYYY-MM-DD>.md (a temp file beside it, then a rename).
 # Nothing else is ever written.
 #
@@ -22,6 +32,10 @@
 # post-land-checks.md (the FAIL line of the same PR, for what was checked), task sheets *.md whose line 1 is
 # `STATUS: FAIL … <that day>`, land logs logs/*.log changed that day (their `STOPPED:` lines), and engfix-*.md sheets
 # changed that day. The same PR seen in several sources is ONE failure; a repeat is the same cause on different work.
+# HER CHAT (~/.claude/projects/*/*.jsonl, files changed on or after that day): her own typed messages that Central day
+# only (type user, userType external, promptSource typed or queued, turnOrigin human; never a sidechain, isMeta, a
+# tool result, an SDK or agent prompt, text starting with "<" or "[", or 3000+ characters, which is a paste). A
+# malformed line is skipped and counted. The same text twice that day (a resumed session copies it) is one message.
 #
 # RULE 0. A day with no failures still writes its file: "No failures" plus every source read and how many lines it
 # gave. A source that is missing or unreadable is named in the file. No source readable at all: the file says so,
@@ -29,9 +43,11 @@
 # failure line unsorted; exit 1 (or ai-run's own code). Never a blank "nothing failed".
 #
 # Exit: 0 the file is complete · 1 the model gave nothing usable (file written, unsorted) · 2 nothing could be read ·
+#   3 failures sorted on the free lane, her chat not read yet (file written, not complete, so the next run retries) ·
 #   64 usage · 75/76/124/69 ai-run's own stop (file written, unsorted).
 # Env (tests): LESSONS_TASKS (default ~/Work/tasks), LESSONS_OUT (default <tasks>/lessons), LESSONS_DAY (YYYY-MM-DD),
-#   LESSONS_AI_RUN (default ~/bin/ai-run), LESSONS_GH (default gh), LESSONS_NOW (YYYY-MM-DDTHH:MM, Central).
+#   LESSONS_AI_RUN (default ~/bin/ai-run), LESSONS_GH (default gh), LESSONS_NOW (YYYY-MM-DDTHH:MM, Central),
+#   LESSONS_CHAT_DIR (default ~/.claude/projects), LESSONS_FREE_READ (stands in for free-read.mjs), LESSONS_MAX_RUNS.
 set -uo pipefail
 
 TASKS="${LESSONS_TASKS:-$HOME/Work/tasks}"
@@ -63,8 +79,24 @@ EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")   # post-l
 KEY = re.compile(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)\b")
 URLKEY = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:pull|issues)/(\d+)(?:#issuecomment-(\d+))?")
 
+# Secret-shaped text never reaches a model or the file: known key prefixes, a JWT, a bearer token, a value after a
+# password/token/key word, and any long run of letters and digits mixed (a vault value, a hash, a session id).
+SECRETS = [
+    (re.compile(r"\b(?:sk|pk|rk)-(?:ant-)?[A-Za-z0-9_-]{12,}"), "[secret]"),
+    (re.compile(r"\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}"), "[secret]"),
+    (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{30,}"), "[secret]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"), "[secret]"),
+    (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{12,}"), r"\1 [secret]"),
+    (re.compile(r"(?i)\b(pass(?:word|code|wd|phrase)?|secret|token|api[_ -]?key|apikey|private[_ -]?key)(\s*(?:is|=|:)\s*)\S+"), r"\1\2[secret]"),
+    (re.compile(r"(?<![A-Za-z0-9/_.-])(?=[A-Za-z0-9+/_=-]*\d)(?=[A-Za-z0-9+/_=-]*[A-Za-z])[A-Za-z0-9+/_=-]{32,}"), "[secret]"),
+]
+def mask(s):
+    s = EMAIL.sub("[email]", s)
+    for rx, rep in SECRETS: s = rx.sub(rep, s)
+    return s
+
 def clean(s, n=400):
-    s = EMAIL.sub("[email]", " ".join(s.split()))
+    s = mask(" ".join(s.split()))
     return s if len(s) <= n else s[:n - 1] + "…"
 
 def on_day(path):
@@ -173,6 +205,46 @@ for p in eng:
         missing.append("engfix sheet " + os.path.basename(p) + " (unreadable)")
 sources.append(f"engfix sheets ({len(eng)} changed that day)")
 
+# 6. her chat: her own typed messages that Central day (Claude Code's session logs). Read line by line, so a huge
+#    log is never held whole; only a line naming userType external is parsed at all.
+chat_dir = os.environ.get("LESSONS_CHAT_DIR") or os.path.join(os.path.expanduser("~"), ".claude", "projects")
+day_start = datetime.datetime.combine(day, datetime.time(0), CT).timestamp()
+if os.path.isdir(chat_dir):
+    files = [p for p in glob.glob(os.path.join(chat_dir, "*", "*.jsonl")) if os.path.getmtime(p) >= day_start]
+    seen_text, bad, n = set(), 0, 0
+    for p in sorted(files):
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                for l in f:
+                    if "external" not in l or "userType" not in l: continue   # cheap: most lines are never parsed
+                    try: d = json.loads(l)
+                    except ValueError: bad += 1; continue
+                    if not isinstance(d, dict) or d.get("type") != "user" or d.get("userType") != "external": continue
+                    if d.get("isSidechain") or d.get("isMeta"): continue
+                    if "promptSource" in d and d.get("promptSource") not in ("typed", "queued"): continue
+                    if "turnOrigin" in d and d.get("turnOrigin") != "human": continue
+                    if "promptSource" not in d and d.get("entrypoint") not in (None, "cli"): continue
+                    try:
+                        when = datetime.datetime.fromisoformat(str(d.get("timestamp", "")).replace("Z", "+00:00")).astimezone(CT).date()
+                    except ValueError:
+                        bad += 1; continue
+                    if when != day: continue
+                    c = (d.get("message") or {}).get("content") if isinstance(d.get("message"), dict) else None
+                    if isinstance(c, list):   # a tool result is never her words; only her own text parts
+                        c = "\n".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text")
+                    if not isinstance(c, str): continue
+                    t = c.strip()
+                    if not t or t[0] in "<[" or len(t) >= 3000: continue
+                    k = " ".join(t.split()).lower()
+                    if k in seen_text: continue
+                    seen_text.add(k); n += 1
+                    items.append({"source": "her chat", "key": "", "text": clean(t), "chat": True})
+        except OSError:
+            missing.append("her chat " + os.path.basename(p) + " (unreadable)")
+    sources.append(f"her chat ({len(files)} session logs changed since, {n} typed messages that day" + (f", {bad} malformed lines skipped" if bad else "") + ")")
+else:
+    missing.append("her chat (no folder " + chat_dir + ")")
+
 # the same PR in several sources is ONE failure
 merged, seen = [], {}
 for it in items:
@@ -197,87 +269,144 @@ if [ -z "$FORCE" ] && grep -q '^<!-- lessons-pass:complete -->$' "$FILE" 2>/dev/
 fi
 mkdir -p "$OUT" || { echo "lessons-pass: cannot make $OUT" >&2; exit 2; }
 
-# --- the one model call (only when there is something to sort) ------------------------------------------------------
+# --- the model call (only when there is something to sort): Claude first, the free reader for failures only --------
 NITEMS="$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))["items"]))' "$WORK/items.json")"
-ARC=0
+NFAIL="$(python3 -c 'import json,sys;print(sum(1 for i in json.load(open(sys.argv[1]))["items"] if not i.get("chat")))' "$WORK/items.json")"
+build_prompt() { # $1 all|failures -> stdout the prompt; "failures" leaves her chat out (it never goes to a free model)
+  python3 - "$WORK/items.json" "$1" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); only_fail = sys.argv[2] == "failures"
+print(f"""You are sorting one day's ({d['day']}) failures from an automated build-and-land system, and the owner's own
+chat messages to her assistant that day, so checks can be added that stop the same mistake happening again. You
+change nothing; you only answer in text.
+
+Lines marked [her chat] are her own typed messages. Most are instructions, questions or thanks: those are NOT
+failures, put their numbers in one SKIP line. A chat line counts only when she corrects, complains about or repeats
+a correction of the assistant's work (something done wrong, missed, forgotten, slow, or against what she said).
+A chat line that only quotes code, a log or an error she pasted is not a correction by itself. Every line that is
+not marked [her chat] is ONE failure.
+
+Put failures (and chat corrections) that share one cause in the same group: a repeat is the same kind of mistake on
+different work. Then draft ONE check line for each group: a concrete test, gate or review line that would have
+caught it before it shipped, saying where it would live (a repo test, `land`, post-land-check, a ship-ready review
+line). Use plain words; no names of people.
+
+Answer with one line per group, then the SKIP line, and nothing else, exactly in this shape:
+GROUP <the line numbers, comma-separated> | <what failed, in a few plain words> | CHECK: <the drafted check line>
+SKIP <the numbers of chat lines that are not a correction, comma-separated>
+
+Every number must appear exactly once. A failure with no partner is a group of one.
+
+Lines:""")
+for i, it in enumerate(d["items"], 1):
+    if only_fail and it.get("chat"): continue
+    print(f"{i}. [{it['source']}] {it['text']}")
+PY
+}
+ARC=0; LANE=claude
 if [ "$NITEMS" -gt 0 ] && ! grep -q 'AI_RUN_BARE' "$AI_RUN" 2>/dev/null; then
   # An ai-run that does not know AI_RUN_BARE would start Claude WITH tools: never run it (the file names why).
   echo "NAMED STOP [BARE_UNSUPPORTED] $AI_RUN has no AI_RUN_BARE (no-tools) mode, so the model was not run" > "$WORK/answer"; ARC=69
 elif [ "$NITEMS" -gt 0 ]; then
-  python3 - "$WORK/items.json" > "$WORK/prompt" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))
-print(f"""You are sorting yesterday's ({d['day']}) failures from an automated build-and-land system, so a person can
-add checks that stop them happening again. You draft only: you change nothing and nobody acts on your words without
-reading them.
-
-Each numbered line below is ONE failure (its source in brackets). Put failures that share one cause in the same group:
-a repeat is the same kind of mistake on different work. Then draft ONE check line for each group: a concrete test,
-gate or review line that would have caught it before it shipped, saying where it would live (a repo test, `land`,
-post-land-check, a ship-ready review line). Use plain words; no names of people.
-
-Answer with one line per group and nothing else, exactly in this shape:
-GROUP <the failure numbers, comma-separated> | <what failed, in a few plain words> | CHECK: <the drafted check line>
-
-Every number must appear in exactly one group. A failure with no partner is a group of one.
-
-Failures:""")
-for i, it in enumerate(d["items"], 1):
-    print(f"{i}. [{it['source']}] {it['text']}")
-PY
+  build_prompt all > "$WORK/prompt"
   # Started from its own empty temp folder: Claude Code tells a model about the folder it starts in (a repo's git
-  # status, its file names), and the model must see only the failure lines (a real run drafted checks into this
-  # repo's own test file from that).
-  (cd "$WORK" && AI_RUN_BARE=1 AI_RUN_CLAUDE_MODEL=haiku AI_RUN_MAX_SECS=300 AI_RUN_MAX_RUNS=2 AI_RUN_CALLER=lessons-pass \
-    "$AI_RUN" --role brain --out "$WORK/answer" < "$WORK/prompt" > "$WORK/ai-stdout" 2>&1); ARC=$?
+  # status, its file names), and the model must see only the lines (a real run drafted checks into this repo's own
+  # test file from that).
+  (cd "$WORK" && AI_RUN_BARE=1 AI_RUN_CLAUDE_MODEL=haiku AI_RUN_MAX_SECS=300 AI_RUN_MAX_RUNS="${LESSONS_MAX_RUNS:-2}" \
+    AI_RUN_CALLER=lessons-pass "$AI_RUN" --role brain --out "$WORK/answer" < "$WORK/prompt" > "$WORK/ai-stdout" 2>&1); ARC=$?
   cat "$WORK/ai-stdout" >> "$WORK/answer" 2>/dev/null
+fi
+# Claude gave nothing usable and there are failure lines: the free reader sorts THOSE once (never her chat). Its
+# answer is used only when it is in the GROUP shape; anything else leaves the file unsorted, with both stops named.
+if [ "$NFAIL" -gt 0 ] && { [ "$ARC" -ne 0 ] || ! grep -qE '^[[:space:]]*GROUP[[:space:]]+[0-9]' "$WORK/answer" 2>/dev/null; }; then
+  build_prompt failures > "$WORK/free-src"
+  echo "Follow the instructions at the top of the text you are given. Answer only in the GROUP and SKIP line shape it asks for." > "$WORK/free-ins"
+  if [ -n "${LESSONS_FREE_READ:-}" ]; then
+    "$LESSONS_FREE_READ" --worker danielle --instruction-file "$WORK/free-ins" --require GROUP < "$WORK/free-src" > "$WORK/free-answer" 2> "$WORK/free-err"; FRC=$?
+  else
+    (cd "$HOME/.boss-os/runtime" && npm run --silent vault:run -- node scripts/ops/free-read.mjs --worker danielle \
+      --instruction-file "$WORK/free-ins" --require GROUP) < "$WORK/free-src" > "$WORK/free-answer" 2> "$WORK/free-err"; FRC=$?
+  fi
+  if [ "$FRC" -eq 0 ] && grep -qE '^[[:space:]]*GROUP[[:space:]]+[0-9]' "$WORK/free-answer"; then
+    { grep -m1 'NAMED STOP' "$WORK/answer" | sed 's/NAMED STOP/Claude lane: stop/'; cat "$WORK/free-answer"; } > "$WORK/answer.2"
+    mv "$WORK/answer.2" "$WORK/answer"; ARC=0; LANE=free
+  else
+    echo "Free lane: $(grep -m1 'NAMED STOP' "$WORK/free-err" || echo "the free reader exited $FRC with no GROUP line")" >> "$WORK/answer"
+  fi
 fi
 
 # --- write the day's file: code counts, code writes, one file ------------------------------------------------------
-python3 - "$WORK/items.json" "$WORK/answer" "$ARC" "$FILE" <<'PY'
+python3 - "$WORK/items.json" "$WORK/answer" "$ARC" "$FILE" "$LANE" <<'PY'
 import json, os, re, sys, tempfile
-items_path, answer_path, arc, out = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+items_path, answer_path, arc, out, lane = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5]
 d = json.load(open(items_path)); items = d["items"]; n = len(items)
+is_chat = [bool(it.get("chat")) for it in items]
+nchat = sum(is_chat); nfail = n - nchat
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 def clean(s): return EMAIL.sub("[email]", " ".join(s.split()))
 try: answer = open(answer_path, encoding="utf-8", errors="replace").read()
 except OSError: answer = ""
-groups, used = [], set()
+# the free lane never saw her chat, so its numbers may name failure lines only
+allowed = {i for i in range(1, n + 1) if lane != "free" or not is_chat[i - 1]}
+groups, used, skipped = [], set(), set()
 for line in answer.splitlines():
+    s = re.match(r"^\s*SKIP\s+([0-9 ,]+?)\s*$", line)
+    if s:   # only a chat line can be set aside; a failure is never skipped
+        skipped.update(i for i in map(int, re.findall(r"\d+", s.group(1))) if 1 <= i <= n and is_chat[i - 1] and i in allowed)
+        continue
     m = re.match(r"^\s*GROUP\s+([0-9 ,]+?)\s*\|\s*(.+?)\s*\|\s*CHECK:\s*(.+?)\s*$", line)
     if not m: continue
     ids = []
     for x in re.findall(r"\d+", m.group(1)):
         i = int(x)
-        if 1 <= i <= n and i not in used and i not in ids: ids.append(i)
+        if i in allowed and i not in used and i not in ids: ids.append(i)
     if not ids: continue
     used.update(ids); groups.append((ids, clean(m.group(2)), clean(m.group(3))))
-stop = next((l.strip() for l in answer.splitlines() if "NAMED STOP" in l), "")
+skipped -= used
+stop = next((l.strip() for l in answer.splitlines() if "NAMED STOP" in l and not l.startswith("Free lane:")), "")
+free_why = next((l.strip() for l in answer.splitlines() if l.startswith("Free lane:")), "")
+claude_why = next((l.strip() for l in answer.splitlines() if l.startswith("Claude lane:")), "")
 L = [f"# Lessons for {d['day']} (Central day)", "",
-     "Drafts only: nothing here changes a rule, skill or CLAUDE.md. A check goes in only when the coordinator, or she, adds it by hand.", ""]
+     "`lessons-adopt` turns each group seen 2+ times (this day, or across the last 7 days' files) into one PR each morning. Nothing here changes a rule, skill or CLAUDE.md.", ""]
 complete = True; rc = 0
 if d["nothing_read"]:
     complete = False; rc = 2
     L += ["**NOTHING COULD BE READ**: no failure source exists, so this day is NOT known to be clean.", ""]
 elif n == 0:
-    L += [f"**No failures on {d['day']}** in the sources below.", ""]
+    L += [f"**No failures and no chat messages on {d['day']}** in the sources below.", ""]
 elif groups and arc == 0:
-    left = [i for i in range(1, n + 1) if i not in used]
+    left = [i for i in range(1, n + 1) if i not in used and not is_chat[i - 1]]
     for i in left: groups.append(([i], "(the model did not group this one)", "(none drafted)"))
     groups.sort(key=lambda g: (-len(g[0]), g[0][0]))
-    L += [f"Model: Claude Haiku through ai-run, no tools, one call. {n} failure(s) in {len(groups)} group(s)" +
-          (f"; {len(left)} left ungrouped by the model" if left else "") + ".", "", "## Failures, repeats counted"]
+    unread = [i for i in range(1, n + 1) if is_chat[i - 1] and i not in used and i not in skipped]
+    ncorr = sum(1 for i in used if is_chat[i - 1])
+    if lane == "free":
+        L += [f"Model: the shared free reader (no tools, one call), for the failure lines only, because Claude gave nothing usable ({clean(claude_why or 'no GROUP line')}). Her {nchat} chat message(s) are never sent to a free model, so they were NOT read today.", ""]
+    else:
+        L += [f"Model: Claude Haiku through ai-run, no tools, one call."]
+    L += [f"{nfail} failure(s) and {ncorr} chat correction(s) in {len(groups)} group(s)" +
+          (f"; {len(left)} failure(s) left ungrouped by the model" if left else "") +
+          (f"; {len(skipped)} chat message(s) set aside as not a correction" if skipped else "") +
+          (f"; {len(unread)} chat message(s) the model did not place" if unread and lane != "free" else "") + ".", "",
+          "## Failures, repeats counted"]
     for k, (ids, what, check) in enumerate(groups, 1):
         L += [f"{k}. **{len(ids)}×** {what} (failures {', '.join(map(str, ids))})", f"   - Draft check: {check}"]
     L.append("")
+    if lane == "free" and nchat:   # her chat is still owed a Claude read: not complete, so the next run tries again
+        complete = False; rc = 3
 else:
     complete = False; rc = arc if arc else 1
     why = stop or (f"ai-run exit {arc}" if arc else "the model answered nothing in the GROUP shape")
-    L += [f"**MODEL DID NOT SORT THESE** ({clean(why)}). Every failure is listed below unsorted; no check was drafted.", ""]
+    if free_why: why += "; " + free_why
+    L += [f"**MODEL DID NOT SORT THESE** ({clean(why)}). Every failure is listed below unsorted; no check was drafted." +
+          (f" Her {nchat} chat message(s) were not read." if nchat else ""), ""]
 if n:
-    L.append("## Every failure line (emails masked)")
-    L += [f"{i}. [{it['source']}] {it['text']}" for i, it in enumerate(items, 1)]
-    L.append("")
+    # a chat message is listed only when the model placed it in a group (a correction); the rest stay out of the file
+    shown = [i for i in range(1, n + 1) if not is_chat[i - 1] or i in used]
+    if shown:
+        L.append("## Every failure line and chat correction (emails and secrets masked)")
+        L += [f"{i}. [{items[i - 1]['source']}] {items[i - 1]['text']}" for i in shown]
+        L.append("")
 L.append("## Sources read")
 L += [f"- {s}" for s in d["sources"]]
 if d["missing"]:
@@ -287,7 +416,8 @@ if complete: L += ["", "<!-- lessons-pass:complete -->"]
 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out), prefix=".lessons-", suffix=".tmp")
 with os.fdopen(fd, "w") as f: f.write("\n".join(L) + "\n")
 os.replace(tmp, out)
-print(f"OUTPUT 1 lessons-file {out} ({n} failure(s), {len(groups) if complete else 0} group(s))")
-if not complete: print(f"NAMED STOP [{'LESSONS_NOT_READ' if rc == 2 else 'LESSONS_UNSORTED'}] {out} lists the failures unsorted; no check was drafted")
+print(f"OUTPUT 1 lessons-file {out} ({nfail} failure(s), {nchat} chat message(s), {len(groups) if complete else 0} group(s), lane {lane})")
+if rc == 3: print(f"NAMED STOP [LESSONS_CHAT_UNREAD] {out} sorted the failures on the free lane; her chat waits for Claude on the next run")
+elif not complete: print(f"NAMED STOP [{'LESSONS_NOT_READ' if rc == 2 else 'LESSONS_UNSORTED'}] {out} lists the failures unsorted; no check was drafted")
 sys.exit(rc)
 PY

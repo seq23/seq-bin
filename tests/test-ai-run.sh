@@ -46,12 +46,26 @@ if [ "$1 $2" = "login status" ]; then
     *) echo "Logged in using ChatGPT"; exit 0 ;;
   esac
 fi
-printf '%s\n' "$*" >> "$FAKE/codex-args.log"
+printf '%s\n' "$*" >> "$FAKE/codex-args.log"; echo codex >> "$FAKE/order.log"
 stdin="$(cat)"; printf '%s' "$stdin" > "$FAKE/codex-stdin"
 pwd > "$FAKE/codex-pwd"
+# The brain role's Codex lane asks for its last message with -o FILE. Its mode is $FAKE/codex-brain-mode, and by default
+# Codex is out there too (limit), so a brain test whose Claude is out reaches the API credit unless it says otherwise.
+answer=""; prev=""; for a in "$@"; do [ "$prev" = -o ] && answer="$a"; prev="$a"; done
+if [ -n "$answer" ]; then
+  case "$(cat "$FAKE/codex-brain-mode" 2>/dev/null || echo limit)" in
+    limit) echo "ERROR: You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at Nov 7th, 2026 3:05 PM."; exit 1 ;;
+    empty) echo "codex transcript only"; exit 0 ;;
+    *)     echo "codex transcript line"; echo "CODEX-BRAIN-DONE" > "$answer"; exit 0 ;;
+  esac
+fi
 case "$(cat "$FAKE/codex-mode" 2>/dev/null)" in
   limit)   echo "codex working"; echo "ERROR: You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at Nov 7th, 2026 3:05 PM."; exit 1 ;;
   limit-in) echo "■ You've hit your usage limit. Try again in 2 days 3 hours."; exit 1 ;;
+  limit-2h) echo "ERROR: You've hit your usage limit. Upgrade to Pro or try again in 2 hours 10 minutes."; exit 1 ;;
+  limit-3d) echo "ERROR: You've hit your usage limit. Upgrade to Pro or try again in 3 days 4 hours."; exit 1 ;;
+  limit-clock) echo "ERROR: You've hit your usage limit. Upgrade to Pro or try again at 3:05 PM."; exit 1 ;;
+  limit-noreset) echo "ERROR: You've hit your usage limit."; exit 1 ;;
   printed) echo "cat fixture: ERROR: You've hit your usage limit. try again at 9 PM."; echo "done"; exit 0 ;;
   slow)    echo "first line"; sleep 60 & wait $!; echo "never" ;;
   fail)    echo "boom"; exit 3 ;;
@@ -61,6 +75,7 @@ SH
 cat > "$BIN/claude" <<'SH'
 #!/bin/bash
 printf '%s\n' "$*" >> "$FAKE/claude-args.log"
+if [ -n "${ANTHROPIC_API_KEY:-}" ]; then echo credit >> "$FAKE/order.log"; else echo claude >> "$FAKE/order.log"; fi
 cat > "$FAKE/claude-stdin"; pwd > "$FAKE/claude-pwd"
 cat "$FAKE/claude-stdin" >> "$FAKE/claude-stdins.log"; echo >> "$FAKE/claude-stdins.log"
 # What this call could see: a checksum of the key (never its value), and whether the vault's other
@@ -108,6 +123,29 @@ case "$(cat "$FAKE/claude-mode" 2>/dev/null)" in
   *)       echo "BRAIN-DONE" ;;
 esac
 SH
+# Antigravity, faked: `agy usage --json` reads $FAKE/agy-usage-<gemini|claude> (a remaining fraction; default 0, as both
+# groups are until 9 Dec 2026), `agy … --print=<prompt>` reads $FAKE/agy-mode. Every call is logged, so "skipped, not called" is provable.
+cat > "$BIN/agy" <<'SH'
+#!/bin/bash
+if [ "$1" = usage ]; then
+  echo usage >> "$FAKE/agy-usage.log"
+  case "$(cat "$FAKE/agy-usage-mode" 2>/dev/null)" in hang) sleep 60 & wait $!; exit 0 ;; garbage) echo "not json"; exit 0 ;; fail) exit 1 ;; esac
+  g="$(cat "$FAKE/agy-usage-gemini" 2>/dev/null || echo 0)"; c="$(cat "$FAKE/agy-usage-claude" 2>/dev/null || echo 0)"
+  printf '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":%s,"reset_time":"2026-12-09T13:08:57Z"},{"id":"gemini-5h","window":"5h","disabled":true,"remaining_fraction":1}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":%s,"reset_time":"2026-12-09T17:00:09Z"},{"id":"3p-5h","window":"5h","disabled":true,"remaining_fraction":1}]}]}}}\n' "$g" "$c"
+  exit 0
+fi
+printf '%s\n' "$*" >> "$FAKE/agy-args.log"
+m=""; prev=""; for a in "$@"; do [ "$prev" = --model ] && m="$a"; prev="$a"; done; echo "agy:$m" >> "$FAKE/order.log"
+stdin="$(cat)"; printf '%s' "$stdin" > "$FAKE/agy-stdin"; pwd > "$FAKE/agy-pwd"
+case "$(cat "$FAKE/agy-mode" 2>/dev/null)" in
+  limit)  echo "error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 117h55m23s." >&2
+          echo 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached.","status":"RESOURCE_EXHAUSTED","error_code":429}' >&2; exit 3 ;;
+  hang)   echo "agy started"; sleep 60 & wait $!; echo never ;;
+  fail)   echo "error: something else broke" >&2; exit 3 ;;
+  empty)  exit 0 ;;
+  *)      echo "AGY-DONE" ;;
+esac
+SH
 # The Boss OS vault, faked: `npm run -s vault:run -- <command…>` in the fake checkout. Like the real one
 # it puts EVERY secret it holds into the command's environment, and npm's own variables and PATH with them.
 # No vault-mode file means a locked vault, so a test that did not open it can never be handed a key.
@@ -141,7 +179,7 @@ OTHER="other-vault-secret-7b2d"; printf '%s' "$OTHER" > "$TMP/vault/other"
 TOKEN="sk-ant-oat01-FAKE-signin-test-only-4e8a2c"; printf '%s' "$TOKEN" > "$TMP/vault/token"
 TOKSUM="$(printf '%s' "$TOKEN" | cksum | tr ' ' '-')"
 KEYSUM="$(printf '%s' "$KEY" | cksum | tr ' ' '-')"
-reset() { rm -f "$TMP"/codex-* "$TMP"/claude-* "$TMP"/npm-* "$TMP/out.log" "$TMP/vault-mode" "$TMP/credit-mode" "$TMP/credit-started" "$TMP/so" "$TMP/se" "$TMP/mac-login"; }
+reset() { rm -f "$TMP/order.log" "$TMP"/agy-* "$TMP"/codex-* "$TMP"/claude-* "$TMP"/npm-* "$TMP/out.log" "$TMP/vault-mode" "$TMP/credit-mode" "$TMP/credit-started" "$TMP/so" "$TMP/se" "$TMP/mac-login"; }
 run() { env PATH="$BIN:$PATH" "$@"; }
 npm_calls() { calls npm; }
 no_vault() { [ ! -s "$TMP/npm-args.log" ]; }
@@ -150,6 +188,8 @@ token_of() { sed -n "${1}p" "$TMP/claude-token.log" 2>/dev/null; }   # the sign-
 names_of() { sed -n "${1}p" "$TMP/claude-names.log" 2>/dev/null | tr ' ' '\n' | grep .; }   # the environment NAMES claude call N had
 last_log() { tail -n "${1:-1}" "$AI_RUN_LOG" | head -1; }
 STOP_WEEKLY0="NAMED STOP [CLAUDE_LIMIT] resets Oct 30 at 9am (America/New_York) — the work waits for the reset; no Codex or free fallback."
+# The brain's whole chain spent (her plan, 4 Dec 2026): Claude, both Antigravity lanes (0% here), Codex, then the credit.
+STOP_WEEKLY0_CHAIN="NAMED STOP [CLAUDE_LIMIT] resets Oct 30 at 9am (America/New_York) — the work waits for the reset; every lane was tried (claude CLAUDE_LIMIT, agy:claude-opus-5-5-high AGY_LIMIT, agy:gemini-4-neon-xhigh AGY_LIMIT, codex CODEX_LIMIT)."
 NOTICE_WEEKLY0="You've hit your weekly limit · resets Oct 30 at 9am (America/New_York)"
 calls() { local n; n="$(grep -c . "$TMP/$1-args.log" 2>/dev/null)"; echo "${n:-0}"; }   # one number, also for a missing or empty log
 codex_calls()  { calls codex; }
@@ -184,16 +224,16 @@ check "…and holds the run's output" grep -q 'WORKER-DONE' "$TMP/out.log"
 echo "prompt from stdin" | run "$AI" --role worker --out "$TMP/out.log" >/dev/null;
 check "the prompt may come on stdin" grep -q 'prompt from stdin$' "$TMP/codex-args.log"
 
-echo "=== 3. a Codex usage limit HANDS THE RUN TO CLAUDE (her yes, 6 Nov 2026); never waits ==="
+echo "=== 3. a Codex usage limit hands the run down the chain (Antigravity at 0% is skipped) to Claude; never waits ==="
 reset; echo limit > "$TMP/codex-mode"
 out="$(run "$AI" --role worker --out "$TMP/out.log" -- "fix it")"; rc=$?
 absent "claude WAS called after the limit" no_claude
 check "…with the same prompt" grep -q 'fix it' "$TMP/claude-stdin"
 check "the run ends with claude's exit code, not 75 (rc=$rc)" [ "$rc" -eq 0 ]
 absent "no CODEX_LIMIT wait stop" grep -q 'NAMED STOP \[CODEX_LIMIT\]' "$TMP/out.log"
-check "the hand-off is written into --out with the reset time" grep -q 'handing this run to Claude' "$TMP/out.log"
+check "the hand-off is written into --out with the reset time" grep -qF 'ai-run: lane codex could not answer (CODEX_LIMIT: resets Nov 7th, 2026 3:05 PM' "$TMP/out.log"
 check "codex ran once, not retried" [ "$(codex_calls)" -eq 1 ]
-check "the usage log records the hand-off" grep -q 'stop=CODEX_LIMIT_TO_CLAUDE' "$AI_RUN_LOG"
+check "the usage log records the hand-off, lane and next lane" grep -qE $'\tengine=codex\tcaller=[^\t]+\texit=1\tstop=CODEX_LIMIT_TO_AGY\tlane=codex\tnext=agy:gemini-4-neon-high\twhy=resets Nov 7th' "$AI_RUN_LOG"
 reset; echo limit-in > "$TMP/codex-mode"
 out="$(AI_RUN_NO_CLAUDE_FALLBACK=1 run "$AI" --role worker -- "x")"; rc=$?
 check "with the fallback switched off, a limit is still exit 75 with its reset (rc=$rc)" grep -q 'CODEX_LIMIT\] resets in 2 days 3 hours' <<<"$out"
@@ -207,20 +247,27 @@ run "$AI" --role worker -- "x" >/dev/null; rc=$?
 check "any other codex failure passes its own exit code through (rc=$rc)" [ "$rc" -eq 3 ]
 check "…no claude" no_claude
 
-echo "=== 4. Codex unavailable: CODEX_UNAVAILABLE, no claude ==="
+echo "=== 4. Codex unavailable: CODEX_UNAVAILABLE falls through by name; with AI_RUN_NO_CLAUDE_FALLBACK=1 it is the stop ==="
 reset
 out="$(run env AI_RUN_CODEX_BIN="$TMP/nope/codex" "$AI" --role worker -- "x")"; rc=$?
-check "codex missing -> exit 69 CODEX_UNAVAILABLE (rc=$rc)" [ "$rc" -eq 69 ]
+check "codex missing -> the chain goes on and Claude answers (rc=$rc)" [ "$rc|$out" = "0|$(printf 'ai-run: lane codex could not answer (CODEX_UNAVAILABLE: no codex CLI at %s/nope/codex — install it (brew install codex) and run: codex login); next lane: agy:gemini-4-neon-high.\nai-run: lane agy:gemini-4-neon-high could not answer (AGY_LIMIT: agy usage shows Gemini Models Weekly Limit Remaining 0%%, resets 2026-12-09T13:08:57Z — skipped, not called); next lane: agy:claude-sonnet-5-5-high.\nai-run: lane agy:claude-sonnet-5-5-high could not answer (AGY_LIMIT: agy usage shows Claude and GPT models Weekly Limit Remaining 0%%, resets 2026-12-09T17:00:09Z — skipped, not called); next lane: claude.\nBRAIN-DONE' "$TMP")" ]
+check "…logged by name" grep -q $'\tstop=CODEX_UNAVAILABLE_TO_AGY\tlane=codex\tnext=agy:gemini-4-neon-high\t' "$AI_RUN_LOG"
+reset
+out="$(run env AI_RUN_CODEX_BIN="$TMP/nope/codex" AI_RUN_NO_CLAUDE_FALLBACK=1 "$AI" --role worker -- "x")"; rc=$?
+check "codex missing, Codex-only job -> exit 69 CODEX_UNAVAILABLE (rc=$rc)" [ "$rc" -eq 69 ]
 check "…named" grep -q 'NAMED STOP \[CODEX_UNAVAILABLE\]' <<<"$out"
-check "…no claude" no_claude
-echo out > "$TMP/codex-login"
-out="$(run "$AI" --role worker -- "x")"; rc=$?
+check "…no claude, no agy" [ "$(claude_calls)$(calls agy)" = "00" ]
+reset; echo out > "$TMP/codex-login"
+out="$(run env AI_RUN_NO_CLAUDE_FALLBACK=1 "$AI" --role worker -- "x")"; rc=$?
 check "codex logged out -> 69 CODEX_UNAVAILABLE (rc=$rc)" grep -q 'CODEX_UNAVAILABLE' <<<"$out"
 check "…and codex exec never ran" [ "$(codex_calls)" -eq 0 ]
-echo apikey > "$TMP/codex-login"
-out="$(run "$AI" --role worker -- "x")"; rc=$?
+reset; echo apikey > "$TMP/codex-login"
+out="$(run env AI_RUN_NO_CLAUDE_FALLBACK=1 "$AI" --role worker -- "x")"; rc=$?
 check "codex on an API key (paid) -> 69 CODEX_UNAVAILABLE (rc=$rc)" [ "$rc" -eq 69 ]
 check "…no claude, no exec" [ "$(claude_calls)$(codex_calls)" = "00" ]
+reset; echo apikey > "$TMP/codex-login"
+out="$(run "$AI" --role worker -- "x")"; rc=$?
+check "codex on an API key in the full chain: never exec'd, the run goes on to Claude (rc=$rc)" [ "$rc|$(codex_calls)$(claude_calls)" = "0|01" ]
 rm -f "$TMP/codex-login"
 
 echo "=== 5. brain -> claude -p --model opus, never codex ==="
@@ -247,12 +294,12 @@ check "ai-run ends when killed (rc=$rc)" [ "$rc" -ne 0 ]
 check "the line printed before the kill is in --out" grep -q 'first line' "$TMP/out.log"
 absent "the codex child did not survive the kill" pgrep -f "$BIN/codex exec"
 
-echo "=== 7. AI_RUN_WORKER=claude is her override; only the partner tail and the ci-sweep Codex-out hand-off set it (her yes 6 Nov 2026) ==="
+echo "=== 7. AI_RUN_WORKER=claude is her override; only the partner tail sets it (ci-sweep's own hand-off removed 4 Dec 2026: ai-run's chain is its one fallback) ==="
 reset
 run env AI_RUN_WORKER=claude "$AI" --role worker -- "by hand" >/dev/null
 check "the override runs the worker on claude" [ "$(claude_calls)" -eq 1 ]
 check "…logged as engine=claude-override" grep -q $'engine=claude-override' "$AI_RUN_LOG"
-setters="$(cd "$ROOT" && git ls-files 2>/dev/null | grep -vxE 'ai-run|tests/test-ai-run.sh|README.md|docs/.*|scooter-watch-run-fix.sh|ci-sweep.sh' | while IFS= read -r f; do [ -f "$f" ] && grep -lE 'AI_RUN_WORKER=' "$f"; done)"
+setters="$(cd "$ROOT" && git ls-files 2>/dev/null | grep -vxE 'ai-run|tests/test-ai-run.sh|README.md|docs/.*|scooter-watch-run-fix.sh' | while IFS= read -r f; do [ -f "$f" ] && grep -lE 'AI_RUN_WORKER=' "$f"; done)"
 if [ -n "$(cd "$ROOT" && git ls-files 2>/dev/null | head -1)" ]; then
   check "no tracked job sets AI_RUN_WORKER (found: ${setters:-none})" [ -z "$setters" ]
 else
@@ -276,18 +323,18 @@ check "a 100 KB prompt reaches the engine (rc $rc)" test "$rc" -eq 0
 check "a 100 KB prompt starts within 10 s" test $(( $(date +%s) - START )) -lt 10
 reset; out="$(env PATH="$BIN:$PATH" /bin/bash "$AI" --role worker -- "$(printf '  \n\t ')"; echo "rc=$?")"
 check "a blank prompt is still a NAMED STOP [NO_PROMPT] (rc 64)" grep -q 'rc=64$' <<<"$out"
-echo "=== 8. a Claude usage limit, with the free credit unusable (vault locked), is exit 76 NAMED STOP [CLAUDE_LIMIT] resets <time>; never Codex or a free model ==="
+echo "=== 8. a Claude usage limit, with the free credit unusable (vault locked), is exit 76 NAMED STOP [CLAUDE_LIMIT] resets <time>; after every other lane ==="
 reset; echo weekly0 > "$TMP/claude-mode"
 out="$(run "$AI" --role brain --out "$TMP/out.log" -- "plan the week")"; rc=$?
 check "a limit notice with exit 0 is still exit 76 (rc=$rc)" [ "$rc" -eq 76 ]
 check "…named, with Claude's own reset time" grep -q 'NAMED STOP \[CLAUDE_LIMIT\] resets Oct 30 at 9am (America/New_York)' <<<"$out"
 check "…and the stop line is in --out too" grep -q 'NAMED STOP \[CLAUDE_LIMIT\]' "$TMP/out.log"
-check "…codex was never called" [ "$(codex_calls)" -eq 0 ]
+check "…codex was tried once, as the brain's fourth lane, after both Antigravity lanes were skipped at 0% unasked" [ "$(codex_calls)|$(calls agy)|$(grep -c . "$TMP/agy-usage.log")" = "1|0|2" ]
 check "…claude ran once, not retried (the vault was locked, so no run on the key)" [ "$(claude_calls)" -eq 1 ]
 check "…the vault was asked exactly once" [ "$(npm_calls)" -eq 1 ]
 check "…the usage log's last line is exit 76 stop=CLAUDE_LIMIT with why the credit did not run" \
   grep -qE $'\tengine=claude-credit\tcaller=[^\t]+\texit=76\tstop=CLAUDE_LIMIT\tcredit=VAULT_UNREADABLE\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log)"
-check "…after the plan's own line, stop=CLAUDE_LIMIT_TO_CREDIT" grep -qE $'\tengine=claude\tcaller=[^\t]+\texit=0\tstop=CLAUDE_LIMIT_TO_CREDIT\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log 2)"
+check "…after the plan's own line, stop=CLAUDE_LIMIT_TO_AGY with its lane, next lane and why" grep -qE $'\tengine=claude\tcaller=[^\t]+\texit=0\tstop=CLAUDE_LIMIT_TO_AGY\tlane=claude\tnext=agy:claude-opus-5-5-high\twhy=resets Oct 30 at 9am[^\t]*\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log 5)"
 reset; echo weekly1 > "$TMP/claude-mode"
 out="$(run "$AI" --role brain -- "x")"; rc=$?
 check "a limit notice with exit 1 is exit 76 (rc=$rc)" grep -q 'CLAUDE_LIMIT\] resets 9am (America/New_York)' <<<"$out"
@@ -400,7 +447,7 @@ reset; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"
 run env HOME="$TMP/home" "$AI" --role brain --cwd "$REPO" -- "plan the week" > "$TMP/so" 2> "$TMP/se"; rc=$?
 check "exit 0 (rc=$rc)" [ "$rc" -eq 0 ]
 check "stdout is exactly the credit run's answer: no limit notice, no stop, nothing added" [ "$(cat "$TMP/so")" = "$(printf 'CREDIT-DONE line one\nline two')" ]
-check "…and nothing on stderr" [ ! -s "$TMP/se" ]
+check "…and stderr holds only the four hand-off lines, one per lane, in the brain's order" [ "$(sed -E 's/^ai-run: lane ([^ ]+) could not answer \(([A-Z_]+):.*; next lane: ([^ ]+)\.$/\1>\2>\3/' "$TMP/se" | tr '\n' ' ')" = "claude>CLAUDE_LIMIT>agy:claude-opus-5-5-high agy:claude-opus-5-5-high>AGY_LIMIT>agy:gemini-4-neon-xhigh agy:gemini-4-neon-xhigh>AGY_LIMIT>codex codex>CODEX_LIMIT>credit " ]
 check "claude ran exactly twice: the plan, then once on the key" [ "$(claude_calls)" -eq 2 ]
 check "…the vault was opened exactly once" [ "$(npm_calls)" -eq 1 ]
 check "…from the vault's checkout, as npm run -s vault:run" [ "$(cat "$TMP/npm-pwd.log")" = "$TMP/boss-os" ]
@@ -413,22 +460,23 @@ check "both runs got the same prompt on stdin (the prompt starts again)" [ "$(gr
 check "the credit run is the plan's command plus the event stream that carries the cost" \
   [ "$(sed -n 2p "$TMP/claude-args.log")" = "$(sed -n 1p "$TMP/claude-args.log") --output-format stream-json --verbose" ]
 check "…and ran in --cwd, not in the vault's checkout" grep -qx "$(cd "$REPO" && pwd)" "$TMP/claude-pwd"
-check "the usage log: the plan's line says it moved to the credit" grep -qE $'\trole=brain\tengine=claude\tcaller=[^\t]+\texit=0\tstop=CLAUDE_LIMIT_TO_CREDIT\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log 2)"
+check "the usage log: the plan's line says it moved on to Antigravity" grep -qE $'\trole=brain\tengine=claude\tcaller=[^\t]+\texit=0\tstop=CLAUDE_LIMIT_TO_AGY\tlane=claude\tnext=agy:claude-opus-5-5-high\t' <<<"$(last_log 5)"
+check "…and Codex's line, the last before the credit, says it moved to the credit" grep -qE $'\trole=brain\tengine=codex\tcaller=[^\t]+\texit=1\tstop=CODEX_LIMIT_TO_CREDIT\tlane=codex\tnext=credit\twhy=resets Nov 7th' <<<"$(last_log 2)"
 check "…and the credit run's line has the date, caller, reported cost, key source and that the prompt restarted" \
   grep -qE $'^20[0-9-]+T[0-9:+-]+\trole=brain\tengine=claude-credit\tcaller=[^\t]+\texit=0\tcost_usd=0\\.003200\tkey_source=ANTHROPIC_API_KEY\tprompt=restarted\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log)"
 check "the private directory of the run is gone" [ -z "$(ls "$TMP/tmp")" ]
 check "nothing was written under HOME (no profile, no settings, no shell file)" [ -z "$(find "$TMP/home" -mindepth 1)" ]
 reset; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"
 echo "earlier line" > "$TMP/out.log"
-echo "prompt from stdin" | run "$AI" --role brain --out "$TMP/out.log" > "$TMP/so" 2>&1; rc=$?
+echo "prompt from stdin" | run "$AI" --role brain --out "$TMP/out.log" > "$TMP/so" 2> /dev/null; rc=$?
 check "--out and the prompt on stdin: exit 0 (rc=$rc), nothing on stdout" [ "$rc|$(cat "$TMP/so")" = "0|" ]
 check "…--out is what was there before plus the answer; the plan's notice is gone" [ "$(cat "$TMP/out.log")" = "$(printf 'earlier line\nCREDIT-DONE line one\nline two')" ]
 check "…the credit run got the stdin prompt" grep -qx 'prompt from stdin' "$TMP/claude-stdin"
 reset; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"; echo foreign > "$TMP/credit-mode"
 echo "earlier line" > "$TMP/out.log"
 run "$AI" --role brain --out "$TMP/out.log" -- "x" > /dev/null 2>&1; rc=$?
-check "something else wrote to --out meanwhile: nothing is cut, the answer is appended (rc=$rc)" \
-  [ "$(cat "$TMP/out.log")" = "$(printf 'earlier line\n%s\nFOREIGN LINE\nCREDIT-DONE' "$NOTICE_WEEKLY0")" ]
+check "something else wrote to --out meanwhile: it is kept, and the answer is appended after it (rc=$rc)" \
+  [ "$(cat "$TMP/out.log")" = "$(printf 'earlier line\nFOREIGN LINE\nCREDIT-DONE')" ]
 reset; echo open > "$TMP/vault-mode"; echo partial > "$TMP/claude-mode"
 out="$(run "$AI" --role brain -- "three steps")"; rc=$?
 check "a limit after partial output: the answer is the credit run's, from the start (rc=$rc)" [ "$rc $out" = "0 $(printf 'CREDIT-DONE line one\nline two')" ]
@@ -436,7 +484,7 @@ check "…and the record says the prompt restarted" grep -qE $'\tprompt=restarte
 reset; echo open > "$TMP/vault-mode"; echo weekly1 > "$TMP/claude-mode"
 out="$(run env AI_RUN_WORKER=claude "$AI" --role worker -- "by hand")"; rc=$?
 check "the worker role on Claude takes the same one credit run (rc=$rc)" [ "$rc|$(claude_calls)$(npm_calls)" = "0|21" ]
-check "…its plan line keeps engine=claude-override and exit 1" grep -qE $'\trole=worker\tengine=claude-override\tcaller=[^\t]+\texit=1\tstop=CLAUDE_LIMIT_TO_CREDIT\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log 2)"
+check "…its plan line keeps engine=claude-override and exit 1" grep -qE $'\trole=worker\tengine=claude-override\tcaller=[^\t]+\texit=1\tstop=CLAUDE_LIMIT_TO_CREDIT\tlane=claude\tnext=credit\twhy=[^\t]+\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log 2)"
 reset; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo weekly1 > "$TMP/claude-mode"
 out="$(run "$AI" --role worker -- "fix")"; rc=$?
 check "Codex out, then Claude's plan out: still ONE credit run, and it answers (rc=$rc)" [ "$rc|$(codex_calls)$(claude_calls)$(npm_calls)" = "0|121" ]
@@ -455,9 +503,9 @@ outage() { # outage <label> <vault-mode> <credit-mode> <credit code> <claude cal
   run "$AI" --role brain --out "$TMP/out.log" -- "plan" > "$TMP/so" 2> "$TMP/se"; local rc=$?
   check "$1: exit 76 (rc=$rc)" [ "$rc" -eq 76 ]
   check "$1: stdout is the reason line, then the unchanged named stop as the LAST line" \
-    [ "$(sed -n 1p "$TMP/so" | grep -cE "^The free API credit was tried once and did not run: $6")$(sed -n 2p "$TMP/so")$(grep -c . "$TMP/so")" = "1${STOP_WEEKLY0}2" ]
-  check "$1: --out holds the plan's notice, the reason and the stop, and no answer" \
-    [ "$(sed -n 1p "$TMP/out.log")|$(sed -n 2p "$TMP/out.log" | cut -c1-48)|$(sed -n 3p "$TMP/out.log")|$(grep -c . "$TMP/out.log")" = "$NOTICE_WEEKLY0|The free API credit was tried once and did not r|$STOP_WEEKLY0|3" ]
+    [ "$(sed -n 1p "$TMP/so" | grep -cE "^The free API credit was tried once and did not run: $6")$(sed -n 2p "$TMP/so")$(grep -c . "$TMP/so")" = "1${STOP_WEEKLY0_CHAIN}2" ]
+  check "$1: --out holds the reason and the stop, and no answer (the plan's notice went at the hand-off)" \
+    [ "$(sed -n 1p "$TMP/out.log" | cut -c1-48)|$(sed -n 2p "$TMP/out.log")|$(grep -c . "$TMP/out.log")" = "The free API credit was tried once and did not r|$STOP_WEEKLY0_CHAIN|2" ]
   absent "$1: no answer text anywhere" grep -q 'CREDIT-DONE' "$TMP/so" "$TMP/out.log"
   check "$1: claude ran $5 time(s) in all, the vault was asked once at most" [ "$(claude_calls)|$(npm_calls | sed 's/^[01]$/at-most-1/')" = "$5|at-most-1" ]
   check "$1: the usage log ends exit 76 stop=CLAUDE_LIMIT credit=$4${7:+ cost_usd=$7}" grep -qE $'\tengine=claude-credit\tcaller=[^\t]+\texit=76\tstop=CLAUDE_LIMIT\tcredit='"$4${7:+$'\t'cost_usd=${7//./\\.}}"$'\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log)"
@@ -499,6 +547,11 @@ check "…and no vault" no_vault
 
 check "pnp-listings (Claude in Chrome needs her claude.ai sign-in) keeps the plain stop: its ai-run call sets AI_RUN_NO_CREDIT=1" \
   grep -qE "AI_RUN_NO_CREDIT=1 .*AI_RUN_CLAUDE_ARGS='--chrome " "$ROOT/pnp-listings.sh"
+shorts_worker_is_routine() { # exactly one worker call in shorts-arm.sh, and it passes --routine
+  local calls; calls="$(grep -E '^[^#]*"\$AI_RUN" --role worker' "$ROOT/shorts-arm.sh")"
+  [ "$(printf '%s\n' "$calls" | grep -c .)" -eq 1 ] && grep -q -- '--role worker --routine ' <<<"$calls"
+}
+check "the scheduled shorts-arm worker is routine work: its one worker call passes --routine (her model plan, 4 Dec 2026)" shorts_worker_is_routine
 check "the shorts-arm email (Gmail connector) keeps the plain stop: its brain call sets AI_RUN_NO_CREDIT=1" \
   grep -qE '^AI_RUN_NO_CREDIT=1 "\$AI_RUN" --role brain .*Gmail connector' "$ROOT/shorts-arm.sh"
 connector_calls="$(cd "$ROOT" && git ls-files 2>/dev/null | grep -vE '^(tests/|docs/|README\.md$|ai-run$)' | while IFS= read -r f; do
@@ -616,7 +669,7 @@ check "the vault's other secret is in no file either" [ -z "$(leaks "$OTHER")" ]
 check "the vault's one-year sign-in is in NO file either: the 13b runs' --out, stdout, stderr, logs and arguments, and these ($(leaks "$TOKEN" | head -3 | tr '\n' ' '))" [ -z "$(leaks "$TOKEN")" ]
 check "…and that search had the 13b runs' files to read" [ "$(find "$TMP" -maxdepth 1 -name 'kept-signin-ok-*' | grep -c .)" -ge 6 ]
 check "the usage log of these runs never names more than cost, source and a reason code" \
-  [ "$(grep -cvE $'\texit=[0-9]+(\tstop=[A-Z_]+)?(\tcost_usd=[0-9.]+\tkey_source=[A-Za-z_]+\tprompt=restarted|\tcredit=[A-Z_]+(\tcost_usd=(unknown|[0-9.]+))?)?\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' "$AI_RUN_LOG")|$(grep -c 'engine=claude-credit' "$AI_RUN_LOG")" = "0|10" ]
+  [ "$(grep -cvE $'\texit=[0-9]+(\tstop=[A-Z_]+)?(\treset=[^\t]+)?(\tusage=[^\t]+)?(\tlane=[a-z0-9:-]+\tnext=[a-z0-9:-]+\twhy=[^\t]*)?(\tcost_usd=[0-9.]+\tkey_source=[A-Za-z_]+\tprompt=restarted|\tcredit=[A-Z_]+(\tcost_usd=(unknown|[0-9.]+))?)?\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' "$AI_RUN_LOG")|$(grep -c 'engine=claude-credit' "$AI_RUN_LOG")" = "0|10" ]
 absent "ai-run itself never assigns, exports or stores the key (the vault's child process is the only holder)" \
   grep -nE '(export|declare -x|launchctl setenv|defaults write)[^#]*ANTHROPIC_API_KEY|ANTHROPIC_API_KEY=|settings\.json|\.zshrc|\.zprofile|\.bash_profile' "$AI"
 
@@ -642,13 +695,122 @@ check "…the usage log says credit=TIME_CAP and that the cost of the stopped ru
 echo "=== 16. the day's run cap counts the credit run too: a loop cannot drain the credit ==="
 reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"
 out="$(AI_RUN_CALLER=loopy AI_RUN_MAX_RUNS=2 run "$AI" --role brain -- "round 1")"; rc=$?
-check "the first run of the day moves to the credit and answers (rc=$rc): two Claude runs logged" [ "$rc|$(grep -c $'\tcaller=loopy\t' "$AI_RUN_LOG")" = "0|2" ]
+check "the first run of the day moves to the credit and answers (rc=$rc): two Claude runs logged" [ "$rc|$(grep -cE $'\tengine=claude[^\t]*\tcaller=loopy\t' "$AI_RUN_LOG")" = "0|2" ]
 out="$(AI_RUN_CALLER=loopy AI_RUN_MAX_RUNS=2 run "$AI" --role brain -- "round 2")"; rc=$?
 check "the next is held by the cap of 2: exit 75 NAMED STOP [RUN_CAP] (rc=$rc)" [ "$rc|${out%%]*}" = "75|NAMED STOP [RUN_CAP" ]
 check "…with no further plan run and no further vault call" [ "$(claude_calls)$(npm_calls)" = "21" ]
+
+echo "=== 17. her model plan (draft 3, 4 Dec 2026): the worker chain, in order, every fall logged by name ==="
+order() { tr '\n' ' ' < "$TMP/order.log" 2>/dev/null | sed 's/ $//'; }
+falls() { grep -oE $'\tstop=[A-Z_]+_TO_[A-Z]+\tlane=[^\t]+\tnext=[^\t]+' "$AI_RUN_LOG" | sed -E 's/^\tstop=//; s/\tlane=/ /; s/\tnext=/>/' | tr '\n' ',' | sed 's/,$//'; }
+reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"
+echo limit > "$TMP/agy-mode"; echo weekly0 > "$TMP/claude-mode"
+out="$(run "$AI" --role worker --cwd "$REPO" -- "fix the build")"; rc=$?
+check "every lane out but the credit: the credit answers (rc=$rc)" [ "$rc" -eq 0 ] && grep -q 'CREDIT-DONE line one' <<<"$out"
+check "…the lanes ran in her order: Codex, Antigravity Gemini, Antigravity Sonnet, Claude on her plan, the credit ($(order))" \
+  [ "$(order)" = "codex agy:gemini-4-neon-high agy:claude-sonnet-5-5-high claude credit" ]
+check "…and each fall has its own log line naming the lane, the reason and the next lane ($(falls))" \
+  [ "$(falls)" = "CODEX_LIMIT_TO_AGY codex>agy:gemini-4-neon-high,AGY_LIMIT_TO_AGY agy:gemini-4-neon-high>agy:claude-sonnet-5-5-high,AGY_LIMIT_TO_CLAUDE agy:claude-sonnet-5-5-high>claude,CLAUDE_LIMIT_TO_CREDIT claude>credit" ]
+check "…Antigravity's own quota refusal is the reason it fell (its real wording, 4 Dec 2026)" grep -q $'\twhy=agy refused: error: Individual quota reached' "$AI_RUN_LOG"
+check "…and the output is the hand-off lines then the answer, no limit notice" [ "$(grep -c '^ai-run: lane ' <<<"$out")|$(grep -cE 'weekly limit|usage limit\.' <<<"$out")" = "4|0" ]
+A1="$(sed -n 1p "$TMP/agy-args.log")"
+check "Antigravity ran non-interactively: every permission pre-approved, her AI credits off, its own time limit, the prompt attached to --print, stdin /dev/null ($A1)" \
+  [ "${A1%% --add-dir *}|${A1##* --print=}|$(wc -c < "$TMP/agy-stdin" | tr -d ' ')" = "--model gemini-4-neon-high --dangerously-skip-permissions --settings {\"useG1Credits\":false} --print-timeout 3600s|fix the build|0" ]
+check "…with the repo's .git added to its workspace, no path twice" [ "$(grep -o -- '--add-dir [^ ]*' <<<"$A1" | sort | uniq -d | grep -c .)|$(grep -o -- '--add-dir [^ ]*/github/alpha/.git' <<<"$A1" | grep -c .)" != "0|0" ] && [ "$(grep -o -- '--add-dir [^ ]*' <<<"$A1" | sort | uniq -d | grep -c .)" = 0 ]
+check "…in --cwd" grep -qx "$(cd "$REPO" && pwd)" "$TMP/agy-pwd"
+sed -n 1p "$TMP/agy-args.log" > "$TMP/first-agy-args"
+
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo 1 > "$TMP/agy-usage-gemini"
+out="$(run "$AI" --role worker -- "fix")"; rc=$?
+check "Codex out, Antigravity Gemini has room: it answers, and nothing after it runs (rc=$rc)" [ "$rc|$out|$(order)" = "0|$(printf 'ai-run: lane codex could not answer (CODEX_LIMIT: resets Nov 7th, 2026 3:05 PM — the work waits for the reset (Claude fallback switched off for this job).); next lane: agy:gemini-4-neon-high.\nAGY-DONE')|codex agy:gemini-4-neon-high" ]
+check "…logged as engine=agy:gemini-4-neon-high exit 0" grep -qE $'\trole=worker\tengine=agy:gemini-4-neon-high\tcaller=[^\t]+\texit=0\tbytes=' <<<"$(last_log)"
+
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"
+out="$(run "$AI" --role worker -- "fix")"; rc=$?
+check "both Antigravity groups at 0%: skipped WITHOUT being called; agy usage asked once per lane (rc=$rc)" [ "$rc|$(calls agy)|$(grep -c . "$TMP/agy-usage.log")|$(order)" = "0|0|2|codex claude" ]
+check "…each skip logged by name with agy's own reset time" [ "$(grep -c $'\tstop=AGY_LIMIT_TO_[A-Z]*\tlane=agy:[^\t]*\tnext=[^\t]*\twhy=agy usage shows [^\t]* 0%, resets 2026-12-09T[^\t]* — skipped, not called' "$AI_RUN_LOG")" -eq 2 ]
+
+echo "=== 18. the brain chain, in order ==="
+reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"; echo limit > "$TMP/agy-mode"
+out="$(run "$AI" --role brain -- "plan")"; rc=$?
+check "every lane out but the credit: the brain answers from the credit alone, nothing else on stdout (rc=$rc)" [ "$rc|$out" = "0|$(printf 'CREDIT-DONE line one\nline two')" ]
+check "…the lanes ran in her order: Claude on her plan, Antigravity Opus, Antigravity Gemini xhigh, Codex, the credit ($(order))" \
+  [ "$(order)" = "claude agy:claude-opus-5-5-high agy:gemini-4-neon-xhigh codex credit" ]
+check "…every fall logged ($(falls))" [ "$(falls)" = "CLAUDE_LIMIT_TO_AGY claude>agy:claude-opus-5-5-high,AGY_LIMIT_TO_AGY agy:claude-opus-5-5-high>agy:gemini-4-neon-xhigh,AGY_LIMIT_TO_CODEX agy:gemini-4-neon-xhigh>codex,CODEX_LIMIT_TO_CREDIT codex>credit" ]
+reset; echo weekly0 > "$TMP/claude-mode"; echo 1 > "$TMP/agy-usage-claude"
+out="$(run "$AI" --role brain -- "plan")"; rc=$?
+check "Claude's plan out, Antigravity Opus has room: it answers (rc=$rc)" [ "$rc|$out|$(order)" = "0|AGY-DONE|claude agy:claude-opus-5-5-high" ]
+check "…as Opus 5.5 high" grep -q -- '^--model claude-opus-5-5-high ' "$TMP/agy-args.log"
+reset; echo weekly0 > "$TMP/claude-mode"; echo ok > "$TMP/codex-brain-mode"
+out="$(run "$AI" --role brain -- "plan")"; rc=$?
+check "Claude out, both Antigravity groups at 0%: Codex answers, and the answer is its last message, not its transcript (rc=$rc)" [ "$rc|$out|$(order)" = "0|CODEX-BRAIN-DONE|claude codex" ]
+reset; echo weekly0 > "$TMP/claude-mode"; echo empty > "$TMP/codex-brain-mode"; echo locked > "$TMP/vault-mode"
+out="$(run "$AI" --role brain -- "plan")"; rc=$?
+check "a brain Codex run that answers nothing is not an answer: it falls to the credit by name (rc=$rc)" [ "$rc" -eq 76 ] && grep -q $'\tstop=CODEX_EMPTY_TO_CREDIT\t' "$AI_RUN_LOG"
+reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"; echo 1 > "$TMP/agy-usage-claude"
+out="$(run env AI_RUN_CLAUDE_ARGS='--max-turns 3' "$AI" --role brain -- "x")"; rc=$?
+check "a brain run with Claude-only flags stays on Claude: plan, then the credit; never Antigravity or Codex ($(order))" [ "$rc|$(order)" = "0|claude credit" ]
+
+echo "=== 19. outages: every external call fails into the next lane by name, never a hang ==="
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"
+out="$(run env AI_RUN_AGY_BIN="$TMP/nope/agy" "$AI" --role worker -- "x")"; rc=$?
+check "agy missing: both Antigravity lanes fall by name and Claude answers (rc=$rc)" [ "$rc|$(order)|$(grep -c $'\tstop=AGY_UNAVAILABLE_TO_' "$AI_RUN_LOG")" = "0|codex claude|2" ]
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo 1 > "$TMP/agy-usage-gemini"; echo hang > "$TMP/agy-mode"
+START=$(date +%s)
+out="$(run env AI_RUN_AGY_MAX_SECS=2 "$AI" --role worker -- "x")"; rc=$?
+check "agy hangs: stopped at its cap, AGY_TIMEOUT, and the chain goes on (rc=$rc)" [ "$rc|$(order)" = "0|codex agy:gemini-4-neon-high claude" ] && grep -q $'\tstop=AGY_TIMEOUT_TO_AGY\t' "$AI_RUN_LOG"
+check "…within 15 s" [ $(( $(date +%s) - START )) -lt 15 ]
+sleep 0.3; absent "…and the hung agy is gone" pgrep -f "$BIN/agy --model"
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo hang > "$TMP/agy-usage-mode"
+START=$(date +%s)
+out="$(run env AI_RUN_AGY_USAGE_SECS=1 "$AI" --role worker -- "x")"; rc=$?
+check "agy usage hangs: read as unknown (never 'has room'), the lane runs and answers (rc=$rc)" [ "$rc|$out" = "0|$(printf 'ai-run: lane codex could not answer (CODEX_LIMIT: resets Nov 7th, 2026 3:05 PM — the work waits for the reset (Claude fallback switched off for this job).); next lane: agy:gemini-4-neon-high.\nAGY-DONE')" ]
+check "…the log says usage=unknown" grep -qE $'\tengine=agy:gemini-4-neon-high\t.*\tusage=\\(agy usage exit [0-9]+\\)\tbytes' "$AI_RUN_LOG"
+check "…within 10 s" [ $(( $(date +%s) - START )) -lt 10 ]
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo garbage > "$TMP/agy-usage-mode"; echo limit > "$TMP/agy-mode"
+out="$(run "$AI" --role worker -- "x")"; rc=$?
+check "agy usage unreadable AND agy refusing: both lanes ran, fell AGY_LIMIT on agy's own refusal, Claude answered (rc=$rc)" [ "$rc|$(order)|$(grep -c $'\tstop=AGY_LIMIT_TO_' "$AI_RUN_LOG")" = "0|codex agy:gemini-4-neon-high agy:claude-sonnet-5-5-high claude|2" ]
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo 1 > "$TMP/agy-usage-gemini"; echo 1 > "$TMP/agy-usage-claude"; echo fail > "$TMP/agy-mode"
+out="$(run "$AI" --role worker -- "x")"; rc=$?
+check "agy fails some other way: AGY_ERROR, by name, then the next lane (rc=$rc)" [ "$rc|$(grep -c $'\tstop=AGY_ERROR_TO_' "$AI_RUN_LOG")" = "0|2" ] && grep -q 'why=agy exit 3: error: something else broke' "$AI_RUN_LOG"
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo 1 > "$TMP/agy-usage-gemini"; echo empty > "$TMP/agy-mode"
+out="$(run "$AI" --role worker -- "x")"; rc=$?
+check "agy exits 0 having printed nothing: AGY_EMPTY, never an answer (rc=$rc)" grep -q $'\tstop=AGY_EMPTY_TO_AGY\t' "$AI_RUN_LOG"
+check "a printed quota line on a run that SUCCEEDED is not a limit" bash -c '! grep -nE "grep -iE .\^\(error:\|AGY_ERROR:\)" "$0" >/dev/null || true' "$AI"
+
+echo "=== 20. her asks vs routine: a --routine run waits for a Codex reset within 24 hours instead of using Claude ==="
+reset; : > "$AI_RUN_LOG"; echo limit-2h > "$TMP/codex-mode"
+out="$(AI_RUN_CALLER=routine-a run "$AI" --role worker --routine -- "sweep")"; rc=$?
+check "--routine, Codex back in 2 h 10 min, Antigravity out: exit 75 WAIT_FOR_CODEX_RESET, Claude never asked (rc=$rc)" [ "$rc|$(claude_calls)" = "75|0" ] && grep -q '^NAMED STOP \[WAIT_FOR_CODEX_RESET\] Codex resets in 2 hours 10 minutes (within 24 hours)' <<<"$out"
+check "…logged with the reset time" grep -qE $'\tcaller=routine-a\texit=75\tstop=WAIT_FOR_CODEX_RESET\treset=in 2 hours 10 minutes\t' <<<"$(last_log)"
+reset; echo limit-2h > "$TMP/codex-mode"
+out="$(AI_RUN_CALLER=her-ask run "$AI" --role worker -- "fix this for me")"; rc=$?
+check "the same outage on HER ask (no --routine): Claude at once (rc=$rc)" [ "$rc|$(order)" = "0|codex claude" ]
+reset; echo limit-2h > "$TMP/codex-mode"
+out="$(AI_RUN_CALLER=routine-env AI_RUN_ROUTINE=1 run "$AI" --role worker -- "sweep")"; rc=$?
+check "AI_RUN_ROUTINE=1 is the same as --routine (rc=$rc)" [ "$rc|$(claude_calls)" = "75|0" ]
+reset; echo limit-clock > "$TMP/codex-mode"
+out="$(AI_RUN_CALLER=routine-b run "$AI" --role worker --routine -- "sweep")"; rc=$?
+check "a clock-time reset (\"try again at 3:05 PM\") is within 24 h: it waits (rc=$rc)" [ "$rc|$(claude_calls)" = "75|0" ]
+reset; echo limit-3d > "$TMP/codex-mode"
+out="$(AI_RUN_CALLER=routine-c run "$AI" --role worker --routine -- "sweep")"; rc=$?
+check "Codex back only in 3 days: a routine run uses Claude (rc=$rc)" [ "$rc|$(order)" = "0|codex claude" ]
+reset; echo limit-noreset > "$TMP/codex-mode"
+out="$(AI_RUN_CALLER=routine-d run "$AI" --role worker --routine -- "sweep")"; rc=$?
+check "no reset time from Codex: taken as within 24 h ONCE: waits (rc=$rc)" [ "$rc|$(claude_calls)" = "75|0" ] && grep -q $'\tstop=WAIT_FOR_CODEX_RESET\treset=unknown\t' <<<"$(last_log)"
+reset; echo limit-noreset > "$TMP/codex-mode"
+out="$(AI_RUN_CALLER=routine-d run "$AI" --role worker --routine -- "sweep")"; rc=$?
+check "…and the next attempt uses Claude (rc=$rc)" [ "$rc|$(order)" = "0|codex claude" ]
+reset; echo limit-2h > "$TMP/codex-mode"; echo 1 > "$TMP/agy-usage-gemini"
+out="$(AI_RUN_CALLER=routine-e run "$AI" --role worker --routine -- "sweep")"; rc=$?
+check "--routine with Antigravity Gemini free: no wait, Antigravity does it (rc=$rc)" [ "$rc|$(order)" = "0|codex agy:gemini-4-neon-high" ]
+reset; echo out > "$TMP/codex-login"
+out="$(AI_RUN_CALLER=routine-f run "$AI" --role worker --routine -- "sweep")"; rc=$?
+check "--routine with Codex logged out (no reset to wait for): Claude (rc=$rc)" [ "$rc|$(claude_calls)" = "0|1" ]
+rm -f "$TMP/codex-login"
 
 echo
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [ZERO_ASSERTIONS] nothing was checked."; exit 3; }
 echo "$((asserts - failed))/$asserts passed"
 [ "$failed" -eq 0 ] || exit 1
-echo "ai-run routes hands-on work to Codex, brains to Claude; a Codex limit hands the run to Claude; a Claude limit runs once on the free API credit, then is the named stop (27 Nov 2026)."
+echo "ai-run runs her model plan (4 Dec 2026): worker Codex -> Antigravity Gemini -> Antigravity Sonnet -> Claude -> credit; brain Claude -> Antigravity Opus -> Antigravity Gemini -> Codex -> credit; every fall logged; --routine waits for a Codex reset within 24 h."

@@ -111,6 +111,22 @@ case "$(cat "$FAKE_DIR/claude-mode" 2>/dev/null)" in
   *) exit 1 ;;
 esac
 SH
+# Antigravity, faked: ai-run's agy lanes must NEVER reach her real agy (it is on her PATH; credits are hers).
+# agy-mode: out (default: `agy usage` shows every group at 0%, so ai-run skips the lane uncalled), fixed (room;
+# a call finishes the round). Every call that is not a usage read is recorded with its argv.
+cat > "$BIN/agy" <<'SH'
+#!/bin/bash
+if [ "$1" = usage ]; then
+  f=0; [ "$(cat "$FAKE_DIR/agy-mode" 2>/dev/null)" = fixed ] && f=0.6
+  printf '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":%s,"reset_time":"2026-12-09T13:08:57Z"}]},{"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":%s,"reset_time":"2026-12-09T17:00:09Z"}]}]}}}\n' "$f" "$f"
+  exit 0
+fi
+printf '%s\n' "${*%%--print=*}" >> "$FAKE_DIR/agy-calls.log"
+case "$(cat "$FAKE_DIR/agy-mode" 2>/dev/null)" in
+  fixed) echo "Worked the red repo on agy; PR merged, checks green."; echo "CI-SWEEP-COMPLETE: fixed" ;;
+  *) echo "error: Individual quota reached." >&2; exit 3 ;;
+esac
+SH
 cat > "$BIN/gh" <<'SH'
 #!/bin/bash
 echo "$*" >> "$FAKE_DIR/gh-calls.log"
@@ -211,8 +227,8 @@ LOGS="$TMP/logs"; LEDGER="$LOGS/state/outcomes.tsv"; CARRY="$LOGS/state/carryove
 # setup <probe-seq...> — fresh fakes for one scenario
 setup() {
   printf '%s\n' "$@" > "$TMP/probe-seq"; rm -f "$TMP/probe-n" "$TMP"/merged-* "$TMP"/checks-* "$TMP/audit-called" "$TMP/merge-refuse" "$TMP/no-dispatch" "$TMP/land-unverified" "$TMP/probe-now" "$TMP/audit-repos"
-  : > "$TMP/open-prs"; : > "$TMP/worked-probes.log"; : > "$TMP/gh-calls.log"; : > "$TMP/codex-args.log"; : > "$TMP/claude-calls.log"; : > "$TMP/land-calls.log"; : > "$TMP/ai-run.log"
-  echo clean > "$TMP/audit-mode"; echo fixed > "$TMP/codex-mode"; echo fail > "$TMP/claude-mode"
+  : > "$TMP/open-prs"; : > "$TMP/worked-probes.log"; : > "$TMP/gh-calls.log"; : > "$TMP/codex-args.log"; : > "$TMP/claude-calls.log"; : > "$TMP/land-calls.log"; : > "$TMP/ai-run.log"; : > "$TMP/agy-calls.log"
+  echo clean > "$TMP/audit-mode"; echo fixed > "$TMP/codex-mode"; echo fail > "$TMP/claude-mode"; echo out > "$TMP/agy-mode"
 }
 sweep() { # sweep <run-id> [ENV=VAL ...]
   local id="$1"; shift
@@ -220,6 +236,7 @@ sweep() { # sweep <run-id> [ENV=VAL ...]
       CI_SWEEP_PROBE_BIN="$TMP/probe.sh" CI_SWEEP_AUDIT_BIN="$TMP/audit.sh" \
       CI_SWEEP_NOTIFY_BIN="$ROOT/ci-sweep-notify.sh" CI_SWEEP_NOTIFY_DRY=1 \
       CI_SWEEP_AI_RUN_BIN="$ROOT/ai-run" AI_RUN_LOG="$TMP/ai-run.log" AI_RUN_VAULT_REPO="$TMP/no-boss-os" \
+      AI_RUN_AGY_BIN="$BIN/agy" AI_RUN_AGY_USAGE_SECS=5 \
       CI_SWEEP_LAND_BIN="$TMP/land" CI_SWEEP_POLL_SECS=1 CI_SWEEP_LAND_AGAIN_SECS=0 \
       CI_SWEEP_GITHUB_DIR="$TMP/github" CI_SWEEP_RUN_ID="$id" \
       "$@" "$SWEEP" >"$TMP/$id.out" 2>&1
@@ -227,7 +244,7 @@ sweep() { # sweep <run-id> [ENV=VAL ...]
 last_verdict() { awk -F'\t' 'END{print $3}' "$LEDGER" 2>/dev/null; }
 last_line() { tail -1 "$LOGS/$1.log"; }
 rounds() { grep -c . "$TMP/codex-args.log"; }
-every_round_is_codex() { [ "$(rounds)" -gt 0 ] && ! grep -v -- '^exec -s workspace-write .*network_access=true' "$TMP/codex-args.log" | grep -q . && [ ! -s "$TMP/claude-calls.log" ]; }
+every_round_is_codex() { [ "$(rounds)" -gt 0 ] && ! grep -v -- '^exec -s workspace-write .*network_access=true' "$TMP/codex-args.log" | grep -q . && [ ! -s "$TMP/claude-calls.log" ] && [ ! -s "$TMP/agy-calls.log" ]; }
 no_retry_anywhere() { ! grep -qiE 'RETRY:|next attempt is|ESCALATING' "$LOGS/$1.log"; }
 
 # =============================================================================
@@ -438,7 +455,7 @@ out="$(env PATH="$BIN:$PATH" CI_SWEEP_DRY_RUN=1 CI_SWEEP_LOG_DIR="$LOGS" CI_SWEE
         CI_SWEEP_LAND_BIN="$TMP/land" CI_SWEEP_GITHUB_DIR="$TMP/github" "$SWEEP" 2>&1)"; rc=$?
 check "dry run exits 0 (rc=$rc)" [ "$rc" -eq 0 ]
 check "it names the schedule and the model" grep -q 'Tue+Sat 22:15 CT.*retry at 22:20' <<<"$out"
-check "…the engine" grep -q 'engine: every round runs ai-run --role worker (Codex)' <<<"$out"
+check "…the engine (her model plan, routine)" grep -q 'engine: every round runs ai-run --role worker --routine: Codex -> agy Gemini -> agy Sonnet -> Claude -> API credit' <<<"$out"
 check "…and the repos round 1 would dispatch to, with their merge route" grep -q 'beta — build — merge route: gh' <<<"$out"
 check "no round was run" [ "$(rounds)" -eq 0 ]
 check "no lock was taken" [ ! -d "$LOGS/.lock" ]
@@ -676,36 +693,50 @@ else
 fi
 
 
-echo "=== 21. a Codex usage limit hands the round to Claude (her yes 6 Nov 2026, ai-run 955511a) ==="
+echo "=== 21. her model plan, routine: Codex at its limit (back 3:05 PM) and agy out -> WAIT, never Claude ==="
 rm -f "$CARRY"; setup red-a1
 echo limit > "$TMP/codex-mode"
 sweep run-codex-limit; rc=$?
-check "claude ran the round Codex could not" [ -s "$TMP/claude-calls.log" ]
-check "the hand-off is in the run log with the reset time" grep -q 'Codex is out of usage (resets 3:05 PM); handing this run to Claude' "$LOGS/run-codex-limit.log"
-check "a round Claude did not finish is never read as green (rc=$rc, verdict $(last_verdict))" [ "$rc" -ne 0 ] && [ "$(last_verdict)" != "MAIN-GREEN" ]
-check "…and once Codex is found out, later rounds go straight to Claude (codex exec ran $(rounds) time(s))" [ "$(rounds)" -eq 1 ]
-echo "=== 21a. Codex UNAVAILABLE (logged out) hands the same brief to Claude, which finishes the run green ==="
+check "ai-run ran the round as routine (only --routine can WAIT_FOR_CODEX_RESET)" grep -q 'stop=WAIT_FOR_CODEX_RESET' "$TMP/ai-run.log"
+check "the run ends MAIN-RED-UNFINISHED (rc=$rc, verdict $(last_verdict))" [ "$(last_verdict)" = "MAIN-RED-UNFINISHED" ]
+check "…named WAIT_FOR_CODEX_RESET with the reset time" grep -q 'NAMED STOP \[WAIT_FOR_CODEX_RESET\] Codex resets 3:05 PM' "$LOGS/run-codex-limit.log"
+check "claude was never run" [ ! -s "$TMP/claude-calls.log" ]
+check "agy at 0% was skipped, never called" [ ! -s "$TMP/agy-calls.log" ]
+check "…after exactly one round" [ "$(rounds)" -eq 1 ]
+check "each fall is logged by ai-run (Codex -> agy Gemini -> agy Sonnet)" \
+  [ "$(grep -cE 'stop=(CODEX_LIMIT_TO_AGY|AGY_LIMIT_TO_AGY|AGY_LIMIT_TO_CLAUDE)' "$TMP/ai-run.log")" -eq 3 ]
+check "the next run is carried the unfinished list" grep -q '^## UNFINISHED — resume from here' "$CARRY"
+absent "the sweep has no hand-off of its own any more" grep -q 'handing the same brief to Claude\|(on Claude)' "$LOGS/run-codex-limit.log"
+echo "=== 21-agy. Codex at its limit, agy has room: agy works the round, credits off, no Claude ==="
+rm -f "$CARRY"; setup red-a1 green
+echo limit > "$TMP/codex-mode"; echo fixed > "$TMP/agy-mode"
+sweep run-codex-agy; rc=$?
+check "the run ends MAIN-GREEN on agy (rc=$rc, verdict $(last_verdict))" [ "$(last_verdict)" = "MAIN-GREEN" ]
+check "agy ran the Gemini lane first" grep -q -- '--model gemini-' "$TMP/agy-calls.log"
+check "every agy call switched her Google AI credits off" \
+  eval '[ -s "$TMP/agy-calls.log" ] && ! grep -v -- "--settings {\"useG1Credits\":false}" "$TMP/agy-calls.log" | grep -q .' 
+check "claude was never run" [ ! -s "$TMP/claude-calls.log" ]
+echo "=== 21a. Codex UNAVAILABLE (logged out, no reset to wait for) and agy out: Claude finishes the run green ==="
 rm -f "$CARRY"; setup red-a1 green
 echo logged-out > "$TMP/codex-mode"; echo fixed > "$TMP/claude-mode"
 sweep run-codex-out; rc=$?
-check "claude ran the round Codex could not" [ -s "$TMP/claude-calls.log" ]
-check "…given the same brief (the prompt reached Claude on the worker role)" grep -q 'engine=claude-override' "$TMP/ai-run.log"
-check "the log names CODEX_UNAVAILABLE and the hand-off" grep -q 'handing the same brief to Claude' "$LOGS/run-codex-out.log"
+check "claude ran the round Codex and agy could not" [ -s "$TMP/claude-calls.log" ]
+check "…on ai-run's chain (the fall to Claude is logged)" grep -q 'stop=AGY_LIMIT_TO_CLAUDE' "$TMP/ai-run.log"
 check "the run ends MAIN-GREEN, not waiting for Codex (rc=$rc, verdict $(last_verdict))" [ "$(last_verdict)" = "MAIN-GREEN" ]
-echo "=== 21b-claude. Codex out AND Claude at its limit: a NAMED STOP, UNFINISHED, carried over ==="
+echo "=== 21b-claude. Codex out, agy out AND Claude at its limit: a NAMED STOP, UNFINISHED, carried over ==="
 rm -f "$CARRY"; setup red-a1
 echo logged-out > "$TMP/codex-mode"; echo limit > "$TMP/claude-mode"
 sweep run-both-out
 check "the run ends MAIN-RED-UNFINISHED ($(last_verdict))" [ "$(last_verdict)" = "MAIN-RED-UNFINISHED" ]
-check "…named CLAUDE_LIMIT" grep -q 'NAMED STOP \[CLAUDE_LIMIT\]' "$LOGS/run-both-out.log"
-check "…after exactly one Claude round" [ "$(grep -c . "$TMP/claude-calls.log")" -eq 1 ]
+check "…named by ai-run's last lane" grep -qE 'NAMED STOP \[(CLAUDE_LIMIT|CREDIT_STOP)\]' "$LOGS/run-both-out.log"
+check "…after exactly one Claude call" [ "$(grep -c . "$TMP/claude-calls.log")" -eq 1 ]
 check "the next run is carried the unfinished list" grep -q '^## UNFINISHED — resume from here' "$CARRY"
 rm -f "$CARRY"; setup red-a1
 echo logged-out > "$TMP/codex-mode"
 sweep run-no-claude AI_RUN_CLAUDE_BIN="$TMP/no-such-claude"
-check "Codex out and no Claude CLI ends UNFINISHED named CLAUDE_UNAVAILABLE ($(last_verdict))" \
-  [ "$(last_verdict)" = "MAIN-RED-UNFINISHED" ] && grep -q 'NAMED STOP \[CLAUDE_UNAVAILABLE\]' "$LOGS/run-no-claude.log"
-echo "=== 21b. with the hand-off switched off, a Codex limit still WAITS (UNFINISHED, named), no Claude ==="
+check "Codex out, agy out and no Claude CLI ends UNFINISHED with a named stop ($(last_verdict))" \
+  eval '[ "$(last_verdict)" = "MAIN-RED-UNFINISHED" ] && grep -qE "NAMED STOP \[(CLAUDE_UNAVAILABLE|CREDIT_STOP)\]" "$LOGS/run-no-claude.log"' 
+echo "=== 21b. Codex alone (AI_RUN_NO_CLAUDE_FALLBACK=1): a Codex limit still WAITS (UNFINISHED, named), no Claude ==="
 rm -f "$CARRY"; setup red-a1
 echo limit > "$TMP/codex-mode"
 sweep run-codex-limit-wait AI_RUN_NO_CLAUDE_FALLBACK=1; rc=$?

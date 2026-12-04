@@ -533,6 +533,19 @@ elif printf '%s\n' "$inv" | grep -v -- '--role worker' | grep -q .; then
 else
   ok "all $n_inv round invocation(s) run ai-run --role worker (Codex)"
 fi
+# HER MODEL PLAN (draft 3, 4 Dec 2026): a scheduled sweep is routine work, so every round passes --routine (a Codex
+# reset within 24 hours is waited for, never spent on Claude), and ai-run's chain is the ONLY fallback: no round
+# forces a lane of its own (setting AI_RUN_WORKER to claude was this script's own Codex-to-Claude hand-off, removed).
+consistency=$((consistency+1))
+if [ "$n_inv" -gt 0 ] && ! printf '%s\n' "$inv" | grep -v -- '--role worker --routine' | grep -q .; then
+  ok "every round invocation passes --routine"
+else
+  bad "a round runs ai-run without --routine: $(printf '%s\n' "$inv" | grep -v -- '--role worker --routine' | head -1)"
+fi
+consistency=$((consistency+1))
+forced="$(grep -nE '^[^#]*AI_RUN_WORKER[=]' "$SWEEP")"
+if [ -z "$forced" ]; then ok "ci-sweep.sh has no fallback of its own (ai-run's chain is the one path)"
+else bad "ci-sweep.sh forces a lane itself: $(printf '%s' "$forced" | head -1)"; fi
 consistency=$((consistency+1))
 claude_inv="$(grep -nE '^[^#]*(claude|\$CLAUDE[A-Z_]*"?) +(-p|--print)' "$SWEEP")"
 if [ -z "$claude_inv" ]; then ok "ci-sweep.sh never runs claude -p itself"

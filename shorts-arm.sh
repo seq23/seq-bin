@@ -38,9 +38,11 @@ echo $$ > "$LOCK/pid"
 trap 'rm -rf "$LOCK"' EXIT
 
 # OWNER RULING 3 Nov 2026: Codex does the hands-on work, Claude only the brains. The arming is a
-# Codex worker (`ai-run --role worker`) in how-we-know; the email to her goes out afterwards from a
-# Claude brain run, because her Gmail is a claude.ai connector Codex cannot reach. A Codex limit
-# WAITS (a named stop; tomorrow's 10:11 run retries) and is never handed to Claude.
+# worker (`ai-run --role worker --routine`) in how-we-know; the email to her goes out afterwards from a
+# Claude brain run, because her Gmail is a claude.ai connector Codex cannot reach. The worker walks her
+# model plan (draft 3, 4 Dec 2026: Codex -> agy Gemini -> agy Sonnet -> Claude -> credit); as routine work
+# it runs during her day, so a Codex reset within 24 hours with agy out WAITS (exit 75
+# WAIT_FOR_CODEX_RESET; tomorrow's 10:11 run retries) instead of spending her Claude plan.
 AI_RUN="${SHORTS_ARM_AI_RUN_BIN:-$HOME/bin/ai-run}"
 [ -x "$AI_RUN" ] || { say "NAMED STOP [NO_AI_RUN] $AI_RUN"; exit 4; }
 REPO="$HOME/GitHub/how-we-know"
@@ -65,11 +67,11 @@ You are the hands-on worker. Do NOT send the email in the Notify section — you
 Gmail. Write its body (under 150 words) as your final message, between a line holding only
 NOTIFY-BEGIN and a line holding only NOTIFY-END, and then the required final line. The wrapper
 has it emailed."
-"$AI_RUN" --role worker --cwd "$REPO" --network --out "$RUN_LOG" -- "$WORK_PROMPT" < /dev/null > /dev/null 2>&1
+"$AI_RUN" --role worker --routine --cwd "$REPO" --network --out "$RUN_LOG" -- "$WORK_PROMPT" < /dev/null > /dev/null 2>&1
 RC=$?
 say "=== worker exited rc=$RC ==="
-if [ "$RC" -eq 75 ] || [ "$RC" -eq 69 ]; then
-  say "$(grep -o 'NAMED STOP \[CODEX_[A-Z_]*\].*' "$RUN_LOG" | tail -1) — nothing was armed; the next 10:11 run retries. Never handed to Claude."
+if [ "$RC" -eq 75 ] || [ "$RC" -eq 69 ] || [ "$RC" -eq 76 ]; then
+  say "$(grep -oE '^NAMED STOP \[[A-Z_]+\].*' "$RUN_LOG" | tail -1) — no model lane could arm it; nothing was armed; the next 10:11 run retries."
   ln -sf "$RUN_LOG" "$LOG_DIR/latest.log"
   exit 0
 fi

@@ -83,7 +83,7 @@ rclone copyto ~/HANDOFF.md "$DEST/handoff/HANDOFF.md" --log-file "$LOG" || fail=
 rclone delete "$DEST/handoff" --include 'HANDOFF-*.md' --log-file "$LOG" 2>/dev/null || true
 [ -d ~/Notes ] && sync ~/Notes Notes
 # Anything in Drive this job no longer covers goes to Drive's trash, never _old (her call 8 Nov 2026).
-TOP_KEEP=(boss-os bin Work claude handoff Notes LaunchAgents _old)
+TOP_KEEP=(boss-os bin Work claude handoff Notes LaunchAgents _old _stuck)
 prune() {  # $1 = Drive folder; the rest = the folder names kept there
   local dir=$1 n k keep; shift
   rclone lsf --dirs-only "$dir" 2>/dev/null | tr -d / | while read -r n; do
@@ -98,7 +98,11 @@ done
 # Old copies (_old/<date>) are kept 30 days, then removed so Drive does not fill up.
 cut=$(date -v-30d +%Y-%m-%d)
 rclone lsf --dirs-only "$DEST/_old" 2>/dev/null | tr -d / | while read -r d; do
-  [[ "$d" == 20??-??-?? && "$d" < "$cut" ]] && { rclone purge "$DEST/_old/$d" --log-file "$LOG" || fail=1; }
+  # A folder holding a file this job did not make (drive.file scope cannot see or delete it; 403
+  # appNotAuthorizedToChild, 3 Dec 2026) is moved to _stuck once instead of failing every night.
+  [[ "$d" == 20??-??-?? && "$d" < "$cut" ]] && { rclone purge "$DEST/_old/$d" --log-file "$LOG" \
+    || { rclone moveto "$DEST/_old/$d" "$DEST/_stuck/$d" --log-file "$LOG" && echo "moved _old/$d to _stuck: it holds a file this job did not make" >> "$LOG"; } \
+    || fail=1; }
 done
 find ~/Library/Logs/drive-backup -name '*.log' -mtime +30 -delete
 # Each stop also goes into the dated log, where housekeeping.sh reads it at 03:30 CT and opens an Open Loops row.

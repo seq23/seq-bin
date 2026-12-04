@@ -13,7 +13,13 @@ ok=0; bad(){ echo "FAIL: $1"; ok=1; }
 mkdir -p $T/dest/boss-os/capital $T/dest/ask-the-flowers $T/dest/_old/2099-01-01/boss-os/capital $T/dest/claude-work $T/dest/Misc $T/dest/8raise-tools $T/dest/codex-briefs
 touch $T/dest/claude-work/o $T/dest/Misc/o $T/dest/8raise-tools/o $T/dest/codex-briefs/o
 touch $T/dest/boss-os/capital/old.txt $T/dest/ask-the-flowers/v0.mp4 $T/dest/_old/2099-01-01/boss-os/capital/old.txt
+# An expired _old day holding a file the job cannot delete (on Drive: a file it did not make, 403 appNotAuthorizedToChild).
+mkdir -p $T/dest/_old/2000-01-01/claude; touch $T/dest/_old/2000-01-01/claude/x; chmod 555 $T/dest/_old/2000-01-01/claude
 zsh "$S" >/dev/null 2>&1; rc=$?
+[ $rc -eq 0 ] || bad "a stuck expired folder failed the run"
+[ -e $T/dest/_old/2000-01-01 ] && bad "stuck expired folder left in _old (it would fail every night)"
+[ -f $T/dest/_stuck/2000-01-01/claude/x ] || bad "stuck expired folder not moved to _stuck"
+chmod -R u+w $T/dest/_stuck 2>/dev/null
 [ $rc -eq 0 ] || bad "baseline run exit $rc"
 [ -f $T/dest/boss-os/deck/a.txt ] || bad "Boss OS working file not backed up"
 [ -f $T/dest/boss-os/asmr-voice/whisper-sample.m4a ] || bad "voice sample not backed up"

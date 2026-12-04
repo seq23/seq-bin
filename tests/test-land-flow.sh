@@ -303,7 +303,7 @@ run_land approvalprep
 check "a screen change with no Clicked through line is WARNED, never a stop (her yes to the redo plan, 4 Dec 2026)" eval '[ "$RC" -ne 1 ] || ! has "NAMED STOP [NOT_CLICKED_THROUGH]"'
 check "…the warning names the screen" has "warn [NOT_CLICKED_THROUGH]"
 check "…and the file" has "src/client/boss/pages/Updates.tsx"
-check "nothing was merged" eval '! merge_called'
+check "…and the warning alone does not hold the land: it merged" eval 'merge_called'
 fixture approvalprep
 echo '{"files":[{"path":"src/client/boss/pages/Updates.tsx"}],"body":"Adds the page.","comments":[{"body":"Clicked through: Updates page, every row and the empty state, 390 px, console clean"}]}' > "$FAKE/pr-meta"
 run_land approvalprep

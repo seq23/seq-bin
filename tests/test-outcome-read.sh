@@ -125,6 +125,11 @@ for conclusion in ("cancelled", "skipped", "startup_failure"):
 assert "different commit" in gap(checks, encoded({"check_runs": [{
     "status": "completed", "conclusion": "failure", "head_sha": "b" * 40,
 }]}), now, sha, must_not_read)
+# GitHub's own words when no hosted runner took the job (seq23/seq-bin run 47376647687, 4 Dec 2026): unsure, never a failure.
+assert "runner outage or capacity" in gap(checks, encoded({"check_runs": [{
+    "status": "completed", "conclusion": "failure", "head_sha": sha,
+    "output": {"title": "", "summary": "The job was not acquired by Runner of type hosted even after multiple attempts"},
+}]}), now, sha, must_not_read)
 data = encoded({"workflow_runs": [{"status": "completed", "conclusion": "failure", "id": 42}]})
 def jobs(*steps):
     def read(path):

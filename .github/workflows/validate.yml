@@ -181,6 +181,10 @@ jobs:
       - name: housekeeping.sh opens and closes the right Open Loops rows
         run: ./tests/test-housekeeping.sh
 
+      # 4 Dec 2026 (her ask: "a system for instilling POVs"): pov prints the expert's card; --check refuses a card missing a part.
+      - name: pov prints the expert card for a kind, and --check names any card missing one of the five parts
+        run: ./tests/test-pov.sh
+
       - name: the dangerous-command guard refuses each irreversible command and lets a harmless one through
         run: ./tests/test-command-guard.sh
       - name: a PR that patches a fix of the last 30 days is refused at gh pr create until it says why patch, not rebuild

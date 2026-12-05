@@ -16,9 +16,9 @@ mkdir -p "$T/b"; good='## Self-review
 for n in 539 540 5390; do printf '%s\n' "$good" > "$T/b/seq23_boss-os_$n.md"; done
 body(){ printf '%s\n' "$2" > "$T/b/seq23_boss-os_$1.md"; }
 rev(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os#%s"}}' "$1"; }
-# Every case below carries a real EXPERT POV and CUSTOMER POV (her asks 4 Dec 2026), so it fails or passes for the reason it names; the
+# Every case below carries a real EXPERT POV, CUSTOMER POV and LAWYER POV (her asks 4-5 Dec 2026), so it fails or passes for the reason it names; the
 # POV cases at the end run raw (pov).
-POV='EXPERT POV: Senior payments engineer who reviews refund flows. CUSTOMER POV: none — gate fixtures that no buyer sees. '
+POV='EXPERT POV: Senior payments engineer who reviews refund flows. CUSTOMER POV: none — gate fixtures that no buyer sees. LAWYER POV: payments lawyer for consumer refund terms. '
 addpov(){ printf '%s' "$1" | sed "s/\"prompt\":\"/\"prompt\":\"$POV/"; }
 run(){ addpov "$2" | TASK_SHEETS_DIR="$T/tasks" BRIEF_GATE_PR_BODIES="$T/b" BRIEF_GATE_REVIEW_LOG="$T/rounds.tsv" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
 full='THE REVIEW YOU WILL FACE HOW IT BREAKS SELF-PROOF HER WORDS ASKED FOR: “build noelle as she said” NOT ASKED FOR: none EXPERT POV: senior app-store marketer vs top 5 HER YES: “yes go” CLAUDE BECAUSE: needs the browser REVIEW CLASS: none — log wording only'
@@ -146,7 +146,7 @@ run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"R
 run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"recheck https://github.com/seq23/boss-os/pull/707"}}' "a URL-only brief has its PR body read (707 has none): never a review on nothing read"
 # EXPERT POV, builder AND reviewer (her ask 4 Dec 2026): run raw, so the POV in each case is the only one.
 pov(){ echo "$2" | TASK_SHEETS_DIR="$T/tasks" BRIEF_GATE_PR_BODIES="$T/b" BRIEF_GATE_REVIEW_LOG="$T/pov-rounds.tsv" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
-CP='CUSTOMER POV: none — gate fixtures that no buyer sees'
+CP='CUSTOMER POV: none — gate fixtures that no buyer sees\nLAWYER POV: tech and IP lawyer for agent tooling'
 pb(){ b "$min $1 $CP"; }
 pr(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"%s\\n%s\\nhostile-review this brief file"}}' "$1" "$CP"; }
 pov 2 "$(b "$min")" "a builder brief with no EXPERT POV refused"
@@ -166,7 +166,7 @@ pov 0 "$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"builder","p
 # so the customer line is the only reason it passes or fails.
 EP='EXPERT POV: Senior UX researcher for consumer apps'
 cb(){ b "$min $EP $1"; }
-cr(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"%s\\n%s\\nhostile-review this brief file"}}' "$EP" "$1"; }
+cr(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"%s\\n%s\\nLAWYER POV: tech and IP lawyer for agent tooling\\nhostile-review this brief file"}}' "$EP" "$1"; }
 pov 2 "$(cb '')" "a builder brief with no CUSTOMER POV refused"
 pov 2 "$(cr '')" "a reviewer brief with no CUSTOMER POV refused"
 pov 2 "$(cb 'CUSTOMER POV: the user')" "a generic customer (the user) refused"
@@ -185,4 +185,20 @@ pov 0 "$(cr 'CUSTOMER POV: n/a - nightly backup job nobody sees')" "n/a with a r
 pov 0 "$(cb 'fill the CUSTOMER POV: in. CUSTOMER POV: none — local tooling and skills only')" "the label named in prose does not shadow the real line"
 pov 2 "$(cb 'every brief carries a `CUSTOMER POV:` line, in one of two forms')" "the label in backticks is a mention, never the line"
 pov 2 "$(cb 'CUSTOMER POV: a nervous bride')" "a customer under 4 words refused (person named, no moment)"
+# LAWYER POV, reviewer only (her rule 5 Dec 2026: "maybe a lawyer is a rquire role for each reviewer"): a good EXPERT and
+# CUSTOMER POV in each case, so the lawyer line is the only reason it passes or fails. Builder briefs need none.
+EC='EXPERT POV: Senior privacy engineer for school apps\nCUSTOMER POV: a school principal reading the privacy page before a pilot'
+lr(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"%s\\n%s\\nreview the school page privacy sentence"}}' "$EC" "$1"; }
+pov 2 "$(lr '')" "a reviewer brief with no LAWYER POV refused"
+pov 2 "$(lr 'LAWYER POV: none')" "a LAWYER POV of none refused"
+pov 2 "$(lr 'LAWYER POV: none — nothing legal in this work at all')" "none with a reason is still refused (the lawyer line in the report says n/a instead)"
+pov 2 "$(lr 'LAWYER POV: none — no lawyer needed for internal agent tooling')" "none is refused even when its reason names a lawyer"
+pov 2 "$(lr 'LAWYER POV: senior privacy engineer for schools')" "a LAWYER POV naming no lawyer or counsel role refused"
+pov 2 "$(lr 'LAWYER POV: lawyer')" "a one-word LAWYER POV refused"
+pov 2 "$(lr 'LAWYER POV: a lawyer with many years of experience')" "a generic LAWYER POV (no field) refused"
+pov 2 "$(lr 'note the `LAWYER POV:` line')" "the label in backticks is a mention, never the line"
+# shellcheck disable=SC1112  # the curly apostrophe is the case under test (a typed children’s)
+pov 0 "$(lr 'LAWYER POV: children’s-privacy lawyer (COPPA, FERPA)')" "a children's-privacy lawyer passes"
+pov 0 "$(lr 'lawyer pov: advertising counsel for FTC endorsements')" "counsel in lower case passes"
+pov 0 "$(b "$min EXPERT POV: Senior iOS engineer who ships App Store releases CUSTOMER POV: none — gate fixtures that no buyer sees")" "a builder brief with no LAWYER POV still passes (builder briefs unchanged)"
 [ $fail = 0 ] && echo "brief-gate: all ok"; exit $fail

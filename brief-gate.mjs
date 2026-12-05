@@ -109,13 +109,27 @@ const POV_ROLE_WORD=new RegExp('^'+POV_ROLE.source.replace(/^\\b|\\b$/g,'')+'$',
 const POV_GENERIC=new Set('a an the and or of in on at for to with who which that this it its is are be by as from any some many much very really most best good great top world-class seasoned experienced experience expertise years year 20-year 10-year 15-year long-time longtime field relevant appropriate domain industry kind work job task thing things area subject matter professional person someone people knows know knowing skilled highly deep broad general all every one their his her our your my they them whole proper right correct'.split(' '));
 export const povProblem=(txt)=>{const m=String(txt).match(/EXPERT POV\s*:[ \t]*([^\n]*)/i);
   if(!m)return 'no EXPERT POV: line';
-  const line=m[1].split(/\s(?=[A-Z][A-Z ]{2,}[A-Z]\s*:)/)[0].trim();
+  return povLine(m[1]);};
+const povLine=(raw)=>{
+  const line=raw.split(/\s(?=[A-Z][A-Z ]{2,}[A-Z]\s*:)/)[0].trim();
   const words=line.split(/[\s/]+/).filter(w=>/[\p{L}\p{N}]/u.test(w));
   if(words.length<4)return `EXPERT POV has ${words.length} word(s), needs 4+ ("${line}")`;
   if(!POV_ROLE.test(line))return `EXPERT POV names no role (Senior …, … lead, engineer, designer, lawyer, marketer, copywriter …): "${line}"`;
   const specific=words.map(w=>w.toLowerCase().replace(/[^\p{L}\p{N}'-]/gu,'').replace(/'s$/,'')).filter(w=>w&&!POV_GENERIC.has(w)&&!POV_ROLE_WORD.test(w));
   if(specific.length<1)return `EXPERT POV is generic: it names no field ("${line}"); say which veteran, e.g. "Senior lifecycle-email copywriter for Etsy sellers"`;
   return null;};
+// LAWYER POV (her rule 5 Dec 2026: "the reviewer needs to pull in multiple roles and be able to put on the lawyer hat
+// when needed always ---maybe a lawyer is a rquire role for each reviewer"; the dailystory school-page promise was judged by a
+// privacy engineer alone). Every reviewer brief names its lawyer: the EXPERT POV test (4+ words, a field) plus a lawyer or
+// counsel role. Never "none": when the work has no legal surface, the lawyer pass says so in the report, with why.
+const LAWYER_ROLE=/\b(lawyer|attorney|counsel|solicitor|barrister)s?\b/i;
+export const lawyerPovProblem=(txt)=>{const m=String(txt).match(/(?<![`"“'])LAWYER POV\s*:[ \t]*([^\n]*)/i);
+  if(!m)return 'no LAWYER POV: line';
+  const line=m[1].split(/\s(?=[A-Z][A-Z ]{2,}[A-Z]\s*:)/)[0].trim();
+  if(/^(none|n\/a)\b/i.test(line))return `LAWYER POV cannot be none ("${line}"); name the lawyer anyway, and the lawyer pass reports "no legal surface" with why`;
+  if(!LAWYER_ROLE.test(line))return `LAWYER POV names no lawyer or counsel role ("${line}")`;
+  const p=povLine(line);return p&&p.replace(/EXPERT POV/g,'LAWYER POV');};
+const LPOV_FIX='Add one line, LAWYER POV: <the lawyer for this work, 4+ words, with its field>, e.g. "LAWYER POV: children\'s-privacy lawyer (COPPA, FERPA)" or "LAWYER POV: advertising lawyer (FTC endorsements)". Never none (her rule 5 Dec 2026: a lawyer on every review).';
 // CUSTOMER POV (her ask 4 Dec 2026: "what if the POV i want is that of a consumer or someone who consumes the things i
 // sell?"; her yes: "YES: add the customer POV"): beside EXPERT POV, builder AND reviewer briefs name the buyer who meets the
 // work. Two forms: a real buyer in a real moment (4+ words, 2+ of them saying who and when once generic persona words and
@@ -181,6 +195,8 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     if(pov){console.error(`EXPERT_POV_MISSING: ${pov}. A reviewer judges as the field's veteran too. ${POV_FIX}`);process.exit(2);}
     const cpov=customerPovProblem(i.prompt||'');
     if(cpov){console.error(`CUSTOMER_POV_MISSING: ${cpov}. A reviewer reads the work as its buyer too, and a failed customer read fails the work. ${CPOV_FIX}`);process.exit(2);}
+    const lpov=lawyerPovProblem(i.prompt||'');
+    if(lpov){console.error(`LAWYER_POV_MISSING: ${lpov}. Every review carries a lawyer pass beside the expert and customer reads. ${LPOV_FIX}`);process.exit(2);}
     const out=[];
     for(const ref of prs){const b=prBody(ref);
       if(b===null){out.push(`${ref}: its PR body could not be read (retry; never a review on nothing read)`);continue}

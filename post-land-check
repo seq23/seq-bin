@@ -645,7 +645,8 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
   esac
   loopnote=""; lv="$verdict"
   proof_rows "$key" "$lv" "$seen" || loopnote=" (Open Loops could not be reached: a row waiting on this PR was left as it was)"
-  if ! notice "$nkey" "$ntext$loopnote"; then
+  if [ "$expect" = none ]; then :   # nothing was promised live, so nothing goes to her Notices line
+  elif ! notice "$nkey" "$ntext$loopnote"; then
     ounproved=$((ounproved + 1))
     say "  COULDN'T CHECK posted for $key: its verdict ($verdict) is not on her Notices line yet (Boss OS did not answer); the line stays DUE and the next run posts this same verdict"
     continue
@@ -659,7 +660,10 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
           # Three parts (her yes 25 Nov 2026): what was expected, what was seen, where to look.
           notify "NOT WORKING: $slugp $shortout — expected $(expected_words "$expect"); saw ${seen#saw }; look: $url"
           vword="NOT WORKING" ;;
-    *)    mark OUTCOME-CHECK "$key" COULDNT "$url"; ounproved=$((ounproved + 1)); say "  COULDNT-CHECK $key — $seen (final)"
+    *)    mark OUTCOME-CHECK "$key" COULDNT "$url"; say "  COULDNT-CHECK $key — $seen (final)"
+          # A PR that declared `Outcome: none` was never meant to be checked: its line closes quietly, it is not a
+          # "got no verdict" line (her question 5 Dec 2026: why it "keeps sayin 1 landed someting has none").
+          if [ "$expect" = none ]; then say "  closed quietly (Outcome: none): $key"; else ounproved=$((ounproved + 1)); fi
           sheet_set "$task" "$key" "STATUS: COULDNT-CHECK $key $sha $TODAY — outcome not proven: $seen ($url)"
           [ -n "$late" ] && [ "$late" -ge 2 ] && notify "COULDN'T CHECK, $late days late: $slugp $shortout — $seen; look: $url"
           vword="COULDN'T CHECK" ;;

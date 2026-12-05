@@ -416,7 +416,7 @@ unset POST_LAND_RETRY_SECS
 echo "=== Outcome: none (4 Dec 2026): a land that declared no outcome still ends in ONE posted verdict ==="
 reset; osheet "STATUS: PASS o/app#5 aaa111 2026-11-25"
 due_list "- OUTCOME-CHECK DUE o/app#5 aaa111 — task:job5 by:2026-11-25 expect:none — outcome: none — two operator scripts run by hand on the preview — check: none"
-check "expect:none: a final COULDN'T CHECK naming why, no check run, no model; exit 1" eval '[ "$(orun --same-day o/app#5)" = 1 ] && [ "$(calls)" = 0 ] && grep -q "^- OUTCOME-CHECK COULDNT o/app#5 " "$W/post-land-checks.md" && grep -qx "outcome:o/app#5:not-checked:2026-11-25	app #5 (Outcome: none): NOT CHECKED — COULDN.T CHECK — no live outcome was declared: two operator scripts run by hand on the preview; look: https://github.com/o/app/pull/5#code" "$W/store/notices"'
+check "expect:none: a final COULDN'T CHECK posted on the PR, no check run, no model; quiet: exit 0, nothing on her Notices line (5 Dec 2026)" eval '[ "$(orun --same-day o/app#5)" = 0 ] && [ "$(calls)" = 0 ] && grep -q "^- OUTCOME-CHECK COULDNT o/app#5 " "$W/post-land-checks.md" && ! grep -q "outcome:o/app#5" "$W/store/notices" 2>/dev/null'
 check "…the PR comment says nothing was checked live" eval 'first | grep -q "^Outcome check (live): COULDNT-CHECK — no live outcome was declared" && jq -r ".[-1].body" "$CJ" | grep -q "Nothing was checked live"'
 
 echo "=== outage: GitHub unreachable ends COULDN'T CHECK and exit 1, never PASS ==="

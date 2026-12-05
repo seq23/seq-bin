@@ -46,6 +46,7 @@ check "…the line names the red run, its conclusion, link and what is still run
 check "…and prints the red run's failed-log tail" grep -q "iOS signing failed for run 2" "$W/out"
 polls "$(run 1 android completed '"cancelled"'),$(run 2 ios in_progress null)"
 check "a run cancelled at its own limit is red" eval '[ "$(wr)" = 1 ] && grep -q "^red: android cancelled" "$W/out"'
+check "the last line names the verdict, so a red read through tail is still red" eval '[ "$(wr)" = 1 ] && [ "$(tail -1 "$W/out")" = "WAIT-RUNS VERDICT: RED exit 1" ]'
 polls "$(run 3 gate completed '"startup_failure"'),$(run 4 build queued null)"
 check "a device gate that never started (startup_failure) is red, while the build is still queued" eval '[ "$(wr)" = 1 ] && grep -q "^red: gate startup_failure" "$W/out"'
 polls "$ANDROID_RUNNING,$(run 2 ios in_progress null)" "$(run 1 android completed '"success"'),$(run 2 ios in_progress null)" "$(run 1 android completed '"success"'),$IOS_FAILED"

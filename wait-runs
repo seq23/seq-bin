@@ -22,6 +22,9 @@ Exit, with ONE line (and for a red, the failed log's last 20 lines below it):
   75  "couldn't check: <why>"                  gh down, signed out, or an answer it cannot read, for the whole wait;
                                                no run found for the commit is never green (Rule 0)
   64  usage
+Every exit also ends with one last line, `WAIT-RUNS VERDICT: GREEN|RED|STILL RUNNING|COULDNT exit <n>`: builders pipe this
+tool into `tail`, and a pipe reports tail's exit 0, so a red run read as success (5 Dec 2026). The last line survives
+any `tail` and names the verdict whatever the pipe's exit says.
 Env (tests only): WAIT_RUNS_GH (default gh), WAIT_RUNS_MIN_POLL (default 5).
 """
 import json, os, subprocess, sys, time
@@ -146,5 +149,9 @@ def main():
         time.sleep(o["poll"])
 
 
+VERDICT = {0: "GREEN", 1: "RED", 2: "STILL RUNNING", 75: "COULDNT"}
+
 if __name__ == "__main__":
-    sys.exit(main())
+    rc = main()
+    print(f"WAIT-RUNS VERDICT: {VERDICT.get(rc, 'COULDNT')} exit {rc}", flush=True)
+    sys.exit(rc)

@@ -122,6 +122,9 @@ test("readDue: only OUTCOME-CHECK DUE lines, one per PR; DONE, FAIL and other ki
   assert.deepEqual(unread, []); assert.equal(outcomeLines, 5);
   const odd = readDue("- OUTCOME-CHECK DUE seq23/seq-bin#9 abc — no shape here\n- OUTCOME-CHECK OWED seq23/seq-bin#8 abc — x");
   assert.equal(odd.due.length, 0); assert.equal(odd.unread.length, 2, "a DUE line out of shape, or an unknown status word, is unread, never skipped");
+  // 5 Dec 2026: post-land-check writes COULDNT as a verdict; it was read as unknown, so every land logged OPEN_LOOPS_SYNC_FAILED.
+  const couldnt = readDue("- OUTCOME-CHECK COULDNT seq23/seq-bin#7 abc — task:t by:2026-12-05 expect:>=1 — outcome: o — check: grep -c x ~/a → https://x");
+  assert.equal(couldnt.unread.length, 0, "COULDNT is a final verdict, never unread"); assert.equal(couldnt.due.length, 0);
 });
 
 test("syncActions: the row's fields; a row naming the PR, open or closed, in any section, means none", () => {

@@ -174,16 +174,8 @@ chmod +x "$BIN"/*
 export FAKE="$TMP" AI_RUN_LOG="$TMP/ai-run.log" AI_RUN_PAUSE_FILE="$TMP/no-pause-file" AI_RUN_VAULT_REPO="$TMP/boss-os"
 mkdir -p "$TMP/boss-os" "$TMP/vault" "$TMP/tmp" "$TMP/home"
 export TMPDIR="$TMP/tmp"   # ai-run's own temp files land inside what the key search reads
-# THE ONE MODEL ORDER: the real boss-os chains.mjs + chains.json — the runtime checkout on her Mac, else (CI) boss-os
-# main's pair downloaded here. A copy is never kept or typed: the chain tests read their expected order from the same file.
-export AI_RUN_CHAINS_MJS="${AI_RUN_CHAINS_MJS:-$HOME/.boss-os/runtime/src/shared/models/chains.mjs}"
-if [ ! -f "$AI_RUN_CHAINS_MJS" ]; then
-  export AI_RUN_CHAINS_MJS="$TMP/model-plan/chains.mjs"; mkdir -p "$TMP/model-plan"
-  for f in chains.json chains.mjs; do
-    curl -fsSL --retry 3 "https://raw.githubusercontent.com/seq23/boss-os/main/src/shared/models/$f" -o "$TMP/model-plan/$f" ||
-      { echo "NAMED STOP [NO_PLAN] boss-os main's $f could not be downloaded."; exit 3; }
-  done
-fi
+# THE ONE MODEL ORDER: the real boss-os chains pair (tests/model-plan.sh). The chain tests read their expected order from it.
+. "$ROOT/tests/model-plan.sh"; model_plan "$TMP"
 [ -f "$AI_RUN_CHAINS_MJS" ] && [ -f "$(dirname "$AI_RUN_CHAINS_MJS")/chains.json" ] ||
   { echo "NAMED STOP [NO_PLAN] $AI_RUN_CHAINS_MJS (boss-os chains.mjs + chains.json) is missing."; exit 3; }
 # plan_lanes <kind> [mjs]: the kind's ai-run lanes straight from the plan file (the test's own reading, not ai-run's).

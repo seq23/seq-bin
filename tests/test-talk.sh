@@ -20,6 +20,7 @@ TALK="$ROOT/talk"
 [ -x "$TALK" ] && [ -x "$ROOT/ai-run" ] || { echo "NAMED STOP [MISSING] $TALK or $ROOT/ai-run is missing or not executable."; exit 3; }
 
 TMP="$(mktemp -d)"; trap 'pkill -f "$TMP" 2>/dev/null; chmod -R u+rwx "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT
+. "$ROOT/tests/model-plan.sh"; model_plan "$TMP"   # the real ai-run reads boss-os chains.json
 asserts=0; failed=0
 ok()  { asserts=$((asserts + 1)); echo "  o $*"; }
 bad() { asserts=$((asserts + 1)); failed=$((failed + 1)); echo "  x $*"; }

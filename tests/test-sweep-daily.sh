@@ -53,6 +53,7 @@ done
 command -v timeout >/dev/null 2>&1 || { echo "NAMED STOP [NO_TIMEOUT] GNU timeout is required by the sweep."; exit 3; }
 
 TMP="$(mktemp -d)"
+. "$ROOT/tests/model-plan.sh"; model_plan "$TMP"   # the real ai-run reads boss-os chains.json
 # Scenario 8 backgrounds a real sweep run and only reaps it on the success
 # path (after the sentry announces itself and `wait "$SWEEP_PID"` returns).
 # When the sentry never announces itself, the `bad` branch used to fall

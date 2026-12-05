@@ -11,11 +11,17 @@
 #           There is NO paid OpenAI API (that is money): a Codex logged in with an API key is refused.
 #   brain   planning, deciding, reviewing, summarising for her, company-brain writes -> `claude -p`
 #           (--model opus and --dangerously-skip-permissions, as the scheduled jobs ran it).
-# THE CHAINS (her model plan, draft 3, her yes 4 Dec 2026; the order and every model id are set once, just below
-# `set -uo pipefail`). A lane that cannot answer hands the SAME prompt to the next lane; each hand-off is one usage-log
-# line (stop=<REASON>_TO_<NEXT>, lane=, next=, why=), never silent:
-#   worker  codex -> agy gemini-4-neon-high -> agy claude-sonnet-5-5-high -> claude opus (her plan) -> the API credit
-#   brain   claude opus (her plan) -> agy claude-opus-5-5-high -> agy gemini-4-neon-xhigh -> codex -> the API credit
+# THE CHAINS (her model plan, draft 3, her yes 4 Dec 2026: "ok yes go with draft 3"). The order and every model id
+# live in ONE file, boss-os src/shared/models/chains.json, read here through its own reader chains.mjs from the runtime
+# checkout held at origin/main (~/.boss-os/runtime; AI_RUN_CHAINS_MJS points elsewhere, for tests). No model id is typed
+# in this file. --kind <n> (1-5, or the kind's name) picks the order; --role worker is kind 2 and --role brain kind 1.
+# The plan cannot be read -> exit 78 NAMED STOP [CHAINS_UNREADABLE], no model runs (never a typed fallback order).
+# ai-run runs the lanes that work in a folder with tools: claude_seat (claude -p), agy_* (agy -p), codex_seat (codex
+# exec) and claude_api (the credit, last). The plan's text-only API lanes (gemini_free, workers_ai_*, openrouter_free)
+# have no tools, so ai-run leaves them out of its walk; a caller that only reads text uses boss-os any-model/free-read.
+# The wpos_lp kind is refused (exit 64): real LP data runs only inside West Peek OS.
+# A lane that cannot answer hands the SAME prompt to the next lane; each hand-off is one usage-log
+# line (stop=<REASON>_TO_<NEXT>, lane=, next=, why=), never silent.
 # Reasons: CODEX_LIMIT / CODEX_UNAVAILABLE / CODEX_EMPTY; AGY_LIMIT (agy usage shows the model's group at 0%: skipped
 # WITHOUT calling it; or agy's own "quota reached" refusal) / AGY_UNAVAILABLE / AGY_TIMEOUT / AGY_ERROR / AGY_EMPTY;
 # CLAUDE_LIMIT / CLAUDE_UNAVAILABLE. When the last lane falls, the run ends on that lane's named stop (below).
@@ -61,7 +67,7 @@
 #   AI_RUN_WORKER=claude   HER manual override only: the worker role runs on Claude. No job sets it
 #                          (tests/test-ai-run.sh fails if any tracked file other than this one, its
 #                          test and the docs does).
-#   AI_RUN_CLAUDE_MODEL    brain model (default opus).
+#   AI_RUN_CLAUDE_MODEL    overrides the plan's Claude model for both Claude lanes of this run (default: chains.json).
 #   AI_RUN_CLAUDE_ARGS     brain flags in place of --dangerously-skip-permissions (e.g. pnp-listings:
 #                          "--chrome --allowedTools=mcp__claude-in-chrome__*"). Split on spaces, no globbing.
 #   AI_RUN_ADD_DIRS        colon-separated extra writable directories for the worker (a job's state dir).
@@ -115,16 +121,32 @@
 # 69 CODEX_UNAVAILABLE / CLAUDE_UNAVAILABLE; 64 usage.
 set -uo pipefail
 
-# --- THE CHAINS: her model plan, draft 3 (her yes 4 Dec 2026: "ok yes go with draft 3"). Every model id is here, once. ---
-#   worker  Codex -> Antigravity Gemini -> Antigravity Claude Sonnet -> Claude Opus on her plan -> the API credit (last)
-#   brain   Claude Opus on her plan -> Antigravity Claude Opus -> Antigravity Gemini -> Codex -> the API credit (last)
-AGY_WORKER_GEMINI="gemini-4-neon-high"
-AGY_WORKER_CLAUDE="claude-sonnet-5-5-high"
-AGY_BRAIN_CLAUDE="claude-opus-5-5-high"
-AGY_BRAIN_GEMINI="gemini-4-neon-xhigh"
-CLAUDE_MODEL="${AI_RUN_CLAUDE_MODEL:-opus}"
-WORKER_CHAIN="codex agy:$AGY_WORKER_GEMINI agy:$AGY_WORKER_CLAUDE claude credit"
-BRAIN_CHAIN="claude agy:$AGY_BRAIN_CLAUDE agy:$AGY_BRAIN_GEMINI codex credit"
+# --- THE CHAINS: read from boss-os chains.json (see the header); nothing about the order or a model id is typed here. ---
+CHAINS_MJS="${AI_RUN_CHAINS_MJS:-$HOME/.boss-os/runtime/src/shared/models/chains.mjs}"
+plan_read() { # plan_read <kind>: prints "<kind id> <lane>..." (claude/<model>, credit/<model>, codex, agy:<model>).
+  # Exit 2 = no such kind, 3 = the wpos_lp kind, anything else = the plan could not be read.
+  local node; node="$(command -v node || echo /opt/homebrew/bin/node)"
+  [ -x "$node" ] && [ -f "$CHAINS_MJS" ] || return 1
+  "$node" --input-type=module -e '
+    const [file, kind] = process.argv.slice(-2);
+    const { pathToFileURL } = await import("node:url");
+    const { chainFor, normalizeKind } = await import(pathToFileURL(file).href);
+    const id = normalizeKind(kind);
+    if (!id || kind === "") process.exit(2);
+    if (id === "wpos_lp") process.exit(3);
+    const lanes = chainFor(id).flatMap((s) => {
+      switch (s.lane) {
+        case "claude_seat": return s.modelId ? [`claude/${s.modelId}`] : [];
+        case "claude_api": return s.modelId ? [`credit/${s.modelId}`] : [];
+        case "codex_seat": return ["codex"];
+        case "agy_claude": case "agy_gemini": return s.modelId ? [`agy:${s.modelId}`] : [];
+        default: return [];   // text-only API lanes: no tools, so not an ai-run lane (header)
+      }
+    });
+    if (!lanes.length) process.exit(4);
+    console.log([id, ...lanes].join(" "));
+  ' "$CHAINS_MJS" "$1" 2>/dev/null
+}
 # Antigravity at 0% would otherwise spend her Google AI credits ("useG1Credits": true in her agy settings; measured
 # 4 Dec 2026: a run at 0% answered, the same run with this setting was refused "Individual quota reached"). Never saved.
 AGY_SETTINGS='{"useG1Credits":false}'
@@ -217,17 +239,19 @@ if [ "${1:-}" = --signin-child ]; then
 fi
 
 usage() {
-  echo 'usage: ai-run --role worker|brain [--cwd DIR] [--network] [--routine] [--out FILE] -- "<prompt>"   (or the prompt on stdin)' >&2
+  echo 'usage: ai-run --kind 1-5|--role worker|brain [--cwd DIR] [--network] [--routine] [--out FILE] -- "<prompt>"   (or the prompt on stdin)' >&2
   exit "${1:-64}"
 }
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"   # absolute: vault:run starts it from boss-os
-ROLE="" CWD="" NETWORK=0 OUT="" PROMPT="" HAVE_PROMPT=0 ROUTINE=0
+ROLE="" KIND="" CWD="" NETWORK=0 OUT="" PROMPT="" HAVE_PROMPT=0 ROUTINE=0
 [ "${AI_RUN_ROUTINE:-}" = 1 ] && ROUTINE=1   # the same as --routine, for a caller that can only set its environment
 while [ $# -gt 0 ]; do
   case "$1" in
     --role)    [ $# -ge 2 ] || usage; ROLE="$2"; shift 2 ;;
     --role=*)  ROLE="${1#*=}"; shift ;;
+    --kind)    [ $# -ge 2 ] || usage; KIND="$2"; shift 2 ;;
+    --kind=*)  KIND="${1#*=}"; shift ;;
     --cwd)     [ $# -ge 2 ] || usage; CWD="$2"; shift 2 ;;
     --cwd=*)   CWD="${1#*=}"; shift ;;
     --out)     [ $# -ge 2 ] || usage; OUT="$2"; shift 2 ;;
@@ -239,7 +263,18 @@ while [ $# -gt 0 ]; do
     *)         echo "ai-run: unknown argument: $1" >&2; usage ;;
   esac
 done
-case "$ROLE" in worker|brain) ;; *) echo "ai-run: --role must be worker or brain (got '${ROLE}')" >&2; usage ;; esac
+case "$ROLE" in worker|brain) ;; "") [ -n "$KIND" ] || { echo "ai-run: give --kind <1-5> or --role worker|brain" >&2; usage; } ;;
+  *) echo "ai-run: --role must be worker or brain (got '${ROLE}')" >&2; usage ;; esac
+[ -n "$KIND" ] || { [ "$ROLE" = worker ] && KIND=2 || KIND=1; }   # worker = kind 2 (hard but internal), brain = kind 1
+PLAN="$(plan_read "$KIND")"; PLAN_RC=$?
+case "$PLAN_RC" in
+  0) ;;
+  2) echo "ai-run: --kind '$KIND' is not a kind in boss-os chains.json" >&2; usage ;;
+  3) echo "NAMED STOP [WPOS_LP_ONLY] the wpos_lp kind (real LP data) runs only inside West Peek OS, never through ai-run."; exit 64 ;;
+esac
+KIND_ID="${PLAN%% *}" PLAN_LANES="${PLAN#* }"
+# The output shape: a worker run's output is its transcript, a brain run's the answer. Kinds 2 and 4 are hands-on work.
+[ -n "$ROLE" ] || case "$KIND_ID" in 2|4) ROLE=worker ;; *) ROLE=brain ;; esac
 [ "$HAVE_PROMPT" -eq 1 ] || PROMPT="$(cat)"
 # A regex test, never ${PROMPT//[[:space:]]/}: macOS /bin/bash 3.2 runs that substitution in quadratic
 # time, so a review prompt carrying a PR's changed lines (tens of KB) spun at 100% CPU past the
@@ -282,6 +317,14 @@ stop() { # stop <code> <NAME> <text>
   exit "$1"
 }
 
+[ "$PLAN_RC" -eq 0 ] || stop 78 CHAINS_UNREADABLE "the model plan $CHAINS_MJS (boss-os chains.json) could not be read for kind $KIND (exit $PLAN_RC) — no model ran."
+# The plan's Claude models for this kind (its own seat and credit steps; the kind 1 or 2 ones when it has none).
+plan_model() { # plan_model claude|credit
+  local t; for t in $PLAN_LANES; do case "$t" in "$1"/*) echo "${t#*/}"; return ;; esac; done
+  [ "$KIND_ID" = 1 ] || { t="$(plan_read 1)" && for t in ${t#* }; do case "$t" in "$1"/*) echo "${t#*/}"; return ;; esac; done; }
+}
+SEAT_MODEL="${AI_RUN_CLAUDE_MODEL:-$(plan_model claude)}" API_MODEL="${AI_RUN_CLAUDE_MODEL:-$(plan_model credit)}"
+CLAUDE_MODEL="$SEAT_MODEL"
 case "${AI_RUN_WORKER:-}" in
   ""|codex|claude) ;;
   *) echo "ai-run: AI_RUN_WORKER must be unset, codex or claude (got '$AI_RUN_WORKER')" >&2; exit 64 ;;
@@ -815,9 +858,8 @@ routine_wait() { # called just before the worker's Claude lane
 if [ "$CREDIT_NOW" -eq 1 ] || [ "$TEST_LIMITED" -eq 1 ]; then CHAIN="credit"
 elif [ "$ROLE" = worker ] && [ "${AI_RUN_WORKER:-}" = claude ]; then CHAIN="claude credit"
 elif [ "$ROLE" = worker ] && [ -n "${AI_RUN_NO_CLAUDE_FALLBACK:-}" ]; then CHAIN="codex"
-elif [ "$ROLE" = worker ]; then CHAIN="$WORKER_CHAIN"
-elif [ -n "${AI_RUN_CLAUDE_ARGS+set}${AI_RUN_BARE:-}${AI_RUN_NO_CREDIT:-}" ]; then CHAIN="claude credit"
-else CHAIN="$BRAIN_CHAIN"; fi
+elif [ "$ROLE" = brain ] && [ -n "${AI_RUN_CLAUDE_ARGS+set}${AI_RUN_BARE:-}${AI_RUN_NO_CREDIT:-}" ]; then CHAIN="claude credit"
+else CHAIN="$(printf '%s' "$PLAN_LANES" | sed -E 's#(^| )(claude|credit)/[^ ]+#\1\2#g')"; fi
 [ -z "${AI_RUN_NO_CREDIT:-}" ] || CHAIN="${CHAIN% credit}"
 [ "$CHAIN" = credit ] && [ -n "${AI_RUN_NO_CREDIT:-}" ] && { ENGINE=claude; stop 76 CLAUDE_LIMIT "resets unknown (test-only switch: the plan was not asked) — the work waits for the reset; no Codex or free fallback."; }
 set -f; read -r -a LANES <<< "$CHAIN"; set +f
@@ -831,8 +873,8 @@ while [ "$i" -lt "${#LANES[@]}" ]; do
   [ "$LANE" = claude ] && [ "$ROLE" = worker ] && routine_wait
   case "$LANE" in
     codex) lane_codex ;;
-    claude) lane_claude ;;
-    credit) lane_credit ;;
+    claude) CLAUDE_MODEL="$SEAT_MODEL"; lane_claude ;;
+    credit) CLAUDE_MODEL="$API_MODEL"; lane_credit ;;
     agy:*) lane_agy "${LANE#agy:}" ;;
   esac
   CHAIN_TRIED="${CHAIN_TRIED:+$CHAIN_TRIED, }$LANE ${FALL_NAME:-}"

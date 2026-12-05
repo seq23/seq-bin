@@ -174,6 +174,20 @@ chmod +x "$BIN"/*
 export FAKE="$TMP" AI_RUN_LOG="$TMP/ai-run.log" AI_RUN_PAUSE_FILE="$TMP/no-pause-file" AI_RUN_VAULT_REPO="$TMP/boss-os"
 mkdir -p "$TMP/boss-os" "$TMP/vault" "$TMP/tmp" "$TMP/home"
 export TMPDIR="$TMP/tmp"   # ai-run's own temp files land inside what the key search reads
+# THE ONE MODEL ORDER: the real boss-os chains.mjs + chains.json (CI downloads boss-os main's pair; locally the runtime
+# checkout). A copy is never typed here: the chain tests below read their expected order from the same file.
+export AI_RUN_CHAINS_MJS="${AI_RUN_CHAINS_MJS:-$HOME/.boss-os/runtime/src/shared/models/chains.mjs}"
+[ -f "$AI_RUN_CHAINS_MJS" ] && [ -f "$(dirname "$AI_RUN_CHAINS_MJS")/chains.json" ] ||
+  { echo "NAMED STOP [NO_PLAN] $AI_RUN_CHAINS_MJS (boss-os chains.mjs + chains.json) is missing."; exit 3; }
+# plan_lanes <kind> [mjs]: the kind's ai-run lanes straight from the plan file (the test's own reading, not ai-run's).
+plan_lanes() { node --input-type=module -e '
+  const [f, k] = process.argv.slice(-2); const { pathToFileURL } = await import("node:url");
+  const { chainFor } = await import(pathToFileURL(f).href);
+  console.log(chainFor(k).flatMap((s) => s.lane === "claude_seat" ? ["claude"] : s.lane === "claude_api" ? ["credit"]
+    : s.lane === "codex_seat" ? ["codex"] : s.lane.startsWith("agy_") ? ["agy:" + s.modelId] : []).join(" "));' "${2:-$AI_RUN_CHAINS_MJS}" "$1"; }
+plan_model() { node --input-type=module -e '
+  const [f, k, lane] = process.argv.slice(-3); const { pathToFileURL } = await import("node:url");
+  const { chainFor } = await import(pathToFileURL(f).href); console.log(chainFor(k).find((s) => s.lane === lane).modelId);' "$AI_RUN_CHAINS_MJS" "$1" "$2"; }
 KEY="sk-ant-api03-FAKE-test-only-9f3c1e"; printf '%s' "$KEY" > "$TMP/vault/key"
 OTHER="other-vault-secret-7b2d"; printf '%s' "$OTHER" > "$TMP/vault/other"
 TOKEN="sk-ant-oat01-FAKE-signin-test-only-4e8a2c"; printf '%s' "$TOKEN" > "$TMP/vault/token"
@@ -457,8 +471,8 @@ check "the credit run's environment is the plan run's, name for name, plus the o
   [ "$(names_of 2 | grep -vx ANTHROPIC_API_KEY)|$(names_of 2 | grep -cx ANTHROPIC_API_KEY)|$(names_of 1 | grep -c .)" = "$(names_of 1)|1|$(names_of 2 | grep -vcx ANTHROPIC_API_KEY)" ]
 check "…and that comparison saw real environments (PATH and HOME are in both)" [ "$(names_of 1 | grep -cxE 'PATH|HOME')$(names_of 2 | grep -cxE 'PATH|HOME')" = "22" ]
 check "both runs got the same prompt on stdin (the prompt starts again)" [ "$(grep -c '^plan the week$' "$TMP/claude-stdins.log")" -eq 2 ]
-check "the credit run is the plan's command plus the event stream that carries the cost" \
-  [ "$(sed -n 2p "$TMP/claude-args.log")" = "$(sed -n 1p "$TMP/claude-args.log") --output-format stream-json --verbose" ]
+check "the credit run is the plan's command, on the plan's claude_api model, plus the event stream that carries the cost" \
+  [ "$(sed -n 2p "$TMP/claude-args.log")" = "$(sed -n 1p "$TMP/claude-args.log" | sed "s/--model $(plan_model 1 claude_seat) /--model $(plan_model 1 claude_api) /") --output-format stream-json --verbose" ]
 check "…and ran in --cwd, not in the vault's checkout" grep -qx "$(cd "$REPO" && pwd)" "$TMP/claude-pwd"
 check "the usage log: the plan's line says it moved on to Antigravity" grep -qE $'\trole=brain\tengine=claude\tcaller=[^\t]+\texit=0\tstop=CLAUDE_LIMIT_TO_AGY\tlane=claude\tnext=agy:claude-opus-5-5-high\t' <<<"$(last_log 5)"
 check "…and Codex's line, the last before the credit, says it moved to the credit" grep -qE $'\trole=brain\tengine=codex\tcaller=[^\t]+\texit=1\tstop=CODEX_LIMIT_TO_CREDIT\tlane=codex\tnext=credit\twhy=resets Nov 7th' <<<"$(last_log 2)"
@@ -493,7 +507,7 @@ absent "…and no limit notice or stop is left in it" grep -qE 'weekly limit|NAM
 reset; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"
 out="$(run env AI_RUN_CLAUDE_ARGS='--max-turns 3 --output-format json' "$AI" --role brain -- "x")"; rc=$?
 check "a job with its own --output-format gets Claude's own output back, no second format added (rc=$rc)" \
-  [ "$rc|$(sed -n 2p "$TMP/claude-args.log")" = "0|-p --model opus --max-turns 3 --output-format json" ]
+  [ "$rc|$(sed -n 2p "$TMP/claude-args.log")" = "0|-p --model $(plan_model 1 claude_api) --max-turns 3 --output-format json" ]
 check "…the answer is the raw result event" grep -q '^{"type":"result".*"result":"CREDIT-DONE' <<<"$out"
 check "…and its cost is still recorded" grep -q $'\tcost_usd=0\\.003200\t' <<<"$(last_log)"
 
@@ -809,8 +823,55 @@ out="$(AI_RUN_CALLER=routine-f run "$AI" --role worker --routine -- "sweep")"; r
 check "--routine with Codex logged out (no reset to wait for): Claude (rc=$rc)" [ "$rc|$(claude_calls)" = "0|1" ]
 rm -f "$TMP/codex-login"
 
+echo "=== 21. --kind reads boss-os chains.json: no order and no model id is typed in ai-run ==="
+spent() { echo limit > "$TMP/codex-mode"; echo limit > "$TMP/codex-brain-mode"; echo 0 > "$TMP/agy-usage-gemini"; echo 0 > "$TMP/agy-usage-claude"
+  echo weekly0 > "$TMP/claude-mode"; echo open > "$TMP/vault-mode"; }
+absent "ai-run types no model id and no order of its own" grep -nE 'gemini-[0-9]|claude-(opus|sonnet|haiku)-[0-9]|_CHAIN="(codex|claude)' "$AI"
+for k in 1 2 3 4 5; do
+  reset; : > "$AI_RUN_LOG"; spent; echo 1 > "$TMP/agy-usage-gemini"; echo 1 > "$TMP/agy-usage-claude"; echo limit > "$TMP/agy-mode"
+  out="$(AI_RUN_CALLER=test-kind run "$AI" --kind "$k" -- "kind $k" 2>/dev/null)"; rc=$?
+  want="$(plan_lanes "$k")"
+  check "--kind $k walks chains.json kind $k's runnable lanes in order ($want), rc=$rc" [ -n "$want" ] && [ "$(order)" = "$want" ]
+done
+reset; : > "$AI_RUN_LOG"; spent
+AI_RUN_CALLER=test-kind run "$AI" --kind 3 -- "read" >/dev/null 2>&1
+k3="$(plan_model 3 claude_seat)|$(plan_model 3 claude_api)"
+check "…kind 3's Claude lanes run the plan's kind-3 models ($k3), not opus" \
+  [ "$(grep -oE -- '--model [^ ]+' "$TMP/claude-args.log" | sed 's/--model //' | tr '\n' '|' | sed 's/|$//')" = "$k3" ]
+reset; : > "$AI_RUN_LOG"; spent
+out="$(AI_RUN_CALLER=test-kind run "$AI" --role worker -- "fix it")"; rc=$?
+k2="$(plan_model 2 claude_seat)|$(plan_model 2 claude_api)"
+check "--role worker = kind 2: its Claude lanes use kind 2's seat and claude_api models ($k2), rc=$rc" \
+  [ "$(grep -oE -- '--model [^ ]+' "$TMP/claude-args.log" | sed 's/--model //' | tr '\n' '|' | sed 's/|$//')" = "$k2" ]
+reset; : > "$AI_RUN_LOG"; spent; echo 1 > "$TMP/agy-usage-gemini"; echo 1 > "$TMP/agy-usage-claude"; echo limit > "$TMP/agy-mode"
+AI_RUN_CALLER=test-kind run "$AI" --kind reading -- "read" >/dev/null 2>&1
+check "--kind reading (the kind's name) walks the same order as --kind 3" [ "$(order)" = "$(plan_lanes 3)" ]
+# A changed plan changes the run: the order comes from the file, not from ai-run.
+ALT="$TMP/alt-plan"; mkdir -p "$ALT"; cp "$AI_RUN_CHAINS_MJS" "$ALT/chains.mjs"
+node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(process.argv[1]));c.kinds["2"].order.reverse();fs.writeFileSync(process.argv[2],JSON.stringify(c))' \
+  "$(dirname "$AI_RUN_CHAINS_MJS")/chains.json" "$ALT/chains.json"
+reset; : > "$AI_RUN_LOG"; spent; echo 1 > "$TMP/agy-usage-gemini"; echo 1 > "$TMP/agy-usage-claude"; echo limit > "$TMP/agy-mode"
+echo low > "$TMP/credit-mode"; echo low > "$TMP/credit-mode"   # the credit lane runs and falls, so every lane is walked
+AI_RUN_CHAINS_MJS="$ALT/chains.mjs" AI_RUN_CALLER=test-kind run "$AI" --role worker -- "fix" >/dev/null 2>&1
+check "a reversed kind 2 in chains.json reverses the worker's walk ($(plan_lanes 2 "$ALT/chains.mjs"))" [ "$(order)" = "$(plan_lanes 2 "$ALT/chains.mjs")" ]
+# No plan: a named stop and no model, never a typed fallback.
+reset; : > "$AI_RUN_LOG"
+out="$(AI_RUN_CHAINS_MJS="$TMP/nope/chains.mjs" AI_RUN_CALLER=test-kind run "$AI" --role brain -- "x")"; rc=$?
+check "an unreadable plan is exit 78 NAMED STOP [CHAINS_UNREADABLE] (rc=$rc)" [ "$rc" = 78 ] && grep -q 'NAMED STOP \[CHAINS_UNREADABLE\]' <<<"$out"
+check "…no engine ran" [ "$(codex_calls)$(claude_calls)$(calls agy)" = "000" ]
+check "…and the usage log says so" grep -q $'\texit=78\tstop=CHAINS_UNREADABLE\t' "$AI_RUN_LOG"
+echo '{ not json' > "$ALT/chains.json"; reset
+AI_RUN_CHAINS_MJS="$ALT/chains.mjs" AI_RUN_CALLER=test-kind run "$AI" --role worker -- "x" >/dev/null 2>&1; rc=$?
+check "a broken chains.json is the same stop, no engine (rc=$rc)" [ "$rc|$(codex_calls)$(claude_calls)$(calls agy)" = "78|000" ]
+reset; out="$(run "$AI" --kind wpos_lp -- "lp" 2>&1)"; rc=$?
+check "--kind wpos_lp is refused: real LP data runs only in West Peek OS (rc=$rc)" [ "$rc|$(codex_calls)$(claude_calls)$(calls agy)" = "64|000" ] && grep -q WPOS_LP_ONLY <<<"$out"
+reset; run "$AI" --kind 9 -- "x" >/dev/null 2>&1; rc=$?
+check "--kind 9 (no such kind) is a usage error, no engine (rc=$rc)" [ "$rc|$(codex_calls)$(claude_calls)$(calls agy)" = "64|000" ]
+reset; run "$AI" -- "x" >/dev/null 2>&1; rc=$?
+check "neither --kind nor --role is a usage error (rc=$rc)" [ "$rc" = 64 ]
+
 echo
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [ZERO_ASSERTIONS] nothing was checked."; exit 3; }
 echo "$((asserts - failed))/$asserts passed"
 [ "$failed" -eq 0 ] || exit 1
-echo "ai-run runs her model plan (4 Dec 2026): worker Codex -> Antigravity Gemini -> Antigravity Sonnet -> Claude -> credit; brain Claude -> Antigravity Opus -> Antigravity Gemini -> Codex -> credit; every fall logged; --routine waits for a Codex reset within 24 h."
+echo "ai-run runs her model plan (4 Dec 2026) from boss-os chains.json: --kind 1-5, worker = kind 2, brain = kind 1; every fall logged; an unreadable plan stops by name; --routine waits for a Codex reset within 24 h."

@@ -310,7 +310,18 @@ jobs:
       - name: the store tools write only what is missing and fail loudly on every outage
         run: ./tests/test-store-tools.sh
 
-      - name: ai-run routes worker to Codex, brain to Claude; a Claude limit runs once on the free API credit, then stops by name
+      # The one model order lives in boss-os (src/shared/models/chains.json + its reader chains.mjs); ai-run reads it at
+      # run time, so its test reads boss-os main's real pair, never a copy kept here. A failed download fails the job.
+      - name: the model plan (boss-os main's chains.json and chains.mjs) for ai-run's tests
+        run: |
+          d="$RUNNER_TEMP/model-plan"; mkdir -p "$d"
+          for f in chains.json chains.mjs; do
+            curl -fsSL --retry 3 "https://raw.githubusercontent.com/seq23/boss-os/main/src/shared/models/$f" -o "$d/$f"
+          done
+          node -e 'JSON.parse(require("fs").readFileSync(process.argv[1]))' "$d/chains.json"
+          echo "AI_RUN_CHAINS_MJS=$d/chains.mjs" >> "$GITHUB_ENV"
+
+      - name: ai-run walks boss-os chains.json by --kind (worker = kind 2, brain = kind 1); a Claude limit runs once on the credit; no plan stops by name
         run: ./tests/test-ai-run.sh
 
       - name: talk runs a turn on the free API credit only when the month's spend leaves room, shows the cost, never the key

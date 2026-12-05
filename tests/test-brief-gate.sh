@@ -16,9 +16,9 @@ mkdir -p "$T/b"; good='## Self-review
 for n in 539 540 5390; do printf '%s\n' "$good" > "$T/b/seq23_boss-os_$n.md"; done
 body(){ printf '%s\n' "$2" > "$T/b/seq23_boss-os_$1.md"; }
 rev(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os#%s"}}' "$1"; }
-# Every case below carries a real EXPERT POV (her ask 4 Dec 2026), so it fails or passes for the reason it names; the
+# Every case below carries a real EXPERT POV and CUSTOMER POV (her asks 4 Dec 2026), so it fails or passes for the reason it names; the
 # POV cases at the end run raw (pov).
-POV='EXPERT POV: Senior payments engineer who reviews refund flows. '
+POV='EXPERT POV: Senior payments engineer who reviews refund flows. CUSTOMER POV: none — gate fixtures that no buyer sees. '
 addpov(){ printf '%s' "$1" | sed "s/\"prompt\":\"/\"prompt\":\"$POV/"; }
 run(){ addpov "$2" | TASK_SHEETS_DIR="$T/tasks" BRIEF_GATE_PR_BODIES="$T/b" BRIEF_GATE_REVIEW_LOG="$T/rounds.tsv" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
 full='THE REVIEW YOU WILL FACE HOW IT BREAKS SELF-PROOF HER WORDS ASKED FOR: “build noelle as she said” NOT ASKED FOR: none EXPERT POV: senior app-store marketer vs top 5 HER YES: “yes go” CLAUDE BECAUSE: needs the browser REVIEW CLASS: none — log wording only'
@@ -146,8 +146,9 @@ run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"R
 run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"recheck https://github.com/seq23/boss-os/pull/707"}}' "a URL-only brief has its PR body read (707 has none): never a review on nothing read"
 # EXPERT POV, builder AND reviewer (her ask 4 Dec 2026): run raw, so the POV in each case is the only one.
 pov(){ echo "$2" | TASK_SHEETS_DIR="$T/tasks" BRIEF_GATE_PR_BODIES="$T/b" BRIEF_GATE_REVIEW_LOG="$T/pov-rounds.tsv" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
-pb(){ b "$min $1"; }
-pr(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"%s\\nhostile-review this brief file"}}' "$1"; }
+CP='CUSTOMER POV: none — gate fixtures that no buyer sees'
+pb(){ b "$min $1 $CP"; }
+pr(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"%s\\n%s\\nhostile-review this brief file"}}' "$1" "$CP"; }
 pov 2 "$(b "$min")" "a builder brief with no EXPERT POV refused"
 pov 2 "$(pr '')" "a reviewer brief with no EXPERT POV refused"
 pov 2 "$(pb 'EXPERT POV: expert')" "a one-word POV refused"
@@ -160,5 +161,28 @@ pov 0 "$(pb 'expert pov: veteran family-law attorney in Tennessee courts')" "a r
 pov 0 "$(pr 'EXPERT POV: Senior lifecycle-email copywriter for Etsy sellers')" "a real reviewer POV passes"
 pov 0 "$(pb 'EXPERT POV: senior app-store marketer vs top 5 HER YES: “yes go”')" "the POV ends at the next label (HER YES:)"
 pov 2 "$(pb 'EXPERT POV: senior marketer HER YES: “yes go to the store with five apps”')" "a short POV is not padded by the label after it"
-pov 0 "$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"builder","prompt":"%s\\nEXPERT POV: Senior iOS engineer who has shipped 50 App Store releases\\nHOW IT BREAKS: x"}}' "$min")" "a multi-line brief with the POV on its own line passes"
+pov 0 "$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"builder","prompt":"%s\\nEXPERT POV: Senior iOS engineer who has shipped 50 App Store releases\\n%s\\nHOW IT BREAKS: x"}}' "$min" "$CP")" "a multi-line brief with the POV on its own line passes"
+# CUSTOMER POV, builder AND reviewer (her yes 4 Dec 2026: "YES: add the customer POV"): each case carries a good EXPERT POV,
+# so the customer line is the only reason it passes or fails.
+EP='EXPERT POV: Senior UX researcher for consumer apps'
+cb(){ b "$min $EP $1"; }
+cr(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"%s\\n%s\\nhostile-review this brief file"}}' "$EP" "$1"; }
+pov 2 "$(cb '')" "a builder brief with no CUSTOMER POV refused"
+pov 2 "$(cr '')" "a reviewer brief with no CUSTOMER POV refused"
+pov 2 "$(cb 'CUSTOMER POV: the user')" "a generic customer (the user) refused"
+pov 2 "$(cb 'CUSTOMER POV: customers')" "a generic customer (customers) refused"
+pov 2 "$(cr 'CUSTOMER POV: our target audience')" "a generic reviewer customer (our target audience) refused"
+pov 2 "$(cb 'CUSTOMER POV: the typical end user of our app')" "a generic customer of 4+ words refused"
+pov 2 "$(cr 'CUSTOMER POV: potential customers who want a good experience')" "a generic reviewer customer of 4+ words refused"
+pov 2 "$(cb 'CUSTOMER POV: none')" "none with no reason refused"
+pov 2 "$(cr 'CUSTOMER POV: none — internal only')" "none with a reason under 4 words refused"
+pov 2 "$(cb 'CUSTOMER POV: the user HER YES: “yes go to the store with five apps”')" "a generic customer is not padded by the label after it"
+pov 0 "$(cb 'CUSTOMER POV: a bride 6 months out, on her phone at 11pm, comparing free checklists')" "a real buyer in a real moment passes"
+pov 0 "$(cb 'CUSTOMER POV: a luthier pricing a guitar repair online')" "any noun is a customer (luthier) passes"
+pov 0 "$(cr 'customer pov: a dad buying a bedtime-story app at 9pm')" "a real reviewer customer in lower case passes"
+pov 0 "$(cb 'CUSTOMER POV: none — code only, no customer sees it')" "none with a 4+ word reason passes"
+pov 0 "$(cr 'CUSTOMER POV: n/a - nightly backup job nobody sees')" "n/a with a reason passes on a reviewer brief"
+pov 0 "$(cb 'fill the CUSTOMER POV: in. CUSTOMER POV: none — local tooling and skills only')" "the label named in prose does not shadow the real line"
+pov 2 "$(cb 'every brief carries a `CUSTOMER POV:` line, in one of two forms')" "the label in backticks is a mention, never the line"
+pov 2 "$(cb 'CUSTOMER POV: a nervous bride')" "a customer under 4 words refused (person named, no moment)"
 [ $fail = 0 ] && echo "brief-gate: all ok"; exit $fail

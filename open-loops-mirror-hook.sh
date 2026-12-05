@@ -7,8 +7,10 @@ cmd=$(printf '%s' "$input" | /usr/bin/python3 -c 'import json,sys; print(json.lo
 case "$cmd" in *open-loops-mirror*) exit 0 ;; esac
 # Reading files about loops changes nothing (28 Nov 2026: it fired on every grep/sed of the scripts).
 case "$cmd" in cat\ *|sed\ *|grep\ *|head\ *|tail\ *|wc\ *|ls\ *|git\ *|cd\ ~/bin\ \&\&\ git*) exit 0 ;; esac
-# Only commands that call the API, or run a script that does.
-if ! printf '%s' "$cmd" | grep -q "open-loops"; then
+# Only commands that call the API, or run a script that does. `loop add|move|done` (her one-line edits, 5 Dec 2026)
+# never names the API, so it is named here; `loop list` changes nothing.
+if printf '%s' "$cmd" | grep -qE '(^|[;&|][[:space:]]*|node[[:space:]]+)([^[:space:];&|]*/)?loop(\.mjs)?[[:space:]]+(add|move|done)([[:space:]]|$)'; then :
+elif ! printf '%s' "$cmd" | grep -q "open-loops"; then
   hit=0
   for f in $(printf '%s' "$cmd" | grep -oE '[^ ;&|]+\.mjs'); do
     [ -f "$f" ] && grep -q "api/boss/open-loops" "$f" && hit=1 && break

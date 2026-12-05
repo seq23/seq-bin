@@ -1,0 +1,168 @@
+// loop — change Open Loops in one line (her ask 5 Dec 2026: "make sure updating it is easy and doesnt require a
+// builder reviewer for more than a min or so"). Talks to Boss OS's own API (/api/boss/open-loops), which checks
+// every field; this file only turns words into a request and says what changed. Run through the `loop` wrapper
+// (it adds the vault), or: cd ~/GitHub/boss-os && npm run -s vault:run -- node ~/bin/loop.mjs <command> …
+//
+//   loop add "<title>" [--hers|--mine] [--state open|parked|unproven|decide] [--on <day>] [--due <day>]
+//            [--link <url>] [--biz <brain slug>] [--next "<next step>"] [--pr owner/repo#123]
+//   loop move <id> [--state …] [--on <day>] [--due <day>|none] [--link <url>|none] [--hers|--mine] [--title "…"] [--next "…"]
+//   loop done <id> ["what happened"]
+//   loop list [--state …] [--hers|--mine]
+//
+// <day> is YYYY-MM-DD, today, tomorrow, or a weekday (fri, sat, …: the next one, today included), Central time.
+// <id> is a row's id or any unique tail of it (`loop list` prints the short tail). New rows are Claude's (--mine)
+// unless --hers; "open" with no --on lands today. Exit 0 only when Boss OS saved the change; anything else is a
+// NAMED STOP naming why, and nothing is half-saved.
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { todayIn, addDays, isDay, dayWords, weekStart, weekWords } from "./open-loops-board.mjs";
+
+const STATES = ["open", "parked", "unproven", "decide"];
+const STATE_WORDS = { open: "Open", parked: "Parked", unproven: "Not yet proven", decide: "Needs decision" };
+const ALIAS = { proving: "unproven", "not-yet-proven": "unproven", decision: "decide", "needs-decision": "decide" };
+const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+const VALUE_FLAGS = ["state", "on", "due", "link", "biz", "next", "pr", "title"];
+export const USAGE = `usage:
+  loop add "<title>" [--hers|--mine] [--state open|parked|unproven|decide] [--on <day>] [--due <day>] [--link <url>] [--biz <slug>] [--next "<step>"] [--pr owner/repo#n]
+  loop move <id> [--state …] [--on <day>] [--due <day>|none] [--link <url>|none] [--hers|--mine] [--title "…"] [--next "…"]
+  loop done <id> ["what happened"]
+  loop list [--state …] [--hers|--mine]
+<day>: YYYY-MM-DD, today, tomorrow, or a weekday (fri, sat, …), Central time.`;
+
+export class Stop extends Error { constructor(code, words) { super(words); this.code = code; } }
+
+/** argv → { cmd, args: positional[], f: flags }. Unknown flags are refused, never ignored. */
+export function parse(argv) {
+  const [cmd, ...rest] = argv;
+  const args = []; const f = {};
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a === "--hers" || a === "--mine") { if (f.who && f.who !== a.slice(2)) throw new Stop("LOOP_BAD_ARGS", "say --hers or --mine, not both"); f.who = a.slice(2); continue; }
+    if (a.startsWith("--")) {
+      const k = a.slice(2);
+      if (!VALUE_FLAGS.includes(k)) throw new Stop("LOOP_BAD_ARGS", `unknown flag ${a}`);
+      if (i + 1 >= rest.length) throw new Stop("LOOP_BAD_ARGS", `${a} needs a value`);
+      f[k] = rest[++i]; continue;
+    }
+    args.push(a);
+  }
+  if (f.state) { f.state = ALIAS[f.state.toLowerCase()] ?? f.state.toLowerCase(); if (!STATES.includes(f.state)) throw new Stop("LOOP_BAD_ARGS", `--state is one of ${STATES.join(", ")}`); }
+  return { cmd, args, f };
+}
+
+/** A day word → YYYY-MM-DD in Central. `today` is the Central day. */
+export function resolveDay(word, today) {
+  const w = String(word ?? "").trim().toLowerCase();
+  if (isDay(w)) return w;
+  if (w === "today") return today;
+  if (w === "tomorrow") return addDays(today, 1);
+  const i = WEEKDAYS.indexOf(w.slice(0, 3));
+  if (i >= 0 && w.length >= 3) { const dow = new Date(`${today}T12:00:00Z`).getUTCDay(); return addDays(today, (i - dow + 7) % 7); }
+  throw new Stop("LOOP_BAD_ARGS", `"${word}" is not a day: YYYY-MM-DD, today, tomorrow or a weekday`);
+}
+
+/** The request body for add/move from the flags. Pure. */
+export function bodyFrom(f, today, { adding }) {
+  const b = {};
+  if (f.who) b.owner = f.who === "hers" ? "sequoia" : "claude";
+  else if (adding) b.owner = "claude";
+  if (f.state) b.state = f.state;
+  else if (adding) b.state = "open";
+  if (f.on) b.next_date = resolveDay(f.on, today);
+  if (f.due != null) b.due_date = f.due.toLowerCase() === "none" ? null : resolveDay(f.due, today);
+  if (f.link != null) b.link = f.link.toLowerCase() === "none" ? null : f.link;
+  if (f.biz) b.business = f.biz;
+  if (f.next) b.next_step = f.next;
+  if (f.pr) b.proof_pr = f.pr;
+  if (f.title) b.title = f.title;
+  return b;
+}
+
+const short = (id) => String(id).slice(-6);
+/** One row in one line: tail id · dot word · state · day (week) · title. Pure. */
+export function rowLine(l) {
+  const who = l.owner === "sequoia" ? "yours" : "Claude's";
+  const day = isDay(l.next_date) && l.state !== "parked" && l.state !== "decide" ? ` · ${dayWords(l.next_date)} (week of ${weekWords(weekStart(l.next_date))})` : "";
+  const due = isDay(l.due_date) ? ` · due ${dayWords(l.due_date)}` : "";
+  return `${short(l.id)} · ${who} · ${STATE_WORDS[l.state] ?? l.state}${day}${due} · ${l.title}`;
+}
+
+/** Finds the one open row an id or id tail names. */
+export function pick(loops, ref) {
+  const open = loops.filter((l) => l.status === "open");
+  const exact = open.find((l) => l.id === ref);
+  if (exact) return exact;
+  const hits = ref && ref.length >= 4 ? open.filter((l) => l.id.endsWith(ref)) : [];
+  if (hits.length === 1) return hits[0];
+  if (!hits.length) throw new Stop("LOOP_NOT_FOUND", `no open row ends in "${ref}" (loop list shows each row's tail)`);
+  throw new Stop("LOOP_AMBIGUOUS", `"${ref}" names ${hits.length} rows: ${hits.map((l) => short(l.id)).join(", ")}`);
+}
+
+/** A signed-in client for Boss OS. Every non-2xx answer is a Stop carrying Boss OS's own words. */
+export async function client(origin, passcode) {
+  if (!passcode) throw new Stop("LOOP_NO_PASSCODE", "BOSS_PASSCODE is not set: run through the loop wrapper (it adds the vault)");
+  const call = async (path, init = {}) => {
+    let r;
+    try { r = await fetch(`${origin}${path}`, { ...init, headers: { "content-type": "application/json", ...(init.headers ?? {}) }, signal: AbortSignal.timeout(20_000) }); }
+    catch (e) { throw new Stop("LOOP_UNREACHABLE", `Boss OS did not answer: ${e.message}`); }
+    const j = await r.json().catch(() => null);
+    if (!r.ok) throw new Stop("LOOP_REFUSED", `Boss OS said ${r.status}: ${[j?.error, j?.hint].filter((x) => typeof x === "string" && x).join(" — ") || "no reason given"}`);
+    return { r, j };
+  };
+  const u = await call("/api/boss/auth/unlock", { method: "POST", body: JSON.stringify({ passcode }) });
+  const cookie = (u.r.headers.get("set-cookie") ?? "").split(";")[0];
+  if (!cookie) throw new Stop("LOOP_REFUSED", "Boss OS gave no session");
+  return (path, init = {}) => call(`/api/boss${path}`, { ...init, headers: { cookie } });
+}
+
+export async function run(argv, { origin, passcode, today, out = console.log } = {}) {
+  const { cmd, args, f } = parse(argv);
+  if (!["add", "move", "done", "list"].includes(cmd)) throw new Stop("LOOP_BAD_ARGS", USAGE);
+  if (cmd === "add" && (args.length !== 1 || !args[0].trim())) throw new Stop("LOOP_BAD_ARGS", 'add takes one quoted title: loop add "<title>" --hers|--mine');
+  if ((cmd === "move" || cmd === "done") && !args[0]) throw new Stop("LOOP_BAD_ARGS", `${cmd} takes a row id (loop list shows them)`);
+  // Every word is checked before anything is sent: a bad day or flag never reaches Boss OS half-read.
+  const early = cmd === "add" || cmd === "move" ? bodyFrom(f, today, { adding: cmd === "add" }) : null;
+  if (cmd === "move" && !Object.keys(early).length) throw new Stop("LOOP_BAD_ARGS", "move needs at least one change: --state, --on, --due, --link, --hers/--mine, --title or --next");
+  const api = await client(origin, passcode);
+  const loops = async () => (await api("/open-loops")).j?.data?.loops ?? [];
+  // POST/PUT answer with the stored row; only GET carries its state (Boss OS's stateOf), so read it back once.
+  const reread = async (l) => (await loops()).find((x) => x.id === l.id) ?? { ...l, state: "?" };
+  if (cmd === "list") {
+    const rows = (await loops()).filter((l) => l.status === "open" && (!f.state || l.state === f.state) && (!f.who || (f.who === "hers") === (l.owner === "sequoia")));
+    rows.sort((a, b) => STATES.indexOf(a.state) - STATES.indexOf(b.state) || String(a.next_date ?? "9").localeCompare(String(b.next_date ?? "9")));
+    for (const l of rows) out(rowLine(l));
+    out(`${rows.length} open row${rows.length === 1 ? "" : "s"}`);
+    return;
+  }
+  if (cmd === "add") {
+    const b = { title: args[0].trim(), finish_line: args[0].trim(), business: "personal", ...early };
+    const { r, j } = await api("/open-loops", { method: "POST", body: JSON.stringify(b) });
+    const l = j?.data?.loop;
+    if (!l?.id) throw new Stop("LOOP_REFUSED", "Boss OS saved nothing");
+    out(`${j.data.deduped ? "kept (same title already open)" : r.status === 201 ? "added" : "saved"} ${rowLine(await reread(l))}`);
+    return;
+  }
+  const row = pick(await loops(), args[0]);
+  if (cmd === "done") {
+    const reason = (args[1] ?? "").trim() || `Done, marked by hand ${dayWords(today)}`;
+    await api(`/open-loops/${encodeURIComponent(row.id)}/close`, { method: "POST", body: JSON.stringify({ reason }) });
+    out(`closed ${short(row.id)} · ${row.title} · ${reason}`);
+    return;
+  }
+  const b = early;
+  const { j } = await api(`/open-loops/${encodeURIComponent(row.id)}`, { method: "PUT", body: JSON.stringify(b) });
+  const l = j?.data?.loop;
+  if (!l?.id) throw new Stop("LOOP_REFUSED", "Boss OS saved nothing");
+  out(`moved ${rowLine(await reread(l))}`);
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  run(process.argv.slice(2), {
+    origin: process.env.BOSS_ORIGIN || "https://boss.sequoiataylor.com",
+    passcode: process.env.BOSS_PASSCODE,
+    today: process.env.OPEN_LOOPS_TODAY || todayIn(),
+  }).catch((e) => {
+    if (e instanceof Stop) { console.error(`NAMED STOP [${e.code}] ${e.message}`); process.exit(e.code === "LOOP_BAD_ARGS" ? 64 : 2); }
+    console.error(`NAMED STOP [LOOP_FAILED] ${e?.message ?? e}`); process.exit(2);
+  });
+}

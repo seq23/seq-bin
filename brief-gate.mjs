@@ -152,6 +152,15 @@ const cpovLine=(raw)=>{
   if(specific.length<2)return `CUSTOMER POV is generic: it names no real buyer or moment ("${line}"); say who and when, e.g. "a bride 6 months out, on her phone at 11pm, comparing free checklists"`;
   return null;};
 const CPOV_FIX='Add one line, CUSTOMER POV: <a real buyer in a real moment, 4+ words>, e.g. "CUSTOMER POV: a bride 6 months out, on her phone at 11pm, comparing free checklists", or "CUSTOMER POV: none — <why no customer sees this, 4+ words>" (expert-pov skill, Customer POV; her yes 4 Dec 2026).';
+// ENTAILS (her ask 5 Dec 2026: "why cant u just make sure when i ask for things u r smart enough to know what that entials"):
+// every builder brief lists, as the expert, the parts her ask really includes (2+ parts), so no build starts on a narrow
+// reading of it (Noelle was a "full agent" on paper for 10 days with no browser).
+export const entailsProblem=(txt)=>{const m=String(txt).match(/(?<![`"“'])ENTAILS\s*:[ \t]*([^\n]*)/i);
+  if(!m)return 'no ENTAILS: line';
+  const line=m[1].replace(/\s+(?:[A-Z][A-Z ]{2,}):.*$/,'').trim();
+  const parts=line.split(/\s*(?:;|,|·|\band\b|\s\d+\.\s|\s\(\d+\)\s)\s*/).map(x=>x.trim()).filter(x=>x.split(/\s+/).length>=2);
+  return parts.length<2?`ENTAILS lists ${parts.length} part(s), needs 2+ ("${line}")`:null;};
+const ENTAILS_FIX='Add one line, ENTAILS: <every part her ask really includes, as the expert sees it, 2+ parts split by ; >, e.g. "ENTAILS: a real browser that renders JS; signed-in posting on her accounts; email from her own sender" (CLAUDE.md expert first, the whole ask; her ask 5 Dec 2026).';
 const POV_FIX='Add one line, EXPERT POV: <the veteran this work is judged by, 4+ words, a role and its field>, e.g. "EXPERT POV: Senior iOS engineer who has shipped 50 App Store releases" (CLAUDE.md expert-first rule, her ask 4 Dec 2026).';
 if(process.argv[2]==='--ask-first'){let txt;try{txt=readFileSync(process.argv[3],'utf8')}catch{console.error(`ASK_FIRST: the brief ${process.argv[3]||'(none given)'} could not be read`);process.exit(2)}
   const a=askFirst(txt);if(a.length){console.error('ASK_FIRST: '+a.join('; '));process.exit(2)}process.exit(0)}
@@ -186,7 +195,8 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     if(!cls||(cls!=='NONE'&&classes&&!classes.includes(cls)))need.push(`REVIEW CLASS: none|${(classes||['<class>']).join('|').toLowerCase()} — <why> (the builder copies it into the PR body as Review class: ...; pr-body-template.md carries the form)`);
     const pov=povProblem(i.prompt||'');if(pov)need.push(pov+'. '+POV_FIX);
     const cpov=customerPovProblem(i.prompt||'');if(cpov)need.push(cpov+'. '+CPOV_FIX);
-    if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV); the agent-brief skill has the rest as advice.');process.exit(2);}
+    const ent=entailsProblem(i.prompt||'');if(ent)need.push(ent+'. '+ENTAILS_FIX);
+    if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV, entails); the agent-brief skill has the rest as advice.');process.exit(2);}
     const ask=askFirst(i.prompt||'');
     if(ask.length){console.error(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business, and any build that follows a "discuss" or a diagnosis, is HER call (CLAUDE.md ask-first list, her yes to the redo plan 4 Dec 2026, after the 5 seats nobody asked for). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation (a negation the gate misread), reword it.`);process.exit(2);}
   }

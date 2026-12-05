@@ -18,7 +18,7 @@ body(){ printf '%s\n' "$2" > "$T/b/seq23_boss-os_$1.md"; }
 rev(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os#%s"}}' "$1"; }
 # Every case below carries a real EXPERT POV, CUSTOMER POV and LAWYER POV (her asks 4-5 Dec 2026), so it fails or passes for the reason it names; the
 # POV cases at the end run raw (pov).
-POV='EXPERT POV: Senior payments engineer who reviews refund flows. CUSTOMER POV: none — gate fixtures that no buyer sees. LAWYER POV: payments lawyer for consumer refund terms. '
+POV='ENTAILS: the map entry; its test; the morning email line. EXPERT POV: Senior payments engineer who reviews refund flows. CUSTOMER POV: none — gate fixtures that no buyer sees. LAWYER POV: payments lawyer for consumer refund terms. '
 addpov(){ printf '%s' "$1" | sed "s/\"prompt\":\"/\"prompt\":\"$POV/"; }
 run(){ addpov "$2" | TASK_SHEETS_DIR="$T/tasks" BRIEF_GATE_PR_BODIES="$T/b" BRIEF_GATE_REVIEW_LOG="$T/rounds.tsv" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
 full='THE REVIEW YOU WILL FACE HOW IT BREAKS SELF-PROOF HER WORDS ASKED FOR: “build noelle as she said” NOT ASKED FOR: none EXPERT POV: senior app-store marketer vs top 5 HER YES: “yes go” CLAUDE BECAUSE: needs the browser REVIEW CLASS: none — log wording only'
@@ -146,7 +146,7 @@ run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"R
 run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"recheck https://github.com/seq23/boss-os/pull/707"}}' "a URL-only brief has its PR body read (707 has none): never a review on nothing read"
 # EXPERT POV, builder AND reviewer (her ask 4 Dec 2026): run raw, so the POV in each case is the only one.
 pov(){ echo "$2" | TASK_SHEETS_DIR="$T/tasks" BRIEF_GATE_PR_BODIES="$T/b" BRIEF_GATE_REVIEW_LOG="$T/pov-rounds.tsv" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
-CP='CUSTOMER POV: none — gate fixtures that no buyer sees\nLAWYER POV: tech and IP lawyer for agent tooling'
+CP='ENTAILS: the map entry; its test; the morning email line. CUSTOMER POV: none — gate fixtures that no buyer sees\nLAWYER POV: tech and IP lawyer for agent tooling'
 pb(){ b "$min $1 $CP"; }
 pr(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"%s\\n%s\\nhostile-review this brief file"}}' "$1" "$CP"; }
 pov 2 "$(b "$min")" "a builder brief with no EXPERT POV refused"
@@ -162,9 +162,15 @@ pov 0 "$(pr 'EXPERT POV: Senior lifecycle-email copywriter for Etsy sellers')" "
 pov 0 "$(pb 'EXPERT POV: senior app-store marketer vs top 5 HER YES: “yes go”')" "the POV ends at the next label (HER YES:)"
 pov 2 "$(pb 'EXPERT POV: senior marketer HER YES: “yes go to the store with five apps”')" "a short POV is not padded by the label after it"
 pov 0 "$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"builder","prompt":"%s\\nEXPERT POV: Senior iOS engineer who has shipped 50 App Store releases\\n%s\\nHOW IT BREAKS: x"}}' "$min" "$CP")" "a multi-line brief with the POV on its own line passes"
+# ENTAILS (her ask 5 Dec 2026: "smart enough to know what that entials"): builder briefs list 2+ parts of the whole ask.
+NE='EXPERT POV: Senior UX researcher for consumer apps CUSTOMER POV: none — gate fixtures that no buyer sees'
+pov 2 "$(b "$min $NE")" "a builder brief with no ENTAILS refused"
+pov 2 "$(b "$min $NE ENTAILS: a browser")" "an ENTAILS of one part refused"
+pov 0 "$(b "$min $NE ENTAILS: a real browser; signed-in posting on her accounts")" "an ENTAILS of two parts passes"
+pov 0 "$(pr 'EXPERT POV: Senior lifecycle-email copywriter for Etsy sellers')" "a reviewer brief needs no ENTAILS"
 # CUSTOMER POV, builder AND reviewer (her yes 4 Dec 2026: "YES: add the customer POV"): each case carries a good EXPERT POV,
 # so the customer line is the only reason it passes or fails.
-EP='EXPERT POV: Senior UX researcher for consumer apps'
+EP='ENTAILS: the map entry; its test; the morning email line. EXPERT POV: Senior UX researcher for consumer apps'
 cb(){ b "$min $EP $1"; }
 cr(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"%s\\n%s\\nLAWYER POV: tech and IP lawyer for agent tooling\\nhostile-review this brief file"}}' "$EP" "$1"; }
 pov 2 "$(cb '')" "a builder brief with no CUSTOMER POV refused"
@@ -200,5 +206,5 @@ pov 2 "$(lr 'note the `LAWYER POV:` line')" "the label in backticks is a mention
 # shellcheck disable=SC1112  # the curly apostrophe is the case under test (a typed children’s)
 pov 0 "$(lr 'LAWYER POV: children’s-privacy lawyer (COPPA, FERPA)')" "a children's-privacy lawyer passes"
 pov 0 "$(lr 'lawyer pov: advertising counsel for FTC endorsements')" "counsel in lower case passes"
-pov 0 "$(b "$min EXPERT POV: Senior iOS engineer who ships App Store releases CUSTOMER POV: none — gate fixtures that no buyer sees")" "a builder brief with no LAWYER POV still passes (builder briefs unchanged)"
+pov 0 "$(b "$min EXPERT POV: Senior iOS engineer who ships App Store releases CUSTOMER POV: none — gate fixtures that no buyer sees ENTAILS: the map entry; its test")" "a builder brief with no LAWYER POV still passes (builder briefs unchanged)"
 [ $fail = 0 ] && echo "brief-gate: all ok"; exit $fail

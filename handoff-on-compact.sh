@@ -541,7 +541,24 @@ TRIGGER="${TRIGGER//[^A-Za-z0-9_-]/}"
 LAND_AFTER_BIN="${LAND_AFTER_BIN:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/land-after}"
 if jobs_out="$("$LAND_AFTER_BIN" --status 2>&1)"; then
   if grep -q '^land-after: no open task sheets' <<<"$jobs_out"; then jobs="- none open"
-  else jobs="$(grep -v '^land-after:' <<<"$jobs_out" | grep . | sed 's/^/- /')"; [ -n "$jobs" ] || jobs="- none open"; fi
+  else
+    # 5 Dec 2026 (her ask: the handoff grew to 13,000 words): only LIVE jobs, i.e. a sheet touched in the
+    # last JOBS_DAYS days (default 2) whose line 1 is not finished (LANDED/PASS/DONE/MERGED/CLOSED). The
+    # rest are counted in one line, never listed; `land-after --status` still shows every sheet.
+    jobs_all="$(grep -v '^land-after:' <<<"$jobs_out" | grep .)"; jobs=""; hidden=0; proving=0
+    while IFS= read -r l; do
+      [ -n "$l" ] || continue
+      f="${l##* }"; st="${l#*  }"
+      if [ -f "$f" ] && [ -n "$(find "$f" -mtime -"${JOBS_DAYS:-2}" 2>/dev/null)" ] \
+         && ! grep -qE '^STATUS: (LANDED($|[^-])|PASS|DONE|MERGED|CLOSED|PARKED)' <<<"$st"; then
+        # Landed and waiting on its live check: post-land-check owns it; counted, not listed.
+        if grep -qE '^STATUS: (LANDED-UNCHECKED|COULDNT-CHECK)' <<<"$st"; then proving=$((proving + 1)); else jobs+="- $l"$'\n'; fi
+      else hidden=$((hidden + 1)); fi
+    done <<<"$jobs_all"
+    jobs="${jobs%$'\n'}"; [ -n "$jobs" ] || jobs="- none open"
+    [ "$proving" -gt 0 ] && jobs+=$'\n'"- ($proving landed, waiting on their live check: \`land-after --status | grep -E 'UNCHECKED|COULDNT'\`)"
+    [ "$hidden" -gt 0 ] && jobs+=$'\n'"- ($hidden older or finished task sheets not listed: \`land-after --status\` shows all)"
+  fi
 else
   jobs="- **could not read the jobs** (\`land-after --status\` failed: $(tail -1 <<<"$jobs_out")); run it by hand"
 fi

@@ -436,3 +436,5 @@ unset POST_LAND_TASKS POST_LAND_NOTICE POST_LAND_TODAY
 
 echo "post-land-check: $passes ok, $fails failed"
 [ "$fails" -eq 0 ]
+echo "=== no desktop pop-up (her ruling 5 Dec 2026) ==="
+check "post-land-check never calls osascript; alerts go to a file" eval '! grep -q osascript "$(dirname "$0")/../post-land-check" && grep -q "post-land-alerts.md" "$(dirname "$0")/../post-land-check"'

@@ -121,7 +121,9 @@ mkdir -p "$(dirname "$LOG")" 2>/dev/null
 say() { printf '%s %s\n' "$(TZ=America/Chicago date '+%d %b %H:%M CT')" "$*" | tee -a "$LOG"; }
 notify() {
   if [ -n "${POST_LAND_NOTIFY:-}" ]; then "$POST_LAND_NOTIFY" "$1"; return; fi
-  osascript -e "display notification \"${1//\"/\'}\" with title \"Post-land check\"" >/dev/null 2>&1 || true
+  # Her ruling 5 Dec 2026 ("this post land check bull shit keeps popping up!!!!"): never a desktop pop-up. Each alert
+  # is one line in the log and in ~/Work/tasks/post-land-alerts.md, which the coordinator reads; she sees verdicts in chat.
+  printf '%s %s\n' "$(TZ=America/Chicago date '+%d %b %H:%M CT')" "$1" >> "${POST_LAND_ALERTS:-$HOME/Work/tasks/post-land-alerts.md}" 2>/dev/null || true
 }
 
 [ -n "$PAUSED_UNTIL" ] && say "post-land-check: PAUSED by the owner until $PAUSED_UNTIL ($SKIP_FILE): no form proof or engineering check runs on her Claude usage (those lines stay DUE); outcome checks still run and post their verdicts"

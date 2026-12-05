@@ -70,7 +70,9 @@ export function readDue(text) {
   for (const line of String(text ?? "").split("\n")) {
     const k = KIND_LINE.exec(line); if (!k) continue;
     outcomeLines++;
-    if (k[1] === "DONE" || k[1] === "FAIL") continue;
+    // COULDNT is post-land-check's third verdict ("the check was not run"), as final as DONE or FAIL. Before 5 Dec 2026
+    // it was read as an unknown word, so every land logged OPEN_LOOPS_SYNC_FAILED (exit 3) though its own row was made.
+    if (k[1] === "DONE" || k[1] === "FAIL" || k[1] === "COULDNT") continue;
     const m = k[1] === "DUE" ? DUE_LINE.exec(line) : null;
     if (!m) { unread.push(line.slice(0, 120)); continue; }
     const [, pr, sha, task, by, expect, outcome, check] = m;

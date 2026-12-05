@@ -26,7 +26,7 @@
 #
 # Exit: 0 answered; 76 the credit is used up, refused or did not answer; 69 the credit could not be read;
 # 64 usage; any other ai-run stop (75 RUN_CAP, 124 TIME_CAP) passes through with its line.
-# Knobs (tests and her own use): TALK_MODEL (default: ai-run's opus), TALK_CREDIT_USD (200),
+# Knobs (tests and her own use): TALK_MODEL (default: the plan's kind-5 claude_api model), TALK_CREDIT_USD (200),
 # TALK_CREDIT_FLOOR_USD (1.00), TALK_CREDIT_RESET_DAY (27), TALK_TODAY (YYYY-MM-DD), AI_RUN_LOG, TALK_AI_RUN.
 set -uo pipefail
 
@@ -162,7 +162,7 @@ ARGS="--max-budget-usd $LEFT"
 if [ -n "$RESUME" ]; then ARGS="--resume $RESUME $ARGS"; elif [ "$NEW" -eq 0 ]; then ARGS="--continue $ARGS"; fi
 [ -n "${TALK_MODEL:-}" ] && export AI_RUN_CLAUDE_MODEL="$TALK_MODEL"
 printf '%s' "$MSG" | AI_RUN_CREDIT_NOW=1 AI_RUN_CALLER=talk AI_RUN_IGNORE_PAUSE=1 AI_RUN_LIVE="$LIVE" AI_RUN_CLAUDE_ARGS="$ARGS" \
-  "$AI_RUN" --role brain --cwd "$HOME" > "$TMPD/out" 2>&1 &
+  "$AI_RUN" --kind 5 --cwd "$HOME" > "$TMPD/out" 2>&1 &   # kind 5: her conversations (boss-os chains.json)
 APID=$!
 wait "$APID"; RC=$?
 while kill -0 "$APID" 2>/dev/null; do wait "$APID"; RC=$?; done   # a trap can end the first wait early

@@ -7,8 +7,12 @@
 // Each row's state comes from Boss OS (`state` on GET /api/boss/open-loops, openLoops.mjs stateOf): this file never
 // decides a state itself. Used by open-loops-mirror.mjs (the pinned page) and loop.mjs (the week a day falls in).
 //
-//   Open            weekly rows, Friday to Thursday; each item on its suggested day; a day already past rolls into
-//                   this week marked "from <day>"; a hard deadline only when the row has one ("due Sun 20 Dec").
+//   Open            HER rows only (owner "sequoia"), in weekly rows, Friday to Thursday; each item on its suggested day;
+//                   a day already past rolls into this week marked "from <day>"; a hard deadline only when the row has
+//                   one ("due Sun 20 Dec").
+//   Claude's list   every other open row (owner claude, codex, emp_*...), her ask 5 Dec 2026 ("why are there 99 items on
+//                   open loops for this week?! ... these things need to be on a separate list"): grouped by business,
+//                   past-due rows first, then by date.
 //   Not yet proven  weekly rows by the day of its live check.
 //   Parked, Needs decision   plain lists: nothing there has a day yet.
 // Every weekly row carries the month links in its margin (one per month that has a week), so any month is one tap away.
@@ -20,6 +24,8 @@ export const whose = (l) => (l?.owner === "sequoia" ? "hers" : "mine");
 export const STATE_TABS = Object.freeze([
   ["open", "Open"], ["parked", "Parked"], ["unproven", "Not yet proven"], ["decide", "Needs decision"],
 ]);
+/** The tabs across the top: the four states, then Claude's list (the open rows that are not hers). */
+export const TABS = Object.freeze([...STATE_TABS, ["claude", "Claude's list"]]);
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 86_400_000;
@@ -75,8 +81,9 @@ export function weekRows(rows, today) {
 }
 
 const dot = (l) => { const d = DOTS[whose(l)]; return `<span class="dot ${d.cls}" role="img" aria-label="${d.word}" title="${d.word}"></span>`; };
-function item(l, { day = null, from = null, today, proof = false } = {}) {
-  const meta = [BIZ[l.business] ?? l.business ?? ""];
+function item(l, { day = null, from = null, today, proof = false, dated = false, biz = true } = {}) {
+  const meta = [biz ? BIZ[l.business] ?? l.business ?? "" : ""];
+  if (dated && isDay(l.next_date)) meta.push(`<span class="${l.next_date < today ? "when late" : "when"}">${esc(dayWords(l.next_date))}${l.next_date < today ? ", past its day" : ""}</span>`);
   if (proof) meta.push(prWords(l.proof_pr) || "no PR named");
   if (l.section === "growth") meta.push("growth, until Noelle's plan");
   if (from) meta.push(`${proof ? "check was" : "from"} ${dayWords(from)}`);
@@ -107,6 +114,32 @@ function weeksHtml(rows, today, prefix, { proof = false, empty }) {
   }).join("");
 }
 
+/** Past due: its suggested day or its hard deadline is before today. */
+export const pastDue = (l, today) => (isDay(l.next_date) && l.next_date < today) || (isDay(l.due_date) && l.due_date < today);
+/**
+ * Claude's list: `[{ biz, rows }]`, businesses A to Z by name; in each, past-due rows first, then by suggested day
+ * (earliest first), rows with no day last, then by title. Pure.
+ */
+export function claudeGroups(rows, today) {
+  const groups = new Map();
+  for (const l of rows) {
+    const biz = BIZ[l.business] ?? l.business ?? "No business";
+    if (!groups.has(biz)) groups.set(biz, []);
+    groups.get(biz).push(l);
+  }
+  const day = (l) => (isDay(l.next_date) ? l.next_date : "9999-12-31");
+  const order = (a, b) => Number(pastDue(b, today)) - Number(pastDue(a, today)) || day(a).localeCompare(day(b)) || String(a.title).localeCompare(String(b.title));
+  return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([biz, list]) => ({ biz, rows: list.sort(order) }));
+}
+function claudeHtml(rows, today) {
+  if (!rows.length) return `<p class="none">Nothing open on Claude's list.</p>`;
+  return claudeGroups(rows, today).map((g) => {
+    const late = g.rows.filter((l) => pastDue(l, today)).length;
+    return `<section class="biz"><h2>${esc(g.biz)} <span class="ct">${g.rows.length}${late ? ` · ${late} past due` : ""}</span></h2>` +
+      `<ul class="flat">${g.rows.map((l) => item(l, { today, dated: true, biz: false })).join("")}</ul></section>`;
+  }).join("");
+}
+
 const listHtml = (rows, today, empty) => rows.length
   ? `<ul class="flat">${rows.map((l) => item(l, { today })).join("")}</ul>`
   : `<p class="none">${esc(empty)}</p>`;
@@ -121,20 +154,24 @@ export function buildBoard(loops, { today, stamp = "" }) {
   for (const l of open) (by[l.state] ?? by.decide).push(l);
   const byTitle = (a, b) => (whose(a) === whose(b) ? 0 : whose(a) === "hers" ? -1 : 1) || String(a.title).localeCompare(String(b.title));
   by.parked.sort(byTitle); by.decide.sort(byTitle);
-  const counts = Object.fromEntries(STATE_TABS.map(([k]) => [k, by[k].length]));
-  const thisWeek = weekRows(by.open, today)[0].rows;
-  const hersNow = thisWeek.filter((r) => whose(r.l) === "hers").length;
+  // Her week holds only her rows; every other open row goes on Claude's list (her ask 5 Dec 2026).
+  const claude = by.open.filter((l) => whose(l) !== "hers");
+  by.open = by.open.filter((l) => whose(l) === "hers");
+  const counts = { ...Object.fromEntries(STATE_TABS.map(([k]) => [k, by[k].length])), claude: claude.length };
+  const hersNow = weekRows(by.open, today)[0].rows.length;
   const decideHers = by.decide.filter((l) => whose(l) === "hers").length;
+  const claudeLate = claude.filter((l) => pastDue(l, today)).length;
 
-  const sum = `Week of ${esc(weekWords(weekStart(today)))}: ${hersNow} yours, ${thisWeek.length - hersNow} Claude's` +
+  const sum = `Week of ${esc(weekWords(weekStart(today)))}: ${hersNow} yours · ${counts.claude} on Claude's list${claudeLate ? ` (${claudeLate} past due)` : ""}` +
     (counts.decide ? ` · ${counts.decide} need${counts.decide === 1 ? "s" : ""} a decision${decideHers ? ` (${decideHers} yours)` : ""}` : "");
-  const tabs = STATE_TABS.map(([k], i) => `<input type="radio" name="tab" id="t-${k}" class="tr"${i === 0 ? " checked" : ""}>`).join("") +
-    `<nav class="tabs" aria-label="States">${STATE_TABS.map(([k, w]) => `<label for="t-${k}">${esc(w)} <span class="n">${counts[k]}</span></label>`).join("")}</nav>`;
+  const tabs = TABS.map(([k], i) => `<input type="radio" name="tab" id="t-${k}" class="tr"${i === 0 ? " checked" : ""}>`).join("") +
+    `<nav class="tabs" aria-label="States">${TABS.map(([k, w]) => `<label for="t-${k}">${esc(w)} <span class="n">${counts[k]}</span></label>`).join("")}</nav>`;
   const panels = `<div class="panels">` +
-    `<section class="panel" id="p-open"><p class="key">Each item sits on the day suggested for it, not a deadline; a hard deadline shows only when the item has one.</p>${weeksHtml(by.open, today, "o", { empty: "Nothing planned this week." })}</section>` +
+    `<section class="panel" id="p-open"><p class="key">Only your items. Each sits on the day suggested for it, not a deadline; a hard deadline shows only when the item has one. Claude's and the team's work is on Claude's list.</p>${weeksHtml(by.open, today, "o", { empty: "Nothing of yours planned this week." })}</section>` +
     `<section class="panel" id="p-parked"><p class="key">No day and no chasing. Bring one back when it is wanted.</p>${listHtml(by.parked, today, "Nothing parked.")}</section>` +
     `<section class="panel" id="p-unproven"><p class="key">Landed; a passing next-day live check closes each one by itself, a fail brings it back to Open marked not working.</p>${weeksHtml(by.unproven, today, "u", { proof: true, empty: "No live check due this week." })}</section>` +
     `<section class="panel" id="p-decide"><p class="key">Nobody could place these yet: each needs a decision on how, or a day.</p>${listHtml(by.decide, today, "Nothing waiting on a decision.")}</section>` +
+    `<section class="panel" id="p-claude"><p class="key">Open work owned by Claude and the team, by business; anything past its day comes first in its business.</p>${claudeHtml(claude, today)}</section>` +
     `</div>`;
   const body = `<p class="sum">${sum}</p><p class="legend"><span class="dot hers" aria-hidden="true"></span>Yours <span class="dot mine" aria-hidden="true"></span>Claude's</p>${tabs}${panels}`;
   // Assembled by concatenation only: never String.replace with row text (a "$'" once copied half a page into itself).
@@ -152,12 +189,13 @@ const CSS = `:root{--bg:#fbf8f3;--ink:#2a2622;--muted:#736b63;--line:#e7e0d6;--h
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;box-shadow:0 0 0 1px var(--ring);flex:none;margin:0 6px 0 0;vertical-align:baseline}.dot.hers{background:var(--hers)}.dot.mine{background:var(--mine)}
 .legend .dot.mine{margin-left:10px}
 .tr{position:absolute;opacity:0;pointer-events:none}
-.tabs{position:sticky;top:0;z-index:2;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;background:var(--bg);padding:8px 0;border-bottom:1px solid var(--line)}
+.tabs{position:sticky;top:0;z-index:2;display:grid;grid-template-columns:repeat(5,1fr);gap:4px;background:var(--bg);padding:8px 0;border-bottom:1px solid var(--line)}
 .tabs label{display:flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:4px 6px;border-radius:10px;text-align:center;font-size:14px;line-height:1.2;cursor:pointer;color:var(--muted)}
 .tabs .n{font:12px "IBM Plex Mono",ui-monospace,Menlo,monospace}
-#t-open:checked~.tabs label[for=t-open],#t-parked:checked~.tabs label[for=t-parked],#t-unproven:checked~.tabs label[for=t-unproven],#t-decide:checked~.tabs label[for=t-decide]{background:var(--tab);color:var(--ink);font-weight:600}
-#t-open:focus-visible~.tabs label[for=t-open],#t-parked:focus-visible~.tabs label[for=t-parked],#t-unproven:focus-visible~.tabs label[for=t-unproven],#t-decide:focus-visible~.tabs label[for=t-decide]{outline:2px solid var(--link);outline-offset:2px}
-.panel{display:none}#t-open:checked~.panels #p-open,#t-parked:checked~.panels #p-parked,#t-unproven:checked~.panels #p-unproven,#t-decide:checked~.panels #p-decide{display:block}
+#t-open:checked~.tabs label[for=t-open],#t-parked:checked~.tabs label[for=t-parked],#t-unproven:checked~.tabs label[for=t-unproven],#t-decide:checked~.tabs label[for=t-decide],#t-claude:checked~.tabs label[for=t-claude]{background:var(--tab);color:var(--ink);font-weight:600}
+#t-open:focus-visible~.tabs label[for=t-open],#t-parked:focus-visible~.tabs label[for=t-parked],#t-unproven:focus-visible~.tabs label[for=t-unproven],#t-decide:focus-visible~.tabs label[for=t-decide],#t-claude:focus-visible~.tabs label[for=t-claude]{outline:2px solid var(--link);outline-offset:2px}
+.panel{display:none}#t-open:checked~.panels #p-open,#t-parked:checked~.panels #p-parked,#t-unproven:checked~.panels #p-unproven,#t-decide:checked~.panels #p-decide,#t-claude:checked~.panels #p-claude{display:block}
+.biz h2{font-size:15px;font-weight:600;margin:16px 0 2px;display:flex;align-items:baseline;gap:8px}.biz h2 .ct{font-weight:400}.when{color:var(--ink)}.when.late{color:var(--late);font-weight:600}
 .wk{display:grid;grid-template-columns:9.5rem 1fr 4.8rem;gap:4px 14px;padding:14px 0;border-bottom:1px solid var(--line);scroll-margin-top:72px;position:relative}
 .anchor{position:absolute;top:-72px}
 .lbl{display:flex;flex-direction:column;gap:2px}.wl{font-weight:600;font-size:14px}.tw{font:600 11px "IBM Plex Mono",ui-monospace,Menlo,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--link)}.ct{color:var(--muted);font-size:12px}
@@ -168,4 +206,4 @@ ul.flat .it{grid-template-columns:16px 0 1fr;border-bottom:1px solid var(--line)
 .nx{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.due{color:var(--ink);font-weight:600}.due.late{color:var(--late)}
 .none{color:var(--muted);margin:2px 0}
 @media (max-width:600px){.wk{grid-template-columns:1fr auto;gap:6px 10px}.lbl{flex-direction:row;align-items:baseline;gap:8px;flex-wrap:wrap}.items{grid-column:1/-1;grid-row:2}
-.mo{flex-direction:row;gap:10px;grid-column:2;grid-row:1}.mo a{padding:6px 0}.tabs label{font-size:13px;flex-direction:column;gap:0}}`;
+.mo{flex-direction:row;gap:10px;grid-column:2;grid-row:1}.mo a{padding:6px 0}.tabs{gap:2px}.tabs label{font-size:12px;flex-direction:column;gap:0;padding:4px 2px}}`;

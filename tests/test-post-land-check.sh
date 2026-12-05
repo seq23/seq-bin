@@ -351,6 +351,8 @@ check "…an expired skip date runs the checks as usual" eval '[ "$(POST_LAND_SK
 reset; due_list "$F1
 $E2"; export VERDICT_1="Form proof (production): PASS — contact form received" VERDICT_2="Engineering check: PASS — fine"; run >/dev/null
 check "every ai-run checker (engineering checks, form proofs) asks for Sonnet, its caps, and no connectors" eval '[ -s "$PLC_STORE/ai-env" ] && ! grep -vE "^model=sonnet mcp=none bare= secs=900 runs=200 ignore=1$" "$PLC_STORE/ai-env" | grep -q .'
+reset; rm -f "$PLC_STORE/ai-env"; due_list "$(for i in 11 12 13 14 15; do echo "- ENG-CHECK DUE o/app#$i 0a0b$i — landed under her bypass 23 Nov 2026 11:00 CT; a fresh reviewer checks"; done)"; run >/dev/null
+check "a batch of 5 engineering checks gets 5 minutes a PR (1500 s), not one 900 s cap (seq-bin#184)" grep -q " secs=1500 " "$PLC_STORE/ai-env"
 echo "=== Open Loops 'Landed, waiting on proof' (27 Nov 2026): PASS closes, FAIL returns, unknown or an outage touches nothing ==="
 reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): PASS — saw 4 of 4 decisions acted on"
 check "PASS: the rows waiting on o/app#5 are handed PASS, what it saw and the day" eval '[ "$(orun)" = 0 ] && grep -qx "o/app#5|PASS|saw 4 of 4 decisions acted on|2026-11-25" "$W/store/loops"'

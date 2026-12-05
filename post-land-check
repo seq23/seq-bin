@@ -313,8 +313,12 @@ ENG="$(awk -F'\t' '$1 == "ENG-CHECK"' <<<"$LINES")"
 if [ -n "$ENG" ] && [ -z "$NOW_KEY" ] && take "eng-check-batch"; then
   ran=$((ran + 1)); start="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   list="$(awk -F'\t' '{ print "- " $2 " (merge " $3 "): " $4 }' <<<"$ENG")"
-  say "engineering check: $(wc -l <<<"$ENG" | tr -d ' ') PR(s) in one batch"
-  run_ai "the engineering batch" "$ENG_PROMPT_HEAD
+  n_eng="$(wc -l <<<"$ENG" | tr -d ' ')"
+  say "engineering check: $n_eng PR(s) in one batch"
+  # The 15-minute cap is per CHECK, and the batch is many checks in one run (engineering check on seq-bin#184: 54 PRs
+  # under one 900 s cap left ~16 s a diff). Five minutes a PR, never under 15 minutes nor over 4 hours.
+  eng_secs=$(( n_eng * 300 )); [ "$eng_secs" -lt 900 ] && eng_secs=900; [ "$eng_secs" -gt 14400 ] && eng_secs=14400
+  POST_LAND_MAX_SECS="${POST_LAND_MAX_SECS:-$eng_secs}" run_ai "the engineering batch" "$ENG_PROMPT_HEAD
 $list"
   if [ -z "$DRY" ]; then
     while IFS=$'\t' read -r kind key sha rest; do

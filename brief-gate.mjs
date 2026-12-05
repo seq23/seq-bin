@@ -1,7 +1,7 @@
 // Agent launch gate (her rulings 21-22 Nov 2026; weekend post-mortem 22 Nov: 59% of Fri-Sun spend was general-purpose
 // agents, which skipped this gate and the builder/reviewer 200K compaction cap and ran to 417K context).
 //  1. Work agents must be `builder`, `reviewer`, `helper`, `claude` or `general-purpose` (all carry autoCompactWindow 200K in ~/.claude/agents since 25 Nov 2026; helper added that day for any one-off job). Read-only helpers pass.
-//  2. A builder brief needs only four things (her yes to the redo plan, 4 Dec 2026, plus EXPERT POV, her ask that day): ASKED FOR: "<her words>", a
+//  2. A builder brief needs only four things (her yes to the redo plan, 4 Dec 2026, plus EXPERT POV and CUSTOMER POV, her asks that day): ASKED FOR: "<her words>", a
 //     SCOPE: (or Build:) list, and its REVIEW CLASS line (`REVIEW CLASS: none — <why>` or one of land's classes — <why>;
 //     the words are land's ONE list, REVIEW_CLASSES, read from the land beside this file), which the builder copies into
 //     the PR body as `Review class: ...`. Plus ASK-FIRST (askFirst below): a new agent, seat, persona name or business,
@@ -116,6 +116,28 @@ export const povProblem=(txt)=>{const m=String(txt).match(/EXPERT POV\s*:[ \t]*(
   const specific=words.map(w=>w.toLowerCase().replace(/[^\p{L}\p{N}'-]/gu,'').replace(/'s$/,'')).filter(w=>w&&!POV_GENERIC.has(w)&&!POV_ROLE_WORD.test(w));
   if(specific.length<1)return `EXPERT POV is generic: it names no field ("${line}"); say which veteran, e.g. "Senior lifecycle-email copywriter for Etsy sellers"`;
   return null;};
+// CUSTOMER POV (her ask 4 Dec 2026: "what if the POV i want is that of a consumer or someone who consumes the things i
+// sell?"; her yes: "YES: add the customer POV"): beside EXPERT POV, builder AND reviewer briefs name the buyer who meets the
+// work. Two forms: a real buyer in a real moment (4+ words, 2+ of them saying who and when once generic persona words and
+// filler are set aside), or `none — <why, 4+ words>` for work no customer sees. No list of allowed customers (any noun is a
+// customer: a luthier, a bride); only a stoplist of words that name nobody ("the user", "customers", "our target audience").
+const CPOV_GENERIC=new Set([...POV_GENERIC,...'user users end-user end-users enduser customer customers consumer consumers client clients buyer buyers shopper shoppers visitor visitors audience audiences target targeted persona personas segment segments demographic demographics market prospect prospects lead leads human humans individual individuals anyone anybody everyone everybody somebody typical average normal regular everyday ordinary generic potential ideal end our we us me i you product products app apps site sites website websites service services platform tool tools feature features content experience use uses using used want wants wanting need needs needing like likes would could should will can may might buy buys buying purchase purchases interested interest who whom whose what when where how'.split(' ')]);
+// Every CUSTOMER POV: in the brief is tried (a brief may name the label in prose, e.g. "add the CUSTOMER POV: line"):
+// one good line passes; none good returns the first one's problem. A label in quotes or backticks is a mention, never the line.
+export const customerPovProblem=(txt)=>{const ms=[...String(txt).matchAll(/(?<![`"“'])CUSTOMER POV\s*:[ \t]*(?=([^\n]*))/gi)];
+  if(!ms.length)return 'no CUSTOMER POV: line';
+  const probs=ms.map(m=>cpovLine(m[1]));return probs.includes(null)?null:probs[0];};
+const cpovLine=(raw)=>{
+  const line=raw.split(/\s(?=[A-Z][A-Z ]{2,}[A-Z]\s*:)/)[0].trim();
+  const words=s=>s.split(/[\s/]+/).filter(w=>/[\p{L}\p{N}]/u.test(w));
+  const none=line.match(/^(?:none|n\/a)\b\s*(?:—|–|--|-|:|,)?\s*(.*)$/i);
+  if(none){const why=words(none[1]);return why.length<4?`CUSTOMER POV says none with ${why.length?'a reason of '+why.length+' word(s)':'no reason'}; give why no customer sees this work, 4+ words ("${line}")`:null;}
+  const w=words(line);
+  if(w.length<4)return `CUSTOMER POV has ${w.length} word(s), needs 4+ ("${line}")`;
+  const specific=w.map(x=>x.toLowerCase().replace(/[^\p{L}\p{N}'-]/gu,'').replace(/'s$/,'')).filter(x=>x&&!CPOV_GENERIC.has(x));
+  if(specific.length<2)return `CUSTOMER POV is generic: it names no real buyer or moment ("${line}"); say who and when, e.g. "a bride 6 months out, on her phone at 11pm, comparing free checklists"`;
+  return null;};
+const CPOV_FIX='Add one line, CUSTOMER POV: <a real buyer in a real moment, 4+ words>, e.g. "CUSTOMER POV: a bride 6 months out, on her phone at 11pm, comparing free checklists", or "CUSTOMER POV: none — <why no customer sees this, 4+ words>" (expert-pov skill, Customer POV; her yes 4 Dec 2026).';
 const POV_FIX='Add one line, EXPERT POV: <the veteran this work is judged by, 4+ words, a role and its field>, e.g. "EXPERT POV: Senior iOS engineer who has shipped 50 App Store releases" (CLAUDE.md expert-first rule, her ask 4 Dec 2026).';
 if(process.argv[2]==='--ask-first'){let txt;try{txt=readFileSync(process.argv[3],'utf8')}catch{console.error(`ASK_FIRST: the brief ${process.argv[3]||'(none given)'} could not be read`);process.exit(2)}
   const a=askFirst(txt);if(a.length){console.error('ASK_FIRST: '+a.join('; '));process.exit(2)}process.exit(0)}
@@ -149,13 +171,16 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     const cls=(p.match(/REVIEW CLASS:\s*([A-Z-]+)\s*(?:—|–|--|-|:)\s*\S/)||[])[1];
     if(!cls||(cls!=='NONE'&&classes&&!classes.includes(cls)))need.push(`REVIEW CLASS: none|${(classes||['<class>']).join('|').toLowerCase()} — <why> (the builder copies it into the PR body as Review class: ...; pr-body-template.md carries the form)`);
     const pov=povProblem(i.prompt||'');if(pov)need.push(pov+'. '+POV_FIX);
-    if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV); the agent-brief skill has the rest as advice.');process.exit(2);}
+    const cpov=customerPovProblem(i.prompt||'');if(cpov)need.push(cpov+'. '+CPOV_FIX);
+    if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV); the agent-brief skill has the rest as advice.');process.exit(2);}
     const ask=askFirst(i.prompt||'');
     if(ask.length){console.error(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business, and any build that follows a "discuss" or a diagnosis, is HER call (CLAUDE.md ask-first list, her yes to the redo plan 4 Dec 2026, after the 5 seats nobody asked for). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation (a negation the gate misread), reword it.`);process.exit(2);}
   }
   const prs=prRefs(i.prompt||'');
   if(t==='reviewer'){const pov=povProblem(i.prompt||'');
     if(pov){console.error(`EXPERT_POV_MISSING: ${pov}. A reviewer judges as the field's veteran too. ${POV_FIX}`);process.exit(2);}
+    const cpov=customerPovProblem(i.prompt||'');
+    if(cpov){console.error(`CUSTOMER_POV_MISSING: ${cpov}. A reviewer reads the work as its buyer too, and a failed customer read fails the work. ${CPOV_FIX}`);process.exit(2);}
     const out=[];
     for(const ref of prs){const b=prBody(ref);
       if(b===null){out.push(`${ref}: its PR body could not be read (retry; never a review on nothing read)`);continue}

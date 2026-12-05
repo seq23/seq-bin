@@ -16,7 +16,11 @@ mkdir -p "$T/b"; good='## Self-review
 for n in 539 540 5390; do printf '%s\n' "$good" > "$T/b/seq23_boss-os_$n.md"; done
 body(){ printf '%s\n' "$2" > "$T/b/seq23_boss-os_$1.md"; }
 rev(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os#%s"}}' "$1"; }
-run(){ echo "$2" | TASK_SHEETS_DIR="$T/tasks" BRIEF_GATE_PR_BODIES="$T/b" BRIEF_GATE_REVIEW_LOG="$T/rounds.tsv" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
+# Every case below carries a real EXPERT POV (her ask 4 Dec 2026), so it fails or passes for the reason it names; the
+# POV cases at the end run raw (pov).
+POV='EXPERT POV: Senior payments engineer who reviews refund flows. '
+addpov(){ printf '%s' "$1" | sed "s/\"prompt\":\"/\"prompt\":\"$POV/"; }
+run(){ addpov "$2" | TASK_SHEETS_DIR="$T/tasks" BRIEF_GATE_PR_BODIES="$T/b" BRIEF_GATE_REVIEW_LOG="$T/rounds.tsv" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
 full='THE REVIEW YOU WILL FACE HOW IT BREAKS SELF-PROOF HER WORDS ASKED FOR: “build noelle as she said” NOT ASKED FOR: none EXPERT POV: senior app-store marketer vs top 5 HER YES: “yes go” CLAUDE BECAUSE: needs the browser REVIEW CLASS: none — log wording only'
 run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"some-uncapped-type","prompt":"x"}}' "an agent type with no 200K cap refused"
 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"helper","prompt":"x"}}' "helper (200K cap) passes"
@@ -132,7 +136,7 @@ run 0 "$(rj toolu_ok 'review')" "a refused launch is no round: the next full rev
 run 0 "$(rj toolu_x 'RECHECK OF: F1 on')" "the recheck passes"
 run 2 "$(rj toolu_y 'RECHECK OF: F1 on')" "two started rounds spent: a third refused"
 printf 'x\tseq23/boss-os#705\tfull\ttoolu_z\t%s\n' "$T/missing.jsonl" > "$T/rounds2.tsv"; printf 'x\tseq23/boss-os#705\trecheck\n' >> "$T/rounds2.tsv"; body 705 "$good"
-echo '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F2 on seq23/boss-os#705"}}' | TASK_SHEETS_DIR="$T/tasks" BRIEF_GATE_PR_BODIES="$T/b" BRIEF_GATE_REVIEW_LOG="$T/rounds2.tsv" node brief-gate.mjs >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL a round whose transcript cannot be read was not counted"; fail=1; }
+addpov '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F2 on seq23/boss-os#705"}}' | TASK_SHEETS_DIR="$T/tasks" BRIEF_GATE_PR_BODIES="$T/b" BRIEF_GATE_REVIEW_LOG="$T/rounds2.tsv" node brief-gate.mjs >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL a round whose transcript cannot be read was not counted"; fail=1; }
 # The #245 reviewer's note (4 Dec 2026): "owner/repo PR #N" and the PR's URL spend the same rounds as owner/repo#N.
 body 706 "$good"
 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os PR #706"}}' "a full review written as owner/repo PR #N passes"
@@ -140,4 +144,21 @@ run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"r
 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 on https://github.com/Seq23/Boss-OS/pull/706/files"}}' "the one recheck by URL (any case, /files) passes"
 run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 on seq23/boss-os#706"}}' "a third round as owner/repo#N is refused: all three forms are one PR"
 run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"recheck https://github.com/seq23/boss-os/pull/707"}}' "a URL-only brief has its PR body read (707 has none): never a review on nothing read"
+# EXPERT POV, builder AND reviewer (her ask 4 Dec 2026): run raw, so the POV in each case is the only one.
+pov(){ echo "$2" | TASK_SHEETS_DIR="$T/tasks" BRIEF_GATE_PR_BODIES="$T/b" BRIEF_GATE_REVIEW_LOG="$T/pov-rounds.tsv" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
+pb(){ b "$min $1"; }
+pr(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"%s\\nhostile-review this brief file"}}' "$1"; }
+pov 2 "$(b "$min")" "a builder brief with no EXPERT POV refused"
+pov 2 "$(pr '')" "a reviewer brief with no EXPERT POV refused"
+pov 2 "$(pb 'EXPERT POV: expert')" "a one-word POV refused"
+pov 2 "$(pb 'EXPERT POV: iOS payments engineer')" "a POV under 4 words refused (role and field named)"
+pov 2 "$(pb 'EXPERT POV: someone who knows picture books and their young buyers')" "a POV naming no role refused"
+pov 2 "$(pb 'EXPERT POV: A senior expert with many years of experience')" "a generic POV (no field) refused"
+pov 2 "$(pr 'EXPERT POV: a veteran professional with deep industry expertise')" "a generic reviewer POV refused"
+pov 0 "$(pb 'EXPERT POV: Senior AI agent-operations lead who writes system prompts')" "a real builder POV passes"
+pov 0 "$(pb 'expert pov: veteran family-law attorney in Tennessee courts')" "a real POV in lower case passes"
+pov 0 "$(pr 'EXPERT POV: Senior lifecycle-email copywriter for Etsy sellers')" "a real reviewer POV passes"
+pov 0 "$(pb 'EXPERT POV: senior app-store marketer vs top 5 HER YES: “yes go”')" "the POV ends at the next label (HER YES:)"
+pov 2 "$(pb 'EXPERT POV: senior marketer HER YES: “yes go to the store with five apps”')" "a short POV is not padded by the label after it"
+pov 0 "$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"builder","prompt":"%s\\nEXPERT POV: Senior iOS engineer who has shipped 50 App Store releases\\nHOW IT BREAKS: x"}}' "$min")" "a multi-line brief with the POV on its own line passes"
 [ $fail = 0 ] && echo "brief-gate: all ok"; exit $fail

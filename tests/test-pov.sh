@@ -28,6 +28,10 @@ out="$(POV_DIR="$T/good" "$POV" pricing)"; rc=$?
 out="$(POV_DIR="$T/good" "$POV" LEGAL)"; [ $? -eq 0 ] && grep -q '^# Legal' <<<"$out" && ok "an alias (LEGAL) prints legal-ip" || bad "alias legal"
 POV_DIR="$T/good" "$POV" nonsense >/dev/null 2>"$T/e"; rc=$?
 [ $rc -eq 2 ] && grep -q 'Kinds: legal-ip pricing' "$T/e" && ok "an unknown kind is exit 2 and lists the kinds" || bad "unknown kind rc $rc"
+echo SECRET > "$T/secret.md"; out="$(POV_DIR="$T/good" "$POV" ../secret 2>/dev/null)"; rc=$?
+[ $rc -eq 2 ] && [ -z "$out" ] && ok "a kind with a path (../secret) is refused, exit 2, nothing printed" || bad "traversal rc $rc: $out"
+out="$(POV_DIR="$T/good" "$POV" ../good/pricing 2>/dev/null)"; rc=$?
+[ $rc -eq 2 ] && [ -z "$out" ] && ok "../good/pricing is refused too" || bad "traversal2 rc $rc"
 POV_DIR="$T/good" "$POV" >/dev/null 2>&1; [ $? -eq 2 ] && ok "no argument is usage, exit 2" || bad "no-arg"
 out="$(POV_DIR="$T/good" "$POV" --list)"; [ "$(wc -l <<<"$out")" -eq 2 ] && grep -q '^pricing  *Pricing lead' <<<"$out" && ok "--list gives one line per kind with its expert" || bad "--list: $out"
 mkdir "$T/none"; out="$(POV_DIR="$T/none" "$POV" pricing 2>&1)"; rc=$?

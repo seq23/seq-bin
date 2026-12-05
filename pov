@@ -65,6 +65,8 @@ case "${1:-}" in
     echo "usage: pov <kind> | pov --list | pov --check   (kinds: $(kinds | tr '\n' ' '))" >&2; exit 2 ;;
   *)
     k="$(alias_of "$(tr '[:upper:]' '[:lower:]' <<<"$1")")"
+    # Only a listed kind: a name with a path in it ("../Brains/x") never reads outside the cards folder.
+    kinds | grep -qxF -- "$k" || { echo "pov: no card for '$1'. Kinds: $(kinds | tr '\n' ' ')" >&2; exit 2; }
     [ -f "$DIR/$k.md" ] || { echo "pov: no card for '$1'. Kinds: $(kinds | tr '\n' ' ')" >&2; exit 2; }
     cat "$DIR/$k.md" ;;
 esac

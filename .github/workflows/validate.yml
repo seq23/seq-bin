@@ -83,9 +83,11 @@ jobs:
         run: ./tests/test-pass-line.sh
       - name: the Open Loops mirror hook rebuilds only after Open Loops changes and is never silent on an outage
         run: ./tests/test-open-loops-mirror-hook.sh
-      # 27 Nov 2026 (her words: "a new section on open loops for the not yet proven stuff and move it off the main list").
-      - name: the Open Loops mirror keeps "Landed, waiting on proof" rows off the main list and out of its counts
+      # 5 Dec 2026 (her ask: "start over from ground up ----weekly rows … beginning of week is fri").
+      - name: the Open Loops weekly board puts each row in its Friday-start Central week, by state, with month links
         run: node --test tests/test-open-loops-mirror.mjs
+      - name: loop changes Open Loops in one line and never exits 0 on a refusal or an outage
+        run: node --test tests/test-loop.mjs
       - name: open-loops-proof closes a proving row on PASS, returns it on FAIL, and never closes one on an outage
         run: node --test tests/test-open-loops-proof.mjs
 

@@ -44,6 +44,17 @@ check "outage (vault, network or node crash): told the page may be stale, never 
 run "curl -s https://boss/api/boss/open-loops" "" 1
 check "outage with no output at all: still told" eval 'ctx | grep -q "may be stale: no output"'
 check "…and the hook still exits 0, so it never blocks the session's command" [ "$RC" -eq 0 ]
+run 'loop add "TEST renew the domain" --hers --on fri' "CHANGED /x/index.html (4 open)"
+check "loop add (her one-line edit): rebuilt, told to republish" eval 'calls && ctx | grep -q "^Open Loops changed"'
+run "~/bin/loop move a1b2c3 --state parked" "CHANGED /x/index.html (4 open)"
+check "~/bin/loop move: rebuilt" eval 'calls && ctx | grep -q "^Open Loops changed"'
+run "cd ~/GitHub/boss-os && npm run -s vault:run -- node ~/bin/loop.mjs done a1b2c3" "CHANGED /x/index.html (3 open)"
+check "loop.mjs done through the vault: rebuilt" eval 'calls && ctx | grep -q "^Open Loops changed"'
+run "loop list --hers" "CHANGED /x/index.html (3 open)"
+check "loop list changes nothing: no rebuild" eval '! calls && [ -z "$OUT" ]'
+run "echo keep the loop add going" "CHANGED /x/index.html (3 open)"
+check "the words 'loop add' inside other text: no rebuild" eval '! calls && [ -z "$OUT" ]'
+
 
 [ $((passes+fails)) -ge 10 ] || { echo "FAIL: only $((passes+fails)) checks ran"; exit 1; }
 [ "$fails" -eq 0 ] || { echo "test-open-loops-mirror-hook: $fails failure(s), $passes passed"; exit 1; }

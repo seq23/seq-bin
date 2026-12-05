@@ -102,7 +102,7 @@ function weeksHtml(rows, today, prefix, { proof = false, empty }) {
     const list = w.rows.length ? `<ul>${w.rows.map((r) => item(r.l, { day: r.day, from: r.from, today, proof })).join("")}</ul>` : `<p class="none">${esc(empty)}</p>`;
     return `<section class="wk${i === 0 ? " now" : ""}" id="${prefix}-w-${w.fri}"${firstOfMonth ? ` data-month="${monthKey(w.fri)}"` : ""}>` +
       `${firstOfMonth ? `<span class="anchor" id="${prefix}-m-${monthKey(w.fri)}"></span>` : ""}` +
-      `<div class="lbl"><span class="wl">${esc(weekWords(w.fri))}</span>${i === 0 ? '<span class="tw">This week</span>' : ""}<span class="ct">${w.rows.length || ""}</span></div>` +
+      `<div class="lbl"><span class="wl">${esc(weekWords(w.fri))}</span>${i === 0 ? '<span class="tw">This week</span>' : ""}<span class="ct">${w.rows.length ? `${w.rows.length} item${w.rows.length === 1 ? "" : "s"}` : ""}</span></div>` +
       `<div class="items">${list}</div>${nav}</section>`;
   }).join("");
 }
@@ -158,10 +158,10 @@ const CSS = `:root{--bg:#fbf8f3;--ink:#2a2622;--muted:#736b63;--line:#e7e0d6;--h
 #t-open:checked~.tabs label[for=t-open],#t-parked:checked~.tabs label[for=t-parked],#t-unproven:checked~.tabs label[for=t-unproven],#t-decide:checked~.tabs label[for=t-decide]{background:var(--tab);color:var(--ink);font-weight:600}
 #t-open:focus-visible~.tabs label[for=t-open],#t-parked:focus-visible~.tabs label[for=t-parked],#t-unproven:focus-visible~.tabs label[for=t-unproven],#t-decide:focus-visible~.tabs label[for=t-decide]{outline:2px solid var(--link);outline-offset:2px}
 .panel{display:none}#t-open:checked~.panels #p-open,#t-parked:checked~.panels #p-parked,#t-unproven:checked~.panels #p-unproven,#t-decide:checked~.panels #p-decide{display:block}
-.wk{display:grid;grid-template-columns:9.5rem 1fr 3.2rem;gap:4px 14px;padding:14px 0;border-bottom:1px solid var(--line);scroll-margin-top:72px;position:relative}
+.wk{display:grid;grid-template-columns:9.5rem 1fr 4.8rem;gap:4px 14px;padding:14px 0;border-bottom:1px solid var(--line);scroll-margin-top:72px;position:relative}
 .anchor{position:absolute;top:-72px}
 .lbl{display:flex;flex-direction:column;gap:2px}.wl{font-weight:600;font-size:14px}.tw{font:600 11px "IBM Plex Mono",ui-monospace,Menlo,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--link)}.ct{color:var(--muted);font-size:12px}
-.mo{display:flex;flex-direction:column;gap:2px;font-size:12px;text-align:right}.mo a{text-decoration:none;padding:2px 0}.mo a[aria-current]{font-weight:700;text-decoration:underline}
+.mo{display:flex;flex-direction:column;gap:2px;font-size:12px;text-align:right}.mo a{text-decoration:none;padding:2px 0;white-space:nowrap}.mo a[aria-current]{font-weight:700;text-decoration:underline}
 ul{list-style:none;margin:0;padding:0}.it{display:grid;grid-template-columns:16px 2.4rem 1fr;align-items:baseline;padding:5px 0;overflow-wrap:anywhere}
 ul.flat .it{grid-template-columns:16px 0 1fr;border-bottom:1px solid var(--line);padding:9px 0}
 .dy{color:var(--muted);font-size:13px}.bd{display:flex;flex-direction:column;min-width:0}.tt{font-size:15px}.mt,.nx{color:var(--muted);font-size:13px}

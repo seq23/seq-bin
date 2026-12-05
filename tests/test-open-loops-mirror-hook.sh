@@ -46,7 +46,9 @@ check "outage with no output at all: still told" eval 'ctx | grep -q "may be sta
 check "…and the hook still exits 0, so it never blocks the session's command" [ "$RC" -eq 0 ]
 run 'loop add "TEST renew the domain" --hers --on fri' "CHANGED /x/index.html (4 open)"
 check "loop add (her one-line edit): rebuilt, told to republish" eval 'calls && ctx | grep -q "^Open Loops changed"'
+# shellcheck disable=SC2088
 run "~/bin/loop move a1b2c3 --state parked" "CHANGED /x/index.html (4 open)"
+# shellcheck disable=SC2088
 check "~/bin/loop move: rebuilt" eval 'calls && ctx | grep -q "^Open Loops changed"'
 run "cd ~/GitHub/boss-os && npm run -s vault:run -- node ~/bin/loop.mjs done a1b2c3" "CHANGED /x/index.html (3 open)"
 check "loop.mjs done through the vault: rebuilt" eval 'calls && ctx | grep -q "^Open Loops changed"'

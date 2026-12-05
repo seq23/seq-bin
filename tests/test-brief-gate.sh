@@ -197,6 +197,7 @@ pov 2 "$(lr 'LAWYER POV: senior privacy engineer for schools')" "a LAWYER POV na
 pov 2 "$(lr 'LAWYER POV: lawyer')" "a one-word LAWYER POV refused"
 pov 2 "$(lr 'LAWYER POV: a lawyer with many years of experience')" "a generic LAWYER POV (no field) refused"
 pov 2 "$(lr 'note the `LAWYER POV:` line')" "the label in backticks is a mention, never the line"
+# shellcheck disable=SC1112  # the curly apostrophe is the case under test (a typed children’s)
 pov 0 "$(lr 'LAWYER POV: children’s-privacy lawyer (COPPA, FERPA)')" "a children's-privacy lawyer passes"
 pov 0 "$(lr 'lawyer pov: advertising counsel for FTC endorsements')" "counsel in lower case passes"
 pov 0 "$(b "$min EXPERT POV: Senior iOS engineer who ships App Store releases CUSTOMER POV: none — gate fixtures that no buyer sees")" "a builder brief with no LAWYER POV still passes (builder briefs unchanged)"

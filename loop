@@ -1,0 +1,7 @@
+#!/bin/bash
+# loop — change Open Loops in one line (her ask 5 Dec 2026). Adds the vault (BOSS_PASSCODE) and runs loop.mjs beside
+# this file; see loop.mjs for every command. Example: loop add "Renew the domain" --hers --on fri --due 2026-12-20
+# open-loops-mirror-hook.sh rebuilds the weekly board after any `loop add|move|done`.
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$HOME/GitHub/boss-os" 2>/dev/null || { echo "NAMED STOP [LOOP_NO_VAULT] ~/GitHub/boss-os is missing, so the vault cannot add the passcode" >&2; exit 2; }
+exec npm run -s vault:run -- node "$here/loop.mjs" "$@"

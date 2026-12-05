@@ -545,18 +545,21 @@ if jobs_out="$("$LAND_AFTER_BIN" --status 2>&1)"; then
     # 5 Dec 2026 (her ask: the handoff grew to 13,000 words): only LIVE jobs, i.e. a sheet touched in the
     # last JOBS_DAYS days (default 2) whose line 1 is not finished (LANDED/PASS/DONE/MERGED/CLOSED). The
     # rest are counted in one line, never listed; `land-after --status` still shows every sheet.
-    jobs_all="$(grep -v '^land-after:' <<<"$jobs_out" | grep .)"; jobs=""; hidden=0; proving=0
+    jobs_all="$(grep -v '^land-after:' <<<"$jobs_out" | grep .)"; jobs=""; hidden=0; proving=0; listed=0; more=0
     while IFS= read -r l; do
       [ -n "$l" ] || continue
       f="${l##* }"; st="${l#*  }"
       if [ -f "$f" ] && [ -n "$(find "$f" -mtime -"${JOBS_DAYS:-2}" 2>/dev/null)" ] \
          && ! grep -qE '^STATUS: (LANDED($|[^-])|PASS|DONE|MERGED|CLOSED|PARKED)' <<<"$st"; then
         # Landed and waiting on its live check: post-land-check owns it; counted, not listed.
-        if grep -qE '^STATUS: (LANDED-UNCHECKED|COULDNT-CHECK)' <<<"$st"; then proving=$((proving + 1)); else jobs+="- $l"$'\n'; fi
+        if grep -qE '^STATUS: (LANDED-UNCHECKED|COULDNT-CHECK)' <<<"$st"; then proving=$((proving + 1))
+        # At most JOBS_MAX (default 20) open sheets are listed; the rest are one count line.
+        elif [ "$listed" -lt "${JOBS_MAX:-20}" ]; then jobs+="- $l"$'\n'; listed=$((listed + 1)); else more=$((more + 1)); fi
       else hidden=$((hidden + 1)); fi
     done <<<"$jobs_all"
     jobs="${jobs%$'\n'}"; [ -n "$jobs" ] || jobs="- none open"
     [ "$proving" -gt 0 ] && jobs+=$'\n'"- ($proving landed, waiting on their live check: \`land-after --status | grep -E 'UNCHECKED|COULDNT'\`)"
+    [ "$more" -gt 0 ] && jobs+=$'\n'"- ($more more open task sheets not listed: \`land-after --status\` shows all)"
     [ "$hidden" -gt 0 ] && jobs+=$'\n'"- ($hidden older or finished task sheets not listed: \`land-after --status\` shows all)"
   fi
 else

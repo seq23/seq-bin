@@ -1,7 +1,7 @@
 // Agent launch gate (her rulings 21-22 Nov 2026; weekend post-mortem 22 Nov: 59% of Fri-Sun spend was general-purpose
 // agents, which skipped this gate and the builder/reviewer 200K compaction cap and ran to 417K context).
 //  1. Work agents must be `builder`, `reviewer`, `helper`, `claude` or `general-purpose` (all carry autoCompactWindow 200K in ~/.claude/agents since 25 Nov 2026; helper added that day for any one-off job). Read-only helpers pass.
-//  2. A builder brief needs only three things (her yes to the redo plan, 4 Dec 2026): ASKED FOR: "<her words>", a
+//  2. A builder brief needs only four things (her yes to the redo plan, 4 Dec 2026, plus EXPERT POV, her ask that day): ASKED FOR: "<her words>", a
 //     SCOPE: (or Build:) list, and its REVIEW CLASS line (`REVIEW CLASS: none — <why>` or one of land's classes — <why>;
 //     the words are land's ONE list, REVIEW_CLASSES, read from the land beside this file), which the builder copies into
 //     the PR body as `Review class: ...`. Plus ASK-FIRST (askFirst below): a new agent, seat, persona name or business,
@@ -100,6 +100,23 @@ const refusedLaunch=(id,transcript)=>{if(!id||!transcript)return false;
   return false};
 // The Codex launcher (build-phases) runs the same screen on its brief file: `node brief-gate.mjs --ask-first <file>`
 // prints each hit and exits 2, or exits 0; an unreadable file exits 2 (never a pass on nothing read).
+// EXPERT POV (her ask 4 Dec 2026: "we need to make sure we have a system for instilling POVs when u do work to make sure it
+// is good the first time"; 29 Nov: "u r supposed to enact the correct POV everytime u do a job"). #245 dropped it as a stop
+// after 35 refusals; it is back for builder AND reviewer briefs, lenient on form: one line of 4+ words (the brief asked 6; 6 refused real ones like "Senior GitHub Actions security engineer") that names a role
+// and at least one word saying the field (a word that is not a role or filler). Refused: missing, one word, or generic ("a senior expert with years of experience").
+const POV_ROLE=/\b(senior|lead|principal|head|chief|staff|veteran|expert|specialist|engineer|developer|architect|designer|lawyer|attorney|counsel|paralegal|marketer|copywriter|writer|editor|producer|director|manager|strategist|analyst|reviewer|auditor|researcher|scientist|consultant|operator|accountant|cpa|planner|officer|founder|investor|broker|banker|recruiter|teacher|educator|coach|photographer|illustrator|animator|tester|sre|cfo|cto|cmo|ceo|coo|partner|owner|stylist|chef|nurse|doctor|clinician|therapist|pastor|librarian|journalist|publisher|agent)s?\b/i;
+const POV_ROLE_WORD=new RegExp('^'+POV_ROLE.source.replace(/^\\b|\\b$/g,'')+'$','i');
+const POV_GENERIC=new Set('a an the and or of in on at for to with who which that this it its is are be by as from any some many much very really most best good great top world-class seasoned experienced experience expertise years year 20-year 10-year 15-year long-time longtime field relevant appropriate domain industry kind work job task thing things area subject matter professional person someone people knows know knowing skilled highly deep broad general all every one their his her our your my they them whole proper right correct'.split(' '));
+export const povProblem=(txt)=>{const m=String(txt).match(/EXPERT POV\s*:[ \t]*([^\n]*)/i);
+  if(!m)return 'no EXPERT POV: line';
+  const line=m[1].split(/\s(?=[A-Z][A-Z ]{2,}[A-Z]\s*:)/)[0].trim();
+  const words=line.split(/[\s/]+/).filter(w=>/[\p{L}\p{N}]/u.test(w));
+  if(words.length<4)return `EXPERT POV has ${words.length} word(s), needs 4+ ("${line}")`;
+  if(!POV_ROLE.test(line))return `EXPERT POV names no role (Senior …, … lead, engineer, designer, lawyer, marketer, copywriter …): "${line}"`;
+  const specific=words.map(w=>w.toLowerCase().replace(/[^\p{L}\p{N}'-]/gu,'').replace(/'s$/,'')).filter(w=>w&&!POV_GENERIC.has(w)&&!POV_ROLE_WORD.test(w));
+  if(specific.length<1)return `EXPERT POV is generic: it names no field ("${line}"); say which veteran, e.g. "Senior lifecycle-email copywriter for Etsy sellers"`;
+  return null;};
+const POV_FIX='Add one line, EXPERT POV: <the veteran this work is judged by, 4+ words, a role and its field>, e.g. "EXPERT POV: Senior iOS engineer who has shipped 50 App Store releases" (CLAUDE.md expert-first rule, her ask 4 Dec 2026).';
 if(process.argv[2]==='--ask-first'){let txt;try{txt=readFileSync(process.argv[3],'utf8')}catch{console.error(`ASK_FIRST: the brief ${process.argv[3]||'(none given)'} could not be read`);process.exit(2)}
   const a=askFirst(txt);if(a.length){console.error('ASK_FIRST: '+a.join('; '));process.exit(2)}process.exit(0)}
 let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
@@ -121,8 +138,8 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
   if(t==='builder'){
     const need=[];
     // LIGHTER (her yes to the redo plan, 4 Dec 2026, item 9: "a brief needs only your words and the scope"): her words,
-    // the scope and the review class. The reviewer-POV sections, EXPERT POV, NOT ASKED FOR and HER YES are the
-    // agent-brief skill's advice, no longer launch stops (35 launches were refused for them on 4 Dec).
+    // the scope, the review class and (her later ask the same day) EXPERT POV. The reviewer-POV sections, NOT ASKED FOR
+    // and HER YES are the agent-brief skill's advice, no longer launch stops (35 launches were refused for them on 4 Dec).
     if(!/ASKED FOR:\s*["“][^"”]{8,}["”]/.test(p))need.push('ASKED FOR: "<her own words, verbatim, in quotes>" (what she asked for, never my summary)');
     if(!/(^|\n|\s)(SCOPE|BUILD)\s*:\s*\S/.test(p))need.push('SCOPE: <what this builds, item by item> (a "Build:" list counts)');
     // The class words are land's ONE list (REVIEW_CLASSES in the land beside this file). Unreadable: any one word passes,
@@ -131,12 +148,14 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     try{const m=readFileSync(new URL('./land',import.meta.url),'utf8').match(/^REVIEW_CLASSES="([a-z|-]+)"$/m);if(m)classes=m[1].toUpperCase().split('|');}catch{}
     const cls=(p.match(/REVIEW CLASS:\s*([A-Z-]+)\s*(?:—|–|--|-|:)\s*\S/)||[])[1];
     if(!cls||(cls!=='NONE'&&classes&&!classes.includes(cls)))need.push(`REVIEW CLASS: none|${(classes||['<class>']).join('|').toLowerCase()} — <why> (the builder copies it into the PR body as Review class: ...; pr-body-template.md carries the form)`);
-    if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class); the agent-brief skill has the rest as advice.');process.exit(2);}
+    const pov=povProblem(i.prompt||'');if(pov)need.push(pov+'. '+POV_FIX);
+    if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV); the agent-brief skill has the rest as advice.');process.exit(2);}
     const ask=askFirst(i.prompt||'');
     if(ask.length){console.error(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business, and any build that follows a "discuss" or a diagnosis, is HER call (CLAUDE.md ask-first list, her yes to the redo plan 4 Dec 2026, after the 5 seats nobody asked for). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation (a negation the gate misread), reword it.`);process.exit(2);}
   }
   const prs=prRefs(i.prompt||'');
-  if(t==='reviewer'){
+  if(t==='reviewer'){const pov=povProblem(i.prompt||'');
+    if(pov){console.error(`EXPERT_POV_MISSING: ${pov}. A reviewer judges as the field's veteran too. ${POV_FIX}`);process.exit(2);}
     const out=[];
     for(const ref of prs){const b=prBody(ref);
       if(b===null){out.push(`${ref}: its PR body could not be read (retry; never a review on nothing read)`);continue}

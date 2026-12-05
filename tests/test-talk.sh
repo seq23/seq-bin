@@ -131,6 +131,9 @@ check "the reply is shown once" [ "$(grep -c 'TALK-REPLY one' "$TMP/so")" -eq 1 
 check "the cost line" grep -qxF "this turn ~\$0.01 · used this month \$12.51 of \$200.00" "$TMP/so"
 check "claude ran in HOME" [ "$(cat "$TMP/claude-pwd")" = "$TMP/home" ]
 check "with -p and --continue" grep -qE -- '^-p .*--continue' "$TMP/claude-args.log"
+K5="$(node --input-type=module -e 'const [f] = process.argv.slice(-1); const { pathToFileURL } = await import("node:url");
+  const { chainFor } = await import(pathToFileURL(f).href); console.log(chainFor(5).find((s) => s.lane === "claude_api").modelId);' "$AI_RUN_CHAINS_MJS")"
+check "on the plan's kind-5 (her conversations) claude_api model, $K5" grep -qE -- "^-p --model $K5 " "$TMP/claude-args.log"
 check "…and the message on stdin" [ "$(cat "$TMP/claude-stdin")" = "what did I say" ]
 absent "with no permission flag of its own (her settings decide)" grep -qE -- '--dangerously-skip-permissions|--permission-mode' "$TMP/claude-args.log"
 check "the usage log has the turn as caller=talk with its cost" grep -qE $'engine=claude-credit\tcaller=talk\texit=0\tcost_usd=0.012300' "$LOG"

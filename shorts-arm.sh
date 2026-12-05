@@ -38,7 +38,7 @@ echo $$ > "$LOCK/pid"
 trap 'rm -rf "$LOCK"' EXIT
 
 # OWNER RULING 3 Nov 2026: Codex does the hands-on work, Claude only the brains. The arming is a
-# worker (`ai-run --role worker --routine`) in how-we-know; the email to her goes out afterwards from a
+# kind-4 worker (`ai-run --kind 4 --routine`: public writing in bulk, boss-os chains.json) in how-we-know; the email to her goes out afterwards from a
 # Claude brain run, because her Gmail is a claude.ai connector Codex cannot reach. The worker walks her
 # model plan (draft 3, 4 Dec 2026: Codex -> agy Gemini -> agy Sonnet -> Claude -> credit); as routine work
 # it runs during her day, so a Codex reset within 24 hours with agy out WAITS (exit 75
@@ -67,7 +67,7 @@ You are the hands-on worker. Do NOT send the email in the Notify section — you
 Gmail. Write its body (under 150 words) as your final message, between a line holding only
 NOTIFY-BEGIN and a line holding only NOTIFY-END, and then the required final line. The wrapper
 has it emailed."
-"$AI_RUN" --role worker --routine --cwd "$REPO" --network --out "$RUN_LOG" -- "$WORK_PROMPT" < /dev/null > /dev/null 2>&1
+"$AI_RUN" --kind 4 --routine --cwd "$REPO" --network --out "$RUN_LOG" -- "$WORK_PROMPT" < /dev/null > /dev/null 2>&1
 RC=$?
 say "=== worker exited rc=$RC ==="
 if [ "$RC" -eq 75 ] || [ "$RC" -eq 69 ] || [ "$RC" -eq 76 ]; then

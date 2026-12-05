@@ -56,7 +56,7 @@ $(cat ~/bin/pnp-listings-job.md)
 $offers
 
 $(cat "$REAL/list.txt" 2>/dev/null || echo "REAL WORK ON THIS MAC: none could be listed today; use the site photos as before.")"
-# ai-run --role brain (Claude), a NAMED EXCEPTION to the 3 Nov 2026 ruling (Codex does the hands-on
+# ai-run --kind 4 --role brain (the kind's Claude lanes: the Chrome flags keep it on Claude), a NAMED EXCEPTION to the 3 Nov 2026 ruling (Codex does the hands-on
 # work): this job drives her own Chrome through Claude in Chrome, which only Claude can reach. Same
 # flags as before: Chrome tools only, no permission bypass.
 # A Claude usage limit never ends the day's run (her word 13 Nov 2026: "not get stopped b/c of usage
@@ -71,7 +71,7 @@ while :; do
   try=$((try + 1))
   mark=$(wc -l < "$LOG" 2>/dev/null || echo 0)
   printf "%s" "$PROMPT" | AI_RUN_NO_CREDIT=1 AI_RUN_CLAUDE_MODEL=$model AI_RUN_CLAUDE_ARGS='--chrome --allowedTools=mcp__claude-in-chrome__*' \
-    ~/bin/ai-run --role brain --cwd ~ --out "$LOG" > /dev/null 2>&1
+    ~/bin/ai-run --kind 4 --role brain --cwd ~ --out "$LOG" > /dev/null 2>&1
   new=$(tail -n +$((mark + 1)) "$LOG")
   last=$(printf "%s\n" "$new" | grep -E "^(RESULT|STOP):" | tail -1)
   echo "$(date) try $try ($model): ${last:-no result}" >> "$LOG"

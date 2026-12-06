@@ -6,7 +6,7 @@
 // on CHANGED, the session publishes <dir>/index.html to https://claude.ai/artifact/QhkCPRzzuNm9Kd1ystTuDd
 // (open-loops-mirror-hook.sh tells it to). That is the whole job.
 // Layout: her ask 5 Dec 2026, rebuilt from the ground up (see open-loops-board.mjs). Every run appends one line,
-// `STATES open=N parked=N unproven=N decide=N claude=N <iso>` (open = her rows; claude = Claude's list), to ~/Library/Logs/open-loops/mirror.log: the outcome check.
+// `STATES open=N parked=N unproven=N decide=N claude=N spine=N <iso>` (open = her rows; claude = Claude's list; spine = months down the spine, 12+), to ~/Library/Logs/open-loops/mirror.log: the outcome check.
 // Env (tests): OPEN_LOOPS_MIRROR_DIR, OPEN_LOOPS_LOG, BOSS_ORIGIN, OPEN_LOOPS_TODAY (YYYY-MM-DD).
 import fs from "node:fs"; import crypto from "node:crypto"; import os from "node:os"; import path from "node:path";
 import { buildBoard, todayIn, TZ } from "./open-loops-board.mjs";
@@ -38,5 +38,5 @@ fs.writeFileSync(`${DIR}/index.html`, html);
 const hash = crypto.createHash("sha256").update(body).digest("hex").slice(0, 16);
 const last = fs.existsSync(`${DIR}/last.hash`) ? fs.readFileSync(`${DIR}/last.hash`, "utf8").trim() : "";
 fs.writeFileSync(`${DIR}/last.hash`, hash);
-try { fs.mkdirSync(path.dirname(LOG), { recursive: true }); fs.appendFileSync(LOG, `STATES open=${counts.open} parked=${counts.parked} unproven=${counts.unproven} decide=${counts.decide} claude=${counts.claude} ${new Date().toISOString()}\n`); } catch { /* the page is the job; the log is its receipt */ }
+try { fs.mkdirSync(path.dirname(LOG), { recursive: true }); fs.appendFileSync(LOG, `STATES open=${counts.open} parked=${counts.parked} unproven=${counts.unproven} decide=${counts.decide} claude=${counts.claude} spine=${counts.spine} ${new Date().toISOString()}\n`); } catch { /* the page is the job; the log is its receipt */ }
 console.log(hash === last ? `UNCHANGED ${open.length} open` : `CHANGED ${DIR}/index.html (${open.length} open)`);

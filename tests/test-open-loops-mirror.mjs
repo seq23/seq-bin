@@ -2,7 +2,7 @@
 // Proves: weeks start on Friday in Central time (a clock change and New Year included); every item sits in the week of
 // its suggested day, a past day rolls into this week marked "from"; red dot = hers, yellow = Claude's; the Open tab
 // holds only her rows and every other open row (claude, codex, emp_*) is on Claude's list, by business, past-due
-// first, then by day; the five tabs count the rows sent; every weekly row carries a link to every month and each link lands on a real anchor; row text
+// first, then by day; the five tabs count the rows sent; every weekly panel has one month spine down its left with all 12 months from this week's, each landing on its heading (one month, a gap, or no rows included); row text
 // is escaped and only http(s) links are drawn; an unreadable list or a row with no state is a NAMED STOP and writes
 // no page; each run logs one STATES line (the outcome check).
 // Run: node --test tests/test-open-loops-mirror.mjs
@@ -60,6 +60,8 @@ async function mirror(status, loops, env = {}) {
   return { ...out, dir, log: fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "", html: fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "" };
 }
 const panel = (html, k) => html.split(`id="p-${k}"`)[1]?.split('<section class="panel"')[0] ?? "";
+const spineLinks = (p) => [...(p.match(/<nav class="spine"[^>]*>(.*?)<\/nav>/)?.[1] ?? "").matchAll(/href="#([^"]+)"/g)].map((m) => m[1]);
+const YEAR = ["2026-12", "2027-01", "2027-02", "2027-03", "2027-04", "2027-05", "2027-06", "2027-07", "2027-08", "2027-09", "2027-10", "2027-11"];
 const weekOf = (html, fri) => html.split(`id="o-w-${fri}"`)[1]?.split('<section class="wk')[0] ?? "";
 
 test("weeks start on Friday: Thu is the old week, Fri the new one, across a clock change and New Year", () => {
@@ -120,14 +122,10 @@ test("the board: five tabs with true counts, her items in their Friday weeks, mo
   const jan = weekOf(html, "2027-01-08");
   assert.match(jan, /due Sun 10 Jan/);
   assert.match(jan, /href="https:\/\/example\.test\/a\?b=1&amp;c=2"/);
-  // every weekly row of Open carries every month, and every month link lands on a real anchor
+  // the month spine: all 12 months down the left of Open, each landing on its own heading (see the spine tests below)
   const openPanel = panel(html, "open");
-  const weeks = openPanel.split('<section class="wk').slice(1);
-  assert.equal(weeks.length, 3);
-  for (const w of weeks) assert.deepEqual([...w.matchAll(/href="#(o-m-[\d-]+)"/g)].map((m) => m[1]), ["o-m-2026-12", "o-m-2027-01"]);
-  for (const id of ["o-m-2026-12", "o-m-2027-01"]) assert.match(html, new RegExp(`<span class="anchor" id="${id}">`));
-  assert.match(openPanel, /aria-current="true">Jan 2027</);
-  assert.match(openPanel, /aria-current="true">Dec</);
+  assert.equal(openPanel.split('<section class="wk').length - 1, 3);
+  assert.deepEqual(spineLinks(openPanel), YEAR.map((k) => `o-m-${k}`));
   // the other three states
   assert.match(panel(html, "parked"), /TEST idea/);
   assert.match(panel(html, "parked"), /TEST grow<\/span><span class="mt">Spry Labs · growth, until Noelle&#39;s plan/);
@@ -137,7 +135,7 @@ test("the board: five tabs with true counts, her items in their Friday weeks, mo
   assert.match(html, /TEST &lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.doesNotMatch(html, /<script|javascript:/);
   // the outcome check's receipt
-  assert.match(log, /^STATES open=5 parked=2 unproven=1 decide=1 claude=7 \d{4}-/m);
+  assert.match(log, /^STATES open=5 parked=2 unproven=1 decide=1 claude=7 spine=12 \d{4}-/m);
 });
 
 test("her week holds only her rows: claude, codex and emp_* rows are never on the Open tab", async () => {
@@ -179,7 +177,7 @@ test("the same list twice is UNCHANGED (the stamp is outside the hash)", async (
 
 test("empty states say so in place; a tab is never missing", () => {
   const { html, counts } = buildBoard([L("p", { section: "parked", state: "parked", next_date: null })], { today: TODAY });
-  assert.deepEqual(counts, { open: 0, parked: 1, unproven: 0, decide: 0, claude: 0 });
+  assert.deepEqual(counts, { open: 0, parked: 1, unproven: 0, decide: 0, claude: 0, spine: 12 });
   assert.match(html, /Nothing of yours planned this week\./);
   assert.match(html, /Nothing open on Claude's list\./);
   assert.match(html, /Nothing waiting on a decision\./);
@@ -199,4 +197,39 @@ test("a row with no state (an older Boss OS) is a NAMED STOP, never a guessed st
   assert.equal(code, 2);
   assert.match(o, /NAMED STOP \[LOOPS_NO_STATE\]/);
   assert.equal(html, "");
+});
+
+// Her catch 6 Dec 2026: "the months of the year are not going down the spine to select" (again). The spine was built
+// from the months that held a row, so it shrank to "Dec, Apr" once her week lost Claude's rows (#262) and vanished
+// entirely when one month was left. Each case below is a shape that broke it: one month, months with a gap, no rows.
+for (const [name, rows] of [
+  ["one month only", [L("a", { owner: "sequoia", next_date: "2026-12-08" })]],
+  ["two months with a gap (Dec, Apr)", [L("a", { owner: "sequoia", next_date: "2026-12-08" }), L("b", { owner: "sequoia", next_date: "2027-04-30" })]],
+  ["no rows of hers at all", [L("c", { next_date: "2026-12-08" })]],
+]) {
+  test(`the month spine: all 12 months down the left, each one lands, with ${name}`, () => {
+    const { html } = buildBoard(rows, { today: TODAY });
+    for (const [k, pre] of [["open", "o"], ["unproven", "u"]]) {
+      const p = panel(html, k);
+      assert.equal((p.match(/<nav class="spine"/g) ?? []).length, 1, `${k}: one spine per panel, beside every week`);
+      assert.deepEqual(spineLinks(p), YEAR.map((m) => `${pre}-m-${m}`), `${k}: twelve months from this week's`);
+      for (const m of YEAR) assert.equal((html.match(new RegExp(`id="${pre}-m-${m}"`, "g")) ?? []).length, 1, `${pre}-m-${m} lands on exactly one heading`);
+      assert.match(p, /aria-current="date">Dec</);
+      assert.match(p, /<span class="yr">2027<\/span><a href="#[ou]-m-2027-01">Jan</);
+    }
+    assert.match(panel(html, "open"), /<h2 class="mh" id="o-m-2027-02">February 2027<\/h2><p class="none mnone">Nothing planned in February 2027\.<\/p>/);
+  });
+}
+
+test("the month spine keeps a later month that holds a row, after the twelve", () => {
+  const { html } = buildBoard([L("far", { owner: "sequoia", next_date: "2028-03-10" })], { today: TODAY });
+  assert.deepEqual(spineLinks(panel(html, "open")), [...YEAR, "2028-03"].map((m) => `o-m-${m}`));
+  assert.match(html, /id="o-m-2028-03">March 2028<\/h2><section class="wk" id="o-w-2028-03-10">/);
+});
+
+test("the month spine sits in the page's CSS: sticky down the left, on a phone too", () => {
+  const { html } = buildBoard(LOOPS, { today: TODAY });
+  assert.match(html, /\.cal\{display:grid;grid-template-columns:4\.2rem minmax\(0,1fr\)/);
+  assert.match(html, /\.spine\{position:sticky;[^}]*flex-direction:column/);
+  assert.match(html, /@media \(max-width:600px\)\{\.cal\{grid-template-columns:2\.9rem minmax\(0,1fr\)/);
 });

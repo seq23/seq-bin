@@ -135,7 +135,7 @@ test("the board: five tabs with true counts, her items in their Friday weeks, mo
   assert.match(html, /TEST &lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.doesNotMatch(html, /<script|javascript:/);
   // the outcome check's receipt
-  assert.match(log, /^STATES open=5 parked=2 unproven=1 decide=1 claude=7 \d{4}-/m);
+  assert.match(log, /^STATES open=5 parked=2 unproven=1 decide=1 claude=7 spine=12 \d{4}-/m);
 });
 
 test("her week holds only her rows: claude, codex and emp_* rows are never on the Open tab", async () => {
@@ -177,7 +177,7 @@ test("the same list twice is UNCHANGED (the stamp is outside the hash)", async (
 
 test("empty states say so in place; a tab is never missing", () => {
   const { html, counts } = buildBoard([L("p", { section: "parked", state: "parked", next_date: null })], { today: TODAY });
-  assert.deepEqual(counts, { open: 0, parked: 1, unproven: 0, decide: 0, claude: 0 });
+  assert.deepEqual(counts, { open: 0, parked: 1, unproven: 0, decide: 0, claude: 0, spine: 12 });
   assert.match(html, /Nothing of yours planned this week\./);
   assert.match(html, /Nothing open on Claude's list\./);
   assert.match(html, /Nothing waiting on a decision\./);

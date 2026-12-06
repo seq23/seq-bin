@@ -175,7 +175,8 @@ export function buildBoard(loops, { today, stamp = "" }) {
   // Her week holds only her rows; every other open row goes on Claude's list (her ask 5 Dec 2026).
   const claude = by.open.filter((l) => whose(l) !== "hers");
   by.open = by.open.filter((l) => whose(l) === "hers");
-  const counts = { ...Object.fromEntries(STATE_TABS.map(([k]) => [k, by[k].length])), claude: claude.length };
+  // spine = the months down Open's spine (12 or more), logged by the mirror as its outcome receipt.
+  const counts = { ...Object.fromEntries(STATE_TABS.map(([k]) => [k, by[k].length])), claude: claude.length, spine: spineMonths(weekRows(by.open, today), today).length };
   const hersNow = weekRows(by.open, today)[0].rows.length;
   const decideHers = by.decide.filter((l) => whose(l) === "hers").length;
   const claudeLate = claude.filter((l) => pastDue(l, today)).length;

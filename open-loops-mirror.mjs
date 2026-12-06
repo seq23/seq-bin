@@ -4,7 +4,9 @@
 // Run from ~/GitHub/boss-os: npm run -s vault:run -- node ~/bin/open-loops-mirror.mjs
 // Publishing needs the claude.ai Artifact tool, which only an interactive Claude session has (claude -p cannot, 5 Nov 2026):
 // on CHANGED, the session publishes <dir>/index.html to https://claude.ai/artifact/QhkCPRzzuNm9Kd1ystTuDd
-// (open-loops-mirror-hook.sh tells it to). That is the whole job.
+// (open-loops-mirror-hook.sh tells it to), then runs `node ~/bin/open-loops-mirror.mjs --published` to record what is live.
+// CHANGED means "differs from the PUBLISHED page", not "differs from the last build": 6 Dec 2026 a whole day of loop
+// changes never reached the page because a rebuild in the same command reset the old last-build hash. That is the whole job.
 // Layout: her ask 5 Dec 2026, rebuilt from the ground up (see open-loops-board.mjs). Every run appends one line,
 // `STATES open=N parked=N unproven=N decide=N claude=N spine=N <iso>` (open = her rows; claude = Claude's list; spine = months down the spine, 12+), to ~/Library/Logs/open-loops/mirror.log: the outcome check.
 // Env (tests): OPEN_LOOPS_MIRROR_DIR, OPEN_LOOPS_LOG, BOSS_ORIGIN, OPEN_LOOPS_TODAY (YYYY-MM-DD).
@@ -14,6 +16,11 @@ import { buildBoard, todayIn, TZ } from "./open-loops-board.mjs";
 const DIR = process.env.OPEN_LOOPS_MIRROR_DIR || `${os.homedir()}/.boss-os/open-loops-mirror`;
 const LOG = process.env.OPEN_LOOPS_LOG || `${os.homedir()}/Library/Logs/open-loops/mirror.log`;
 const O = process.env.BOSS_ORIGIN || "https://boss.sequoiataylor.com";
+if (process.argv.includes("--published")) { // the session just published index.html: record its hash as live
+  const h = fs.existsSync(`${DIR}/last.hash`) ? fs.readFileSync(`${DIR}/last.hash`, "utf8").trim() : "";
+  if (!h) { console.log("NAMED STOP [NOTHING_BUILT] no page has been built yet, so nothing was published"); process.exit(2); }
+  fs.writeFileSync(`${DIR}/published.hash`, h); console.log(`PUBLISHED ${h}`); process.exit(0);
+}
 const stop = (code, words) => { console.log(`NAMED STOP [${code}] ${words}`); process.exit(2); };
 
 let r, j;
@@ -36,7 +43,7 @@ const { html, body, counts } = buildBoard(all, { today, stamp });
 fs.mkdirSync(DIR, { recursive: true });
 fs.writeFileSync(`${DIR}/index.html`, html);
 const hash = crypto.createHash("sha256").update(body).digest("hex").slice(0, 16);
-const last = fs.existsSync(`${DIR}/last.hash`) ? fs.readFileSync(`${DIR}/last.hash`, "utf8").trim() : "";
+const live = fs.existsSync(`${DIR}/published.hash`) ? fs.readFileSync(`${DIR}/published.hash`, "utf8").trim() : "";
 fs.writeFileSync(`${DIR}/last.hash`, hash);
 try { fs.mkdirSync(path.dirname(LOG), { recursive: true }); fs.appendFileSync(LOG, `STATES open=${counts.open} parked=${counts.parked} unproven=${counts.unproven} decide=${counts.decide} claude=${counts.claude} spine=${counts.spine} ${new Date().toISOString()}\n`); } catch { /* the page is the job; the log is its receipt */ }
-console.log(hash === last ? `UNCHANGED ${open.length} open` : `CHANGED ${DIR}/index.html (${open.length} open)`);
+console.log(hash === live ? `UNCHANGED ${open.length} open` : `CHANGED ${DIR}/index.html (${open.length} open, not yet published)`);

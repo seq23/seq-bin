@@ -1443,7 +1443,7 @@ REVIEW_CLASSES="money|private-data|delete|store|launch|outreach"
 # second copy here. LAND_BODY_CODES is every stop a line fixes (tests/test-land-check.sh fails when one has no
 # template entry, or when a gate raises a code this list lacks); LAND_STATE_CODES are stops no line fixes.
 LAND_TEMPLATE="${LAND_DIR:-$HOME/bin}/pr-body-template.md"
-LAND_BODY_CODES="REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING FORMS_UNDECLARED OUTCOME_UNDECLARED OUTCOME_CHECK_NOT_READ_ONLY NOT_BUILT_UNDECLARED NOT_CLICKED_THROUGH"
+LAND_BODY_CODES="REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING FORMS_UNDECLARED OUTCOME_UNDECLARED OUTCOME_CHECK_NOT_READ_ONLY NOT_BUILT_UNDECLARED NOT_CLICKED_THROUGH ASKED_FOR_UNDECLARED ASKED_FOR_NOT_HER_WORDS ASKED_FOR_UNREAD BUYER_READ_MISSING BUYER_READ_UNREAD"
 LAND_STATE_CODES="LAND_SURFACES_UNREAD STACKED_PR"
 # Of LAND_BODY_CODES, the ones that only WARN (her yes to the redo plan, 4 Dec 2026): every other code still stops.
 # NOT_CLICKED_THROUGH is not one (coordinator's ruling on the #245 review): it is raised only when the diff changes a
@@ -1988,6 +1988,20 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
   if [ "$rc" -eq 0 ]; then NOT_BUILT="$out"
   elif [ -n "$bypass" ]; then NOT_BUILT="UNDECLARED (owner bypass)"
   else body_add NOT_BUILT_UNDECLARED "$out"; fi
+  # ASKED FOR → DONE and BUYER READ (her yes 6 Dec 2026, after 5 of 5 buyer reads said a WKYS Blueprint was not worth
+  # $1,500): quality-gates.mjs names each problem; they stop the land under her bypass too (they are what the work is
+  # judged on, not a review). PRs opened before the checks existed are not asked.
+  local qf qline; qf="$(mktemp)"; printf '%s' "$text" >"$qf"
+  while IFS= read -r qline; do
+    case "$qline" in
+      NOTE$'\t'*) body_note "${qline#NOTE$'\t'}" ;;
+      UNREAD$'\t'*) rm -f "$qf"; BODY_UNREAD="PR #$1: ${qline#UNREAD$'\t'}"; return 75 ;;
+      ?*) body_add "${qline%%$'\t'*}" "${qline#*$'\t'}" ;;
+    esac
+  done < <(node "${LAND_DIR:-$HOME/bin}/quality-gates.mjs" pr --body-file "$qf" \
+    --repo "$(jq -r '.url // "" | capture("github.com/(?<r>[^/]+/[^/]+)/").r // ""' <<<"$3")" \
+    --created "$(jq -r '.createdAt // ""' <<<"$3")" --owner-words "${OWNER_WORDS:-}" 2>&1)
+  rm -f "$qf"
   # CHANGED SCREENS ARE CLICKED THROUGH BEFORE THEY LAND (owner, 6 Nov 2026; loop olp_m6qyb1m4wke6h9dx).
   # 5 Nov 2026 the P&P request form shipped green with a script that never ran: every service showed
   # every section, and only a click would have caught it. So a PR that changes a screen people operate
@@ -2147,7 +2161,7 @@ EXPECT="PR #$PR open into main, with every description line land reads"; LOOK="l
 # CI and mergeability are land's own to read; land-after runs this before it starts anything.
 if [ "$MODE" = check ]; then
   say "land --check: reading PR #$PR's description gates (read-only: nothing is merged, commented, labeled or edited)"
-  PRMETA="$(gh_read '^\{' pr view "$PR" --json state,baseRefName,headRefOid,headRefName,files,body,comments,author,commits,labels,url,changedFiles,additions,deletions)" \
+  PRMETA="$(gh_read '^\{' pr view "$PR" --json state,baseRefName,headRefOid,headRefName,files,body,comments,author,commits,labels,url,createdAt,changedFiles,additions,deletions)" \
     || unverified "$(gh_kind "$(gh_err)")" "PR #$PR could not be read, so nothing about its description is known: $(gh_err)"
   CHECK_STATE="$(jq -r '.state // ""' <<<"$PRMETA")"; HEAD="$(jq -r '.headRefOid // ""' <<<"$PRMETA")"
   case "$CHECK_STATE" in
@@ -2266,7 +2280,7 @@ if [ -n "$NOTGREEN" ]; then
   die "PR #$PR is not green — $(while IFS= read -r l; do printf '%s (%s); ' "$l" "$(ran_kind "${l##*: }")"; done <<<"$NOTGREEN" | sed 's/; $//')"
 fi
 EXPECT="PR #$PR to pass land's description gates and merge cleanly into main"; LOOK="land --check $PR"
-PRMETA="$(gh_read '^\{' pr view "$PR" --json files,body,comments,author,commits,labels,url,changedFiles,additions,deletions,headRefName)" \
+PRMETA="$(gh_read '^\{' pr view "$PR" --json files,body,comments,author,commits,labels,url,createdAt,changedFiles,additions,deletions,headRefName)" \
   || unverified "$(gh_kind "$(gh_err)")" "PR #$PR's files could not be read, so whether it changes a screen is unknown: $(gh_err)"
 PRMETA="$(with_label_history "$PR" <<<"$PRMETA")"
 jq -e '.label_history | type == "array"' <<<"$PRMETA" >/dev/null 2>&1 \

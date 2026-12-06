@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # land's last step for seq-bin fast-forwards the launchd copy: the repo's MAIN checkout (~/bin), never
 # the worktree land runs from (20 Nov 2026: from a ~/GitHub/.wt-* worktree it printed a false
 # "STOPPED: ... is on <branch>, not main" after a good merge).

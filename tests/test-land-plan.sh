@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # land must decide staging / production / suite / blocked from the route, the e2e verdict on the
 # sha, the size of the change, and whether the suite is known red.
 #

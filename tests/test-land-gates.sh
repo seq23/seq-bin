@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # land's gates block (evaluated verbatim) against a real git origin and PR JSON, one negative test per
 # path (rows 6c, 6e, 20 of 20 Nov 2026):
 #   ship-ready  — a PR that changes what people see: no PASS line -> refused; a PASS signed by the

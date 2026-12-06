@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # land, driven end to end against a fake gh and a real git origin — the two defects of 26 Sep 2026.
 #
 # 1. STEP 3 MUTATED HER CHECKOUT. land ran `git checkout main && git pull` in the checkout it was

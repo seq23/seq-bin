@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # shellcheck disable=SC2034,SC2329  # workflow vars and last_duration are used by the queue block eval'd below
 # The merge queue (land's `queue` block): a post-merge run in flight on main is waited for before
 # merging, and a land within 30 minutes of another prints the batch warning. Drives the block

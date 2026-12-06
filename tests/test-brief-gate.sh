@@ -3,6 +3,8 @@
 # shellcheck disable=SC1111  # the curly quotes are her real quote marks, which the gate must accept
 set -u; cd "$(dirname "$0")/.." || exit 1; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; fail=0
 mkdir -p "$T/tasks" "$T/s/subagents"
+# A fixed business map (quality-gates.mjs reads offers from it), so the BUYER BAR cases do not depend on the live map.
+printf '%s' '{"businesses":[{"key":"spry","units":[{"key":"wkys","label":"We Keep You Spry","aliases":["WKYS"],"offers":[{"name":"SPRY AI Blueprint","price":"$1,500","repos":["seq23/WKYS"]}]}]}]}' > "$T/map.json"; export QG_MAP="$T/map.json"
 printf 'STATUS: FAIL seq23/boss-os#539 abc 2026-11-22\n' > "$T/tasks/job.md"
 printf 'STATUS: PASS seq23/boss-os#540 abc 2026-11-22\n' > "$T/tasks/ok.md"
 # PR bodies the claims check reads (BRIEF_GATE_PR_BODIES); a proven Self-review for the PRs the older cases name.
@@ -207,4 +209,11 @@ pov 2 "$(lr 'note the `LAWYER POV:` line')" "the label in backticks is a mention
 pov 0 "$(lr 'LAWYER POV: children’s-privacy lawyer (COPPA, FERPA)')" "a children's-privacy lawyer passes"
 pov 0 "$(lr 'lawyer pov: advertising counsel for FTC endorsements')" "counsel in lower case passes"
 pov 0 "$(b "$min EXPERT POV: Senior iOS engineer who ships App Store releases CUSTOMER POV: none — gate fixtures that no buyer sees ENTAILS: the map entry; its test")" "a builder brief with no LAWYER POV still passes (builder briefs unchanged)"
+# BUYER BAR (her yes 6 Dec 2026): a builder brief naming a sold product carries the buyer's bar, or n/a with a reason.
+E='EXPERT POV: Senior iOS engineer who ships App Store releases CUSTOMER POV: an ops director who paid, reading the PDF ENTAILS: the page; its test'
+pov 2 "$(b "$min fix the WKYS footer $E")" "a brief naming a sold product (WKYS) with no BUYER BAR is refused"
+pov 2 "$(b "$min fix the WKYS footer $E BUYER BAR: good enough")" "a vague BUYER BAR is refused"
+pov 0 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first")" "a full BUYER BAR passes"
+pov 0 "$(b "$min fix the WKYS CI cache $E BUYER BAR: n/a — only the CI workflow changes")" "BUYER BAR n/a with a reason passes"
+pov 0 "$(b "$min fix the boss-os map $E")" "a brief naming no sold product is not asked"
 [ $fail = 0 ] && echo "brief-gate: all ok"; exit $fail

@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # land must re-raise a merge whose push event GitHub dropped, never watch the previous commit's run.
 #
 # 21 Oct 2026, p-n-p #124 (3d4ae11): the merge moved main but GitHub recorded no activity-log entry,

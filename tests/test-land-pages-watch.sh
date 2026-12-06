@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # land must not call a self-deploying repo landed until EVERY one of its Cloudflare builds succeeded.
 #
 # 25 Sep 2026, local-guides-generator #48: main's workflows were green, land printed "nothing to

@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # land ships on the PR's green run ONLY when the merge is the same code (22 Nov 2026, her ask:
 # "make this faster and not sacrifice quality"). Runs land's same_tree block against stub gh/git
 # and checks the decision for each shape, with the skip-everything mutation as a negative proof.

@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # land names the repo from its GitHub remote, not its folder (4 Nov 2026: boss-os's main checkout is
 # ~/.boss-os/runtime, so a worktree off it was named "runtime" and land stopped with "no deploy
 # route"). A path remote (local or test repos) leaves the folder name in charge.

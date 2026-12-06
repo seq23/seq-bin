@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # land --check, the ONE template, and the reviewer list (her words 27 Nov 2026: "forms line in it s description is
 # going to keep tripping you up ... give a root fix to this ---is there a template followed?" and "u need to come up
 # with a set of final rules of what needs a reviewer and what doesnt"; "everything doesnt fucking neeed a reviewr").

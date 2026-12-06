@@ -20,7 +20,7 @@ import { appendFileSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { buyerBarProblem, BUYER_BAR_FIX } from './quality-gates.mjs';
+import { buyerBarProblem, BUYER_BAR_FIX, MUST_FIND_FIX } from './quality-gates.mjs';
 // The PR body: from BRIEF_GATE_PR_BODIES/<owner>_<repo>_<n>.md in tests, else `gh pr view`; null when unreadable.
 const prBody=(ref)=>{const[r,n]=ref.split('#');const d=process.env.BRIEF_GATE_PR_BODIES;
   try{if(d)return readFileSync(join(d,r.replace('/','_')+'_'+n+'.md'),'utf8');
@@ -198,7 +198,7 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     const cpov=customerPovProblem(i.prompt||'');if(cpov)need.push(cpov+'. '+CPOV_FIX);
     const ent=entailsProblem(i.prompt||'');if(ent)need.push(ent+'. '+ENTAILS_FIX);
     // BUYER BAR (her yes 6 Dec 2026: a buyer's read from the beginning, after 5 of 5 readers said WKYS was not worth $1,500).
-    const bb=buyerBarProblem(i.prompt||'');if(bb)need.push(bb+'. '+BUYER_BAR_FIX);
+    const bb=buyerBarProblem(i.prompt||'');if(bb)need.push(bb+'. '+(/^MUST FIND/.test(bb)?MUST_FIND_FIX:BUYER_BAR_FIX));
     if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV, entails); the agent-brief skill has the rest as advice.');process.exit(2);}
     const ask=askFirst(i.prompt||'');
     if(ask.length){console.error(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business, and any build that follows a "discuss" or a diagnosis, is HER call (CLAUDE.md ask-first list, her yes to the redo plan 4 Dec 2026, after the 5 seats nobody asked for). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation (a negation the gate misread), reword it.`);process.exit(2);}

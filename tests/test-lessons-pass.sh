@@ -221,20 +221,24 @@ echo "=== post-land-check runs it on the way out, never changing its exit ==="
 mkdir -p "$W/plc"
 printf '#!/bin/bash\necho "called $*" >> "%s/lessons-calls"; exit "${FAKE_LESSONS_RC:-0}"\n' "$W/plc" > "$W/bin/lessons"; chmod +x "$W/bin/lessons"
 printf '#!/bin/bash\necho "$1" >> "%s/banners"\n' "$W/plc" > "$W/bin/notify"; chmod +x "$W/bin/notify"
+printf '#!/bin/bash\necho "$1 | $2" >> "%s/notices"\n' "$W/plc" > "$W/bin/fake-notice"; chmod +x "$W/bin/fake-notice"
 plc() { POST_LAND_SKIP="$W/plc/no-skip" POST_LAND_DUE_FILE="$W/plc/due.md" POST_LAND_LOG="$W/plc/log" POST_LAND_LOCKS="$W/plc/locks" \
-  POST_LAND_NOTIFY="$W/bin/notify" POST_LAND_TASKS="$W/plc/tasks" POST_LAND_LESSONS="$W/bin/lessons" POST_LAND_AI_RUN="$W/bin/ai-run" POST_LAND_SYNC=true \
+  POST_LAND_NOTIFY="$W/bin/notify" POST_LAND_NOTICE="$W/bin/fake-notice" POST_LAND_TODAY=2026-12-04 POST_LAND_TASKS="$W/plc/tasks" POST_LAND_LESSONS="$W/bin/lessons" POST_LAND_AI_RUN="$W/bin/ai-run" POST_LAND_SYNC=true \
   PATH="$W/bin:$PATH" "$PLC" "$@" </dev/null >/dev/null 2>&1; echo $?; }
 lcalls() { [ -f "$W/plc/lessons-calls" ] && wc -l < "$W/plc/lessons-calls" | tr -d ' ' || echo 0; }
 mkdir -p "$W/plc/tasks"; printf '# Post-land checks\n\n- nothing due here\n' > "$W/plc/due.md"
 check "a nightly run with nothing due (exit 0) calls lessons-pass once" eval '[ "$(plc)" = 0 ] && [ "$(lcalls)" = 1 ]'
 check "lessons-pass failing (exit 3) leaves post-land-check at 0, named in its log and a banner" \
   eval '[ "$(FAKE_LESSONS_RC=3 plc)" = 0 ] && [ "$(lcalls)" = 2 ] && grep -q "NAMED STOP \[LESSONS_NOT_WRITTEN\]" "$W/plc/log" && grep -q "^Lessons pass did not finish" "$W/plc/banners"'
-check "--dry-run never calls it" eval '[ "$(plc --dry-run)" = 0 ] && [ "$(lcalls)" = 2 ]'
-check "--now (land's single form proof) never calls it" eval 'plc --now o/x#1 >/dev/null; [ "$(lcalls)" = 2 ]'
+check "the stop is one Notices line on her morning email, with the exit code, once that day" \
+  eval 'grep -qx "lessons-not-written-2026-12-04 | The nightly lessons pass for 2026-12-04 did not finish (exit 3): no check lines were drafted from that day.s failures yet. The 05:00 lessons-adopt run tries the day again; see ~/Work/tasks/lessons/2026-12-04.md." "$W/plc/notices" && [ "$(FAKE_LESSONS_RC=3 plc)" = 0 ] && [ "$(wc -l < "$W/plc/notices" | tr -d " ")" = 1 ] && grep -q "did not finish (exit 3)" "$W/plc/log"'
+check "a lessons-pass that finishes writes no Notices line" eval 'rm -rf "$W/plc/locks"; [ "$(plc)" = 0 ] && [ "$(wc -l < "$W/plc/notices" | tr -d " ")" = 1 ]'
+check "--dry-run never calls it" eval '[ "$(plc --dry-run)" = 0 ] && [ "$(lcalls)" = 4 ]'
+check "--now (land's single form proof) never calls it" eval 'plc --now o/x#1 >/dev/null; [ "$(lcalls)" = 4 ]'
 printf '# Post-land checks\n\n- FORM-PROOF DUE o/site#1 abc123 — forms: contact form; deployed 26 Nov 2026 10:00 CT\n' > "$W/plc/due.md"
 printf '#!/bin/bash\ncase "$1 $2" in "api user") echo me;; "api --paginate") echo "[]";; *) exit 1;; esac\n' > "$W/bin/gh"; chmod +x "$W/bin/gh"
 check "a night with a line left unproved keeps its own exit 1 (lessons-pass ok or failing)" \
-  eval '[ "$(plc)" = 1 ] && rm -rf "$W/plc/locks" && [ "$(FAKE_LESSONS_RC=5 plc)" = 1 ] && [ "$(lcalls)" = 4 ]'
+  eval '[ "$(plc)" = 1 ] && rm -rf "$W/plc/locks" && [ "$(FAKE_LESSONS_RC=5 plc)" = 1 ] && [ "$(lcalls)" = 6 ]'
 
 echo "lessons-pass: $passes ok, $fails failed"
 [ "$passes" -gt 0 ] && [ "$fails" -eq 0 ]

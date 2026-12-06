@@ -248,7 +248,51 @@ take() { # $1 key -> rc 1 when another run holds it
 }
 # On the way out of a nightly run (every exit below, "nothing due" included), after the verdicts: lessons-pass drafts
 # check lines from the day's failures. Its exit never changes this script's (an EXIT trap keeps the exit code).
-trap 'for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; [ -n "$NOW_KEY$DRY$SAME_KEY$OUTCOMES_ONLY" ] || "${POST_LAND_LESSONS:-$HOME/bin/lessons-pass}" >> "$LOG" 2>&1 || { say "NAMED STOP [LESSONS_NOT_WRITTEN] lessons-pass did not finish; see ~/Work/tasks/lessons"; notify "Lessons pass did not finish: see ~/Work/tasks/lessons"; }' EXIT
+# The Notices line on her next morning email (boss-os morning "notices" section). Defined before the EXIT trap so an
+# early exit (nothing due) can still name a stop there. One write per key: a key already
+# written (marker in $LOCKS) is never written twice; NOT CHECKED carries the day, so it shows again each morning.
+NOTICE_CMD="${POST_LAND_NOTICE:-}"
+# outcome-notice.mjs takes ONE line of 1 to 300 characters and refuses anything else, so a long or multi-line
+# COULDNT-CHECK reason was never written and she never heard of it (27 Nov 2026 log: NOTICE_UNWRITTEN on each).
+# One line, at most 300 characters (Unicode characters, as the reader counts them): the middle is cut with "…" and the
+# trailing "; look: <link>" kept, so where to look survives; the full text stays in the local log.
+notice_text() { # $1 text -> stdout the one line she is sent
+  python3 -c '
+import re, sys
+t = re.sub(r"\s+", " ", sys.argv[1]).strip()
+if len(t) > 300:
+    m = re.search(r"; look: \S+$", t)
+    tail = m.group(0) if m and len(m.group(0)) <= 120 else ""
+    head = t[: len(t) - len(tail)] if tail else t
+    t = head[: 300 - len(tail) - 1].rstrip() + "…" + tail
+print(t)' "$1"
+}
+notice() { # $1 key  $2 text -> rc 0 written (or already written)
+  local m="$LOCKS/notice-$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')" t
+  [ -e "$m" ] && { say "  (Notices line $1 already written)"; return 0; }
+  t="$(notice_text "$2")"
+  [ -n "$DRY" ] && { say "[dry-run] would write Notices: $t"; return 0; }
+  [ "$t" = "$2" ] || printf '%s Notices (full text, sent cut to one line of %s): %s\n' "$(TZ=America/Chicago date '+%d %b %H:%M CT')" "${#t}" "$2" >> "$LOG"
+  if [ -n "$NOTICE_CMD" ]; then "$NOTICE_CMD" "$1" "$t" </dev/null
+  else (cd "$HOME/.boss-os/runtime" && npm run --silent vault:run -- node scripts/ops/outcome-notice.mjs --key "$1" --text "$t" </dev/null)
+  fi >>"$LOG" 2>&1 || { say "  NAMED STOP [NOTICE_UNWRITTEN] the Notices line for $1 could not be written (see $LOG); the line in the list and the PR comment stand"; return 1; }
+  printf '%s Notices: %s\n' "$(TZ=America/Chicago date '+%d %b %H:%M CT')" "$t" >> "$LOG"   # the line she reads, kept in the local log
+  : > "$m"
+}
+# A lessons-pass that does not finish is NAMED on her next morning email (Notices, once per day; 5 Dec 2026 audit:
+# the 4 Dec stop sat only in this log), with its exit code so the cause can be traced. lessons-adopt (05:00) tries
+# any day still missing first, so the line says that, never a stall nobody sees.
+# shellcheck disable=SC2329 # run by the EXIT trap below
+lessons_on_exit() {
+  [ -n "$NOW_KEY$DRY$SAME_KEY$OUTCOMES_ONLY" ] && return 0
+  "${POST_LAND_LESSONS:-$HOME/bin/lessons-pass}" >> "$LOG" 2>&1
+  local rc=$? day="${TODAY:-${POST_LAND_TODAY:-$(TZ=America/Chicago date +%F)}}"
+  [ "$rc" -eq 0 ] && return 0
+  say "NAMED STOP [LESSONS_NOT_WRITTEN] lessons-pass did not finish (exit $rc); see ~/Work/tasks/lessons"
+  notify "Lessons pass did not finish (exit $rc): see ~/Work/tasks/lessons"
+  notice "lessons-not-written-$day" "The nightly lessons pass for $day did not finish (exit $rc): no check lines were drafted from that day's failures yet. The 05:00 lessons-adopt run tries the day again; see ~/Work/tasks/lessons/$day.md." || true
+}
+trap 'for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; lessons_on_exit' EXIT
 
 # The fixes earlier FAILs still owe, before any new check (and on nights with nothing due).
 if [ -z "$NOW_KEY$SAME_KEY" ] && [ -z "$DRY" ]; then
@@ -417,36 +461,6 @@ sheet_set() { # $1 slug  $2 key  $3 status line  $4 to-done(1|"") — only a she
   head -1 "$f" | grep -qF " $2 " || { say "  (task sheet $1 names another PR on line 1: not changed)"; return 0; }
   tmp="$(mktemp "$TASKS/.$1.XXXXXX")" && { printf '%s\n' "$3"; tail -n +2 "$f"; } > "$tmp" && mv -f "$tmp" "$f"
   if [ -n "${4:-}" ]; then mkdir -p "$TASKS/done"; local d="$TASKS/done/$1.md"; [ -e "$d" ] && d="$TASKS/done/$1.$(date '+%Y%m%d-%H%M%S').md"; mv "$f" "$d"; fi
-}
-# The Notices line on her next morning email (boss-os morning "notices" section). One write per key: a key already
-# written (marker in $LOCKS) is never written twice; NOT CHECKED carries the day, so it shows again each morning.
-NOTICE_CMD="${POST_LAND_NOTICE:-}"
-# outcome-notice.mjs takes ONE line of 1 to 300 characters and refuses anything else, so a long or multi-line
-# COULDNT-CHECK reason was never written and she never heard of it (27 Nov 2026 log: NOTICE_UNWRITTEN on each).
-# One line, at most 300 characters (Unicode characters, as the reader counts them): the middle is cut with "…" and the
-# trailing "; look: <link>" kept, so where to look survives; the full text stays in the local log.
-notice_text() { # $1 text -> stdout the one line she is sent
-  python3 -c '
-import re, sys
-t = re.sub(r"\s+", " ", sys.argv[1]).strip()
-if len(t) > 300:
-    m = re.search(r"; look: \S+$", t)
-    tail = m.group(0) if m and len(m.group(0)) <= 120 else ""
-    head = t[: len(t) - len(tail)] if tail else t
-    t = head[: 300 - len(tail) - 1].rstrip() + "…" + tail
-print(t)' "$1"
-}
-notice() { # $1 key  $2 text -> rc 0 written (or already written)
-  local m="$LOCKS/notice-$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')" t
-  [ -e "$m" ] && { say "  (Notices line $1 already written)"; return 0; }
-  t="$(notice_text "$2")"
-  [ -n "$DRY" ] && { say "[dry-run] would write Notices: $t"; return 0; }
-  [ "$t" = "$2" ] || printf '%s Notices (full text, sent cut to one line of %s): %s\n' "$(TZ=America/Chicago date '+%d %b %H:%M CT')" "${#t}" "$2" >> "$LOG"
-  if [ -n "$NOTICE_CMD" ]; then "$NOTICE_CMD" "$1" "$t" </dev/null
-  else (cd "$HOME/.boss-os/runtime" && npm run --silent vault:run -- node scripts/ops/outcome-notice.mjs --key "$1" --text "$t" </dev/null)
-  fi >>"$LOG" 2>&1 || { say "  NAMED STOP [NOTICE_UNWRITTEN] the Notices line for $1 could not be written (see $LOG); the line in the list and the PR comment stand"; return 1; }
-  printf '%s Notices: %s\n' "$(TZ=America/Chicago date '+%d %b %H:%M CT')" "$t" >> "$LOG"   # the line she reads, kept in the local log
-  : > "$m"
 }
 LOOPS_CMD="${POST_LAND_LOOPS:-}"
 proof_rows() { # $1 key  $2 PASS|FAIL  $3 seen -> rc 0 rows updated (or none waiting) | 1 Open Loops not reached: rows unchanged

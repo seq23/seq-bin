@@ -169,10 +169,22 @@ test("Claude's list groups and orders without the page too (pure)", () => {
   assert.deepEqual(claudeGroups([L("x", { next_date: "2026-12-06" }), L("y", { next_date: "2026-12-07", due_date: TODAY })], TODAY)[0].rows.map((l) => l.id), ["x", "y"]);
 });
 
-test("the same list twice is UNCHANGED (the stamp is outside the hash)", async () => {
+test("CHANGED until published: a rebuild alone never makes it UNCHANGED; after --published the same list is UNCHANGED (stamp outside the hash)", async () => {
   const first = await mirror(200, LOOPS);
   const again = await mirror(200, LOOPS, { dir: first.dir });
-  assert.match(again.o, /^UNCHANGED 16 open/);
+  assert.match(again.o, /^CHANGED .*not yet published/);
+  const pub = await new Promise((resolve) => { const p = spawn(process.execPath, [SCRIPT, "--published"], { env: { ...process.env, OPEN_LOOPS_MIRROR_DIR: first.dir } }); let o = ""; p.stdout.on("data", (c) => (o += c)); p.on("close", (code) => resolve({ code, o })); });
+  assert.equal(pub.code, 0); assert.match(pub.o, /^PUBLISHED [0-9a-f]{16}/);
+  const third = await mirror(200, LOOPS, { dir: first.dir });
+  assert.match(third.o, /^UNCHANGED 16 open/);
+  const changed = await mirror(200, [...LOOPS, L("new_row", { next_date: "2026-12-09" })], { dir: first.dir });
+  assert.match(changed.o, /^CHANGED /);
+});
+
+test("--published with no page built is a NAMED STOP", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "olm-"));
+  const r = await new Promise((resolve) => { const p = spawn(process.execPath, [SCRIPT, "--published"], { env: { ...process.env, OPEN_LOOPS_MIRROR_DIR: dir } }); let o = ""; p.stdout.on("data", (c) => (o += c)); p.on("close", (code) => resolve({ code, o })); });
+  assert.equal(r.code, 2); assert.match(r.o, /NOTHING_BUILT/);
 });
 
 test("empty states say so in place; a tab is never missing", () => {

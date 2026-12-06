@@ -1,5 +1,6 @@
 #!/bin/bash
 # shellcheck disable=SC2034,SC2329  # route vars and stubs are read by the land blocks eval'd below
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # A deploy that fires on CI is not looked for until CI has finished (22 Nov 2026, west-peek-os #584:
 # land printed "#584 IS MERGED and main is green", then NAMED STOP [DEPLOY_RUN_NOT_FOUND] after 5 min,
 # while CI on the merge commit was still queued and deploy.yml runs only on CI's workflow_run).

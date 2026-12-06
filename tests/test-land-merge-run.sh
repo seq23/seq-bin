@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # land must watch the run for ITS OWN merge commit, also on a fresh merge.
 #
 # 7 Oct 2026 (sprylabs-hpc-site #119): the fresh-merge path picked main's newest run 12 s after

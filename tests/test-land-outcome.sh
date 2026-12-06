@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # land's Outcome and Not built gates (outcome_parse, gate_not_built, job_files: in the gates block, evaluated
 # verbatim). Her order 24 Nov 2026, after Noelle (boss-os #557, #561) landed green and acted on 0 of 11 decisions:
 # "i do not fucking undersrtand how we can do all that work we did yesterday and this shit still be fucked up and

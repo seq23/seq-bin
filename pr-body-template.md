@@ -22,6 +22,15 @@ Patch or rebuild: <why a patch and not a rebuild of that design, 5+ words> (<eac
 Clicked through: <what you clicked, at 390 px, console clean>
 
 <!-- builder:SELF_REVIEW — the builder's own proof, one line per check and per claim; the reviewer re-runs each command. land does not read it. -->
+<!-- land:ASKED_FOR_UNDECLARED,ASKED_FOR_NOT_HER_WORDS,ASKED_FOR_UNREAD — never delete. One row per part of her request, her exact words in "…" (typos and all: land matches them against her messages), marked ✅, ❌ or not built; a ❌ is listed under Not built. A repair nobody asked for: `n/a — <why, 4+ words>` under the heading. -->
+## Asked for → done
+| Her words | Done? | Where |
+|---|---|---|
+| "<her exact words, part 1>" | ✅ | <file or live URL that shows it> |
+
+<!-- land:BUYER_READ_MISSING,BUYER_READ_UNREAD — only for a repo that sells something (business map offers[].repos). A fresh reader opens the real output as the paying buyer; or n/a for a change no buyer sees. -->
+Buyer read: <yes|no> — <YYYY-MM-DD> — <why, as the buyer>   (or: Buyer read: n/a — <why no buyer sees this change>)
+
 ## Self-review
 - <what is true>: `<the command you ran>` → <what it printed>
 - <check>: n/a — <why, 4+ words>

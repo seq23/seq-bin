@@ -9,6 +9,7 @@
 # LANDED. Carries a negative proof: a d1 block that trusts an apply without reading the pending list
 # back, and one that skips the pre-merge apply, must each fail this test.
 # shellcheck disable=SC2034 # NAME, PR_PATHS: read by the evaluated land blocks
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LAND="${LAND_UNDER_TEST:-$HERE/../land}"

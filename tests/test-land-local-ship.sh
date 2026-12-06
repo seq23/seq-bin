@@ -1,5 +1,6 @@
 #!/bin/bash
 # shellcheck disable=SC2016,SC2034  # commands are passed as strings for land's eval; vars are read by the eval'd block
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # A local deploy says why it failed, runs one at a time, and never starts on a full disk (22 Nov 2026:
 # boss-os and aplayer-mode#103 landed together, two full `npm ci` runs filled the disk, and both
 # STOPPED with "read the error, it explains itself" over no error: the install ran --silent, the

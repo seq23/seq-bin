@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # land's forms gate (gate_forms, in the gates block, evaluated verbatim) and its wiring (her words 23 Nov 2026:
 # "u need to make sure the forms are not broken … after theee fixes u need to test them"). One case per path:
 # no Forms: line is refused; a reasoned none passes; a touched form needs a preview proof; placeholders never count;

@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # land must watch the GATE run on main, not whichever run GitHub listed last.
 #
 # On 21 Sep 2026 west-peek-os moved its Playwright journeys into their own workflow, so one push

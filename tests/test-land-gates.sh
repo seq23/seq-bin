@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # land's gates block (evaluated verbatim) against a real git origin and PR JSON, one negative test per
 # path (rows 6c, 6e, 20 of 20 Nov 2026):
 #   ship-ready  — a PR that changes what people see: no PASS line -> refused; a PASS signed by the
@@ -25,6 +26,7 @@ grep -q '^body_gates "$PR" "$HEAD" "$PRMETA" "${OWNER_WORDS:+1}"; BODY_RC=$?$' "
 grep -q 'BASELINE_RED="$(baseline_red "$CHECKS")" && die' "$LAND" || { echo "FAIL: land no longer reads the ship-ready-baseline check"; exit 1; }
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 export LAND_DIR="$W/landdir"; mkdir -p "$LAND_DIR"; printf '{"live": ["o/live"]}\n' > "$LAND_DIR/live-repos.json"   # the list beside land (its re-exec sets LAND_DIR)
+cp "$(dirname "$0")/../quality-gates.mjs" "$LAND_DIR/"   # land runs its quality checks from beside itself
 cp "$HERE/pr-body-template.md" "$LAND_DIR/"   # the ONE template, beside land: where every "add:" line comes from
 export GIT_AUTHOR_NAME=builder GIT_AUTHOR_EMAIL=builder@example.test GIT_COMMITTER_NAME=builder GIT_COMMITTER_EMAIL=builder@example.test
 fails=0; passes=0

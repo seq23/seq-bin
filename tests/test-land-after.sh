@@ -1,4 +1,5 @@
 #!/bin/bash
+export QUALITY_GATES_FROM=9999 # the asked-for and buyer-read checks have their own tests (quality-gates.mjs --self-test, test-quality-gates.sh)
 # land-after, driven for real (a real detached worker, a fake gh, a fake lander, a stub Open Loops intake that
 # must see ZERO posts: a land's result goes on its task sheet, never on her Open Loops list, 22 Nov 2026)
 # against a fake HOME. Each case is a way it breaks (22 Nov 2026 brief, "how it breaks"):

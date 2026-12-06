@@ -7,7 +7,8 @@
 //   FAIL → back on the main list: section not_finished, next date today, next step prefixed
 //          "NOT WORKING (<date>): <what it saw> — "
 //
-// Matching is structure only: status open, section proving, proof_pr exactly the PR. A PR with no row is a no-op.
+// Matching is structure only: status open, proof_pr exactly the PR, and for FAIL/COULDNT section proving (a PASS
+// closes the PR's open rows in any section). A PR with no row is a no-op.
 // Run from a boss-os checkout through the vault (BOSS_PASSCODE), as post-land-check does:
 //   npm run -s vault:run -- node ~/bin/open-loops-proof.mjs --pr seq23/seq-bin#198 --verdict PASS --seen "…" --today 2026-11-28
 // Prints one line per row (OPEN_LOOPS CLOSED|RETURNED <id>) or OPEN_LOOPS NONE <pr>.
@@ -40,7 +41,10 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** What to do with the loops for one verdict. Pure. */
 export function proofActions(loops, pr, verdict, seen, today) {
-  const rows = (loops ?? []).filter((l) => l?.status === "open" && l.section === "proving" && l.proof_pr === pr);
+  // PASS closes every open row naming exactly this PR, in any section (6 Dec 2026: a row on the main list that
+  // `loop add --pr` tied to the PR, such as her one sign-in, stood open for a day after its check passed, because only
+  // `proving` rows were ever closed). FAIL and COULDNT return only `proving` rows: a main-list row is already there.
+  const rows = (loops ?? []).filter((l) => l?.status === "open" && l.proof_pr === pr && (verdict === "PASS" || l.section === "proving"));
   const [repo, n] = [pr.split("#")[0].split("/")[1], pr.split("#")[1]];
   const saw = String(seen ?? "").replace(/\s+/g, " ").trim();
   // COULDNT (4 Dec 2026): a COULDN'T CHECK verdict is final too, so its row goes back to the main list, worded as what it is.

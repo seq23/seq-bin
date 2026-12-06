@@ -49,9 +49,21 @@ export const buyerBarProblem = (txt, list = offers()) => {
   const v = m ? m[1].trim() : '';
   if (/^n\/?a\s*(—|–|--)\s*\S+(\s+\S+){3,}/i.test(v)) return null;
   const parts = v.split(DASH).filter((p) => p.trim());
-  if (/\$\s?\d/.test(v) && parts.length >= 4) return null;
-  return `BUYER BAR for ${hit.name} (${hit.price}): ${m ? 'the line needs a $ price and four parts split by —' : 'no BUYER BAR: line'}`;
+  if (!(/\$\s?\d/.test(v) && parts.length >= 4)) {
+    return `BUYER BAR for ${hit.name} (${hit.price}): ${m ? 'the line needs a $ price and four parts split by —' : 'no BUYER BAR: line'}`;
+  }
+  // MUST FIND (her words 6 Dec 2026: "how was this not already a thing ... obviously our system is still broken if this
+  // was a miss"): a product sold to several buyer types carries, BEFORE the build or any paid test, what EACH type must
+  // find or they ask for a refund. One buyer on the bar let five WKYS buyer types be judged only after paying.
+  const types = (hit.buyers || []).map((b) => b.type).filter(Boolean);
+  if (!types.length) return null;
+  const mf = T.match(/(?<![`"“'])MUST FIND\s*:[ \t]*([^\n]*(?:\n[ \t]*[-*•][^\n]*)*)/i);
+  const mv = mf ? norm(mf[1]) : '';
+  const missing = types.filter((t) => !mv.includes(norm(t)));
+  if (!missing.length) return null;
+  return `MUST FIND for ${hit.name}: ${mf ? 'missing buyer type(s): ' + missing.join(', ') : 'no MUST FIND: line'} (the map's buyer types: ${types.join(', ')})`;
 };
+export const MUST_FIND_FIX = 'Add MUST FIND: one item per buyer type on the map (business-map.json offers[].buyers), each "<type>: <what they must find in it, as that buyer, or they ask for a refund>" (the map\'s mustFind is the floor; add what the expert knows the ask entails). The builder builds to it and the paid readers check it.';
 export const BUYER_BAR_FIX = 'Add one line, BUYER BAR: <price> — <who buys it, in what moment> — <the 2-3 real things at that price they compare it to> — <the hand-made sample a fresh reader said "worth it: yes" to: its path, or "make first">, or "BUYER BAR: n/a — <why no buyer sees this work, 4+ words>" (her yes 6 Dec 2026: a buyer\'s read from the beginning, after WKYS).';
 
 // ---- her own words ----
@@ -184,6 +196,12 @@ const selfTest = () => {
   ok(!buyerBarProblem('WKYS ci\nBUYER BAR: n/a — only the CI workflow changes', list), 'n/a with reason passes');
   ok(buyerBarProblem('WKYS\nBUYER BAR: good', list), 'a vague bar is stopped');
   ok(!buyerBarProblem('fix boss-os', list), 'no sold product named, nothing asked');
+  const typed = [{ ...list[0], buyers: [{ type: 'solo' }, { type: 'AI leader' }] }];
+  const bar = 'WKYS\nBUYER BAR: $1,500 — an ops director — a consultant audit, Gartner — make first';
+  ok(/no MUST FIND/.test(buyerBarProblem(bar, typed) || ''), 'several buyer types and no MUST FIND stops');
+  ok(/AI leader/.test(buyerBarProblem(bar + '\nMUST FIND: solo: usable tonight', typed) || ''), 'a MUST FIND missing a buyer type stops, naming it');
+  ok(!buyerBarProblem(bar + '\nMUST FIND:\n- solo: usable tonight\n- AI leader: a 10-case test per workflow', typed), 'every buyer type named passes');
+  ok(!buyerBarProblem(bar, list), 'an offer with no buyer types asks no MUST FIND');
   const her = (q) => /do it all now/.test(q);
   const good = '## Asked for → done\n| Her words | Done? |\n|---|---|\n| "yes do it all now" | ✅ |\n## Not built\nNothing cut.';
   ok(askedForProblems(good, { inHer: her }).length === 0, 'quoted, marked, her words → clear');

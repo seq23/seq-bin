@@ -88,7 +88,7 @@ jobs:
         run: node --test tests/test-open-loops-mirror.mjs
       - name: loop changes Open Loops in one line and never exits 0 on a refusal or an outage
         run: node --test tests/test-loop.mjs
-      - name: open-loops-proof closes a proving row on PASS, returns it on FAIL, and never closes one on an outage
+      - name: open-loops-proof closes a PR's open rows on PASS, returns a proving row on FAIL, and never closes one on an outage
         run: node --test tests/test-open-loops-proof.mjs
 
       # seq-bin's last land step fast-forwards the launchd copy (the main checkout, ~/bin), never

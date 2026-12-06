@@ -36,14 +36,29 @@ zsh "$S" >/dev/null 2>&1; rc=$?
 [ -f $T/dest/Work/Misc/proj/keep.txt ] || bad "Misc (now under Work) not backed up"
 [ -e $T/dest/Work/Misc/proj/lib/x.py ] && bad "python env (pyvenv.cfg) backed up"
 for d in claude-work Misc 8raise-tools codex-briefs; do [ -e $T/dest/$d ] && bad "old top-level $d left on Drive"; done
-# a new folder with 30 files appears: skipped and flagged, not uploaded
+# a new folder with 30 files appears: left out for good and noted, no question (her ruling 6 Dec 2026)
 mkdir -p $T/Work/Misc/dump/stuff; for i in $(seq 1 30); do touch $T/Work/Misc/dump/stuff/f$i; done
 out=$(zsh "$S" 2>&1); rc=$?
-[ $rc -eq 4 ] || bad "big new folder exit $rc (want 4)"
-print -r -- "$out" | grep -q DRIVE_BACKUP_BIG_FOLDER || bad "no named stop for big folder"
+[ $rc -eq 0 ] || bad "big new folder exit $rc (want 0)"
+print -r -- "$out" | grep -q "NOTE big folders left out" || bad "no note for big folder"
+print -r -- "$out" | grep -q "NAMED STOP" && bad "big folder still raises a named stop"
+grep -qxF "Work/Misc/dump" "$T/Library/Application Support/drive-backup/big-folders-skip.txt" || bad "big folder not added to the skip list"
+[ -e "$T/Library/Application Support/drive-backup/needs-decision.txt" ] && bad "big folder still asks her (needs-decision.txt)"
 [ -e $T/dest/Work/Misc/dump/stuff/f1 ] && bad "big folder uploaded"
 [ -f $T/dest/Work/Misc/proj/keep.txt ] || bad "existing file deleted while a folder was skipped"
-# she approves it: next run uploads it
+# the next night it stays out, quietly, and more files in it change nothing
+for i in $(seq 31 70); do touch $T/Work/Misc/dump/stuff/f$i; done
+out=$(zsh "$S" 2>&1); rc=$?
+[ $rc -eq 0 ] || bad "skipped folder second night exit $rc"
+[ -e $T/dest/Work/Misc/dump/stuff/f1 ] && bad "skipped folder uploaded on the second night"
+print -r -- "$out" | grep -q "NOTE big folders left out" && bad "skipped folder noted again on the second night"
+# a browser profile is never backed up
+mkdir -p $T/Work/yt/chrome-profile/Default; touch $T/Work/yt/chrome-profile/Default/Cookies $T/Work/yt/notes.txt
+zsh "$S" >/dev/null 2>&1
+[ -e $T/dest/Work/yt/chrome-profile/Default/Cookies ] && bad "chrome-profile backed up"
+[ -f $T/dest/Work/yt/notes.txt ] || bad "file beside chrome-profile not backed up"
+# to back it up after all: out of the skip list, into the ok list
+: > "$T/Library/Application Support/drive-backup/big-folders-skip.txt"
 echo "Work/Misc/dump" > "$T/Library/Application Support/drive-backup/big-folders-ok.txt"
 zsh "$S" >/dev/null 2>&1; rc=$?
 [ $rc -eq 0 ] || bad "approved folder run exit $rc"
@@ -60,7 +75,7 @@ zsh "$S" >/dev/null 2>&1; rc=$?
 # ...but a big folder that is really new under a moved one is still held back
 mkdir -p $T/Work/claude-work/new/x; for i in $(seq 1 30); do touch $T/Work/claude-work/new/x/n$i; done
 zsh "$S" >/dev/null 2>&1; rc=$?
-[ $rc -eq 4 ] || bad "big new folder under a moved one exit $rc (want 4)"
+[ $rc -eq 0 ] || bad "big new folder under a moved one exit $rc (want 0)"
 [ -e $T/dest/Work/claude-work/new/x/n1 ] && bad "big new folder under a moved one uploaded"
 rm -rf $T/Work/claude-work/new
 # time limit: no time left -> named stop

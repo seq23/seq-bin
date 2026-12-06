@@ -12,7 +12,8 @@
 // <day> is YYYY-MM-DD, today, tomorrow, or a weekday (fri, sat, …: the next one, today included), Central time.
 // <id> is a row's id or any unique tail of it (`loop list` prints the short tail). New rows are Claude's (--mine)
 // unless --hers; "open" with no --on lands today. Exit 0 only when Boss OS saved the change; anything else is a
-// NAMED STOP naming why, and nothing is half-saved.
+// NAMED STOP naming why, and nothing is half-saved. --pr ties a row, in any state, to the PR whose next-day live check
+// proves it: post-land-check closes it on PASS (6 Dec 2026), so a row waiting on a landed fix never outlives the proof.
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { todayIn, addDays, isDay, dayWords, weekStart, weekWords } from "./open-loops-board.mjs";

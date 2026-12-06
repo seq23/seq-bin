@@ -27,8 +27,10 @@ const LOOPS = [
   row("olp_closed", { status: "closed" }),
 ];
 
-test("only open proving rows naming exactly that PR are acted on; none is a no-op", () => {
-  assert.deepEqual(proofActions(LOOPS, PR, "PASS", "saw 3", "2026-11-28").map((a) => a.id), ["olp_a", "olp_b"]);
+test("PASS closes every open row naming exactly that PR, main list included; FAIL returns only proving rows; none is a no-op", () => {
+  assert.deepEqual(proofActions(LOOPS, PR, "PASS", "saw 3", "2026-11-28").map((a) => a.id), ["olp_a", "olp_b", "olp_main"]);
+  assert.deepEqual(proofActions(LOOPS, PR, "FAIL", "saw 0", "2026-11-28").map((a) => a.id), ["olp_a", "olp_b"]);
+  assert.deepEqual(proofActions(LOOPS, PR, "COULDNT", "unread", "2026-11-28").map((a) => a.id), ["olp_a", "olp_b"]);
   assert.deepEqual(proofActions(LOOPS, "seq23/boss-os#1", "PASS", "saw 3", "2026-11-28"), []);
 });
 
@@ -70,11 +72,11 @@ const run = (origin, verdict) => new Promise((resolve) => {
   }
 });
 
-test("PASS through the API: both rows closed with the reason, nothing else written", async () => {
+test("PASS through the API: the PR's open rows closed with the reason (the main-list one too), nothing else written", async () => {
   const f = await fake("ok");
   const r = await run(f.origin, "PASS"); await f.close();
   assert.equal(r.status, 0, r.out);
-  assert.deepEqual(f.writes.map((w) => `${w.method} ${w.url}`), ["POST /api/boss/open-loops/olp_a/close", "POST /api/boss/open-loops/olp_b/close"]);
+  assert.deepEqual(f.writes.map((w) => `${w.method} ${w.url}`), ["POST /api/boss/open-loops/olp_a/close", "POST /api/boss/open-loops/olp_b/close", "POST /api/boss/open-loops/olp_main/close"]);
   assert.equal(f.writes[0].body.reason, "seq-bin #198 live check passed 2026-11-28: saw 3");
   assert.match(r.out, /OPEN_LOOPS CLOSED olp_a/);
 });

@@ -60,9 +60,9 @@
 # --sync on the list, so every PR with an OUTCOME-CHECK DUE line has its `proving` row (28 Nov 2026). A failed sync
 # never stops the checks; it is NAMED STOP [OPEN_LOOPS_SYNC_FAILED], a banner, and exit 1.
 # OPEN LOOPS "LANDED, WAITING ON PROOF" (her words 27 Nov 2026: "we need a new section on open loops for the not yet
-# proven stuff and move it off the main list"): after an outcome verdict for <repo>#<pr>, every open row in that
-# section whose proof_pr is exactly that PR is closed on PASS ("<repo> #<pr> live check passed <date>: <seen>") or
-# returned to the main list on FAIL (next date today, next step "NOT WORKING (<date>): <seen> — …"), through
+# proven stuff and move it off the main list"): after an outcome verdict for <repo>#<pr>, every open row whose
+# proof_pr is exactly that PR, in any section (6 Dec 2026), is closed on PASS ("<repo> #<pr> live check passed
+# <date>: <seen>"); a row in that section is returned to the main list on FAIL (next date today, next step "NOT WORKING (<date>): <seen> — …"), through
 # open-loops-proof.mjs (beside this file). COULDNT-CHECK touches no row. Open Loops down: the rows stay as they are,
 # the log says NAMED STOP [OPEN_LOOPS_UNREACHABLE] and the Notices line says the row was not updated.
 #

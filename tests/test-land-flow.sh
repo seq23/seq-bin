@@ -49,6 +49,7 @@ printf '#!/bin/bash\necho "$*" >> "%s/plc-default-calls"\n' "$W" > "$W/plc-defau
 # PRs land on green CI unless a case makes them review-class.
 printf '{"live": ["o/r", "seq23/boss-os"]}\n' > "$W/live-repos.json"
 cp "$HERE/../pr-body-template.md" "$W/"   # the ONE template beside land (same LAND_DIR): every "add:" line land prints comes from it
+cp "$HERE/../quality-gates.mjs" "$W/"   # land runs its quality checks from beside itself (LAND_DIR)
 FAKE="$W/fake"; BIN="$W/bin"; mkdir -p "$FAKE" "$BIN"
 # The build-first shape (staging on every land, a named e2e workflow, promote.yml on a green e2e)
 # has no live repo since both creator dashboards retired (3 Nov 2026), so these cases run against a

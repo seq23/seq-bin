@@ -22,7 +22,7 @@ EXCL=(--exclude 'vault/**' --exclude '*token*' --exclude '*.env' --exclude '.env
       --exclude '.venv*/**' --exclude 'venv/**' --exclude '__pycache__/**' --exclude 'site-packages/**' --exclude '*.pyc'
       --exclude-if-present pyvenv.cfg
       --exclude '/runtime/**' --exclude '/trailers/**' --exclude '/repo-change/**' --exclude '/tts/**' --exclude '/claude-work/tts/**' --exclude '.cache/**' --exclude '.next/**' --exclude '.turbo/**' --exclude 'DerivedData/**'
-      --exclude 'Pods/**' --exclude '.pytest_cache/**' --exclude '.mypy_cache/**' --exclude '.parcel-cache/**')
+      --exclude 'Pods/**' --exclude 'chrome-profile/**' --exclude '.pytest_cache/**' --exclude '.mypy_cache/**' --exclude '.parcel-cache/**')
 # /runtime is the Boss OS code checkout (~/.boss-os/runtime), already on GitHub. Skipped by her ruling 1 Nov:
 # ~/.boss-os/trailers (1.2G generated videos), ~/.boss-os/repo-change (job logs), ~/Work/claude-work/tts (703M model + venv).
 # Since 8 Nov 2026 8raise-tools, Misc, claude-work and codex-briefs live under ~/Work and go up with it.
@@ -33,7 +33,9 @@ EXCL=(--exclude 'vault/**' --exclude '*token*' --exclude '*.env' --exclude '.env
 fail=0
 # Look before uploading: count files per folder (2 levels deep) on the Mac first. A folder that is new
 # with more than $BIG files, or grew by more than $BIG since last night, is skipped tonight and flagged
-# (DRIVE_BACKUP_BIG_FOLDER) instead of uploaded for hours. Approve it by adding it to big-folders-ok.txt.
+# instead of uploaded for hours. Her ruling 6 Dec 2026: big folders are one-offs for an app, so it is left
+# out for good (added to big-folders-skip.txt) and only noted in the log, never a question to her.
+# To back one up after all: take its name out of big-folders-skip.txt and add it to big-folders-ok.txt.
 flagged=(); slow=""
 precheck() { local src=$1 name=$2 cur="$STATE/counts-${2//\//_}.txt" prev="$STATE/counts-${2//\//_}.prev"
   [ -f "$cur" ] && cp "$cur" "$prev"
@@ -42,8 +44,9 @@ precheck() { local src=$1 name=$2 cur="$STATE/counts-${2//\//_}.txt" prev="$STAT
     while IFS=$'\t' read -r n k; do
       p=$(awk -F'\t' -v k="$k" '$2==k{print $1}' "$prev")
       grep -qxF "$name/$k" "$STATE/big-folders-ok.txt" 2>/dev/null && continue
+      grep -qxF "$name/$k" "$STATE/big-folders-skip.txt" 2>/dev/null && continue
       [ -z "$p" ] && p=$(moved_count "$name" "$k"); p=${p:-0}
-      if [ $((n - p)) -gt "$BIG" ]; then echo "/$k/**" >> "$SKIPF"; flagged+=("$name/$k (+$((n - p)) files)"); fi
+      if [ $((n - p)) -gt "$BIG" ]; then echo "/$k/**" >> "$SKIPF"; echo "$name/$k" >> "$STATE/big-folders-skip.txt"; flagged+=("$name/$k (+$((n - p)) files)"); fi
     done < "$cur.new"
   fi
   mv "$cur.new" "$cur"
@@ -60,6 +63,8 @@ moved_count() { local name=$1 k=$2 top=${2%%/*} sub=${2#*/} m
 sync() { : > "$SKIPF"; precheck "$1" "$2"
   local left=$(( MAXSECS - ($(date +%s) - START) )); [ $left -lt 60 ] && { slow=${slow:-$2}; fail=1; return; }
   local ex=("${EXCL[@]}") del=(--delete-excluded); while read -r x; do [ -n "$x" ] && ex+=(--exclude "$x"); done < "$SKIPF"
+  # Folders left out for good (big-folders-skip.txt, "<name>/<folder>"): excluded every night.
+  [ -f "$STATE/big-folders-skip.txt" ] && while read -r x; do [[ "$x" == "$2/"* ]] && ex+=(--exclude "/${x#$2/}/**"); done < "$STATE/big-folders-skip.txt"
   # A skipped big folder may already be partly in Drive: never delete it, just do not add to it tonight.
   [ -s "$SKIPF" ] && del=()
   rclone sync "$1" "$DEST/$2" "${ex[@]}" "${del[@]}" --backup-dir "$DEST/_old/$D/$2" --skip-links --transfers 8 --checkers 16 --max-duration "${left}s" --log-file "$LOG" --log-level NOTICE
@@ -113,7 +118,7 @@ find ~/Library/Logs/drive-backup -name '*.log' -mtime +30 -delete
 # Each stop also goes into the dated log, where housekeeping.sh reads it at 03:30 CT and opens an Open Loops row.
 stop(){ print -r -- "$1" | tee -a "$LOG"; }
 if [ -n "$slow" ]; then stop "NAMED STOP: DRIVE_BACKUP_TOO_SLOW — the run hit its $((MAXSECS/60))-minute limit at $slow; see $LOG"; exit 3; fi
-if [ ${#flagged[@]} -gt 0 ]; then printf '%s\n' "${flagged[@]}" > "$STATE/needs-decision.txt"; stop "NAMED STOP: DRIVE_BACKUP_BIG_FOLDER — skipped tonight, not uploaded: ${flagged[*]}. To back one up, add its name to $STATE/big-folders-ok.txt"; exit 4; fi
 rm -f "$STATE/needs-decision.txt"
+[ ${#flagged[@]} -gt 0 ] && print -r -- "NOTE big folders left out of the backup for good (one-offs, her ruling 6 Dec 2026): ${flagged[*]}. Listed in $STATE/big-folders-skip.txt" | tee -a "$LOG"
 if [ $fail -ne 0 ]; then stop "NAMED STOP: DRIVE_BACKUP_FAILED — see $LOG (if 'token' or 'client_id' errors: reconnect with: rclone config reconnect gdrive:)"; exit 2; fi
 echo "drive-backup OK $D"

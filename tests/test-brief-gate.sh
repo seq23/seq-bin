@@ -217,3 +217,6 @@ pov 0 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director w
 pov 0 "$(b "$min fix the WKYS CI cache $E BUYER BAR: n/a — only the CI workflow changes")" "BUYER BAR n/a with a reason passes"
 pov 0 "$(b "$min fix the boss-os map $E")" "a brief naming no sold product is not asked"
 [ $fail = 0 ] && echo "brief-gate: all ok"; exit $fail
+
+# The ask and reply checkpoints of the rules registry run with the brief gate (same CI step).
+"$(dirname "$0")/test-rules-checkpoints.sh"

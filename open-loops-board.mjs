@@ -15,7 +15,8 @@
 //                   past-due rows first, then by date.
 //   Not yet proven  weekly rows by the day of its live check.
 //   Parked, Needs decision   plain lists: nothing there has a day yet.
-// Every weekly row carries the month links in its margin (one per month that has a week), so any month is one tap away.
+// The month spine: down the left margin of each weekly panel, beside every weekly row, all 12 months from this week's
+// (her catch 6 Dec 2026: "the months of the year are not going down the spine to select"), each landing on its heading.
 
 export const TZ = "America/Chicago";
 /** Who a row is for, by its owner field alone: hers (red) or Claude's and the team's (yellow). One place to swap. */
@@ -95,23 +96,40 @@ function item(l, { day = null, from = null, today, proof = false, dated = false,
     `${l.next_step && !proof ? `<span class="nx">${esc(l.next_step)}</span>` : ""}</span></li>`;
 }
 
+/**
+ * The months down the spine: this week's month and the 11 after it, always all 12, whether or not a row sits in them,
+ * plus any later month that holds a week. Never derived from the rows alone: that is how the spine shrank to "Dec, Apr"
+ * and vanished at one month after her week lost Claude's rows (#262; her catch 6 Dec 2026, "again"). Pure.
+ */
+export function spineMonths(weeks, today) {
+  const first = monthKey(weekStart(today));
+  const keys = new Set();
+  for (let i = 0, y = Number(first.slice(0, 4)), m = Number(first.slice(5)); i < 12; i++, m = m === 12 ? 1 : m + 1, y += m === 1 ? 1 : 0) keys.add(`${y}-${String(m).padStart(2, "0")}`);
+  for (const w of weeks) if (monthKey(w.fri) >= first) keys.add(monthKey(w.fri));
+  return [...keys].sort();
+}
+
 function weeksHtml(rows, today, prefix, { proof = false, empty }) {
   const weeks = weekRows(rows, today);
-  const months = [];
-  for (const w of weeks) if (!months.some((m) => m.key === monthKey(w.fri))) months.push({ key: monthKey(w.fri), fri: w.fri });
-  // A month in another year than this week's says its year in full ("Jan 2027"): "Jan 27" would read as a date.
-  const monthWord = (m) => fmt(m.fri, { month: "short" }) + (m.key.slice(0, 4) !== today.slice(0, 4) ? ` ${m.key.slice(0, 4)}` : "");
-  return weeks.map((w, i) => {
-    const firstOfMonth = weeks.findIndex((x) => monthKey(x.fri) === monthKey(w.fri)) === i;
-    const nav = months.length > 1
-      ? `<nav class="mo" aria-label="Jump to a month">${months.map((m) => `<a href="#${prefix}-m-${m.key}"${m.key === monthKey(w.fri) ? ' aria-current="true"' : ""}>${esc(monthWord(m))}</a>`).join("")}</nav>`
-      : "";
+  const months = spineMonths(weeks, today);
+  const nowMonth = monthKey(weekStart(today));
+  const long = (k) => fmt(`${k}-15`, { month: "long" }) + (k.slice(0, 4) !== nowMonth.slice(0, 4) ? ` ${k.slice(0, 4)}` : "");
+  // One spine per panel, down the left margin beside every weekly row; a new year starts with its number.
+  const spine = `<nav class="spine" aria-label="Jump to a month">${months.map((k, i) =>
+    `${i > 0 && k.slice(5) === "01" ? `<span class="yr">${k.slice(0, 4)}</span>` : ""}<a href="#${prefix}-m-${k}"${k === nowMonth ? ' aria-current="date"' : ""}>${esc(fmt(`${k}-15`, { month: "short" }).slice(0, 3))}</a>`).join("")}</nav>`;
+  const week = (w, i) => {
     const list = w.rows.length ? `<ul>${w.rows.map((r) => item(r.l, { day: r.day, from: r.from, today, proof })).join("")}</ul>` : `<p class="none">${esc(empty)}</p>`;
-    return `<section class="wk${i === 0 ? " now" : ""}" id="${prefix}-w-${w.fri}"${firstOfMonth ? ` data-month="${monthKey(w.fri)}"` : ""}>` +
-      `${firstOfMonth ? `<span class="anchor" id="${prefix}-m-${monthKey(w.fri)}"></span>` : ""}` +
+    return `<section class="wk${i === 0 ? " now" : ""}" id="${prefix}-w-${w.fri}">` +
       `<div class="lbl"><span class="wl">${esc(weekWords(w.fri))}</span>${i === 0 ? '<span class="tw">This week</span>' : ""}<span class="ct">${w.rows.length ? `${w.rows.length} item${w.rows.length === 1 ? "" : "s"}` : ""}</span></div>` +
-      `<div class="items">${list}</div>${nav}</section>`;
+      `<div class="items">${list}</div></section>`;
+  };
+  // Every month on the spine has its own heading to land on; a month with no week says so in one line.
+  const body = months.map((k) => {
+    const ws = weeks.map((w, i) => [w, i]).filter(([w]) => monthKey(w.fri) === k);
+    return `<h2 class="mh" id="${prefix}-m-${k}">${esc(long(k))}</h2>` +
+      (ws.length ? ws.map(([w, i]) => week(w, i)).join("") : `<p class="none mnone">Nothing planned in ${esc(long(k))}.</p>`);
   }).join("");
+  return `<div class="cal">${spine}<div class="wks">${body}</div></div>`;
 }
 
 /** Past due: its suggested day or its hard deadline is before today. */
@@ -185,7 +203,7 @@ const CSS = `:root{--bg:#fbf8f3;--ink:#2a2622;--muted:#736b63;--line:#e7e0d6;--h
 :root[data-theme="dark"]{--bg:#1a1715;--ink:#efe8df;--muted:#aaa196;--line:#35302b;--hers:#ef7b70;--mine:#f2c548;--ring:#ffffff30;--link:#e8c27a;--late:#f09a90;--tab:#26221f;color-scheme:dark}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 Karla,Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
 .wrap{max-width:860px;margin:0 auto;padding:22px 16px 64px}h1{font:600 26px/1.2 "Cormorant Garamond",Georgia,serif;margin:0 0 6px}
-.sum{font-size:16px;margin:0 0 4px}.legend,.key,.meta{color:var(--muted);font-size:13px;margin:4px 0 10px}.meta a,.mt a,.mo a{color:var(--link)}
+.sum{font-size:16px;margin:0 0 4px}.legend,.key,.meta{color:var(--muted);font-size:13px;margin:4px 0 10px}.meta a,.mt a,.spine a{color:var(--link)}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;box-shadow:0 0 0 1px var(--ring);flex:none;margin:0 6px 0 0;vertical-align:baseline}.dot.hers{background:var(--hers)}.dot.mine{background:var(--mine)}
 .legend .dot.mine{margin-left:10px}
 .tr{position:absolute;opacity:0;pointer-events:none}
@@ -196,14 +214,18 @@ const CSS = `:root{--bg:#fbf8f3;--ink:#2a2622;--muted:#736b63;--line:#e7e0d6;--h
 #t-open:focus-visible~.tabs label[for=t-open],#t-parked:focus-visible~.tabs label[for=t-parked],#t-unproven:focus-visible~.tabs label[for=t-unproven],#t-decide:focus-visible~.tabs label[for=t-decide],#t-claude:focus-visible~.tabs label[for=t-claude]{outline:2px solid var(--link);outline-offset:2px}
 .panel{display:none}#t-open:checked~.panels #p-open,#t-parked:checked~.panels #p-parked,#t-unproven:checked~.panels #p-unproven,#t-decide:checked~.panels #p-decide,#t-claude:checked~.panels #p-claude{display:block}
 .biz h2{font-size:15px;font-weight:600;margin:16px 0 2px;display:flex;align-items:baseline;gap:8px}.biz h2 .ct{font-weight:400}.when{color:var(--ink)}.when.late{color:var(--late);font-weight:600}
-.wk{display:grid;grid-template-columns:9.5rem 1fr 4.8rem;gap:4px 14px;padding:14px 0;border-bottom:1px solid var(--line);scroll-margin-top:72px;position:relative}
-.anchor{position:absolute;top:-72px}
+.cal{display:grid;grid-template-columns:4.2rem minmax(0,1fr);gap:0 14px}
+.spine{position:sticky;top:72px;align-self:start;display:flex;flex-direction:column;max-height:calc(100vh - 80px);overflow-y:auto;padding:10px 10px 10px 0;border-right:1px solid var(--line)}
+.spine a{display:block;text-decoration:none;font-size:13px;padding:5px 0;min-height:30px}.spine a[aria-current]{font-weight:700;text-decoration:underline}
+.yr{font:600 11px "IBM Plex Mono",ui-monospace,Menlo,monospace;letter-spacing:.08em;color:var(--muted);padding:8px 0 2px;border-top:1px solid var(--line);margin-top:4px}
+.mh{font:600 13px "IBM Plex Mono",ui-monospace,Menlo,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin:18px 0 0;padding-bottom:4px;border-bottom:1px solid var(--line);scroll-margin-top:72px}.mh:first-child{margin-top:10px}
+.mnone{padding:8px 0;border-bottom:1px solid var(--line)}
+.wk{display:grid;grid-template-columns:9.5rem minmax(0,1fr);gap:4px 14px;padding:14px 0;border-bottom:1px solid var(--line);scroll-margin-top:72px}
 .lbl{display:flex;flex-direction:column;gap:2px}.wl{font-weight:600;font-size:14px}.tw{font:600 11px "IBM Plex Mono",ui-monospace,Menlo,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--link)}.ct{color:var(--muted);font-size:12px}
-.mo{display:flex;flex-direction:column;gap:2px;font-size:12px;text-align:right}.mo a{text-decoration:none;padding:2px 0;white-space:nowrap}.mo a[aria-current]{font-weight:700;text-decoration:underline}
 ul{list-style:none;margin:0;padding:0}.it{display:grid;grid-template-columns:16px 2.4rem 1fr;align-items:baseline;padding:5px 0;overflow-wrap:anywhere}
 ul.flat .it{grid-template-columns:16px 0 1fr;border-bottom:1px solid var(--line);padding:9px 0}
 .dy{color:var(--muted);font-size:13px}.bd{display:flex;flex-direction:column;min-width:0}.tt{font-size:15px}.mt,.nx{color:var(--muted);font-size:13px}
 .nx{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.due{color:var(--ink);font-weight:600}.due.late{color:var(--late)}
 .none{color:var(--muted);margin:2px 0}
-@media (max-width:600px){.wk{grid-template-columns:1fr auto;gap:6px 10px}.lbl{flex-direction:row;align-items:baseline;gap:8px;flex-wrap:wrap}.items{grid-column:1/-1;grid-row:2}
-.mo{flex-direction:row;gap:10px;grid-column:2;grid-row:1}.mo a{padding:6px 0}.tabs{gap:2px}.tabs label{font-size:12px;flex-direction:column;gap:0;padding:4px 2px}}`;
+@media (max-width:600px){.cal{grid-template-columns:2.9rem minmax(0,1fr);gap:0 10px}.spine{padding-right:6px}.wk{grid-template-columns:minmax(0,1fr);gap:6px 10px}.lbl{flex-direction:row;align-items:baseline;gap:8px;flex-wrap:wrap}
+.tabs{gap:2px}.tabs label{font-size:12px;flex-direction:column;gap:0;padding:4px 2px}}`;

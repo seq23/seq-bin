@@ -870,6 +870,17 @@ check "--kind 9 (no such kind) is a usage error, no engine (rc=$rc)" [ "$rc|$(co
 reset; run "$AI" -- "x" >/dev/null 2>&1; rc=$?
 check "neither --kind nor --role is a usage error (rc=$rc)" [ "$rc" = 64 ]
 
+echo "=== stream-json weekly limit detection (>600 chars, Simone Dec 8 regression) ==="
+STREAM_PAD="$(head -c 5500 /dev/zero | tr '\0' 'x')"
+STREAM_LIMIT="$(printf '{"type":"system","subtype":"init","pad":"%s"}\n{"type":"result","is_error":true,"result":"You\x27ve hit your weekly limit · resets Dec 11 at 7am (America/Chicago)"}\n' "$STREAM_PAD")"
+STREAM_OK="$(printf '{"type":"system","subtype":"init","pad":"%s"}\n{"type":"result","is_error":false,"result":"We discussed what happens when you hit your weekly limit in detail."}\n' "$STREAM_PAD")"
+CLAUDE_LIMIT_FN="$(sed -n '/^claude_limit()/,/^}/p' "$AI")"
+out="$(bash -c "$CLAUDE_LIMIT_FN; claude_limit" <<<"$STREAM_LIMIT")"; rc=$?
+check "stream-json >600-byte weekly limit is detected (rc=$rc)" [ "$rc" -eq 0 ]
+check "…and extracts the clean 1-line notice" grep -qF "You've hit your weekly limit · resets Dec 11 at 7am (America/Chicago)" <<<"$out"
+out="$(bash -c "$CLAUDE_LIMIT_FN; claude_limit" <<<"$STREAM_OK")"; rc=$?
+check "stream-json normal answer (is_error:false) mentioning limits is NOT a limit (rc=$rc)" [ "$rc" -ne 0 ]
+
 echo
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [ZERO_ASSERTIONS] nothing was checked."; exit 3; }
 echo "$((asserts - failed))/$asserts passed"

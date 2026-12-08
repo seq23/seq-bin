@@ -585,11 +585,34 @@ vault_signin() { # sets SIGNIN to the vault's Claude sign-in (rc 0), or SIGNIN_W
 # reached ∙ resets 3pm", "Claude AI usage limit reached|1759071600". The same list as boss-os
 # scripts/lib/seat-usage-limit.mjs.
 claude_limit() { # stdin: a run's output -> rc 0, and the notice on one line, when it IS Claude's limit notice
-  local t
-  t="$(tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
-  [ "${#t}" -le 600 ] && printf '%s' "$t" |
-    grep -qiE "(hit|reached) your ([a-z0-9-]+ ){0,2}limit|(5-hour|five-hour|weekly|session|daily|opus) (usage )?limit (reached|hit)|usage limit reached" &&
-    printf '%s' "$t"
+  local raw t pat="(hit|reached) your ([a-z0-9-]+ ){0,2}limit|(5-hour|five-hour|weekly|session|daily|opus) (usage )?limit (reached|hit)|usage limit reached"
+  raw="$(cat)"
+  t="$(printf '%s' "$raw" | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
+  if [ "${#t}" -le 600 ]; then
+    printf '%s' "$t" | grep -qiE "$pat" && printf '%s' "$t"
+    return $?
+  fi
+  # --output-format stream-json emits a ~5 KB system:init event before the short error result event.
+  if printf '%s' "$raw" | grep -q '"type":"result"' && printf '%s' "$raw" | grep -q '"is_error":true'; then
+    local res
+    res="$(printf '%s' "$raw" | node -e '
+      const lines = require("fs").readFileSync(0,"utf8").split(/\r?\n/);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        try {
+          const j = JSON.parse(lines[i]);
+          if (j && j.type === "result" && j.is_error === true && typeof j.result === "string") {
+            process.stdout.write(j.result.replace(/\s+/g, " ").trim());
+            process.exit(0);
+          }
+        } catch {}
+      }
+    ' 2>/dev/null)"
+    if [ -n "$res" ] && [ "${#res}" -le 600 ] && printf '%s' "$res" | grep -qiE "$pat"; then
+      printf '%s' "$res"
+      return 0
+    fi
+  fi
+  return 1
 }
 # ONE run of the same prompt on the vault's key, started again from the top. No loop and no second try:
 # this is called once, below. rc 0: $CREDIT_DIR/answer holds a real answer (never empty). Otherwise

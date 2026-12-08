@@ -4,7 +4,7 @@
     {
       "id": "keepmyproof", "label": "KeepMyProof", "night": 1,
       "about": "a private phone app that keeps dated copies of papers, photos and notes as proof (custody and divorce, tenant move-in and move-out, home inventory for insurance, workplace incidents, VA claims, IEP binders)",
-      "brain": "spry", "brain_headings": ["KeepMyProof"],
+      "brain": "keepmyproof", "brain_headings": ["KeepMyProof"],
       "domains": ["keepmyproof.com"], "names": ["KeepMyProof", "Keep My Proof"],
       "seeds": { "repo": "seq23/keepmyproof", "config": "search-loop.config.json" }
     },
@@ -47,7 +47,7 @@
     {
       "id": "a-player-mode", "label": "A Player Mode", "night": 4,
       "about": "an AI executive team app (an AI chief of staff) that plans and runs your day, for founders and busy parents, on subscription",
-      "brain": "spry", "brain_headings": ["A Player Mode"],
+      "brain": "a-player-mode", "brain_headings": ["A Player Mode"],
       "domains": ["aplayermode.com"], "names": ["A Player Mode", "APlayerMode"],
       "seeds": null,
       "seeds_why": "aplayermode.com has no search-loop config yet (sprylabs-hpc-site serves it; the engine there runs on billionairehighperformancecoach.com)"
@@ -83,7 +83,7 @@
     {
       "id": "bhpc", "label": "Billionaire High Performance Coach", "night": 6,
       "about": "a high performance coaching system (digital program) for ambitious founders and executives: an executive operating rhythm, focus and decision habits",
-      "brain": "spry", "brain_headings": ["A Player Mode and BHPC"],
+      "brain": "a-player-mode", "brain_headings": ["A Player Mode and BHPC"],
       "domains": ["billionairehighperformancecoach.com", "aplayermode.com"], "names": ["Billionaire High Performance Coach", "BHPC", "A Player Mode"],
       "seeds": { "repo": "seq23/sprylabs-hpc-site", "config": "search-loop.config.json" }
     },

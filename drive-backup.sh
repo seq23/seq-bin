@@ -21,7 +21,7 @@ EXCL=(--exclude 'vault/**' --exclude '*token*' --exclude '*.env' --exclude '.env
       --exclude 'kdp/**' --exclude 'node_modules/**' --exclude '.git/**' --exclude '.DS_Store'
       --exclude '.venv*/**' --exclude 'venv/**' --exclude '__pycache__/**' --exclude 'site-packages/**' --exclude '*.pyc'
       --exclude-if-present pyvenv.cfg
-      --exclude '/runtime/**' --exclude '/trailers/**' --exclude '/repo-change/**' --exclude '/tts/**' --exclude '/claude-work/tts/**' --exclude '.cache/**' --exclude '.next/**' --exclude '.turbo/**' --exclude 'DerivedData/**'
+      --exclude '/runtime/**' --exclude '/trailers/**' --exclude '/repo-change/**' --exclude '/tts/**' --exclude '/claude-work/tts/**' --exclude '/tasks/**' --exclude '.cache/**' --exclude '.next/**' --exclude '.turbo/**' --exclude 'DerivedData/**'
       --exclude 'Pods/**' --exclude 'chrome-profile/**' --exclude '.pytest_cache/**' --exclude '.mypy_cache/**' --exclude '.parcel-cache/**')
 # /runtime is the Boss OS code checkout (~/.boss-os/runtime), already on GitHub. Skipped by her ruling 1 Nov:
 # ~/.boss-os/trailers (1.2G generated videos), ~/.boss-os/repo-change (job logs), ~/Work/claude-work/tts (703M model + venv).

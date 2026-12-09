@@ -364,7 +364,7 @@ printf 'STATUS: building x\n' > "$T/openold.md"; old 30 "$T/openold.md"
 "$LA" --status > "$W/out" 2>&1
 check "15-day-old files in done/ and logs/ deleted" eval '[ ! -e "$T/done/old.md" ] && [ ! -e "$T/logs/old.log" ]'
 check "13-day-old files kept" eval '[ -e "$T/done/fresh.md" ] && [ -e "$T/logs/fresh.log" ]'
-check "a 30-day-old OPEN sheet kept, and flagged stale" eval '[ -e "$T/openold.md" ] && grep -q "^openold  STATUS: building x  \[stale: untouched 30d\]  $T/openold.md" "$W/out"'
+check "a 30-day-old OPEN sheet kept on disk, but not listed (counted)" eval '[ -e "$T/openold.md" ] && ! grep -q "^openold " "$W/out" && grep -q "not listed" "$W/out"'
 check "a file outside done/ and logs/ kept" [ -e "$T/keepdir/old.txt" ]
 
 echo "=== --status: a killed worker is stale, never running; done/ is never listed ==="
@@ -510,7 +510,12 @@ LAND_AFTER_TODAY=2026-11-26 "$LA" --status > "$W/out" 2>&1
 check "--status, a LANDED-UNCHECKED line whose due day cannot be read: NOT CHECKED (fails closed, never 'fine')" grep -q '^outjob .*\[NOT CHECKED: outcome check date unreadable' "$W/out"
 printf 'STATUS: DONE t/fixture#41 b 2026-11-25 — outcome PASS\n' > "$T/donejob.md"
 "$LA" --status > "$W/out" 2>&1
-check "--status: an open DONE sheet reads done, never running or failed" eval 'grep "^donejob " "$W/out" | grep -q "\[done: live outcome checked\]" && ! grep "^donejob " "$W/out" | grep -qiE "running|FAIL"'
+check "--status: a DONE sheet is not listed, and kept on disk" eval '! grep -q "^donejob " "$W/out" && [ -e "$T/donejob.md" ]'
+echo "=== efxt9e: --status lists only open jobs ==="
+for x in "pass1:STATUS: PASS a#1" "landed1:STATUS: LANDED a#2" "verdict1:VERDICT: pass" "closed1:CLOSED 2026-12-05: x" "open1:STATUS: building y" "fail1:STATUS: FAIL a#3" "unchk1:STATUS: LANDED_NOT_YET_PROVEN a#4"; do printf '%s\n' "${x#*:}" > "$T/${x%%:*}.md"; done
+"$LA" --status > "$W/out" 2>&1
+check "terminal sheets (PASS, LANDED, VERDICT, CLOSED) not listed, still on disk" eval '! grep -qE "^(pass1|landed1|verdict1|closed1) " "$W/out" && [ -e "$T/pass1.md" ] && [ -e "$T/verdict1.md" ]'
+check "open sheets (building, FAIL, LANDED_NOT_YET_PROVEN) listed" eval 'grep -q "^open1 " "$W/out" && grep -q "^fail1 " "$W/out" && grep -q "^unchk1 " "$W/out"'
 rm -f "$T/outjob.md" "$T/donejob.md"
 reset; printf 'STATUS: review\nGoal: g\n' > "$T/nonejob.md"; echo nonecut > "$FAKE/land-mode"
 la 42 --task nonejob; lockgone

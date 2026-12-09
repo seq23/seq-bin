@@ -27,8 +27,8 @@
 #   ~/Work/tasks/logs/<slug>-<pr>.log   everything land printed, secrets masked.
 #
 #   land-after --status      one line per open sheet (its line 1 and path), for HANDOFF's Jobs list; a
-#                            `landing` sheet with no live worker, or older than 90 min, is "stale"; any open
-#                            sheet untouched 7+ days is "stale". LANDED-UNCHECKED shows "[landed, not yet proven:
+#                            `landing` sheet with no live worker, or older than 90 min, is "stale"; a terminal line 1
+#                            (PASS, DONE, LANDED, VERDICT…) or a sheet untouched 7+ days is not listed (only counted). LANDED-UNCHECKED shows "[landed, not yet proven:
 #                            outcome check due <day>]", or "[NOT CHECKED …]" once 2+ days past it (an unreadable
 #                            day counts as late); DONE shows "[done: live outcome checked]". Neither is running.
 #   land-after --self-test   runs tests/test-land-after.sh.
@@ -181,14 +181,21 @@ sweep() {
 }
 
 # ============================== --status ==============================
+# Terminal line 1 values seen in ~/Work/tasks (9 Dec 2026): PASS, DONE, LANDED, VERDICT, PROVEN, CLOSED, SUPERSEDED,
+# DROPPED, MIGRATED. LANDED-UNCHECKED / LANDED_NOT_YET_PROVEN stay open: their outcome is still owed.
+is_terminal() {
+  grep -qiE '^(STATUS:[[:space:]]*)?(PASS|DONE|LANDED|PROVEN|CLOSED|SUPERSEDED|DROPPED|MIGRATED)([^-_A-Za-z]|$)|^VERDICT' <<<"$1"
+}
 status() {
   cleanup
-  local f slug line flags pid age n=0
+  local f slug line flags pid age n=0 hidden=0
   for f in "$TASKS"/*.md; do
     [ -f "$f" ] || continue
     [ "$f" = "$DUE_FILE" ] && continue
     n=$((n + 1)); slug="$(basename "$f" .md)"; line="$(head -1 "$f")"; flags=""
     age="$(age_min "$f" || echo 0)"
+    # Only open jobs are listed (efxt9e): a terminal line 1 or a sheet untouched 7+ days is skipped, never deleted.
+    if is_terminal "$line" || [ "$age" -ge "$STALE_OPEN_MIN" ]; then hidden=$((hidden + 1)); continue; fi
     case "$line" in
       "STATUS: landing"*)
         pid="$(lock_pid_for_slug "$slug" || true)"
@@ -203,10 +210,10 @@ status() {
         else flags="  [landed, not yet proven: outcome check due $due]"; fi ;;
       "STATUS: DONE"*) flags="  [done: live outcome checked]" ;;
     esac
-    [ "$age" -ge "$STALE_OPEN_MIN" ] && flags="$flags  [stale: untouched $((age / 1440))d]"
     printf '%s  %s%s  %s\n' "$slug" "$line" "$flags" "$f"
   done
-  [ "$n" -gt 0 ] || say "no open task sheets in $TASKS"
+  [ "$n" -gt "$hidden" ] || say "no open task sheets in $TASKS"
+  [ "$hidden" -eq 0 ] || say "$hidden closed or 7+ day idle sheet(s) not listed"
   return 0
 }
 

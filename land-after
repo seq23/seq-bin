@@ -40,7 +40,8 @@
 #   no Engineering, or a protected PR's REVIEW_REQUIRED): exit 4, so pr-watch can say "needs a reviewer" without reading the words.
 #
 #   land-after --sweep       (nightly, housekeeping.sh) a `landing` sheet whose worker is gone (power loss,
-#                            kill -9) becomes FAIL unknown on its sheet, so nothing waits unseen.
+#                            kill -9) becomes FAIL unknown on its sheet, so nothing waits unseen. A finished sheet
+#                            (terminal line 1, see is_terminal) untouched 7+ days moves to _archive/; never deleted.
 #
 # A sheet is one job's: line 1 naming another <owner/repo>#<n> is refused, and one land at a time holds each
 # PR and each sheet (two atomic locks). The PASS line may stand in the body or in a comment by the repo's
@@ -55,7 +56,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SELF="$HERE/$(basename "${BASH_SOURCE[0]}")"
 TASKS="${LAND_AFTER_TASKS:-$HOME/Work/tasks}"
-DONE="$TASKS/done"; LOGS="$TASKS/logs"; LOCKS="$TASKS/locks"
+DONE="$TASKS/done"; LOGS="$TASKS/logs"; LOCKS="$TASKS/locks"; ARCHIVE="$TASKS/_archive"   # finished sheets, moved by --sweep, never deleted
 DUE_FILE="$TASKS/post-land-checks.md"   # the post-land-check list (land writes it): in this folder, never a task sheet
 LAND_BIN="${LAND_AFTER_LAND:-$HERE/land}"          # tests point this at a fake lander
 LAND_SRC="$HERE/land"                               # the gates block is read from the real one
@@ -177,7 +178,19 @@ sweep() {
     drop_lock "$(slug_lock "$slug")"
     n=$((n + 1)); say "$slug: landing with no live worker -> FAIL unknown"
   done
-  echo "OUTPUT land-after sweep: $n dead land(s) filed"
+  # Finished sheets are archived, never deleted (efxt9e): terminal line 1 and untouched 7+ days -> _archive/.
+  # cleanup() sweeps only done/ and logs/, so nothing here is ever removed.
+  local a=0 dest
+  for f in "$TASKS"/*.md; do
+    [ -f "$f" ] || continue
+    [ "$f" = "$DUE_FILE" ] && continue
+    is_terminal "$(head -1 "$f")" || continue
+    [ "$(age_min "$f" || echo 0)" -ge "$STALE_OPEN_MIN" ] || continue
+    mkdir -p "$ARCHIVE"; dest="$ARCHIVE/$(basename "$f")"
+    [ -e "$dest" ] && dest="$ARCHIVE/$(basename "$f" .md).$(date '+%Y%m%d-%H%M%S').md"
+    mv -n "$f" "$dest" && a=$((a + 1))
+  done
+  echo "OUTPUT land-after sweep: $n dead land(s) filed, $a finished sheet(s) archived to $ARCHIVE"
 }
 
 # ============================== --status ==============================

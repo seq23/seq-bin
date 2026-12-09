@@ -384,6 +384,19 @@ check "a landing sheet with a dead worker: FAIL unknown naming the dead worker" 
 check "…zero posts to the Open Loops intake" no_posts
 check "…its dead slug lock is dropped, and the OUTPUT line counts it" eval '[ ! -e "$T/locks/slugs/killed.lock" ] && has "OUTPUT land-after sweep: 2 dead land(s) filed"'
 rm -rf "$T/locks/t_fixture-20.lock"; rm -f "$T/killed.md" "$T/oldlanding.md"
+echo "=== efxt9e: --sweep archives finished sheets untouched 7+ days, never deletes ==="
+printf 'STATUS: PASS a#1 s 2026-11-01\nbody\n' > "$T/arcpass.md"; old 8 "$T/arcpass.md"
+printf 'VERDICT: pass\n' > "$T/arcverdict.md"; old 8 "$T/arcverdict.md"
+printf 'STATUS: PASS a#2 s 2026-12-08\n' > "$T/arcfresh.md"; old 6 "$T/arcfresh.md"
+printf 'STATUS: building x\n' > "$T/arcopen.md"; old 30 "$T/arcopen.md"
+printf 'STATUS: LANDED-UNCHECKED a#3 s 2026-11-01\n' > "$T/arcunchk.md"; old 30 "$T/arcunchk.md"
+mkdir -p "$T/_archive"; echo older > "$T/_archive/arcverdict.md"
+"$LA" --sweep > "$W/out" 2>&1
+check "a PASS sheet idle 8 days moves to _archive/, content intact" eval '[ ! -e "$T/arcpass.md" ] && sed -n 2p "$T/_archive/arcpass.md" | grep -qx body'
+check "a name already in _archive/ is kept; the new one is dated beside it" eval '[ ! -e "$T/arcverdict.md" ] && grep -qx older "$T/_archive/arcverdict.md" && ls "$T/_archive/" | grep -qE "^arcverdict\.[0-9]{8}-[0-9]{6}\.md$"'
+check "a PASS sheet idle 6 days stays; open and LANDED-UNCHECKED sheets stay at any age" eval '[ -e "$T/arcfresh.md" ] && [ -e "$T/arcopen.md" ] && [ -e "$T/arcunchk.md" ]'
+check "the OUTPUT line counts the archived sheets" has "2 finished sheet(s) archived"
+rm -rf "$T/_archive"; rm -f "$T/arcfresh.md" "$T/arcopen.md" "$T/arcunchk.md"
 # A dead holder's lock does not block a new land of that PR.
 mkdir -p "$T/locks/t_fixture-22.lock"; echo x > "$T/locks/t_fixture-22.lock/slug"; echo 999999 > "$T/locks/t_fixture-22.lock/pid"
 reset; la 22 --task afterkill; lockgone

@@ -517,6 +517,44 @@ la 42 --task nonejob; lockgone
 check "Outcome none: PASS, to done/, with 'Nothing cut.' under line 1" \
   eval 'line1 "$T/done/nonejob.md" | grep -q "^STATUS: PASS t/fixture#42 " && sed -n 3p "$T/done/nonejob.md" | grep -qx "Nothing cut."'
 
+echo "=== Used line: what the building session used, from its transcript (Open Loops 3a2x4s) ==="
+check "no transcripts: the log says Used: unknown with a reason, never a number" grep -qE '^Used: unknown \(.+\)$' "$T/logs/job1-7.log"
+U="$W/transcripts"; mkdir -p "$U/proj"
+# Two lines share message id m1 (one streamed reply): counted once. 100+200+300+400 + 1000 = 2000.
+cat > "$U/proj/abcd1234-0000.jsonl" <<'JL'
+{"type":"user","gitBranch":"feat","message":{"role":"user","content":"go"}}
+{"type":"assistant","gitBranch":"feat","message":{"id":"m1","usage":{"input_tokens":100,"cache_creation_input_tokens":200,"cache_read_input_tokens":300,"output_tokens":400}}}
+{"type":"assistant","gitBranch":"feat","message":{"id":"m1","usage":{"input_tokens":100,"cache_creation_input_tokens":200,"cache_read_input_tokens":300,"output_tokens":400}}}
+{"type":"assistant","gitBranch":"feat","message":{"id":"m2","usage":{"input_tokens":1000,"output_tokens":0}}}
+JL
+printf '%s\n' '{"type":"assistant","gitBranch":"other","message":{"id":"x","usage":{"input_tokens":99999}}}' > "$U/proj/ffff0000-1111.jsonl"
+reset; printf 'STATUS: review\nGoal: g\n' > "$T/usejob.md"
+JOB_USAGE_DIR="$U" la 43 --task usejob; lockgone
+check "matched transcript: the sheet carries 'Used: ~2K tokens (session abcd1234)', each message once, other sessions ignored" \
+  grep -qx 'Used: ~2K tokens (session abcd1234)' "$T/done/usejob.md"
+check "…and the log says it too" grep -qx 'Used: ~2K tokens (session abcd1234)' "$T/logs/usejob-43.log"
+printf '%s\n' '{"message":{"id":"a","usage":{"output_tokens":5}},"text":"github.com/t/r/pull/9"}' > "$U/proj/eeee9999.jsonl"
+check "job-usage: a PR URL in the transcript matches too" eval '[ "$(JOB_USAGE_DIR="$U" node "$HERE/../job-usage.mjs" main t/r 9)" = "Used: ~5 tokens (session eeee9999)" ]'
+# A coordinator session (gitBranch HEAD) that did other work first: only its span naming the job counts (7+8=15),
+# never the 50000 before it. Its builder subagent names the PR URL: the whole agent counts (100).
+cat > "$U/proj/c0c0c0c0.jsonl" <<'JL'
+{"type":"assistant","gitBranch":"HEAD","message":{"id":"o1","usage":{"input_tokens":50000}}}
+{"type":"user","gitBranch":"HEAD","message":{"content":"build branch span-job please"}}
+{"type":"assistant","gitBranch":"HEAD","message":{"id":"o2","usage":{"input_tokens":7}}}
+{"type":"assistant","gitBranch":"HEAD","message":{"id":"o3","usage":{"output_tokens":8}},"text":"github.com/t/r/pull/12 landed"}
+{"type":"assistant","gitBranch":"HEAD","message":{"id":"o4","usage":{"input_tokens":90000}}}
+JL
+mkdir -p "$U/proj/c0c0c0c0/subagents"
+printf '%s\n' '{"type":"assistant","gitBranch":"HEAD","message":{"id":"s1","usage":{"input_tokens":60}}}' '{"type":"assistant","message":{"id":"s2","usage":{"output_tokens":40}},"text":"opened github.com/t/r/pull/12"}' > "$U/proj/c0c0c0c0/subagents/agent-a5b5b5b5b5.jsonl"
+check "job-usage: a coordinator counts only its span naming the job; its subagent counts whole (15 + 100)" \
+  eval '[ "$(JOB_USAGE_DIR="$U" node "$HERE/../job-usage.mjs" span-job t/r 12)" = "Used: ~115 tokens (sessions a5b5b5b5, c0c0c0c0)" ]'
+touch -t 202001010000 "$U/proj/c0c0c0c0/subagents/agent-a5b5b5b5b5.jsonl"
+check "job-usage: a transcript untouched 30+ days is not read" \
+  eval '[ "$(JOB_USAGE_DIR="$U" node "$HERE/../job-usage.mjs" span-job t/r 12)" = "Used: ~15 tokens (session c0c0c0c0)" ]'
+check "job-usage: whole names only: PR 1 is not PR 12, branch span is not span-job" \
+  eval 'JOB_USAGE_DIR="$U" node "$HERE/../job-usage.mjs" span t/r 1 | grep -qE "^Used: unknown \(.+\)$"'
+check "job-usage: nothing matches -> unknown, never a number" eval 'JOB_USAGE_DIR="$U" node "$HERE/../job-usage.mjs" nobranch t/r 1 | grep -qE "^Used: unknown \(.+\)$"'
+
 echo
 echo "land-after: $pass passed, $failn failed"
 [ "$pass" -gt 0 ] || { echo "FAIL: zero checks ran"; exit 1; }

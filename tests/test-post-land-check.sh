@@ -431,6 +431,11 @@ reset; osheet; due_list "$(oline "gh api repos/o/app/actions/runs --jq .total_co
 check "GitHub down: exit 1, no model, the Notices line says COULDN'T CHECK, nothing says PASS or working" eval '[ "$(GH_DOWN=1 POST_LAND_OUTCOME_READ="$W/gh-down-reader" orun)" = 1 ] && [ "$(calls)" = 0 ] && grep -q "COULDN.T CHECK — the check could not read the live system; look: (comment not posted)" "$W/store/notices" && ! grep -qE "working|PASS" "$W/store/notices" && ! grep -q "^- OUTCOME-CHECK DONE" "$W/post-land-checks.md"'
 reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): PASS — saw 4"
 check "GitHub down while the read itself worked: the PASS cannot be posted, so it is COULDN'T CHECK, never PASS" eval '[ "$(GH_DOWN=1 orun)" = 1 ] && grep -q "COULDN.T CHECK — the verdict could not be posted to the PR" "$W/store/notices" && ! grep -q "^- OUTCOME-CHECK DONE" "$W/post-land-checks.md"'
+
+echo "=== the 5-minute limit: a check that runs past it is NOT CHECKED, never a count ==="
+printf '#!/bin/bash\nsleep 5; echo 4\n' > "$W/slow-reader"; chmod +x "$W/slow-reader"
+reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): PASS — saw 4"
+check "a check past its time limit (1s injected, stands in for 300s): exit 1, no model, NOT CHECKED in plain words" eval '[ "$(POST_LAND_CHECK_SECS=1 POST_LAND_OUTCOME_READ="$W/slow-reader" orun)" = 1 ] && [ "$(calls)" = 0 ] && grep -q "^- OUTCOME-CHECK COULDNT o/app#5 " "$W/post-land-checks.md" && grep -q "NOT CHECKED — COULDN.T CHECK — the check took longer than 5 minutes and was stopped" "$W/store/notices"'
 rm -f "$W/skip"
 unset POST_LAND_TASKS POST_LAND_NOTICE POST_LAND_TODAY
 

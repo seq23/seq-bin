@@ -300,7 +300,7 @@ worker() {
 
   # 3. Rule 0: exit 0 is not proof. GitHub must say MERGED, with a merge sha.
   local view
-  view="$(patient $(( $(date +%s) + PATIENCE )) '"state"' pr view "$PR" -R "$REPO" --json state,mergeCommit)" \
+  view="$(patient $(( $(date +%s) + PATIENCE )) '"state"' pr view "$PR" -R "$REPO" --json state,mergeCommit,headRefName)" \
     || fail "unknown: land exited 0 but the merge could not be confirmed ($(head -1 "$ERRF"))"
   local state; state="$(jq -r '.state' <<<"$view")"; MERGE_SHA="$(jq -r '.mergeCommit.oid // empty' <<<"$view")"
   { [ "$state" = MERGED ] && [ -n "$MERGE_SHA" ]; } || fail "NAMED STOP [LAND_MERGED_NOTHING] land exited 0 but $REPO#$PR is $state with no merge commit"
@@ -318,13 +318,17 @@ worker() {
   # nothing cut is hidden). A PR whose Outcome is a live check is LANDED-UNCHECKED and stays open: only
   # post-land-check's live PASS makes it DONE (and moves it to done/). An Outcome of "none" is PASS, to done/.
   FINISHED=1
-  local nb due dest
+  local nb due dest used
+  # Roughly what the job used, read from the building session's transcript (her Open Loops row 3a2x4s).
+  used="$(node "$HERE/job-usage.mjs" "$(jq -r '.headRefName // ""' <<<"$view")" "$REPO" "$PR" 2>/dev/null)"
+  [ -n "$used" ] || used="Used: unknown (job-usage.mjs gave no answer)"
+  echo "$used"
   nb="$(awk '/^--- END NOT BUILT ---$/{f=0} f; /^--- NOT BUILT \(PR #[0-9]+, word for word\) ---$/{f=1}' "$LANDOUT")"
   due="$(grep -oE '^ *OUTCOME: check due [0-9]{4}-[0-9]{2}-[0-9]{2}' "$LANDOUT" | tail -1 | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}$')"
   if [ -n "$due" ]; then
     local when="post-land-check 23:15"; [ "$due" = "$(TZ=America/Chicago date +%F)" ] && when="same-day check started at land, verdict within 15 minutes"
     set_status "$SLUG" "STATUS: LANDED-UNCHECKED $REPO#$PR $MERGE_SHA $(now) — landed, not yet proven: outcome check due $due ($when)"
-    add_not_built "$SLUG" "$PR" "$nb"
+    add_not_built "$SLUG" "$PR" "$nb"; echo "$used" >> "$SHEET"
     # Its "Landed, not yet proven" row on Open Loops, now rather than at 23:15 (her words 28 Nov 2026). The land
     # stands whatever this does: a failed sync is said here and tonight's post-land-check sync makes the row.
     local sync_out src loopnote
@@ -339,7 +343,7 @@ worker() {
     exit 0
   fi
   set_status "$SLUG" "STATUS: PASS $REPO#$PR $MERGE_SHA $(now)"
-  add_not_built "$SLUG" "$PR" "$nb"
+  add_not_built "$SLUG" "$PR" "$nb"; echo "$used" >> "$SHEET"
   dest="$(move_done "$SLUG")" || dest="$SHEET (could not be moved to done/)"
   echo "OUTPUT land-after $REPO#$PR PASS $MERGE_SHA — sheet $dest"
   exit 0

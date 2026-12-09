@@ -517,6 +517,26 @@ la 42 --task nonejob; lockgone
 check "Outcome none: PASS, to done/, with 'Nothing cut.' under line 1" \
   eval 'line1 "$T/done/nonejob.md" | grep -q "^STATUS: PASS t/fixture#42 " && sed -n 3p "$T/done/nonejob.md" | grep -qx "Nothing cut."'
 
+echo "=== Used line: what the building session used, from its transcript (Open Loops 3a2x4s) ==="
+check "no transcripts: the log says Used: unknown with a reason, never a number" grep -qE '^Used: unknown \(.+\)$' "$T/logs/job1-7.log"
+U="$W/transcripts"; mkdir -p "$U/proj"
+# Two lines share message id m1 (one streamed reply): counted once. 100+200+300+400 + 1000 = 2000.
+cat > "$U/proj/abcd1234-0000.jsonl" <<'JL'
+{"type":"user","gitBranch":"feat","message":{"role":"user","content":"go"}}
+{"type":"assistant","gitBranch":"feat","message":{"id":"m1","usage":{"input_tokens":100,"cache_creation_input_tokens":200,"cache_read_input_tokens":300,"output_tokens":400}}}
+{"type":"assistant","gitBranch":"feat","message":{"id":"m1","usage":{"input_tokens":100,"cache_creation_input_tokens":200,"cache_read_input_tokens":300,"output_tokens":400}}}
+{"type":"assistant","gitBranch":"feat","message":{"id":"m2","usage":{"input_tokens":1000,"output_tokens":0}}}
+JL
+printf '%s\n' '{"type":"assistant","gitBranch":"other","message":{"id":"x","usage":{"input_tokens":99999}}}' > "$U/proj/ffff0000-1111.jsonl"
+reset; printf 'STATUS: review\nGoal: g\n' > "$T/usejob.md"
+JOB_USAGE_DIR="$U" la 43 --task usejob; lockgone
+check "matched transcript: the sheet carries 'Used: ~2K tokens (session abcd1234)', each message once, other sessions ignored" \
+  grep -qx 'Used: ~2K tokens (session abcd1234)' "$T/done/usejob.md"
+check "…and the log says it too" grep -qx 'Used: ~2K tokens (session abcd1234)' "$T/logs/usejob-43.log"
+printf '%s\n' '{"message":{"id":"a","usage":{"output_tokens":5}},"text":"github.com/t/r/pull/9"}' > "$U/proj/eeee9999.jsonl"
+check "job-usage: a PR URL in the transcript matches too" eval '[ "$(JOB_USAGE_DIR="$U" node "$HERE/../job-usage.mjs" main t/r 9)" = "Used: ~5 tokens (session eeee9999)" ]'
+check "job-usage: nothing matches -> unknown, never a number" eval 'JOB_USAGE_DIR="$U" node "$HERE/../job-usage.mjs" nobranch t/r 1 | grep -qE "^Used: unknown \(.+\)$"'
+
 echo
 echo "land-after: $pass passed, $failn failed"
 [ "$pass" -gt 0 ] || { echo "FAIL: zero checks ran"; exit 1; }

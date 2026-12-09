@@ -47,7 +47,7 @@ case "$*" in
     if [ -f "$STATE/ci_done" ] || [ "${DEPLOY_ON_PUSH:-}" = 1 ]; then
       printf '[{"databaseId":77,"headSha":"%s","status":"in_progress","conclusion":null}]\n' "$( [ -n "${LATER_RUN:-}" ] && echo later999 || echo "$MSHA")" | out
     else echo '[]' | out; fi ;;
-  "api repos/{owner}/{repo}/actions/runs/77"*) echo success ;;
+  "api repos/{owner}/{repo}/actions/runs/77"*) [ -n "${DEPLOY_HANG:-}" ] && { echo ""; exit 0; }; echo success ;;
   "run cancel"*) touch "$STATE/cancelled" ;;
   *) echo "" ;;
 esac
@@ -76,7 +76,7 @@ run_wait() { # env: CI_STATES DEPLOY_TEXT MAIN_HEAD [LAND_MAIN_WAIT_SECS CI_FAIL
       esac; }
     say() { printf '%s\n' "$*"; }
     die() { printf '\nSTOPPED: %s\n' "$*"; exit 1; }
-    last_duration() { echo 600; }
+    last_duration() { echo "${LAST_DUR:-600}"; }
     smoke_check() { return 0; }
     LAND_RC_UNVERIFIED=75 PR=584 NAME=west-peek-os E2E_WF="" SMOKE="" MERGESHA="$MSHA" DEPLOY_WF=deploy.yml
     GREEN="${GREEN0:-$SAME_TREE_GREEN}"
@@ -133,6 +133,10 @@ if [ "$(rc)" = 0 ] && has "LANDED" && [ ! -f "$W/ci_reads" ]; then ok "push-trig
 echo "=== 8b. same-tree path, a push deploy that never appears: the stop does not call main green ==="
 CI_STATES="" DEPLOY_TEXT="$PUSH_YML" MAIN_HEAD=$MSHA run_wait
 if [ "$(rc)" = 1 ] && has "NAMED STOP [DEPLOY_RUN_NOT_FOUND]" && ! grep -qi "main is green" "$W/out"; then ok "DEPLOY_RUN_NOT_FOUND names what was proven, never \"main is green\""; else bad "same-tree stop: rc $(rc)"; show; fi
+
+echo "=== 8c. the deploy run never finishes: cancelled at its ceiling, a named stop, never LANDED ==="
+CI_STATES="completed:success" DEPLOY_TEXT="$CI_YML" MAIN_HEAD=$MSHA DEPLOY_HANG=1 LAST_DUR=0 LAND_WAIT_FLOOR_SECS=1 run_wait
+if [ "$(rc)" = 1 ] && has "NAMED STOP [DEPLOY_RUN_PAST_CEILING]" && has "run 77" && [ -f "$W/cancelled" ] && ! has "LANDED"; then ok "DEPLOY_RUN_PAST_CEILING: the hung run cancelled, production not confirmed"; else bad "hung deploy: rc $(rc)"; show; fi
 
 echo "=== 9. deploy_gates reads every shape in her repos ==="
 eval "$(sed -n '/^# --- deploy_gates begin/,/^# --- deploy_gates end/p' "$LAND")"

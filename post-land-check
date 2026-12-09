@@ -402,7 +402,7 @@ one_line() { tr '\n\t' '  ' | sed -E 's/\. +/; /g; s/[[:space:]]+/ /g; s/^ //; s
 run_check() { # $1 check $2 floor $3 merge sha -> output; rc 3 refused · 4 unread · 5 inconclusive · 124 timed out
   [ -x "$OUTCOME_READ" ] || { echo "could not read: outcome-read is missing at $OUTCOME_READ, so no check is run"; return 4; }
   # The PR's own repo is named, so a relative path in its check is read from that repo on GitHub (4 Dec 2026).
-  OUTCOME_READ_REPO="${4:-}" timeout 300 "$OUTCOME_READ" --floor "$2" "$3" "$1" </dev/null 2>&1
+  OUTCOME_READ_REPO="${4:-}" timeout "${POST_LAND_CHECK_SECS:-300}" "$OUTCOME_READ" --floor "$2" "$3" "$1" </dev/null 2>&1
 }
 count_of() { # stdin output -> number<TAB>integer|lines, keeping a last-row number distinct from a scalar
   awk 'NF { n++; last=$0 } END {

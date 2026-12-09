@@ -69,6 +69,7 @@ cat > "$BIN/npm" <<'SH'
 #!/bin/bash
 { echo "pwd=$PWD"; echo "head=$(git rev-parse HEAD)"; [ -L node_modules ] && echo "node_modules=linked"; } > "$FAKE_DIR/npm-ran"
 echo "$* head=$(git rev-parse HEAD)" >> "$FAKE_DIR/npm-log"   # every invocation, in order (npm-ran holds only the last)
+[ ! -f "$FAKE_DIR/npm-fail" ]   # npm-fail: the deploy command fails
 SH
 # gh: behaviour per call from files in $FAKE_DIR. A mode file holding "tls" fails every time,
 # "tls-once" fails the first call only, "401" answers with the auth error, anything else is the answer.
@@ -180,8 +181,10 @@ case "$a" in
   "run list --workflow e2e "*"conclusion,headSha,databaseId,status"*) answer e2e-last none ;;
   # e2e-pending = no green e2e yet; run 800 is in flight on origin/main and goes green when read.
   "run list --workflow e2e "*"--status success --limit 5 --json createdAt,updatedAt"*) echo 100; exit 0 ;;  # last_duration
-  "run list --workflow e2e "*"--status success"*) [ -f "$FAKE_DIR/e2e-pending" ] || echo "$ORIGIN_MAIN"; exit 0 ;;
+  # e2e-undispatchable = no green e2e, none in flight, and `gh workflow run` for it fails (case 30).
+  "run list --workflow e2e "*"--status success"*) [ -f "$FAKE_DIR/e2e-pending" ] || [ -f "$FAKE_DIR/e2e-undispatchable" ] || echo "$ORIGIN_MAIN"; exit 0 ;;
   "run list --workflow e2e "*"databaseId,headSha,status"*) [ -f "$FAKE_DIR/e2e-pending" ] && echo 800; exit 0 ;;
+  "workflow run e2e"*) echo "could not create workflow dispatch event" >&2; exit 1 ;;
   "run list --workflow e2e "*) exit 0 ;;
   "api repos/{owner}/{repo}/actions/runs/800 "*) rm -f "$FAKE_DIR/e2e-pending"
     if [ -f "$FAKE_DIR/e2e-red" ]; then echo failure; else : > "$FAKE_DIR/promote-inflight"; echo success; fi; exit 0 ;;  # green e2e fires promote.yml
@@ -1298,6 +1301,42 @@ check "(f) a protected noelle/ PR with a reviewer PASS takes no bypass: PROTECTE
 signoff_fixture
 run_land approvalprep '--owner=yes'
 check "(g) --owner with one word clears nothing that lands: rc 1, not merged" eval '[ "$RC" -eq 1 ] && ! merge_called'
+
+# --- stops only --promote and rare deploy routes reach (Open Loops ttjf1x, 9 Dec 2026) ------------------
+echo "=== 30. rare stops: each one stops, says why, and ships nothing ==="
+fixture creator-studios
+MERGESHA="$ORIGIN_MAIN" ; export MERGESHA
+run_land creator-studios
+check "DEPLOY_WF_MISSING: a route whose deploy workflow is not on main stops, never LANDED" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [DEPLOY_WF_MISSING]" && has ".github/workflows/deploy.yml" && ! has "LANDED"'
+fixture build-first-fixture promote
+MERGESHA="$ORIGIN_MAIN" ; export MERGESHA
+large_pr; : > "$FAKE/e2e-undispatchable"; mkdir "$W/build-first-fixture/node_modules"   # no green e2e, none in flight, dispatch refused
+run_land build-first-fixture
+check "E2E_NOT_DISPATCHED: a large change whose suite cannot be started stops, production untouched" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [E2E_NOT_DISPATCHED]" && ! npm_log | grep -q "deploy:production"'
+MERGESHA="2222222222222222222222222222222222222222"; export MERGESHA
+fixture creator-studios
+run_promote creator-studios
+check "--promote on a repo with no e2e route: stops, nothing to promote" eval '[ "$RC" -eq 1 ] && has "has no full-e2e route" && ! dispatched'
+fixture build-first-fixture promote
+: > "$FAKE/e2e-undispatchable"; mkdir "$W/build-first-fixture/node_modules"
+run_promote build-first-fixture --run-e2e
+check "--promote --run-e2e, the suite cannot be dispatched: stops, nothing deployed" eval '[ "$RC" -eq 1 ] && grep -qE "could not dispatch e2e[^ ]* on main" <<<"$OUT" && [ ! -f "$FAKE/npm-ran" ]'
+fixture build-first-fixture promote
+: > "$FAKE/e2e-pending"; : > "$FAKE/e2e-red"; mkdir "$W/build-first-fixture/node_modules"
+run_promote build-first-fixture --run-e2e
+check "--promote --run-e2e, the suite ends red: stops naming the run, nothing deployed" eval '[ "$RC" -eq 1 ] && has "e2e run 800 on main" && has "Nothing promoted" && [ ! -f "$FAKE/npm-ran" ]'
+fixture build-first-fixture
+: > "$FAKE/npm-fail"; mkdir "$W/build-first-fixture/node_modules"
+run_promote build-first-fixture
+check "--promote, the production deploy fails: stops, production not recorded" eval '[ "$RC" -eq 1 ] && has "production deploy from ${ORIGIN_MAIN:0:7} failed" && [ ! -f "$FAKE/deploy-record" ]'
+fixture secondaries promote
+echo failure > "$FAKE/dispatch-conc"
+run_promote secondaries
+check "--promote through the repo's own promote.yml, the run fails: stops, record unchanged" eval '[ "$RC" -eq 1 ] && dispatched && has "own promote.yml did not ship ${ORIGIN_MAIN:0:7}"'
+fixture secondaries promote
+: > "$FAKE/dispatch-no-record"
+run_promote secondaries
+check "--promote, promote.yml green but production does not name the sha: stops, never PROMOTED" eval '[ "$RC" -eq 1 ] && has "record does not name it" && ! has "PROMOTED"'
 
 echo "=== EVERY STOP SAYS THREE THINGS (her yes 25 Nov 2026): expected, what happened, where to look ==="
 # Read every stop land printed in every run above. A part missing or empty on ANY stop is red, so a new stop

@@ -535,6 +535,24 @@ check "matched transcript: the sheet carries 'Used: ~2K tokens (session abcd1234
 check "…and the log says it too" grep -qx 'Used: ~2K tokens (session abcd1234)' "$T/logs/usejob-43.log"
 printf '%s\n' '{"message":{"id":"a","usage":{"output_tokens":5}},"text":"github.com/t/r/pull/9"}' > "$U/proj/eeee9999.jsonl"
 check "job-usage: a PR URL in the transcript matches too" eval '[ "$(JOB_USAGE_DIR="$U" node "$HERE/../job-usage.mjs" main t/r 9)" = "Used: ~5 tokens (session eeee9999)" ]'
+# A coordinator session (gitBranch HEAD) that did other work first: only its span naming the job counts (7+8=15),
+# never the 50000 before it. Its builder subagent names the PR URL: the whole agent counts (100).
+cat > "$U/proj/c0c0c0c0.jsonl" <<'JL'
+{"type":"assistant","gitBranch":"HEAD","message":{"id":"o1","usage":{"input_tokens":50000}}}
+{"type":"user","gitBranch":"HEAD","message":{"content":"build branch span-job please"}}
+{"type":"assistant","gitBranch":"HEAD","message":{"id":"o2","usage":{"input_tokens":7}}}
+{"type":"assistant","gitBranch":"HEAD","message":{"id":"o3","usage":{"output_tokens":8}},"text":"github.com/t/r/pull/12 landed"}
+{"type":"assistant","gitBranch":"HEAD","message":{"id":"o4","usage":{"input_tokens":90000}}}
+JL
+mkdir -p "$U/proj/c0c0c0c0/subagents"
+printf '%s\n' '{"type":"assistant","gitBranch":"HEAD","message":{"id":"s1","usage":{"input_tokens":60}}}' '{"type":"assistant","message":{"id":"s2","usage":{"output_tokens":40}},"text":"opened github.com/t/r/pull/12"}' > "$U/proj/c0c0c0c0/subagents/agent-a5b5b5b5b5.jsonl"
+check "job-usage: a coordinator counts only its span naming the job; its subagent counts whole (15 + 100)" \
+  eval '[ "$(JOB_USAGE_DIR="$U" node "$HERE/../job-usage.mjs" span-job t/r 12)" = "Used: ~115 tokens (sessions a5b5b5b5, c0c0c0c0)" ]'
+touch -t 202001010000 "$U/proj/c0c0c0c0/subagents/agent-a5b5b5b5b5.jsonl"
+check "job-usage: a transcript untouched 30+ days is not read" \
+  eval '[ "$(JOB_USAGE_DIR="$U" node "$HERE/../job-usage.mjs" span-job t/r 12)" = "Used: ~15 tokens (session c0c0c0c0)" ]'
+check "job-usage: whole names only: PR 1 is not PR 12, branch span is not span-job" \
+  eval 'JOB_USAGE_DIR="$U" node "$HERE/../job-usage.mjs" span t/r 1 | grep -qE "^Used: unknown \(.+\)$"'
 check "job-usage: nothing matches -> unknown, never a number" eval 'JOB_USAGE_DIR="$U" node "$HERE/../job-usage.mjs" nobranch t/r 1 | grep -qE "^Used: unknown \(.+\)$"'
 
 echo

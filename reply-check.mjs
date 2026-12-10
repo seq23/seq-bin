@@ -15,7 +15,7 @@
 //                 reads the meaning only when a sold product without a PASS today is named. The proof URLs are in
 //                 real-sale-proof.json beside this file: GET <url> -> {"ok": true|false, "checked_at": "<ISO>"}.
 // Usage: hook (JSON on stdin) | reply-check.mjs --self-test | reply-check.mjs --judge (internal: one model read)
-import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -236,7 +236,10 @@ async function selfTest() {
   console.log(f ? `SELF-TEST FAILED (${f})` : 'SELF-TEST OK'); process.exit(f ? 1 : 0);
 }
 
-if (process.argv[2] === '--self-test') await selfTest();
+// Run only as a command, never on import (an import must not wait on stdin).
+const MAIN = (() => { try { return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]); } catch { return false; } })();
+if (!MAIN) { /* imported */ }
+else if (process.argv[2] === '--self-test') await selfTest();
 else if (process.argv[2] === '--judge') await judgeChild();
 else {
   let input = {}; try { input = JSON.parse(readFileSync(0, 'utf8') || '{}'); } catch { process.exit(0); }

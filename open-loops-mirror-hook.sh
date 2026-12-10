@@ -19,7 +19,7 @@ elif ! printf '%s' "$cmd" | grep -q "open-loops"; then
 fi
 out=$(cd "$HOME/GitHub/boss-os" && npm run -s vault:run -- node "$HOME/bin/open-loops-mirror.mjs" 2>&1 | tail -1)
 case "$out" in
-  CHANGED*) msg="Open Loops changed. Republish: copy ~/.boss-os/open-loops-mirror/index.html into the scratchpad and publish it with the Artifact tool to url https://claude.ai/artifact/QhkCPRzzuNm9Kd1ystTuDd, then run: node ~/bin/open-loops-mirror.mjs --published. This reminder repeats until you do." ;;
+  CHANGED*) msg="Open Loops changed. Republish: copy ~/.boss-os/open-loops-mirror/index.html into the scratchpad and publish it with the Artifact tool to url https://claude.ai/artifact/3SzgtsvVsCcfaspRHY19eg, then run: node ~/bin/open-loops-mirror.mjs --published. This reminder repeats until you do." ;;
   UNCHANGED*) exit 0 ;;
   NAMED*) msg="Open Loops mirror could not read Boss OS: $out" ;;
   # Anything else (vault, network or node failure) is an outage, never "nothing changed": the page may be stale.

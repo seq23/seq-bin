@@ -3,7 +3,7 @@
 // NAMED STOP and writes no page, never an empty board.
 // Run from ~/GitHub/boss-os: npm run -s vault:run -- node ~/bin/open-loops-mirror.mjs
 // Publishing needs the claude.ai Artifact tool, which only an interactive Claude session has (claude -p cannot, 5 Nov 2026):
-// on CHANGED, the session publishes <dir>/index.html to https://claude.ai/artifact/QhkCPRzzuNm9Kd1ystTuDd
+// on CHANGED, the session publishes <dir>/index.html to https://claude.ai/artifact/3SzgtsvVsCcfaspRHY19eg
 // (open-loops-mirror-hook.sh tells it to), then runs `node ~/bin/open-loops-mirror.mjs --published` to record what is live.
 // CHANGED means "differs from the PUBLISHED page", not "differs from the last build": 6 Dec 2026 a whole day of loop
 // changes never reached the page because a rebuild in the same command reset the old last-build hash. That is the whole job.

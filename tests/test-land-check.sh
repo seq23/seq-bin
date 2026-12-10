@@ -82,7 +82,8 @@ wcodes() { sed -nE 's/^  warn \[([A-Z_]+)\] .*/\1/p' <<<"$OUT" | paste -sd' ' -;
 clean() { [ "$RC" -eq 0 ] && has "description has everything land asks" && [ "$(problems)" -eq 0 ]; }
 DOCS=$'Review class: none — docs only, nothing runs\nOutcome: none — docs-only: a readme change runs nothing\n\n## Not built\nNothing cut.'
 CODE='[{"path": "README.md"}, {"path": "src/app.js"}]'
-FULL=$'Changes alpha.\n\nReview class: none — a small local tool fix\nForms: none — no form page or server path here\nOutcome: alpha returns 2 — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n## Self-review\n- alpha returns 2: `node -e "console.log(2)"` → 2\n\n## Mutation proof\n- put alpha back to 1 and test-alpha went red\n\n## Not built\nNothing cut.'
+SRSEC=$'## Self-review\n- alpha returns 2: `node -e "console.log(2)"` → 2\n\n'
+FULL=$'Changes alpha.\n\nReview class: none — a small local tool fix\nForms: none — no form page or server path here\nOutcome: alpha returns 2 — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n'"$SRSEC"$'## Mutation proof\n- put alpha back to 1 and test-alpha went red\n\n## Not built\nNothing cut.'
 
 echo "=== one run lists everything (the review you will face, 1 and 2) ==="
 reset ""; chk
@@ -107,7 +108,7 @@ reset "${FULL/Outcome: alpha returns 2 — check: grep -c ok ~\/Work\/tasks\/x.l
 check "a code PR saying 'Outcome: none' with a free-text reason: stopped OUTCOME_UNDECLARED, naming the fixed list" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "OUTCOME_UNDECLARED" ] && has "no reason from the fixed list" && has "docs-only"'
 reset "${FULL/Outcome: alpha returns 2 — check: grep -c ok ~\/Work\/tasks\/x.log — expect: >= 1 — by: same day/Outcome: none — docs-only}"; echo "$CODE" > "$F/files"; chk
 check "…and saying 'docs-only' on a diff that changes src/app.js: stopped, naming the live file" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "OUTCOME_UNDECLARED" ] && has "changes live behaviour (src/app.js)"'
-reset "${FULL/$'## Self-review\n- alpha returns 2: `node -e "console.log(2)"` → 2\n\n'/}"; echo "$CODE" > "$F/files"; chk
+reset "${FULL/"$SRSEC"/}"; echo "$CODE" > "$F/files"; chk
 check "a code PR with no ## Self-review: stopped SELF_REVIEW_MISSING with the section to add" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "SELF_REVIEW_MISSING" ] && has "STOPPED: NAMED STOP [SELF_REVIEW_MISSING]" && has "       add: ## Self-review"'
 reset "${DOCS/Outcome: none — docs-only: a readme change runs nothing/Outcome: none — test-only}"; echo '[{"path": "tests/test-alpha.sh"}]' > "$F/files"; chk
 check "a test-only PR: 'Outcome: none — test-only' and no Self-review: exit 0" clean
@@ -224,7 +225,7 @@ echo "=== --check only reads (safety) ==="
 : > "$F/calls"
 OUT="$(cd "$W/newrepo" && PATH="$BIN:$PATH" "$LAND" --check 7 '--owner=ship it now' 2>&1)"; RC=$?
 check "--check with --owner (which writes her bypass onto the PR) is refused before any GitHub call" eval '[ "$RC" -eq 1 ] && has "land --check only reads" && [ ! -s "$F/calls" ]'
-reset $'Review class: none — a page fix on a live site\nForms: contact form — preview: TEST submission 14:02 reached the test inbox, row 88 marked test\nOutcome: the page answers — check: curl -s https://example.com/ | grep -c Example — expect: >= 1 — by: next day\n\n## Mutation proof\n- undid the fix and test-contact went red\n\n## Not built\nNothing cut.'; echo "$CODE" > "$F/files"; chk
+reset $'Review class: none — a page fix on a live site\nForms: contact form — preview: TEST submission 14:02 reached the test inbox, row 88 marked test\nOutcome: the page answers — check: curl -s https://example.com/ | grep -c Example — expect: >= 1 — by: next day\n\n## Self-review\n- the form posts: `npm test` → 4 passed\n\n## Mutation proof\n- undid the fix and test-contact went red\n\n## Not built\nNothing cut.'; echo "$CODE" > "$F/files"; chk
 check "a PR with a real Outcome check and a form proven on the preview: exit 0" clean
 check "…and nothing was written to HANDOFF (a check lands nothing: no FORM-PROOF or OUTCOME-CHECK line)" cmp -s "$LAND_HANDOFF" "$W/HANDOFF.before"
 : > "$F/calls"; reset ""; chk; reset "$DOCS"; chk; reset "${DOCS/none — docs only, nothing runs/money — a price changes}"; chk

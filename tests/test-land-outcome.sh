@@ -67,7 +67,7 @@ sr() { OUT="$(gate_self_review 7 "$1" "land")"; RC=$?; }
 sr $'## Self-review\n- outcome tests pass: `tests/test-land-outcome.sh` → 120 ok, 0 failed\n## Not built\nNothing cut.'
 ok "a real self-review line passes" eval '[ "$RC" -eq 0 ]'
 sr $'### self review:\n- n/a — docs pointer only, nothing to run'; ok "any heading level, case, 'self review'" eval '[ "$RC" -eq 0 ]'
-for b in "No section at all." $'## Self-review\n' $'## Self-review\n- <what is true>: `<the command you ran>` → <what it printed>' $'## Self-review\n\n## Not built\nNothing cut.' $'Self-review: looked fine'; do
+for b in "No section at all." $'## Self-review\n' $'## Self-review\n- <what is true>: `<the command you ran>` → <what it printed>' $'## Self-review\n\n## Not built\nNothing cut.' $'Self-review: looked fine' $'## Self-review\n<!-- land:SELF_REVIEW_MISSING — the builder writes one line per claim, the command run and what it printed -->\n- <what is true>: `<the command you ran>` → <what it printed>'; do
   sr "$b"; ok "refused: [${b//$'\n'/\\n}]" eval '[ "$RC" -eq 1 ] && grep -q "changes live behaviour (land)" <<<"$OUT" && grep -q "## Self-review" <<<"$OUT"'
 done
 refuse "Outcome: none — <why>" "says nothing about its outcome"

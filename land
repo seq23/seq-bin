@@ -1952,12 +1952,13 @@ gate_not_built() { # $1 PR  $2 PR body + owner comments -> rc 0 stdout the secti
 }
 # SELF-REVIEW ON EVERY LIVE CHANGE (lessons-adopt, 5 Dec 2026; CLAUDE.md §3 "The PR body carries ## Self-review"): a PR
 # whose diff changes live behaviour (live_files) carries a '## Self-review' section with at least one real line (the
-# command run and what it printed), never only the template's <placeholders>. Docs-only and test-only PRs are asked nothing.
+# command run and what it printed), never only the template's <placeholders> or its <!-- notes -->. Docs-only and test-only PRs are asked nothing.
 self_review_section() { # stdin: PR body + owner comments -> the first '## Self-review' section's lines, word for word
   awk 'BEGIN{IGNORECASE=1} /^#{1,6}[[:space:]]/ { if (on) exit; h=tolower($0); sub(/^#+[[:space:]]*/, "", h); sub(/[[:space:]:]*$/, "", h); if (h == "self-review" || h == "self review") { on=1; next } } on' | tr -d '\r'
 }
 gate_self_review() { # $1 PR  $2 PR body + owner comments  $3 live files -> rc 0 | rc 1 one plain line
-  local sec; sec="$(self_review_section <<<"$2" | sed -E 's/<[A-Za-z][^<>]{0,60}>//g')"
+  # HTML comments (the template's own <!-- land:… --> notes) and <placeholders> are not lines anyone wrote.
+  local sec; sec="$(perl -0pe 's/<!--.*?-->//gs' <<<"$2" | self_review_section | sed -E 's/<[A-Za-z][^<>]{0,60}>//g')"
   if grep -qE '[[:alnum:]]{2,}[^[:alnum:]]+[[:alnum:]]{2,}' <<<"$sec"; then return 0; fi
   echo "PR #$1 changes live behaviour ($(head -3 <<<"$3" | paste -sd' ' -)) and has no '## Self-review' section with a real line: one line per claim, the command you ran and what it printed."
   return 1

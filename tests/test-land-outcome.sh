@@ -12,12 +12,13 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"; LAND="${LAND_UNDER_TEST:-$HERE/land}"
 export LAND_DIR="${LAND_DIR_UNDER_TEST:-$HERE}"   # outcome_parse asks outcome-read, the one reader, beside land
 BLOCK="$(sed -n '/^# --- gates begin/,/^# --- gates end/p' "$LAND")"
 [ -n "$BLOCK" ] || { echo "FAIL: no gates block in $LAND"; exit 1; }
-eval "$(sed -n "/^JOB_PATH_RE=/p; /^job_files()/,/^}/p; /^outcome_parse()/,/^}/p; /^not_built_section()/,/^}/p; /^gate_not_built()/,/^}/p" <<<"$BLOCK")"
-declare -F outcome_parse gate_not_built job_files not_built_section >/dev/null || { echo "FAIL: a gate function is not in land's gates block"; exit 1; }
+eval "$(sed -n "/^JOB_PATH_RE=/p; /^job_files()/,/^}/p; /^live_files()/,/^}/p; /^outcome_parse()/,/^}/p; /^not_built_section()/,/^}/p; /^gate_not_built()/,/^}/p; /^self_review_section()/,/^}/p; /^gate_self_review()/,/^}/p" <<<"$BLOCK")"
+declare -F outcome_parse gate_not_built job_files not_built_section live_files self_review_section gate_self_review >/dev/null || { echo "FAIL: a gate function is not in land's gates block"; exit 1; }
 fails=0; passes=0
 ok() { local label="$1"; shift; if "$@"; then passes=$((passes+1)); else echo "  FAIL $label"; fails=$((fails+1)); fi; }
 T=2026-11-24
-op() { OUT="$(outcome_parse 7 "$1" "${2:-}" "$T")"; RC=$?; }
+op() { OUT="$(outcome_parse 7 "$1" "${2:-}" "$T" "${LIVE:-}")"; RC=$?; }
+LIVE=""
 # shellcheck disable=SC2034  # WANT is read inside the eval'd check
 accept() { op "$1" "${3:-}"; WANT="$2"; ok "accepted: $1 -> $2 (got rc $RC: $OUT)" eval '[ "$RC" -eq 0 ] && [ "$OUT" = "$WANT" ]'; }
 # shellcheck disable=SC2034  # WANT is read inside the eval'd check
@@ -25,7 +26,8 @@ refuse() { op "$1" "${3:-}"; WANT="$2"; ok "refused: $1 ($2) (got rc $RC: $OUT)"
 
 echo "=== outcome_parse ==="
 accept "Outcome: none — docs only, nothing runs" $'none\tnone — docs only, nothing runs'
-accept "- **Outcome:** none — a test helper rename only" $'none\tnone — a test helper rename only'
+accept "- **Outcome:** none — test-only: a helper rename" $'none\tnone — test-only: a helper rename'
+accept "Outcome: none — docs-only" $'none\tnone — docs-only'
 # by: same day (4 Dec 2026): an on-request outcome is due the day it lands, so land starts its check right after the deploy.
 accept "Outcome: the page answers 200 — check: curl -s -o /dev/null -w '%{http_code}' https://x.example/ | grep -c 200 — expect: >= 1 — by: same day" \
   $'2026-11-24\t1\tthe page answers 200\tcurl -s -o /dev/null -w \'%{http_code}\' https://x.example/ | grep -c 200'
@@ -40,6 +42,34 @@ accept "Outcome: posts in the queue -- check: curl -s https://x/api/q | jq lengt
 refuse "Fixes the bug." "says nothing about its outcome"
 refuse "Outcome: none" "gives no reason"
 refuse "Outcome: none — docs" "gives no reason"
+
+echo "=== Outcome: none carries a reason from the fixed list (docs-only, test-only), and the diff must agree (5 Dec 2026) ==="
+# The 22 PRs of 2 and 4 Dec: free-text none reasons on PRs that changed live behaviour.
+refuse "Outcome: none — a test helper rename only" "no reason from the fixed list"
+refuse "Outcome: none — small refactor, nothing new runs" "no reason from the fixed list"
+refuse "Outcome: none — internal cleanup of the land script" "docs-only.*test-only"
+refuse "Outcome: no — a check only, nothing produced" "no reason from the fixed list"
+LIVE=$'land\n.github/workflows/validate.yml'
+refuse "Outcome: none — docs-only" "says 'Outcome: none — docs-only' but changes live behaviour \(land, .github/workflows/validate.yml\)"
+refuse "Outcome: none — test-only, new cases" "test-only' but changes live behaviour"
+LIVE=""
+lf() { printf '%s\n' "$@" | live_files; }
+for f in README.md docs/x.html CHANGELOG notes.txt tests/test-x.sh src/a.test.ts web/b.spec.tsx tests/fixtures/x.json test_job_evidence.py pkg/x_test.go e2e/flow.ts; do
+  ok "not live: $f" eval '[ -z "$(lf "$f")" ]'
+done
+for f in land src/worker/x.ts .github/workflows/validate.yml pr-body-template.md ci-sweep-prompt.md skills/x/SKILL.md .claude/agents/builder.md package.json; do
+  ok "live: $f" eval '[ "$(lf "$f")" = "$f" ]'
+done
+ok "a mixed diff is live by its live files only" eval '[ "$(lf README.md land tests/x.sh)" = land ]'
+
+echo "=== gate_self_review: a PR that changes live behaviour carries a real ## Self-review ==="
+sr() { OUT="$(gate_self_review 7 "$1" "land")"; RC=$?; }
+sr $'## Self-review\n- outcome tests pass: `tests/test-land-outcome.sh` → 120 ok, 0 failed\n## Not built\nNothing cut.'
+ok "a real self-review line passes" eval '[ "$RC" -eq 0 ]'
+sr $'### self review:\n- n/a — docs pointer only, nothing to run'; ok "any heading level, case, 'self review'" eval '[ "$RC" -eq 0 ]'
+for b in "No section at all." $'## Self-review\n' $'## Self-review\n- <what is true>: `<the command you ran>` → <what it printed>' $'## Self-review\n\n## Not built\nNothing cut.' $'Self-review: looked fine' $'## Self-review\n<!-- land:SELF_REVIEW_MISSING — the builder writes one line per claim, the command run and what it printed -->\n- <what is true>: `<the command you ran>` → <what it printed>'; do
+  sr "$b"; ok "refused: [${b//$'\n'/\\n}]" eval '[ "$RC" -eq 1 ] && grep -q "changes live behaviour (land)" <<<"$OUT" && grep -q "## Self-review" <<<"$OUT"'
+done
 refuse "Outcome: none — <why>" "says nothing about its outcome"
 refuse "Outcome: <real output> — check: <cmd> — expect: >= <N>" "says nothing about its outcome"
 refuse "Outcome: Noelle acts on her decisions" "no 'check:"

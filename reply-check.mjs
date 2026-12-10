@@ -231,6 +231,8 @@ async function selfTest() {
   ok(/"decision":"block".*LIVE_CLAIM/.test(hook('WKYS is live and taking payments.\n✅ nothing needed from you')), 'the hook refuses a live claim on the second pass too (hard)');
   ok(hook('WKYS checkout is closed.\n✅ nothing needed from you') === '', 'the hook lets an honest closed reply through');
   ok(hook('Fixed the footer.') === '', 'on the second pass a soft problem (no last line) alone goes through');
+  const imported = execFileSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(import.meta.url)}); console.log('imported')`], { input: '', encoding: 'utf8' });
+  ok(imported.includes('imported'), 'importing the module never runs the hook');
   const cfg = readProofConfig(join(HERE, 'real-sale-proof.json'));
   ok(cfg && /^https:\/\/[^/]+\/api\/health\/real-sale$/.test(cfg['we-keep-you-spry'] || ''), 'real-sale-proof.json lists WKYS on its production origin');
   console.log(f ? `SELF-TEST FAILED (${f})` : 'SELF-TEST OK'); process.exit(f ? 1 : 0);

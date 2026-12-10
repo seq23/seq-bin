@@ -108,6 +108,7 @@ case "$(cat "$F/land-mode" 2>/dev/null || echo ok)" in
   nomerge) echo "1/5  verifying"; exit 0 ;;
   outcome) echo "task=${LAND_TASK:-}" > "$F/land-task"; printf '\n--- NOT BUILT (PR #%s, word for word) ---\n- the job-target lever (G1)\n- G19, the sales reader\n--- END NOT BUILT ---\n' "$1"
            echo "     OUTCOME-CHECK DUE t/fixture#$1 bbb — task:${LAND_TASK:-} by:2026-11-25 expect:>=3 — outcome: x — check: y"; echo "     OUTCOME: check due 2026-11-25 — Noelle acts on her decisions"; : > "$F/merged"; exit 0 ;;
+  remerged) echo "1/5  PR #$1 is already MERGED as abc1234 — verifying main and the deploy for it, nothing to merge"; : > "$F/merged"; exit 0 ;;
   nonecut) printf '\n--- NOT BUILT (PR #%s, word for word) ---\nNothing cut.\n--- END NOT BUILT ---\n' "$1"; : > "$F/merged"; exit 0 ;;
   red) echo "4/5  e2e"; printf '\033[31mSTOPPED: NAMED STOP [E2E_RED_AFTER_LARGE_CHANGE] e2e run 9 ended failure\033[0m\n'; exit 1 ;;
   unverified) printf '\033[31mSTOPPED: could not verify (network) — TLS handshake timeout. Nothing was merged by this step\033[0m\n'; exit 75 ;;
@@ -534,6 +535,18 @@ reset; printf 'STATUS: review\nGoal: g\n' > "$T/nonejob.md"; echo nonecut > "$FA
 la 42 --task nonejob; lockgone
 check "Outcome none: PASS, to done/, with 'Nothing cut.' under line 1" \
   eval 'line1 "$T/done/nonejob.md" | grep -q "^STATUS: PASS t/fixture#42 " && sed -n 3p "$T/done/nonejob.md" | grep -qx "Nothing cut."'
+
+echo "=== v1vh3k: a re-run on an already-merged PR ==="
+cp "$T/done/nonejob.md" "$W/done-before"; echo remerged > "$FAKE/land-mode"
+la 42 --task nonejob; lockgone
+check "re-run after done/: says ALREADY DONE, re-creates no live sheet, the done sheet untouched" \
+  eval 'grep -q "ALREADY DONE" "$T/logs/nonejob-42.log" && [ ! -e "$T/nonejob.md" ] && cmp -s "$W/done-before" "$T/done/nonejob.md"'
+reset; printf 'STATUS: review\nGoal: g\n' > "$T/rerunjob.md"; echo remerged > "$FAKE/land-mode"
+printf -- '- OUTCOME-CHECK DUE t/fixture#43 bbb — task:rerunjob by:2026-11-25 expect:>=1 — outcome: x — check: y\n' >> "$T/post-land-checks.md"
+la 43 --task rerunjob; lockgone
+check "re-run while the first land's outcome is still DUE: LANDED-UNCHECKED with that due day, never PASS" \
+  eval 'line1 "$T/rerunjob.md" | grep -q "^STATUS: LANDED-UNCHECKED t/fixture#43 .* outcome check due 2026-11-25" && [ ! -e "$T/done/rerunjob.md" ]'
+rm -f "$T/rerunjob.md"
 
 echo "=== Used line: what the building session used, from its transcript (Open Loops 3a2x4s) ==="
 check "no transcripts: the log says Used: unknown with a reason, never a number" grep -qE '^Used: unknown \(.+\)$' "$T/logs/job1-7.log"

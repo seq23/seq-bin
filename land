@@ -1169,11 +1169,12 @@ recent_lands() { # $1 this PR -> "#N" for each other PR merged into main in the 
 
 # --- gates begin (tests/test-land-gates.sh evals this block verbatim) ---
 is_rate_limit() { grep -qiE 'rate limit|abuse detection' <<<"$1"; }
-rate_reset_in() { # -> seconds until GitHub's spent allowance comes back (its reported reset + 5 s; 5 when that has
-  # passed); 60 when it names no reset (a secondary limit). One definition for land's rate_wait and land-after's patient().
+rate_reset_in() { # [$1 now, epoch; default the real clock] -> seconds until GitHub's spent allowance comes back (its
+  # reported reset + 5 s; 5 when that has passed); 60 when it names no reset (a secondary limit). One definition for
+  # land's rate_wait and land-after's patient(), which passes its own clock (now_s).
   local reset left
   reset="$(gh api rate_limit --jq '[.resources.core, .resources.graphql] | map(select(.remaining == 0) | .reset) | max // empty' 2>/dev/null)"
-  if [[ "$reset" =~ ^[0-9]+$ ]]; then left=$(( reset + 5 - $(date +%s) )); [ "$left" -gt 0 ] || left=5; else left=60; fi
+  if [[ "$reset" =~ ^[0-9]+$ ]]; then left=$(( reset + 5 - ${1:-$(date +%s)} )); [ "$left" -gt 0 ] || left=5; else left=60; fi
   echo "$left"
 }
 # TWO QUESTIONS EVERY PR ANSWERS BEFORE IT MERGES (owner, 19-20 Nov 2026: "would a 20 yr veteran do

@@ -70,6 +70,14 @@ START_WAIT="${LAND_AFTER_START_WAIT_SECS:-15}"      # how long the starter waits
 KEEP_MIN=$((14 * 1440)); STALE_LANDING_MIN=90; STALE_OPEN_MIN=$((7 * 1440))
 
 say() { printf 'land-after: %s\n' "$*"; }
+# ONE CLOCK FOR EVERY WAIT (Open Loops f1rvdn, 10 Dec 2026: the F2 cases of tests/test-land-after.sh failed under load,
+# because the worker raced the wall clock: an allowance "resetting in 2 s" had reset before a slow first read, and a
+# slow GitHub read spent the patience). Every wait reads now_s and waits through nap. LAND_AFTER_CLOCK_FILE (tests
+# only) holds an epoch that nap moves forward instead of sleeping, so a test's waits are counted, never raced.
+now_s() { if [ -n "${LAND_AFTER_CLOCK_FILE:-}" ]; then cat "$LAND_AFTER_CLOCK_FILE"; else date +%s; fi; }
+nap() { # $1 seconds
+  if [ -n "${LAND_AFTER_CLOCK_FILE:-}" ]; then echo $(( $(now_s) + ${1%.*} )) > "$LAND_AFTER_CLOCK_FILE"; else sleep "$1"; fi
+}
 refuse() { say "REFUSED — $*"; exit 1; }
 now() { date '+%Y-%m-%dT%H:%M'; }
 age_min() { perl -e '@s = stat $ARGV[0] or exit 1; print int((time - $s[9]) / 60)' "$1"; }
@@ -239,24 +247,24 @@ patient() { # $1 deadline (epoch) $2 ERE an answer matches $3.. gh args
   local deadline="$1" ok="$2" out delay give tries=0 left
   shift 2
   delay="$RETRY"; [ "$delay" -ge 1 ] 2>/dev/null || delay=1
-  give=$(( $(date +%s) + PATIENCE )); [ "$give" -le "$deadline" ] || give="$deadline"
+  give=$(( $(now_s) + PATIENCE )); [ "$give" -le "$deadline" ] || give="$deadline"
   while :; do
     out="$(GH_SHARE_UNTIL="$deadline" gh "$@" 2>"$ERRF")"   # ~/bin/gh never sleeps past this deadline
     grep -qE "$ok" <<<"$out" && { printf '%s\n' "$out"; return 0; }
     grep -qi 'no checks reported' "$ERRF" && return 3
     tries=$((tries + 1))
     if is_rate_limit "$(cat "$ERRF")"; then # land's rate_reset_in: one reading of GitHub's reset for both scripts
-      left="$(rate_reset_in)"
-      [ $(( $(date +%s) + left )) -le "$deadline" ] \
+      left="$(rate_reset_in "$(now_s)")"
+      [ $(( $(now_s) + left )) -le "$deadline" ] \
         || { echo "rate limit: GitHub's allowance resets in $(( (left + 59) / 60 )) min, after this wait ends" > "$ERRF"; return 1; }
       echo "GitHub's allowance is spent; waiting ${left}s for its reset, then asking again" >&2
-      sleep "$left"
-      give=$(( $(date +%s) + PATIENCE )); [ "$give" -le "$deadline" ] || give="$deadline"
+      nap "$left"
+      give=$(( $(now_s) + PATIENCE )); [ "$give" -le "$deadline" ] || give="$deadline"
       continue
     fi
-    [ $(( $(date +%s) + delay )) -le "$give" ] || return 1
+    [ $(( $(now_s) + delay )) -le "$give" ] || return 1
     echo "GitHub did not answer (try $tries: $(head -1 "$ERRF" | redact)); asking again in ${delay}s" >&2
-    sleep "$delay"; delay=$(( delay * 2 )); [ "$delay" -le 60 ] || delay=60
+    nap "$delay"; delay=$(( delay * 2 )); [ "$delay" -le 60 ] || delay=60
   done
 }
 
@@ -284,7 +292,7 @@ worker() {
 
   # 1. the PR's checks, bounded. Pending is waited for; red, past the ceiling or unreadable is a FAIL.
   local start out red pending n prc
-  start="$(date +%s)"
+  start="$(now_s)"
   while :; do
     out="$(patient $((start + CHECKS_MAX)) '^\[' pr checks "$PR" -R "$REPO" --json name,bucket)"; prc=$?
     if [ "$prc" -eq 0 ]; then
@@ -293,14 +301,14 @@ worker() {
       [ -z "$red" ] || fail "checks red: $red"
       pending="$(jq '[.[] | select(.bucket == "pending")] | length' <<<"$out")"
       [ "$n" -gt 0 ] && [ "$pending" -eq 0 ] && { echo "checks green ($n)"; break; }
-      [ "$n" -gt 0 ] || [ $(( $(date +%s) - start )) -lt "$APPEAR_MAX" ] || { echo "no checks appeared in $((APPEAR_MAX / 60)) min; land decides"; break; }
+      [ "$n" -gt 0 ] || [ $(( $(now_s) - start )) -lt "$APPEAR_MAX" ] || { echo "no checks appeared in $((APPEAR_MAX / 60)) min; land decides"; break; }
     elif [ "$prc" -eq 3 ]; then
-      [ $(( $(date +%s) - start )) -lt "$APPEAR_MAX" ] || { echo "no checks appeared in $((APPEAR_MAX / 60)) min; land decides"; break; }
+      [ $(( $(now_s) - start )) -lt "$APPEAR_MAX" ] || { echo "no checks appeared in $((APPEAR_MAX / 60)) min; land decides"; break; }
     else
       fail "unknown: the PR's checks could not be read ($(head -1 "$ERRF"))"
     fi
-    [ $(( $(date +%s) - start )) -lt "$CHECKS_MAX" ] || fail "checks still pending after $((CHECKS_MAX / 60)) min"
-    sleep "$POLL"
+    [ $(( $(now_s) - start )) -lt "$CHECKS_MAX" ] || fail "checks still pending after $((CHECKS_MAX / 60)) min"
+    nap "$POLL"
   done
 
   # 2. land — the ONE lander. Its words go to the log (masked) and to a scratch copy for the failing step.
@@ -320,7 +328,7 @@ worker() {
 
   # 3. Rule 0: exit 0 is not proof. GitHub must say MERGED, with a merge sha.
   local view
-  view="$(patient $(( $(date +%s) + PATIENCE )) '"state"' pr view "$PR" -R "$REPO" --json state,mergeCommit,headRefName)" \
+  view="$(patient $(( $(now_s) + PATIENCE )) '"state"' pr view "$PR" -R "$REPO" --json state,mergeCommit,headRefName)" \
     || fail "unknown: land exited 0 but the merge could not be confirmed ($(head -1 "$ERRF"))"
   local state; state="$(jq -r '.state' <<<"$view")"; MERGE_SHA="$(jq -r '.mergeCommit.oid // empty' <<<"$view")"
   { [ "$state" = MERGED ] && [ -n "$MERGE_SHA" ]; } || fail "NAMED STOP [LAND_MERGED_NOTHING] land exited 0 but $REPO#$PR is $state with no merge commit"
@@ -436,7 +444,7 @@ main() {
   # The PR. A read that never answers starts nothing (exit 75, "could not verify").
   # Asked patiently: a spent allowance is slept out to its reset (22 Nov 2026, #134), never "nothing started".
   local VIEW="" ERRF; ERRF="$(mktemp)"
-  VIEW="$(patient $(( $(date +%s) + ${LAND_AFTER_RATE_WAIT_SECS:-3900} )) '"state"' pr view "$PR" -R "$REPO" --json state,body,comments,headRefOid,headRefName,title,url,author,commits,labels,files,changedFiles)" \
+  VIEW="$(patient $(( $(now_s) + ${LAND_AFTER_RATE_WAIT_SECS:-3900} )) '"state"' pr view "$PR" -R "$REPO" --json state,body,comments,headRefOid,headRefName,title,url,author,commits,labels,files,changedFiles)" \
     || { say "could not verify $REPO#$PR ($(head -1 "$ERRF")); nothing started"; rm -f "$ERRF"; exit 75; }
   rm -f "$ERRF"
   local state HEADSHA

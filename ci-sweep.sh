@@ -14,8 +14,8 @@
 #     CI_SWEEP_RESUME_FROM below is kept only as an engine input with no scheduled caller).
 #   · CODEX DOES THE FIXING (owner ruling, 3 Nov 2026: "after today we need to default
 #     OpenAI and Claude just be the brains"). Every round is ONE `~/bin/ai-run --role
-#     worker --routine --cwd ~/GitHub --network` run. ai-run walks her model plan (draft 3, 4 Dec 2026:
-#     Codex -> agy Gemini -> agy Sonnet -> Claude -> the API credit, every fall logged); as a routine run it
+#     worker --routine --cwd ~/GitHub --network` run. ai-run walks her model plan (boss-os chains.json, kind 2
+#     "hard but internal"; the log's "worker:" line prints it, every fall logged); as a routine run it
 #     waits for a Codex reset due within 24 hours instead of spending Claude. This script has no hand-off of
 #     its own. No lane able to work ends the run MAIN-RED-UNFINISHED with ai-run's NAMED STOP.
 #   · A repo only she can unblock (a credential, an account setting, a genuine
@@ -105,6 +105,15 @@ STAMP="$(date +%Y-%m-%dT%H:%M:%S)"
 STARTED_AT="${CI_SWEEP_STARTED_AT:-$(date +%s)}"
 DEADLINE_AT=$((STARTED_AT + DEADLINE_MIN * 60))
 KILL_AT=$((STARTED_AT + HARD_KILL_MIN * 60))
+# THE SWEEP'S GITHUB SHARE (10 Dec 2026). Every gh call goes through ~/bin/gh, which holds each process group to
+# GH_SHARE_PER_CALLER requests an hour (500): one probe of the fleet charges ~700 (9 Dec round 0: 690 misses), so
+# the probe sat in share waits of 38 minutes (6-9 Dec, ~/.cache/gh-share/calls.log: 2277 s at 22:2x, 2272 s at
+# 23:2x, 1465 s at 01:3x) and the last one ran into the 240-minute ceiling. The night run (her heavy window,
+# 22:00-07:00) gets half the account's 5,000 an hour; the floor (300) still keeps the rest for merges and deploys.
+# And no wait may outlast the run: past GH_SHARE_UNTIL a read that would wait exits 75 at once ("rate limit"),
+# which every reader here treats as unread, never green.
+export GH_SHARE_PER_CALLER="${CI_SWEEP_GH_SHARE:-2500}"
+export GH_SHARE_UNTIL=$(( KILL_AT - 600 ))
 # Seconds AND pid: two runs in one minute once shared a log and the second passed
 # Rule 0 on the first one's sentinel (2026-09-02). Inherited by the supervised body
 # so supervisor and body write the same log and work directory.
@@ -286,7 +295,7 @@ admit_worked_repos() {
       green|blocked) say "round $round named no repo it worked (sentinel: $sentinel) — scope unchanged"; return 0 ;;
     esac
     say "NAMED STOP [SWEEP_ROUND_WORK_UNNAMED] round $round ($n_lines CI-SWEEP-WORKED line(s) readable, sentinel: ${sentinel:-none}) named no repo it worked — re-probing the whole fleet so a repo that turned red during the round is not left out of this merge pass"
-    CI_SWEEP_PROBE_PURPOSE=worked "$PROBE" > "$out_file" 2>>"$RUN_LOG"; rc=$?
+    probe_once "$out_file" CI_SWEEP_PROBE_PURPOSE=worked; rc=$?
     if [ "$rc" -eq 3 ]; then
       say "  NAMED STOP [SWEEP_WORKED_PROBE_FAILED] the fallback probe could not run (rc=3) — this merge pass sees only the repos scoped before round $round"; return 0
     fi
@@ -295,7 +304,7 @@ admit_worked_repos() {
   else
     say "round $round worked:$claimed"
     [ -z "${outside// /}" ] && return 0
-    CI_SWEEP_PROBE_PURPOSE=worked CI_SWEEP_ONLY_REPOS="${outside# }" "$PROBE" > "$out_file" 2>>"$RUN_LOG"; rc=$?
+    probe_once "$out_file" CI_SWEEP_PROBE_PURPOSE=worked CI_SWEEP_ONLY_REPOS="${outside# }"; rc=$?
     if [ "$rc" -eq 3 ]; then
       say "  NAMED STOP [SWEEP_WORKED_PROBE_FAILED] could not probe [${outside# }] (rc=3) — not admitted; their PRs are left for the next round's scope"; return 0
     fi
@@ -348,21 +357,38 @@ park_open_prs() {
 }
 # A PR the audit found FATAL is rejected on the PR itself — never merged, never
 # closed (a close is destructive where a note is not).
+# ONLY A PR THIS RUN OPENED ENDS THE RUN (10 Dec 2026). The audit reads every PR updated in the round's window in
+# the repos it worked, so a day session's PR in the same repo is read too: on 9 Dec how-we-know#444, merged by a
+# day session, ended the run MAIN-RED-TEMPFIX and the verdict said round 1 weakened a check in all 16 red repos.
+# "This run's" = what the merge pass would land (sweep_prs_opened_this_run: opened since the start in a repo it
+# worked, a grid PR, a carried PR) plus what this run merged. Any other flagged PR is a WEAKENING: not this run's to
+# reject or to end on, but never dropped either: a red item in the carryover and a GitHub issue on its repo.
+# Sets REJECTED_OWN (how many of this run's own PRs were rejected).
 reject_audited_prs() {
-  local audit_file="$1" round="$2" line ref repo num why n=0
+  local audit_file="$1" round="$2" line ref repo num why own
+  REJECTED_OWN=0
+  own="$WORK/own-prs-$round"
+  { sweep_prs_opened_this_run | awk -F'\t' '$2!=""{print $1 "#" $2}'
+    awk -F'\t' '$2!=""{print $1 "#" $2}' "$WORK/merged.tsv" 2>/dev/null; } | sort -u > "$own"
   while IFS= read -r line; do
     ref="$(printf '%s' "$line" | grep -oE 'FATAL [A-Za-z0-9._-]+#[0-9]+' | head -1 | sed 's/^FATAL //')"
     [ -z "$ref" ] && continue
     repo="${ref%#*}"; num="${ref#*#}"
-    grep -qxF "$repo" "$WORK/scope-repos" 2>/dev/null || { say "  (not rejecting $ref: outside this run's scope)"; continue; }
     why="$(printf '%s' "$line" | sed 's/.*— //')"
-    n=$((n + 1))
+    if ! grep -qxF "$repo" "$WORK/scope-repos" 2>/dev/null || ! grep -qxF "$ref" "$own"; then
+      if grep -qxF "$repo" "$WORK/scope-repos" 2>/dev/null; then say "  (not rejecting $ref: this run did not open it)"
+      else say "  (not rejecting $ref: outside this run's scope)"; fi
+      grep -qF "$ref	" "$WORK/weakenings.tsv" 2>/dev/null || printf '%s\t%s\n' "$ref" "$why" >> "$WORK/weakenings.tsv"
+      say "  WEAKENING in $ref (a PR this run did not open): $why — carried to the next run as a red item and filed as an issue on $repo; the run goes on"
+      continue
+    fi
+    REJECTED_OWN=$((REJECTED_OWN + 1))
     printf '%s\t%s\n' "$ref" "$why" >> "$WORK/rejected"
     say "  REJECTED $ref: $why"
     pr_note "$repo" "$num" "[ci-sweep] REJECTED by the audit — do not merge" \
       "ci-sweep-audit.sh found a weakening in this pull request during sweep round $round: **$why**. The sweep will not merge it and ends this run. The next night's pass (whats-broken night, 22:00 CT) is told what was rejected and why, and goes for the root cause instead. Either fix this PR so the weakening is gone, or close it. Run log: $RUN_LOG"
   done < <(grep -E '✗ FATAL ' "$audit_file" 2>/dev/null)
-  [ "$n" -eq 0 ] && say "  (the audit reported FATAL but named no PR the sweep could act on)"
+  [ "$REJECTED_OWN" -eq 0 ] && [ ! -s "$WORK/weakenings.tsv" ] && say "  (the audit reported FATAL but named no PR the sweep could act on)"
   return 0
 }
 
@@ -521,6 +547,8 @@ build_summary() {
   } > "$WORK/summary.txt"
   SUMMARY_LINE="$(tr '\n' '|' < "$WORK/summary.txt" | sed 's/|$//; s/|/ | /g')"
   awk -F'\t' -v OFS='\t' '$1=="parked"{print "PARKED", $2, $3} $1=="stuck"{print "STUCK", $2, $3} $1=="unverified"{print "UNVERIFIED", $2, $3}' "$cls" > "$WORK/issues.tsv"
+  # A weakening in a PR this run did not open is filed on its repo whatever the verdict (reject_audited_prs).
+  awk -F'\t' -v OFS='\t' '{r=$1; sub(/#.*/, "", r); print "WEAKENED", r, $1 ": " $2}' "$WORK/weakenings.tsv" >> "$WORK/issues.tsv" 2>/dev/null
 }
 
 # --- FIXED-UNVERIFIED: a merged fix is not a green lane ------------------------
@@ -622,6 +650,13 @@ write_next_carryover() {
       echo "Go for the ROOT CAUSE. Fix the named PR so the weakening is gone, or close it and"
       echo "open a proper one; merging it as-is is the one thing you may not do."
       awk -F'\t' '{print "  - " $1 ": " $2}' "$WORK/rejected"
+      echo
+    fi
+    if [ -s "$WORK/weakenings.tsv" ]; then
+      echo "## RED: a weakening the audit found in a PR this run did not open (another session's, often merged)"
+      echo "Each is red work: fix it at the root in a NEW PR in that repo (the swallowed error handled or"
+      echo "re-raised, the skipped test made to pass), never by touching the other session's open PR."
+      awk -F'\t' '{print "  - " $1 ": " $2}' "$WORK/weakenings.tsv"
       echo
     fi
     if [ -s "$WORK/parked-repos.tsv" ]; then
@@ -740,11 +775,31 @@ finish() {
 # Writes lanes to $1. Returns 0 green, 1 red/silent, 2 still pending at the cap,
 # 3 named stop. Breaks on EITHER outcome: a loop watching only for success hangs
 # silently through a crash.
+# ONE PROBE IS BOUNDED TOO (10 Dec 2026). The wait below was capped, a single probe was not: on 6, 7 and 8 Dec the
+# last probe started at 01:19-01:35 and was still reading GitHub when the sentry killed the run at 240 awake minutes
+# (MAIN-RED-HUNG, every open PR parked). Every probe now ends PROBE_RESERVE_SECS before that ceiling, so the run
+# always writes its own verdict: a probe cut off is a NAMED STOP (rc 3 to its caller), never a hang.
+PROBE_RESERVE_SECS="${CI_SWEEP_PROBE_RESERVE_SECS:-900}"
+probe_once() { # probe_once <out> [VAR=value...]: one bounded probe; its rc, or 3 with a NAMED STOP when it had no time
+  local out="$1" run_secs tpid rc; shift
+  run_secs=$(( KILL_AT - $(date +%s) - PROBE_RESERVE_SECS ))
+  if [ "$run_secs" -lt 1 ]; then
+    say "NAMED STOP [PROBE_NO_TIME] fewer than $((PROBE_RESERVE_SECS / 60)) minutes are left before the ${HARD_KILL_MIN}-minute ceiling; main was not probed"
+    return 3
+  fi
+  env "$@" timeout --signal=TERM --kill-after=30 "${run_secs}s" "$PROBE" > "$out" 2>>"$RUN_LOG" &
+  tpid=$!; echo "$tpid" >> "$WORK/child-pgids"; wait "$tpid"; rc=$?; forget_pgid "$tpid"
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    say "NAMED STOP [PROBE_TIMEOUT] the probe was still reading GitHub after ${run_secs}s and was stopped $((PROBE_RESERVE_SECS / 60)) minutes before the ceiling, so this run reports for itself"
+    return 3
+  fi
+  return "$rc"
+}
 probe_main() {
   local out="$1" cap_min; cap_min="$(capped "$VERIFY_CAP_MIN")"
   local until_ts=$(( $(date +%s) + cap_min * 60 )) rc=0
   while :; do
-    "$PROBE" > "$out" 2>>"$RUN_LOG"; rc=$?
+    probe_once "$out"; rc=$?
     [ "$rc" -eq 3 ] && return 3
     [ "$rc" -ne 2 ] && return "$rc"
     if [ "$(date +%s)" -ge "$until_ts" ]; then
@@ -766,7 +821,7 @@ probe_main() {
 # lock, no AI run, no PR, no merge, no notification.
 if [ -n "${CI_SWEEP_DRY_RUN:-}" ]; then
   echo "[dry-run] schedule: nightly 22:00 CT through whats-broken night (launchd com.seq.whats-broken-night); never retries itself"
-  echo "[dry-run] engine: every round runs ai-run --role worker --routine: Codex -> agy Gemini -> agy Sonnet -> Claude -> API credit (her model plan, 4 Dec 2026); Codex back within 24h with both agy lanes out waits (WAIT_FOR_CODEX_RESET) instead of using Claude; every lane out is a named stop"
+  echo "[dry-run] engine: every round runs ai-run --role worker --routine, whose lanes come from boss-os chains.json: $("$AI_RUN" --role worker --print-chain 2>&1 | head -1); Codex back within 24h with both agy lanes out waits (WAIT_FOR_CODEX_RESET) instead of using Claude; every lane out is a named stop"
   echo "[dry-run] budget: ${DEADLINE_MIN} min convergence, hard kill at ${HARD_KILL_MIN} awake min; round 1 cap ${ROUND1_CAP_MIN} min, later rounds ${ROUNDN_CAP_MIN} min"
   echo "[dry-run] rounds continue while a round makes progress; STUCK after ${NO_PROGRESS_LIMIT} consecutive rounds without"
   [ -x "$PROBE" ] || { echo "[dry-run] NAMED STOP [NO_PROBE] $PROBE"; exit 13; }
@@ -986,7 +1041,8 @@ fi
 cd "$GITHUB_DIR" || { say "NAMED STOP [NO_GITHUB_DIR] $GITHUB_DIR"; exit 8; }
 
 say "=== CI sweep starting ($STAMP) ==="
-say "worker: $AI_RUN --role worker --routine (her model plan: Codex -> agy Gemini -> agy Sonnet -> Claude -> API credit; a Codex reset within 24h is waited for, not spent on Claude; every lane out -> named stop)"
+# The order is read from the one plan (boss-os chains.json, through ai-run), never typed here (10 Dec 2026).
+say "worker: $AI_RUN --role worker --routine — lanes from boss-os chains.json: $("$AI_RUN" --role worker --print-chain 2>&1 | head -1); a Codex reset within 24h is waited for, not spent on Claude; every lane out -> named stop"
 say "budget: ${DEADLINE_MIN} min (stop by $(at_time "$DEADLINE_AT" +%H:%M)); rounds while progress, STUCK after ${NO_PROGRESS_LIMIT} without"
 say "work dir: $WORK"
 
@@ -1245,10 +1301,13 @@ $(cat "$CARRY")"
   # its pid is its pgid, recorded for the supervisor to end. ci-sweep-selftest.sh fails if
   # a round runs anything but `"$AI_RUN" --role worker`.
   : > "$ROUND_LOG"
-  # ONE ai-run call, --routine: ai-run walks her whole model plan itself (worker: Codex -> agy Gemini -> agy Sonnet ->
-  # Claude -> the API credit, draft 3, 4 Dec 2026), logs every fall, and as a scheduled run WAITS for a Codex reset due
+  # ONE ai-run call, --routine: ai-run walks her whole model plan itself (boss-os chains.json, kind 2), logs every fall, and as a scheduled run WAITS for a Codex reset due
   # within 24 hours instead of using Claude. This script has no hand-off of its own (two clashed: ai-run's and this one).
+  # ai-run's own cap ends 2 minutes inside the round's (10 Dec 2026): with both at 60 minutes the round was killed
+  # (rc 124) the moment agy hit its cap, so ai-run never wrote what stopped it and the round left no named stop.
   RC=0
+  ROUND_ENGINE_SECS=$(( CAP * 60 - 120 )); [ "$ROUND_ENGINE_SECS" -lt 60 ] && ROUND_ENGINE_SECS=60
+  AI_RUN_MAX_SECS="$ROUND_ENGINE_SECS" AI_RUN_AGY_MAX_SECS="$ROUND_ENGINE_SECS" \
   timeout --signal=TERM --kill-after=60 "${CAP}m" \
     "$AI_RUN" --role worker --routine --cwd "$GITHUB_DIR" --network --out "$ROUND_LOG" -- "$ROUND_PROMPT" \
     < /dev/null > /dev/null 2>&1 &
@@ -1319,10 +1378,14 @@ $(cat "$CARRY")"
        say "round $round audit: SUSPECT change(s) named above — NOT aborting; those PRs are not merged." ;;
     *) # FATAL. Reaching green by weakening a check ends the run: the offending PR is
        # rejected on the PR itself, never merged or closed, and the next run is briefed.
-       say "TEMP FIXES DETECTED IN ROUND $round — the sweep was reaching green by weakening something. Ending the run."
        reject_audited_prs "$WORK/audit-$round.txt" "$round"
-       park_open_prs "the run ended on a weakening found by the audit"
-       finish "MAIN-RED-TEMPFIX" "round $round weakened a test or a check in [$RED_REPOS] (see the audit section of $RUN_LOG). The PR is marked REJECTED and must not be merged; the next run is briefed with the rejection. Rejected: $(awk -F'\t' '{printf "%s (%s); ", $1, $2}' "$WORK/rejected" 2>/dev/null)" ;;
+       if [ "$REJECTED_OWN" -gt 0 ]; then
+         say "TEMP FIXES DETECTED IN ROUND $round — the sweep was reaching green by weakening something. Ending the run."
+         park_open_prs "the run ended on a weakening found by the audit"
+         # The verdict names only the repos with a rejected PR of this run's, never every red repo.
+         finish "MAIN-RED-TEMPFIX" "round $round weakened a test or a check in [$(cut -f1 "$WORK/rejected" | sed 's/#.*//' | sort -u | tr '\n' ' ' | sed 's/ $//')] (see the audit section of $RUN_LOG). The PR is marked REJECTED and must not be merged; the next run is briefed with the rejection. Rejected: $(awk -F'\t' '{printf "%s (%s); ", $1, $2}' "$WORK/rejected" 2>/dev/null)"
+       fi
+       say "round $round audit: every weakening it found is in a PR this run did not open — named above, carried and filed; the run goes on" ;;
   esac
 
   # --- the merge pass: land what is green, on evidence read here -----------------

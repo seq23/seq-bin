@@ -252,12 +252,12 @@ if [ "${1:-}" = --signin-child ]; then
 fi
 
 usage() {
-  echo 'usage: ai-run --kind 1-5|--role worker|brain [--cwd DIR] [--network] [--routine] [--out FILE] -- "<prompt>"   (or the prompt on stdin)' >&2
+  echo 'usage: ai-run --kind 1-5|--role worker|brain [--cwd DIR] [--network] [--routine] [--out FILE] -- "<prompt>"   (or the prompt on stdin); --print-chain prints the lanes and runs nothing' >&2
   exit "${1:-64}"
 }
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"   # absolute: vault:run starts it from boss-os
-ROLE="" KIND="" CWD="" NETWORK=0 OUT="" PROMPT="" HAVE_PROMPT=0 ROUTINE=0
+ROLE="" KIND="" CWD="" NETWORK=0 OUT="" PROMPT="" HAVE_PROMPT=0 ROUTINE=0 PRINT_CHAIN=0
 [ "${AI_RUN_ROUTINE:-}" = 1 ] && ROUTINE=1   # the same as --routine, for a caller that can only set its environment
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -271,6 +271,7 @@ while [ $# -gt 0 ]; do
     --out=*)   OUT="${1#*=}"; shift ;;
     --network) NETWORK=1; shift ;;
     --routine) ROUTINE=1; shift ;;
+    --print-chain) PRINT_CHAIN=1; shift ;;
     --)        shift; if [ $# -gt 0 ]; then PROMPT="$*"; HAVE_PROMPT=1; fi; break ;;
     -h|--help) usage 0 ;;
     *)         echo "ai-run: unknown argument: $1" >&2; usage ;;
@@ -285,6 +286,12 @@ case "$PLAN_RC" in
   2) echo "ai-run: --kind '$KIND' is not a kind in boss-os chains.json" >&2; usage ;;
   3) echo "NAMED STOP [WPOS_LP_ONLY] the wpos_lp kind (real LP data) runs only inside West Peek OS, never through ai-run."; exit 64 ;;
 esac
+# --print-chain: the lanes this call would walk, read from chains.json, and nothing run (a caller's log names the
+# order from the one plan, never a typed copy: ci-sweep.sh, 10 Dec 2026). An unreadable plan is exit 78, never a guess.
+if [ "$PRINT_CHAIN" -eq 1 ]; then
+  [ "$PLAN_RC" -eq 0 ] || { echo "NAMED STOP [CHAINS_UNREADABLE] the model plan $CHAINS_MJS could not be read for kind $KIND (exit $PLAN_RC)"; exit 78; }
+  echo "kind ${PLAN%% *}: ${PLAN#* }"; exit 0
+fi
 KIND_ID="${PLAN%% *}" PLAN_LANES="${PLAN#* }"
 # The output shape: a worker run's output is its transcript, a brain run's the answer. Kinds 2 and 4 are hands-on work.
 [ -n "$ROLE" ] || case "$KIND_ID" in 2|4) ROLE=worker ;; *) ROLE=brain ;; esac
@@ -488,7 +495,10 @@ claude_cmd() {
 # --print-timeout plus this script's watchdog, and $AGY_SETTINGS so it never spends her Google AI credits.
 agy_cmd() { # agy_cmd <agy> <model>
   local d
-  CMD=("$1" --model "$2" --dangerously-skip-permissions --settings "$AGY_SETTINGS" --print-timeout "${AGY_SECS}s")
+  # agy's own --print-timeout is a backstop set PAST this script's cap (10 Dec 2026): when both were AGY_SECS, agy's fired
+  # a few seconds first and exited 1 ("error: interrupted", "root agent idle; waiting … for 1 background task(s)"), so an
+  # hour of real work at the cap was logged AGY_ERROR, never AGY_TIMEOUT (ai-run.log 6, 7 and 9 Dec, secs=3593-3594).
+  CMD=("$1" --model "$2" --dangerously-skip-permissions --settings "$AGY_SETTINGS" --print-timeout "$((AGY_SECS + 120))s")
   while IFS= read -r d; do [ -n "$d" ] && CMD+=(--add-dir "$d"); done < <(writable_roots | awk '!seen[$0]++')
   CMD+=("--print=$PROMPT")   # attached with =: a prompt that starts with "-" is never read as a flag
 }
@@ -781,7 +791,8 @@ lane_agy() { # lane_agy <model>
     # agy's own refusal, on a failed exit: "error: Individual quota reached…" and "AGY_ERROR: {…RESOURCE_EXHAUSTED (code 429)…}".
     line="$(lane_out | tail -n 40 | grep -iE '^(error:|AGY_ERROR:).*(RESOURCE_EXHAUSTED|quota reached|code 429)' | head -1 | cut -c1-160)"
     if [ -n "$line" ]; then lane_fall 75 AGY_LIMIT "agy refused: $line"
-    else lane_fall "$RC" AGY_ERROR "agy exit $RC: $(lane_out | grep -m1 '[^[:space:]]' | cut -c1-160)"; fi
+    # agy prints its error LAST; its first line is the model's own narration ("I'll start by checking…", 9 Dec 2026).
+    else lane_fall "$RC" AGY_ERROR "agy exit $RC: $(lane_out | grep '[^[:space:]]' | tail -n 1 | cut -c1-160)"; fi
     return 0
   fi
   lane_out | grep -q '[^[:space:]]' || { lane_fall 69 AGY_EMPTY "agy finished but answered nothing"; return 0; }

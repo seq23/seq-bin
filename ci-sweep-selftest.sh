@@ -461,9 +461,29 @@ claude_inv="$(grep -nE '^[^#]*(claude|\$CLAUDE[A-Z_]*"?) +(-p|--print)' "$SWEEP"
 if [ -z "$claude_inv" ]; then ok "ci-sweep.sh never runs claude -p itself"
 else bad "ci-sweep.sh still runs claude -p: $(printf '%s' "$claude_inv" | head -1)"; fi
 consistency=$((consistency+1))
-if grep -q 'NEVER hand the work to Claude' "$PROMPT" && ! grep -q 'model: "opus"' "$PROMPT"; then
-  ok "the prompt tells Codex to work the repos itself and never hand the work to Claude"
-else bad "the prompt still briefs Claude-style opus agents, or lacks the never-Claude line"; fi
+if grep -q 'Never start another model yourself' "$PROMPT" && grep -q 'no `claude -p`, no `codex exec`, no `agy`' "$PROMPT" \
+   && ! grep -q 'model: "opus"' "$PROMPT"; then
+  ok "the prompt tells the worker to work the repos itself and never start another model"
+else bad "the prompt still briefs Claude-style opus agents, or lacks the never-another-model line"; fi
+# THE SWEEP'S PR BODY PASSES LAND (10 Dec 2026: every sweep PR of 6-8 Dec was refused ASKED_FOR_UNDECLARED, an `n/a`
+# in a table row). The prompt's indented body block is read with land's OWN gate code (quality-gates.mjs) and its
+# Outcome check with outcome-read --explain; zero lines read is a failure, never a pass.
+consistency=$((consistency+1))
+block="$(awk '/^## The PR body/{f=1; next} f && /^## /{exit} f && /^    /{sub(/^    /, ""); print}' "$PROMPT")"
+if [ -z "$block" ]; then bad "the prompt has no PR body block under '## The PR body' — the land check examined nothing"
+else
+  # argv[1] is a placeholder: quality-gates.mjs runs its own CLI when argv[1] names it.
+  asked="$(printf '%s' "$block" | node --input-type=module -e '
+    const { askedForProblems } = await import(process.argv[2]);
+    let b = ""; for await (const c of process.stdin) b += c;
+    console.log(JSON.stringify(askedForProblems(b, { inHer: () => false })));' stdin "$BIN/quality-gates.mjs" 2>&1)"
+  check_line="$(printf '%s\n' "$block" | sed -n 's/^Outcome: .* — check: \(.*\) — expect: .*/\1/p' \
+    | sed 's/<repo>/WPP-llm/; s/<workflow file>/ci.yml/')"
+  if [ "$asked" != "[]" ]; then bad "land would refuse the prompt's PR body: $asked"
+  elif [ -z "$check_line" ] || ! "$BIN/outcome-read" --explain "$check_line" >/dev/null 2>&1; then
+    bad "the prompt's Outcome check is missing or not one read-only check: $("$BIN/outcome-read" --explain "$check_line" 2>&1 | head -1)"
+  else ok "the prompt's PR body passes land's Asked-for gate and its Outcome check is read-only"; fi
+fi
 # The removed tick/window/retry machinery must not survive as dead config or prose.
 consistency=$((consistency+1))
 stale="$(grep -nE 'CI_SWEEP_TICK([^_]|$)|WINDOW_START_H|WINDOW_END_H|GREEN_TTL|RETRY_GAP|MAX_ATTEMPTS|SLOW_GAP|GATE_ONLY|SWEEP-ATTEMPTS-EXHAUSTED|MAX_ROUNDS' \

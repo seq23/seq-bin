@@ -144,6 +144,11 @@ case "$(cat "$FAKE/agy-mode" 2>/dev/null)" in
           echo 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached.","status":"RESOURCE_EXHAUSTED","error_code":429}' >&2; exit 3 ;;
   hang)   echo "agy started"; sleep 60 & wait $!; echo never ;;
   fail)   echo "error: something else broke" >&2; exit 3 ;;
+  narrate-fail) echo "I'll start by checking GitHub's current state."; echo "error: something else broke" >&2; exit 1 ;;
+  # agy's own --print-timeout firing (the real 6-9 Dec runs): narration, work, then "error: interrupted" a moment before it.
+  selfcap) pt=""; prev=""; for a in "$@"; do [ "$prev" = --print-timeout ] && pt="${a%s}"; prev="$a"; done
+          echo "I'll start by checking GitHub's current state."; sleep $(( ${pt:-2} > 1 ? pt - 1 : 1 )) & wait $!
+          echo "error: interrupted" >&2; exit 1 ;;
   empty)  exit 0 ;;
   *)      echo "AGY-DONE" ;;
 esac
@@ -769,7 +774,7 @@ check "…Antigravity's own quota refusal is the reason it fell (its real wordin
 check "…and the output is the hand-off lines then the answer, no limit notice" [ "$(grep -c '^ai-run: lane ' <<<"$out")|$(grep -cE 'weekly limit|usage limit\.' <<<"$out")" = "4|0" ]
 A1="$(sed -n 1p "$TMP/agy-args.log")"
 check "Antigravity ran non-interactively: every permission pre-approved, her AI credits off, its own time limit, the prompt attached to --print, stdin /dev/null ($A1)" \
-  [ "${A1%% --add-dir *}|${A1##* --print=}|$(wc -c < "$TMP/agy-stdin" | tr -d ' ')" = "--model gemini-4-neon-high --dangerously-skip-permissions --settings {\"useG1Credits\":false} --print-timeout 3600s|fix the build|0" ]
+  [ "${A1%% --add-dir *}|${A1##* --print=}|$(wc -c < "$TMP/agy-stdin" | tr -d ' ')" = "--model gemini-4-neon-high --dangerously-skip-permissions --settings {\"useG1Credits\":false} --print-timeout 3720s|fix the build|0" ]
 check "…with the repo's .git added to its workspace, no path twice" [ "$(grep -o -- '--add-dir [^ ]*' <<<"$A1" | sort | uniq -d | grep -c .)|$(grep -o -- '--add-dir [^ ]*/github/alpha/.git' <<<"$A1" | grep -c .)" != "0|0" ] && [ "$(grep -o -- '--add-dir [^ ]*' <<<"$A1" | sort | uniq -d | grep -c .)" = 0 ]
 check "…in --cwd" grep -qx "$(cd "$REPO" && pwd)" "$TMP/agy-pwd"
 sed -n 1p "$TMP/agy-args.log" > "$TMP/first-agy-args"
@@ -827,6 +832,17 @@ check "agy usage unreadable AND agy refusing: both lanes ran, fell AGY_LIMIT on 
 reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo 1 > "$TMP/agy-usage-gemini"; echo 1 > "$TMP/agy-usage-claude"; echo fail > "$TMP/agy-mode"
 out="$(run "$AI" --role worker -- "x")"; rc=$?
 check "agy fails some other way: AGY_ERROR, by name, then the next lane (rc=$rc)" [ "$rc|$(grep -c $'\tstop=AGY_ERROR_TO_' "$AI_RUN_LOG")" = "0|2" ] && grep -q 'why=agy exit 3: error: something else broke' "$AI_RUN_LOG"
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo 1 > "$TMP/agy-usage-gemini"; echo 1 > "$TMP/agy-usage-claude"; echo narrate-fail > "$TMP/agy-mode"
+out="$(run "$AI" --role worker -- "x")"; rc=$?
+check "agy fails after narrating: the why is its LAST line (the error), never the model's first sentence" grep -q 'why=agy exit 1: error: something else broke' "$AI_RUN_LOG"
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo 1 > "$TMP/agy-usage-gemini"; echo selfcap > "$TMP/agy-mode"
+START=$(date +%s)
+out="$(run env AI_RUN_AGY_MAX_SECS=2 "$AI" --role worker -- "x")"; rc=$?
+check "agy at the cap is AGY_TIMEOUT, never AGY_ERROR: ai-run's watchdog owns the cap, agy's own timer is set past it (6-9 Dec)" \
+  grep -q $'\tstop=AGY_TIMEOUT_TO_AGY\t' "$AI_RUN_LOG"
+absent "…no AGY_ERROR for a capped run" grep -q $'\tstop=AGY_ERROR_TO_AGY\t' "$AI_RUN_LOG"
+check "…within 15 s" [ $(( $(date +%s) - START )) -lt 15 ]
+sleep 0.3; pkill -f "$BIN/agy --model" 2>/dev/null; true
 reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo 1 > "$TMP/agy-usage-gemini"; echo empty > "$TMP/agy-mode"
 out="$(run "$AI" --role worker -- "x")"; rc=$?
 check "agy exits 0 having printed nothing: AGY_EMPTY, never an answer (rc=$rc)" grep -q $'\tstop=AGY_EMPTY_TO_AGY\t' "$AI_RUN_LOG"

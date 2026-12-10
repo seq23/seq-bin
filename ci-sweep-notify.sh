@@ -66,7 +66,7 @@ case "$VERDICT" in
     ACT="Two rounds in a row changed nothing, so the stuck repos need a look or a decision. Each has an issue on its repo; parked ones name the decision needed." ;;
   MAIN-RED-UNFINISHED)
     HEAD="work left unfinished — not green yet"
-    ACT="The run ended with work the sweep could not finish here: lanes still red when the 3h30 budget ran out, fixes merged whose lanes have not re-run on main, or its own fix PRs still open. The exact list is in the carryover, and the next run (tonight's 22:20 retry if this wasn't green, otherwise the next Tue/Sat 22:15) resumes from it." ;;
+    ACT="The run ended with work the sweep could not finish here: lanes still red when the 3h30 budget ran out, fixes merged whose lanes have not re-run on main, or its own fix PRs still open. The exact list is in the carryover, and the next run (tomorrow's 22:00 CT night pass) resumes from it." ;;
   MAIN-RED-KILLED)
     HEAD="was killed before it reached a verdict"
     ACT="Something ended the sweep from outside (a signal to its supervisor). Main is unverified; the next run resumes."
@@ -81,7 +81,7 @@ case "$VERDICT" in
     RUN_LEVEL=1 ;;
   MAIN-RED-INTERRUPTED)
     HEAD="interrupted by the Mac sleeping"
-    ACT="The round in flight was ended, not finished; its open PRs are parked, never merged. Main is unverified until the next run (tonight's 22:20 retry, or the next Tue/Sat 22:15). Check pmset if it recurs: sleep should be 0."
+    ACT="The round in flight was ended, not finished; its open PRs are parked, never merged. Main is unverified until the next run (tomorrow's 22:00 CT night pass). Check pmset if it recurs: sleep should be 0."
     RUN_LEVEL=1 ;;
   MAIN-UNKNOWN)
     HEAD="could not run"
@@ -145,7 +145,7 @@ file_issue() { # repo title body
 }
 
 FOOTER="---
-Filed by \`~/bin/ci-sweep.sh\` (Tue+Sat 22:15 CT, one retry at 22:20 if not green). **Run verdict:** \`$VERDICT\` · **When:** $WHEN · **Log:** \`$RUN_LOG\`
+Filed by \`~/bin/ci-sweep.sh\` (the nightly what's-broken pass, 22:00 CT). **Run verdict:** \`$VERDICT\` · **When:** $WHEN · **Log:** \`$RUN_LOG\`
 
 **Morning summary:** $SUMMARY"
 
@@ -161,7 +161,16 @@ if [ "$n_issue_lines" -gt 0 ]; then
 
 **What is needed:** $need
 
-The sweep stopped working this repo and carried on with the rest. The next run (tonight's 22:20 retry if this wasn't green, otherwise the next Tue/Sat 22:15) re-checks it; record the decision (or supply the credential) and it will pick it up.
+The sweep stopped working this repo and carried on with the rest. The next run (tomorrow's 22:00 CT night pass) re-checks it; record the decision (or supply the credential) and it will pick it up.
+
+$FOOTER" ;;
+      WEAKENED)
+        title="[ci-sweep] $repo: a pull request weakened a check — $DAY"
+        body="**$repo: the nightly audit found a weakening in a pull request the sweep did not open.**
+
+**Found:** $need
+
+Another session opened (and maybe merged) it, so the sweep did not reject it or end its run on it. The next night pass works it as red: a new PR fixes it at the root (the error handled or re-raised, the skipped test made to pass).
 
 $FOOTER" ;;
       UNVERIFIED)
@@ -170,7 +179,7 @@ $FOOTER" ;;
 
 **Unfinished:** $need
 
-The fix is merged, but the lane has not run on main since, so the sweep cannot call it green. The sweep dispatches such a lane itself where it can; this one it could not (no manual trigger, or a repo whose lanes it never runs by hand). The next run (tonight's 22:20 retry if this wasn't green, otherwise the next Tue/Sat 22:15) re-checks it from GitHub.
+The fix is merged, but the lane has not run on main since, so the sweep cannot call it green. The sweep dispatches such a lane itself where it can; this one it could not (no manual trigger, or a repo whose lanes it never runs by hand). The next run (tomorrow's 22:00 CT night pass) re-checks it from GitHub.
 
 $FOOTER" ;;
       *)
@@ -179,7 +188,7 @@ $FOOTER" ;;
 
 **Still failing:** $need
 
-Rounds stopped changing this failure (or the budget ran out while it was still red). It likely needs a decision, a credential, or a platform-side flag rather than another code fix — say which, and the next run (tonight's 22:20 retry if this wasn't green, otherwise the next Tue/Sat 22:15) will act on it.
+Rounds stopped changing this failure (or the budget ran out while it was still red). It likely needs a decision, a credential, or a platform-side flag rather than another code fix — say which, and the next run (tomorrow's 22:00 CT night pass) will act on it.
 
 $FOOTER" ;;
     esac

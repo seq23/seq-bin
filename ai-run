@@ -54,13 +54,23 @@
 # `claude -p` may print the notice and exit 0 ("[result:success] You've hit your weekly limit · resets 9am"),
 # so the notice is read from the output: a short run (<= 600 chars) that is the notice, on any exit code.
 # On a key, claude.ai connectors (Gmail, Calendar, Drive) and Claude in Chrome are OFF: a job that needs
-# them sets AI_RUN_NO_CREDIT=1 and keeps the named stop.
-# The Mac's Claude sign-in ended (Claude's own "Not logged in" / "Please run /login" notice, a short run, any exit
-# code): the same prompt runs ONCE more on her PLAN through the vault's one-year sign-in (her `claude setup-token`,
-# 28 Nov 2026, ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN), as CLAUDE_CODE_OAUTH_TOKEN in that one claude's environment. Never the
-# API key. A run that works today is untouched and never opens the vault (the token has no claude.ai connectors or
-# Claude in Chrome); a token the caller set is used first; a vault that cannot hand it over leaves the run as it ended, plus one
-# line saying why. The usage log line then carries signin=vault, or signin=<why> (VAULT_UNREADABLE, NO_TOKEN, BAD_TOKEN).
+# them sets AI_RUN_SEAT=login (THE SEAT, below), which keeps the credit out and the named stop.
+# THE SEAT: HER seq.taylor PLAN TOKEN FIRST (Open Loops bq7rdk, 9 Dec 2026; her words: "i clearly asked for all model
+# routing to be doen today"; the ruling behind it, 9 Dec: tie each system to its own account so the sign-in stops
+# deciding). Every Claude seat run (the claude lane, never the credit) runs on ONE plan token, handed to that one claude
+# as CLAUDE_CODE_OAUTH_TOKEN: the caller's own CLAUDE_CODE_OAUTH_TOKEN when it set one that differs from the vault's
+# (log seat=caller-token), else the Boss OS vault's ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN (her seq.taylor `claude
+# setup-token`, 28 Nov 2026), from the caller's environment or read from the vault for this one run (seat=seq.taylor-token).
+# The Mac's own Claude login is used ONLY by a job that needs what the token lacks: Claude in Chrome (--chrome in
+# AI_RUN_CLAUDE_ARGS) or a claude.ai connector such as Gmail (the caller sets AI_RUN_SEAT=login); measured 9 Dec 2026, a
+# token run loads no claude.ai connectors. Such a run gets no token at all, so the login decides (seat=login:seq.taylor,
+# or seat=login:west-peek when CLAUDE_CONFIG_DIR is ~/.claude-wp), and the credit is never tried (a key has neither).
+# NEVER A SILENT FALL TO THE WRONG ACCOUNT: no token (vault locked, slow past AI_RUN_VAULT_SECS, no checkout, no token, a
+# value that is not a token) is the lane's fall SEAT_TOKEN_MISSING (exit 78 when no lane follows), and Claude refusing the
+# token ("Not logged in", an expired or revoked token) is SEAT_TOKEN_REFUSED (78); neither is ever retried on the login.
+# A login run whose sign-in has ended is CLAUDE_SIGNED_OUT (69); it is never moved to the token (no connectors there).
+# The usage log line carries seat=<which> (and signin=<why> when there was no token). The token is in no argument, file
+# or log, and is in no environment but that one claude's (the model can still read its own environment, as in any run).
 #
 # THE INTERFACE IS SHARED. boss-os and west-peek-os call this file with exactly the flags above;
 # change them only together. Optional knobs, all additive (none changes the interface):
@@ -74,6 +84,9 @@
 #   AI_RUN_CALLER          name logged as the caller (default: the parent process's script).
 #   AI_RUN_NO_CREDIT=1     a Claude usage limit is the named stop at once; the free API credit is never
 #                          tried (for a job that needs her claude.ai sign-in: connectors, Claude in Chrome).
+#   AI_RUN_SEAT=login      the Claude lane runs on the Mac's login, never the plan token, and the credit is never tried: ONLY
+#                          for a job that reads a claude.ai connector (Gmail, Calendar, Drive). --chrome implies it.
+#                          Unset (or token): the plan token, as every other seat run (THE SEAT above).
 #   AI_RUN_VAULT_REPO      the checkout whose `npm run -s vault:run` reads the key and the sign-in (default ~/GitHub/boss-os).
 #   AI_RUN_VAULT_SECS      the most seconds the vault may take to hand over the sign-in (default 20); slower is "not used".
 #   AI_RUN_TEST_PLAN_LIMITED=1   TEST ONLY: the plan is not asked and is treated as limited, so the
@@ -329,6 +342,19 @@ case "${AI_RUN_WORKER:-}" in
   ""|codex|claude) ;;
   *) echo "ai-run: AI_RUN_WORKER must be unset, codex or claude (got '$AI_RUN_WORKER')" >&2; exit 64 ;;
 esac
+# THE SEAT (header): the plan token, or the Mac's login for a job that needs Claude in Chrome or a claude.ai connector.
+case "${AI_RUN_SEAT:-}" in
+  ""|token) SEAT_MODE=token ;;
+  login) SEAT_MODE=login ;;
+  *) echo "ai-run: AI_RUN_SEAT must be unset, token or login (got '$AI_RUN_SEAT')" >&2; exit 64 ;;
+esac
+case " ${AI_RUN_CLAUDE_ARGS:-} " in
+  *" --chrome "*) [ "${AI_RUN_SEAT:-}" != token ] ||
+    { echo "ai-run: AI_RUN_SEAT=token with --chrome: Claude in Chrome runs only on the Mac's login" >&2; exit 64; }
+    SEAT_MODE=login ;;
+esac
+# A login run needs what only the login has; a key has none of it, so the credit is never tried (not exported).
+[ "$SEAT_MODE" = login ] && AI_RUN_NO_CREDIT=1
 CLAUDE_FIRST=0   # the run's first lane is Claude: the brain role, or her AI_RUN_WORKER=claude override
 { [ "$ROLE" = brain ] || [ "${AI_RUN_WORKER:-}" = claude ]; } && CLAUDE_FIRST=1
 TEST_LIMITED=0
@@ -537,17 +563,11 @@ wait_child() { # waits for $CHILD to end, through any trap; sets RC, and CAPPED 
   [ -n "$watch" ] && { kill -TERM "$watch" 2>/dev/null; wait "$watch" 2>/dev/null; }
   if [ -n "$marker" ] && [ -e "$marker" ]; then rm -f "$marker"; CAPPED=1; fi
 }
-# --- the Mac's Claude sign-in has ended: ONCE more on the vault's one-year sign-in --------------------
-# Her `claude setup-token` (saved 28 Nov 2026 as the vault's ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN, one year) is her
-# PLAN, never the API key. It is used only when the Mac's own sign-in has ended, because a run on it has no
-# claude.ai connectors (Gmail, Calendar, Drive) and no Claude in Chrome (measured 28 Nov 2026: `claude mcp list`
-# showed 7 claude.ai connectors on the Mac's sign-in and 0 on the token). So a run that works today runs exactly as
-# today and never opens the vault; only Claude's own "not signed in" notice (a short run, any exit code) brings the
-# same prompt back once, from the top, with the token as CLAUDE_CODE_OAUTH_TOKEN in that claude's environment alone.
-# A token the caller set reached the first run and is used first. A vault that is locked, missing, slow (AI_RUN_VAULT_SECS,
-# default 20) or holds no token leaves the run as it ended, with one line saying why: never success, never the key.
-# The token is read up a pipe into an unexported variable, handed to that one claude and cleared at once; it is in
-# no argument, file, log or other process's environment (the model can still read its own environment, as in any run).
+# --- THE SEAT: which account a claude lane run bills (header) ----------------------------------------------
+# The plan token (her `claude setup-token`, the vault's ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN, one year from 28 Nov 2026) is
+# read up a pipe into an unexported variable, handed to that one claude and cleared at once; it is in no argument, file,
+# log or other process's environment. A vault that is locked, missing, slow (AI_RUN_VAULT_SECS, default 20) or holds no
+# token is the lane's named fall, never the Mac's login and never the key.
 signed_out() { # stdin: a run's output -> rc 0 when it IS Claude's own notice that it is not signed in
   local t
   t="$(tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
@@ -577,6 +597,26 @@ vault_signin() { # sets SIGNIN to the vault's Claude sign-in (rc 0), or SIGNIN_W
   if [ -n "$SIGNIN" ] && ! [[ "$SIGNIN" =~ ^[A-Za-z0-9_-]{20,}$ ]]; then SIGNIN=""; SIGNIN_WHY="BAD_TOKEN: the vault's Claude sign-in is not a token"; fi
   [ -n "$SIGNIN" ] && return 0
   [ -n "$SIGNIN_WHY" ] || SIGNIN_WHY="VAULT_UNREADABLE: the Boss OS vault did not open or did not answer within $secs s"
+  return 1
+}
+seat_pick() { # sets SEAT (the account, for the log) and, on the plan token, SIGNIN; rc 1 with SEAT_WHY when there is none
+  local caller_tok="${CLAUDE_CODE_OAUTH_TOKEN:-}" vault_tok="${ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN:-}"
+  unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN   # only the one prefix assignment below hands a token on
+  SIGNIN="" SEAT="" SEAT_WHY=""
+  if [ "$SEAT_MODE" = login ]; then
+    case "$(basename "${CLAUDE_CONFIG_DIR:-$HOME/.claude}")" in
+      .claude-wp) SEAT=login:west-peek ;;
+      .claude) SEAT=login:seq.taylor ;;
+      *) SEAT="login:$(basename "$CLAUDE_CONFIG_DIR")" ;;
+    esac
+    return 0
+  fi
+  if [ -n "$caller_tok" ] && [ "$caller_tok" != "$vault_tok" ]; then SIGNIN="$caller_tok" SEAT=caller-token
+  elif [ -n "$vault_tok" ]; then SIGNIN="$vault_tok" SEAT=seq.taylor-token
+  elif vault_signin; then SEAT=seq.taylor-token
+  else SEAT_WHY="$SIGNIN_WHY"; return 1; fi
+  [[ "$SIGNIN" =~ ^[A-Za-z0-9_-]{20,}$ ]] && return 0
+  SIGNIN="" SEAT_WHY="BAD_TOKEN: the $SEAT is not a token"
   return 1
 }
 # --- a Claude usage limit: ONCE more on the free API credit, then the named stop ------------------
@@ -755,23 +795,32 @@ lane_claude() {
   unset ANTHROPIC_API_KEY   # THE PLAN FIRST: a key from the caller's environment never reaches claude (see credit_run)
   run_cap
   claude_cmd || return 0
-  start_engine prompt
-  # The Mac's Claude sign-in has ended: ONCE more on the vault's one-year sign-in (see vault_signin above).
+  # THE SEAT (header): the plan token, or the Mac's login for a Chrome or connector job; never a silent fall between them.
+  if ! seat_pick; then
+    LOG_EXTRA="$(printf 'seat=none\tsignin=%s' "${SEAT_WHY%%:*}")"
+    lane_fall 78 SEAT_TOKEN_MISSING "no plan token for the Claude seat (${SEAT_WHY#*: }); this run was not moved to the Mac's login — seat runs bill her seq.taylor plan token only."
+    return 0
+  fi
+  LOG_EXTRA="seat=$SEAT"
+  if [ -n "$SIGNIN" ]; then
+    trap forward TERM INT HUP
+    printf '%s' "$PROMPT" | CLAUDE_CODE_OAUTH_TOKEN="$SIGNIN" "${CMD[@]}" >> "$DEST" 2>&1 &
+    CHILD=$!; SIGNIN=""; wait_child
+    trap - TERM INT HUP
+    END_BYTES="$(size_of "$DEST")"
+  else
+    start_engine prompt
+  fi
+  # Claude's own "not signed in" notice (a short run, any exit code): the token was refused, or the login has ended.
+  # Neither is retried on the other account: a token run never moves to the login, a login run never to the token.
   if [ -z "$CAPPED" ] && lane_out | signed_out; then
-    if vault_signin; then
-      # The notice goes (the caller would read it as the answer), cut only while the file still ends with what this run wrote.
-      [ "$(size_of "$DEST")" = "$END_BYTES" ] && dd if=/dev/null of="$DEST" bs=1 seek="$LANE_START" 2>/dev/null
-      trap forward TERM INT HUP
-      printf '%s' "$PROMPT" | CLAUDE_CODE_OAUTH_TOKEN="$SIGNIN" "${CMD[@]}" >> "$DEST" 2>&1 &
-      CHILD=$!; SIGNIN=""; wait_child
-      trap - TERM INT HUP
-      END_BYTES="$(size_of "$DEST")"
-      LOG_EXTRA="signin=vault"
+    line="$(lane_out | tr -s '[:space:]' ' ' | cut -c1-160)"
+    if [ "$SEAT_MODE" = token ]; then
+      lane_fall 78 SEAT_TOKEN_REFUSED "Claude refused the plan token ($SEAT): $line — renew it with \`claude setup-token\` and vault:set; not moved to the Mac's login."
     else
-      echo "The Mac's Claude sign-in has ended and the vault's one-year sign-in was not used: ${SIGNIN_WHY#*: }." >> "$DEST"
-      END_BYTES="$(size_of "$DEST")"
-      LOG_EXTRA="signin=${SIGNIN_WHY%%:*}"
+      lane_fall 69 CLAUDE_SIGNED_OUT "the Mac's Claude sign-in ($SEAT) has ended: $line — this job needs it (Claude in Chrome or a claude.ai connector), so it was not moved to the plan token; sign in again with /login."
     fi
+    return 0
   fi
   if [ -n "$CAPPED" ]; then
     [ -n "$OUT" ] || cat "$DEST"

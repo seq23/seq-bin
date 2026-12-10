@@ -109,6 +109,8 @@ if [ -n "${ANTHROPIC_API_KEY:-}" ]; then   # a run on a key: Claude's event stre
     *)       res false "CREDIT-DONE line one\\nline two" 0.0032; exit 0 ;;
   esac
 fi
+# A plan token Claude refuses (expired or revoked): its real notice.
+if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ "$(cat "$FAKE/token-mode" 2>/dev/null)" = refused ]; then echo "OAuth token has expired · Please run /login"; exit 1; fi
 # The Mac's own sign-in has ended: Claude's real notice ("Not logged in · Please run /login"), unless a sign-in token came with the call.
 if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ "$(cat "$FAKE/mac-login" 2>/dev/null)" = ended ]; then echo "Not logged in · Please run /login"; exit 1; fi
 case "$(cat "$FAKE/claude-mode" 2>/dev/null)" in
@@ -191,8 +193,12 @@ KEY="sk-ant-api03-FAKE-test-only-9f3c1e"; printf '%s' "$KEY" > "$TMP/vault/key"
 OTHER="other-vault-secret-7b2d"; printf '%s' "$OTHER" > "$TMP/vault/other"
 TOKEN="sk-ant-oat01-FAKE-signin-test-only-4e8a2c"; printf '%s' "$TOKEN" > "$TMP/vault/token"
 TOKSUM="$(printf '%s' "$TOKEN" | cksum | tr ' ' '-')"
+# THE SEAT (9 Dec 2026): every seat run needs a plan token. The tests' callers carry one, as a caller under boss-os
+# vault:run does, so a test about something else never opens the vault for it; section 13b is the seat itself.
+CALLTOK="sk-ant-oat01-FAKE-caller-test-only-71d0aa"; export CLAUDE_CODE_OAUTH_TOKEN="$CALLTOK"
+CALLSUM="$(printf '%s' "$CALLTOK" | cksum | tr ' ' '-')"
 KEYSUM="$(printf '%s' "$KEY" | cksum | tr ' ' '-')"
-reset() { rm -f "$TMP/order.log" "$TMP"/agy-* "$TMP"/codex-* "$TMP"/claude-* "$TMP"/npm-* "$TMP/out.log" "$TMP/vault-mode" "$TMP/credit-mode" "$TMP/credit-started" "$TMP/so" "$TMP/se" "$TMP/mac-login"; }
+reset() { rm -f "$TMP/order.log" "$TMP"/agy-* "$TMP"/codex-* "$TMP"/claude-* "$TMP"/npm-* "$TMP/out.log" "$TMP/vault-mode" "$TMP/credit-mode" "$TMP/credit-started" "$TMP/so" "$TMP/se" "$TMP/mac-login" "$TMP/token-mode"; }
 run() { env PATH="$BIN:$PATH" "$@"; }
 npm_calls() { calls npm; }
 no_vault() { [ ! -s "$TMP/npm-args.log" ]; }
@@ -347,7 +353,7 @@ check "…claude ran once, not retried (the vault was locked, so no run on the k
 check "…the vault was asked exactly once" [ "$(npm_calls)" -eq 1 ]
 check "…the usage log's last line is exit 76 stop=CLAUDE_LIMIT with why the credit did not run" \
   grep -qE $'\tengine=claude-credit\tcaller=[^\t]+\texit=76\tstop=CLAUDE_LIMIT\tcredit=VAULT_UNREADABLE\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log)"
-check "…after the plan's own line, stop=CLAUDE_LIMIT_TO_AGY with its lane, next lane and why" grep -qE $'\tengine=claude\tcaller=[^\t]+\texit=0\tstop=CLAUDE_LIMIT_TO_AGY\tlane=claude\tnext=agy:claude-opus-5-5-high\twhy=resets Oct 30 at 9am[^\t]*\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log 5)"
+check "…after the plan's own line, stop=CLAUDE_LIMIT_TO_AGY with its lane, next lane and why" grep -qE $'\tengine=claude\tcaller=[^\t]+\texit=0\tstop=CLAUDE_LIMIT_TO_AGY\tseat=caller-token\tlane=claude\tnext=agy:claude-opus-5-5-high\twhy=resets Oct 30 at 9am[^\t]*\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log 5)"
 reset; echo weekly1 > "$TMP/claude-mode"
 out="$(run "$AI" --role brain -- "x")"; rc=$?
 check "a limit notice with exit 1 is exit 76 (rc=$rc)" grep -q 'CLAUDE_LIMIT\] resets 9am (America/New_York)' <<<"$out"
@@ -450,7 +456,7 @@ check "a plan that answers is exit 0 with its answer (rc=$rc)" [ "$rc $out" = "0
 check "…the vault was never asked for the key" no_vault
 check "…claude ran once" [ "$(claude_calls)" -eq 1 ]
 check "…and saw NO key, though the caller's environment carried one ($(env_of 1))" [ "$(env_of 1)" = "key=unset other= npm= path=own" ]
-check "…the usage log has one plain line for it" grep -qE $'\tengine=claude\tcaller=[^\t]+\texit=0\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log)"
+check "…the usage log has one plain line for it, naming the seat" grep -qE $'\tengine=claude\tcaller=[^\t]+\texit=0\tseat=caller-token\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log)"
 reset; echo open > "$TMP/vault-mode"; echo essay > "$TMP/claude-mode"
 run "$AI" --role brain -- "x" > /dev/null; rc=$?
 check "a long answer that discusses limits never opens the vault (rc=$rc)" no_vault
@@ -466,14 +472,14 @@ check "…the vault was opened exactly once" [ "$(npm_calls)" -eq 1 ]
 check "…from the vault's checkout, as npm run -s vault:run" [ "$(cat "$TMP/npm-pwd.log")" = "$TMP/boss-os" ]
 check "the plan run saw no key ($(env_of 1))" [ "$(env_of 1)" = "key=unset other= npm= path=own" ]
 check "the credit run saw the vault's key and NOTHING else the vault or npm added ($(env_of 2))" [ "$(env_of 2)" = "key=$KEYSUM other= npm= path=own" ]
-check "the credit run's environment is the plan run's, name for name, plus the one key" \
-  [ "$(names_of 2 | grep -vx ANTHROPIC_API_KEY)|$(names_of 2 | grep -cx ANTHROPIC_API_KEY)|$(names_of 1 | grep -c .)" = "$(names_of 1)|1|$(names_of 2 | grep -vcx ANTHROPIC_API_KEY)" ]
+check "the credit run's environment is the plan run's, name for name, the plan token swapped for the one key" \
+  [ "$(names_of 2 | grep -vx ANTHROPIC_API_KEY)|$(names_of 2 | grep -cx ANTHROPIC_API_KEY)|$(names_of 1 | grep -cx CLAUDE_CODE_OAUTH_TOKEN)|$(names_of 2 | grep -cx CLAUDE_CODE_OAUTH_TOKEN)" = "$(names_of 1 | grep -vx CLAUDE_CODE_OAUTH_TOKEN)|1|1|0" ]
 check "…and that comparison saw real environments (PATH and HOME are in both)" [ "$(names_of 1 | grep -cxE 'PATH|HOME')$(names_of 2 | grep -cxE 'PATH|HOME')" = "22" ]
 check "both runs got the same prompt on stdin (the prompt starts again)" [ "$(grep -c '^plan the week$' "$TMP/claude-stdins.log")" -eq 2 ]
 check "the credit run is the plan's command, on the plan's claude_api model, plus the event stream that carries the cost" \
   [ "$(sed -n 2p "$TMP/claude-args.log")" = "$(sed -n 1p "$TMP/claude-args.log" | sed "s/--model $(plan_model 1 claude_seat) /--model $(plan_model 1 claude_api) /") --output-format stream-json --verbose" ]
 check "…and ran in --cwd, not in the vault's checkout" grep -qx "$(cd "$REPO" && pwd)" "$TMP/claude-pwd"
-check "the usage log: the plan's line says it moved on to Antigravity" grep -qE $'\trole=brain\tengine=claude\tcaller=[^\t]+\texit=0\tstop=CLAUDE_LIMIT_TO_AGY\tlane=claude\tnext=agy:claude-opus-5-5-high\t' <<<"$(last_log 5)"
+check "the usage log: the plan's line says it moved on to Antigravity" grep -qE $'\trole=brain\tengine=claude\tcaller=[^\t]+\texit=0\tstop=CLAUDE_LIMIT_TO_AGY\tseat=caller-token\tlane=claude\tnext=agy:claude-opus-5-5-high\t' <<<"$(last_log 5)"
 check "…and Codex's line, the last before the credit, says it moved to the credit" grep -qE $'\trole=brain\tengine=codex\tcaller=[^\t]+\texit=1\tstop=CODEX_LIMIT_TO_CREDIT\tlane=codex\tnext=credit\twhy=resets Nov 7th' <<<"$(last_log 2)"
 check "…and the credit run's line has the date, caller, reported cost, key source and that the prompt restarted" \
   grep -qE $'^20[0-9-]+T[0-9:+-]+\trole=brain\tengine=claude-credit\tcaller=[^\t]+\texit=0\tcost_usd=0\\.003200\tkey_source=ANTHROPIC_API_KEY\tprompt=restarted\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log)"
@@ -497,7 +503,7 @@ check "…and the record says the prompt restarted" grep -qE $'\tprompt=restarte
 reset; echo open > "$TMP/vault-mode"; echo weekly1 > "$TMP/claude-mode"
 out="$(run env AI_RUN_WORKER=claude "$AI" --role worker -- "by hand")"; rc=$?
 check "the worker role on Claude takes the same one credit run (rc=$rc)" [ "$rc|$(claude_calls)$(npm_calls)" = "0|21" ]
-check "…its plan line keeps engine=claude-override and exit 1" grep -qE $'\trole=worker\tengine=claude-override\tcaller=[^\t]+\texit=1\tstop=CLAUDE_LIMIT_TO_CREDIT\tlane=claude\tnext=credit\twhy=[^\t]+\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log 2)"
+check "…its plan line keeps engine=claude-override and exit 1" grep -qE $'\trole=worker\tengine=claude-override\tcaller=[^\t]+\texit=1\tstop=CLAUDE_LIMIT_TO_CREDIT\tseat=caller-token\tlane=claude\tnext=credit\twhy=[^\t]+\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log 2)"
 reset; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo weekly1 > "$TMP/claude-mode"
 out="$(run "$AI" --role worker -- "fix")"; rc=$?
 check "Codex out, then Claude's plan out: still ONE credit run, and it answers (rc=$rc)" [ "$rc|$(codex_calls)$(claude_calls)$(npm_calls)" = "0|121" ]
@@ -551,27 +557,28 @@ check "stdout is the named stop alone" [ "$(cat "$TMP/so")" = "$STOP_WEEKLY0" ]
 check "--out is the earlier line, the plan's notice and the stop, nothing else" [ "$(cat "$TMP/out.log")" = "$(printf 'earlier line\n%s\n%s' "$NOTICE_WEEKLY0" "$STOP_WEEKLY0")" ]
 check "the vault was never asked" no_vault
 check "claude ran once" [ "$(claude_calls)" -eq 1 ]
-check "the usage log line is the old one: exit 76 stop=CLAUDE_LIMIT and nothing after" grep -qE $'\tengine=claude\tcaller=[^\t]+\texit=76\tstop=CLAUDE_LIMIT\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log)"
+check "the usage log line is the old one: exit 76 stop=CLAUDE_LIMIT, then only the seat" grep -qE $'\tengine=claude\tcaller=[^\t]+\texit=76\tstop=CLAUDE_LIMIT\tseat=caller-token\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log)"
 reset; echo open > "$TMP/vault-mode"; echo weekly1 > "$TMP/claude-mode"
 out="$(run env AI_RUN_NO_CREDIT=1 "$AI" --role brain -- "x")"; rc=$?
 check "without --out: the notice then the stop, as before (rc=$rc)" \
   [ "$rc|$out" = "76|$(printf "You've hit your weekly limit · resets 9am (America/New_York)\nNAMED STOP [CLAUDE_LIMIT] resets 9am (America/New_York) — the work waits for the reset; no Codex or free fallback.")" ]
 check "…and no vault" no_vault
 
-check "pnp-listings (Claude in Chrome needs her claude.ai sign-in) keeps the plain stop: its ai-run call sets AI_RUN_NO_CREDIT=1" \
-  grep -qE "AI_RUN_NO_CREDIT=1 .*AI_RUN_CLAUDE_ARGS='--chrome " "$ROOT/pnp-listings.sh"
+check "pnp-listings (Claude in Chrome is on the Mac's login only) runs on the login seat: its ai-run call sets AI_RUN_SEAT=login" \
+  grep -qE "AI_RUN_SEAT=login .*AI_RUN_CLAUDE_ARGS='--chrome " "$ROOT/pnp-listings.sh"
 shorts_worker_is_routine() { # exactly one worker call in shorts-arm.sh: kind 4 (public writing in bulk), with --routine
   local calls; calls="$(grep -E '^[^#]*"\$AI_RUN" --kind 4' "$ROOT/shorts-arm.sh")"
   [ "$(printf '%s\n' "$calls" | grep -c .)" -eq 1 ] && grep -q -- '--kind 4 --routine ' <<<"$calls"
 }
 check "the scheduled shorts-arm worker is kind 4 routine work: its one worker call passes --kind 4 --routine (her model plan, 4 Dec 2026)" shorts_worker_is_routine
 check "pnp-listings runs on kind 4 (public writing in bulk), on Claude for its Chrome tools" grep -qE '^[^#]*ai-run --kind 4 --role brain ' "$ROOT/pnp-listings.sh"
-check "the shorts-arm email (Gmail connector) keeps the plain stop: its brain call sets AI_RUN_NO_CREDIT=1" \
-  grep -qE '^AI_RUN_NO_CREDIT=1 "\$AI_RUN" --role brain .*Gmail connector' "$ROOT/shorts-arm.sh"
+check "the shorts-arm email (Gmail connector, on the Mac's login only) runs on the login seat: its brain call sets AI_RUN_SEAT=login" \
+  grep -qE '^AI_RUN_SEAT=login "\$AI_RUN" --role brain .*Gmail connector' "$ROOT/shorts-arm.sh"
 connector_calls="$(cd "$ROOT" && git ls-files 2>/dev/null | grep -vE '^(tests/|docs/|README\.md$|ai-run$)' | while IFS= read -r f; do
-  [ -f "$f" ] && [ ! -L "$f" ] && grep -nE '(ai-run|AI_RUN"?) .*(--chrome|connector)|--chrome.*(ai-run|AI_RUN)' "$f" | grep -vE '^[0-9]+:[[:space:]]*#' | grep -v 'AI_RUN_NO_CREDIT=1' | sed "s|^|$f:|"; done)"
-# (The symlinked runners, such as mailbox-sweep.sh, are Boss OS's files: that repo sets the flag in them.)
-check "no job of this repo hands ai-run a connector or Chrome prompt without AI_RUN_NO_CREDIT=1 (found: ${connector_calls:-none})" [ -z "$connector_calls" ]
+  [ -f "$f" ] && [ ! -L "$f" ] && grep -nE '(ai-run|AI_RUN"?) .*(--chrome|connector)|--chrome.*(ai-run|AI_RUN)' "$f" | grep -vE '^[0-9]+:[[:space:]]*#' | grep -v 'AI_RUN_SEAT=login' | sed "s|^|$f:|"; done)"
+# (The symlinked runners, such as mailbox-sweep.sh, are Boss OS's files: that repo sets the flag in them, and its
+# validate:claude-runs CONNECTOR_SEATS check holds it there.)
+check "no job of this repo hands ai-run a connector or Chrome prompt without AI_RUN_SEAT=login (found: ${connector_calls:-none})" [ -z "$connector_calls" ]
 
 echo "=== 13. the test-only switch: refused for any caller not named test-…; never a real job's road to the credit ==="
 reset; echo open > "$TMP/vault-mode"
@@ -593,67 +600,100 @@ out="$(run env AI_RUN_TEST_PLAN_LIMITED=1 AI_RUN_CALLER=test-credit "$AI" --role
 check "a test- caller with the vault locked: exit 76 and claude never ran (rc=$rc)" [ "$rc|$(claude_calls)" = "76|0" ]
 check "…the stop says the plan was not asked" grep -q 'NAMED STOP \[CLAUDE_LIMIT\] resets unknown (test-only switch: the plan was not asked)' <<<"$out"
 
-echo "=== 13b. the Mac's Claude sign-in has ended: ONCE more on her PLAN through the vault's one-year sign-in, never the key ==="
+echo "=== 13b. THE SEAT: every seat run on her seq.taylor plan token; the Mac's login only for Chrome or a connector; never a silent fall between them ==="
 keep_signin() { for f in out.log so se claude-args.log npm-args.log claude-names.log ai-run.log; do [ -e "$TMP/$f" ] && cp "$TMP/$f" "$TMP/kept-signin-$1-$f"; done; }
+seat_of() { grep -oE $'\tseat=[^\t]+' <<<"$(last_log "${1:-1}")" | cut -d= -f2; }
+# (a) a caller with no token (a launchd job): the vault's token, read for this one run
 reset; echo open > "$TMP/vault-mode"; echo ended > "$TMP/mac-login"; echo "earlier line" > "$TMP/out.log"
-run env ANTHROPIC_API_KEY="caller-carried-key" "$AI" --role brain --out "$TMP/out.log" -- "plan the week" > "$TMP/so" 2> "$TMP/se"; rc=$?
+run env -u CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY="caller-carried-key" "$AI" --role brain --out "$TMP/out.log" -- "plan the week" > "$TMP/so" 2> "$TMP/se"; rc=$?
 keep_signin ok
-check "signed out, vault open: exit 0 (rc=$rc)" [ "$rc" -eq 0 ]
-check "…--out is the earlier line and the answer: the not-signed-in notice is gone" [ "$(cat "$TMP/out.log")" = "$(printf 'earlier line\nBRAIN-DONE')" ]
-check "claude ran twice (the Mac's sign-in, then once on the vault's), the vault was asked once" [ "$(claude_calls)|$(npm_calls)" = "2|1" ]
-check "the first run had NO sign-in token and no key ($(token_of 1), $(env_of 1))" [ "$(token_of 1)|$(env_of 1)" = "unset|key=unset other= npm= path=own" ]
-check "the second run had the vault's token ($(token_of 2)) and NO key, though the caller carried one ($(env_of 2))" [ "$(token_of 2)|$(env_of 2)" = "$TOKSUM|key=unset other= npm= path=own" ]
-check "…its environment is the first run's, name for name, plus CLAUDE_CODE_OAUTH_TOKEN alone" \
-  [ "$(names_of 2 | grep -vx CLAUDE_CODE_OAUTH_TOKEN)|$(names_of 2 | grep -cx CLAUDE_CODE_OAUTH_TOKEN)|$(names_of 1 | grep -c .)" = "$(names_of 1)|1|$(names_of 2 | grep -vcx CLAUDE_CODE_OAUTH_TOKEN)" ]
-check "…and that comparison saw real environments (PATH and HOME are in both)" [ "$(names_of 1 | grep -cxE 'PATH|HOME')$(names_of 2 | grep -cxE 'PATH|HOME')" = "22" ]
-check "…the same prompt both times" [ "$(grep -c '^plan the week$' "$TMP/claude-stdins.log")" -eq 2 ]
-check "the usage log has ONE line for it, signin=vault" grep -qE $'\tengine=claude\tcaller=[^\t]+\texit=0\tsignin=vault\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log)"
+check "no caller token: exit 0 on the vault's plan token, though the Mac's login has ended (rc=$rc)" [ "$rc" -eq 0 ]
+check "…--out is the earlier line and the answer" [ "$(cat "$TMP/out.log")" = "$(printf 'earlier line\nBRAIN-DONE')" ]
+check "…claude ran ONCE, on the vault's token, with no key though the caller carried one ($(token_of 1), $(env_of 1))" [ "$(claude_calls)|$(token_of 1)|$(env_of 1)" = "1|$TOKSUM|key=unset other= npm= path=own" ]
+check "…the vault was asked once, from its checkout" [ "$(npm_calls)|$(cat "$TMP/npm-pwd.log")" = "1|$TMP/boss-os" ]
+check "…claude's environment carries the token under CLAUDE_CODE_OAUTH_TOKEN alone (not the vault's name)" [ "$(names_of 1 | grep -cx CLAUDE_CODE_OAUTH_TOKEN)$(names_of 1 | grep -cx ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN)" = "10" ]
+check "…the usage log says which account paid: seat=seq.taylor-token" grep -qE $'\tengine=claude\tcaller=[^\t]+\texit=0\tseat=seq.taylor-token\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log)"
 check "…and stdout and stderr are empty (the answer went to --out)" [ "$(cat "$TMP/so" "$TMP/se")" = "" ]
-reset; echo open > "$TMP/vault-mode"; echo ended > "$TMP/mac-login"
-out="$(run "$AI" --role brain -- "x")"; rc=$?
-check "without --out, stdout is the answer alone (rc=$rc)" [ "$rc|$out" = "0|BRAIN-DONE" ]
+# (b) a caller under boss-os vault:run carries the vault's token under both names: used as is, no second vault read
+reset
+out="$(run env CLAUDE_CODE_OAUTH_TOKEN="$TOKEN" ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN="$TOKEN" "$AI" --role brain -- "x")"; rc=$?
+check "a caller under vault:run: one run on the vault's token, vault not reopened (rc=$rc)" [ "$rc|$out|$(claude_calls)|$(token_of 1)|$(npm_calls)" = "0|BRAIN-DONE|1|$TOKSUM|0" ]
+check "…logged seat=seq.taylor-token, and ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN never reached claude" [ "$(seat_of)|$(names_of 1 | grep -cx ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN)" = "seq.taylor-token|0" ]
+# (c) a caller that set its own token: used first, and named as the caller's
 reset; echo open > "$TMP/vault-mode"
 out="$(run "$AI" --role brain -- "x")"; rc=$?
-check "the Mac's sign-in works: one run as today, NO token" [ "$rc|$out|$(claude_calls)|$(token_of 1)" = "0|BRAIN-DONE|1|unset" ]
-check "…and the vault never opened" no_vault
-reset; echo open > "$TMP/vault-mode"; echo ended > "$TMP/mac-login"
-out="$(run env CLAUDE_CODE_OAUTH_TOKEN="caller-token-1234567890abc" "$AI" --role brain -- "x")"; rc=$?
-check "a token the caller set is used first: one run on it (rc=$rc)" [ "$rc|$out|$(claude_calls)|$(token_of 1)" = "0|BRAIN-DONE|1|$(printf '%s' caller-token-1234567890abc | cksum | tr ' ' '-')" ]
-check "…and the vault never opened" no_vault
-reset; echo open > "$TMP/vault-mode"; echo ended > "$TMP/mac-login"; echo hour5 > "$TMP/claude-mode"
-out="$(run "$AI" --role brain -- "x")"; rc=$?
-check "the token's run hits the plan's limit: then ONE run on the free credit, as for any plan limit (rc=$rc)" [ "$rc|$out|$(claude_calls)" = "$(printf '0|CREDIT-DONE line one\nline two|3')" ]
-check "…the credit run had the key and NO sign-in token, though the vault maps one to CLAUDE_CODE_OAUTH_TOKEN ($(token_of 3))" [ "$(token_of 3)|$(env_of 3)|$(names_of 3 | grep -cE '^(ANTHROPIC_)?CLAUDE_CODE_OAUTH_TOKEN$')" = "unset|key=$KEYSUM other= npm= path=own|0" ]
-reset; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"
-out="$(run env CLAUDE_CODE_OAUTH_TOKEN="caller-token-1234567890abc" ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN="caller-token-1234567890abc" "$AI" --role brain -- "x")"; rc=$?
-check "a caller's token never rides along on the credit run: the key alone ($(token_of 2))" [ "$rc|$(token_of 2)|$(names_of 2 | grep -cE '^(ANTHROPIC_)?CLAUDE_CODE_OAUTH_TOKEN$')" = "0|unset|0" ]
-signin_fails() { # signin_fails <label> <vault-mode> <log code> <why regex>
-  run env AI_RUN_VAULT_SECS=1 "$AI" --role brain --out "$TMP/out.log" -- "x" > "$TMP/so" 2> "$TMP/se"; rc=$?
-  check "$1: the run ends as it did, exit 1, never success (rc=$rc)" [ "$rc" -eq 1 ]
-  check "…claude ran once, with no token and no key ($(token_of 1), $(env_of 1))" [ "$(claude_calls)|$(token_of 1)|$(env_of 1)" = "1|unset|key=unset other= npm= path=own" ]
-  check "…--out keeps Claude's notice" grep -qE "^Not logged in · Please run /login$" "$TMP/out.log"
-  check "…and one line saying why" grep -qE "^The Mac's Claude sign-in has ended and the vault's one-year sign-in was not used: $4\.$" "$TMP/out.log"
-  check "…the usage log says signin=$3" grep -qE $'\texit=1\tsignin='"$3"$'\tbytes=' <<<"$(last_log)"
+check "a token the caller set is used first: one run on it, vault never opened (rc=$rc)" [ "$rc|$out|$(claude_calls)|$(token_of 1)|$(npm_calls)" = "0|BRAIN-DONE|1|$CALLSUM|0" ]
+check "…logged seat=caller-token" [ "$(seat_of)" = caller-token ]
+# (d) the worker's Claude lane takes the token too
+reset; echo limit > "$TMP/codex-mode"
+run env -u CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN="$TOKEN" "$AI" --role worker -- "fix" > /dev/null 2>&1; rc=$?
+check "a worker that reaches Claude runs it on the plan token (rc=$rc, $(token_of 1))" [ "$rc|$(token_of 1)|$(seat_of)" = "0|$TOKSUM|seq.taylor-token" ]
+# (e) NO TOKEN: a named fall, never the Mac's login
+seat_missing() { # seat_missing <label> <signin code> <why regex>
+  run env -u CLAUDE_CODE_OAUTH_TOKEN AI_RUN_VAULT_SECS=1 AI_RUN_NO_CREDIT=1 "$AI" --role brain --out "$TMP/out.log" -- "x" > "$TMP/so" 2> "$TMP/se"; rc=$?
+  check "$1: exit 78 NAMED STOP [SEAT_TOKEN_MISSING], never success (rc=$rc)" [ "$rc" -eq 78 ]
+  check "…claude NEVER ran (no run on the Mac's login)" no_claude
+  check "…the stop names why" grep -qE "^NAMED STOP \[SEAT_TOKEN_MISSING\] no plan token for the Claude seat \($3\); this run was not moved to the Mac's login" "$TMP/so"
+  check "…the usage log says seat=none signin=$2" grep -qE $'\texit=78\tstop=SEAT_TOKEN_MISSING\tseat=none\tsignin='"$2"$'\tbytes=' <<<"$(last_log)"
 }
-reset; echo ended > "$TMP/mac-login"
-signin_fails "vault locked" locked VAULT_UNREADABLE 'the Boss OS vault did not open or did not answer within 1 s'
-reset; echo open > "$TMP/vault-mode"; echo ended > "$TMP/mac-login"; mv "$TMP/vault/token" "$TMP/vault-token.away"
-signin_fails "the vault holds no token" open NO_TOKEN 'the Boss OS vault holds no ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN'
+reset; seat_missing "vault locked" VAULT_UNREADABLE 'the Boss OS vault did not open or did not answer within 1 s'
+reset; echo open > "$TMP/vault-mode"; mv "$TMP/vault/token" "$TMP/vault-token.away"
+seat_missing "the vault holds no token" NO_TOKEN 'the Boss OS vault holds no ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN'
 mv "$TMP/vault-token.away" "$TMP/vault/token"
-reset; echo hang > "$TMP/vault-mode"; echo ended > "$TMP/mac-login"; t0=$SECONDS
-signin_fails "a vault that never answers" hang VAULT_UNREADABLE 'the Boss OS vault did not open or did not answer within 1 s'
-check "…and it was given up on within its bound, not waited on ($((SECONDS - t0)) s)" [ "$((SECONDS - t0))" -lt 10 ]
-reset; echo open > "$TMP/vault-mode"; echo ended > "$TMP/mac-login"; mv "$TMP/vault/token" "$TMP/vault-token.away"; printf 'not a token' > "$TMP/vault/token"
-signin_fails "the vault's sign-in is not a token" open BAD_TOKEN "the vault's Claude sign-in is not a token"
+reset; echo hang > "$TMP/vault-mode"; t0=$SECONDS
+seat_missing "a vault that never answers" VAULT_UNREADABLE 'the Boss OS vault did not open or did not answer within 1 s'
+check "…given up on within its bound ($((SECONDS - t0)) s)" [ "$((SECONDS - t0))" -lt 10 ]
+reset; echo open > "$TMP/vault-mode"; mv "$TMP/vault/token" "$TMP/vault-token.away"; printf 'not a token' > "$TMP/vault/token"
+seat_missing "the vault's sign-in is not a token" BAD_TOKEN "the vault's Claude sign-in is not a token"
 mv "$TMP/vault-token.away" "$TMP/vault/token"
+reset
+AI_RUN_VAULT_REPO="$TMP/no-such-checkout" seat_missing "no vault checkout on this machine" VAULT_UNREADABLE 'the Boss OS vault cannot be run on this machine \(it needs [^)]*\)'
+reset
+out="$(run env CLAUDE_CODE_OAUTH_TOKEN="short" AI_RUN_NO_CREDIT=1 "$AI" --role brain -- "x")"; rc=$?
+check "a caller's value that is not a token: exit 78, claude never ran (rc=$rc)" [ "$rc" -eq 78 ] && no_claude
+check "…logged signin=BAD_TOKEN" [ "$(grep -oE $'\tsignin=[^\t]+' <<<"$(last_log)")" = $'\tsignin=BAD_TOKEN' ]
+reset; echo open > "$TMP/vault-mode"; mv "$TMP/vault/token" "$TMP/vault-token.away"
+out="$(run env -u CLAUDE_CODE_OAUTH_TOKEN "$AI" --role brain -- "x" 2> "$TMP/se")"; rc=$?
+mv "$TMP/vault-token.away" "$TMP/vault/token"
+check "no token in the brain's whole chain: the seat falls BY NAME to the next lane, and the chain answers (rc=$rc)" [ "$rc|$(head -1 "$TMP/se" | grep -c 'lane claude could not answer (SEAT_TOKEN_MISSING')" = "0|1" ]
+check "…the hand-off is in the usage log, and claude ran only on the key at the end ($(claude_calls) call, $(env_of 1))" \
+  [ "$(grep -c $'\tstop=SEAT_TOKEN_MISSING_TO_AGY\tseat=none\tsignin=NO_TOKEN\tlane=claude' "$AI_RUN_LOG")|$(claude_calls)|$(env_of 1)" = "1|1|key=$KEYSUM other= npm= path=own" ]
+# (f) Claude refuses the token: a named fall, never retried on the Mac's login
+reset; echo refused > "$TMP/token-mode"
+out="$(run env AI_RUN_NO_CREDIT=1 "$AI" --role brain -- "x")"; rc=$?
+check "a refused token: exit 78 NAMED STOP [SEAT_TOKEN_REFUSED] (rc=$rc)" [ "$rc" -eq 78 ] && grep -q '^NAMED STOP \[SEAT_TOKEN_REFUSED\] Claude refused the plan token (caller-token)' <<<"$out"
+check "…claude ran once, on the token, and was not retried on the login ($(claude_calls), $(token_of 1))" [ "$(claude_calls)|$(token_of 1)" = "1|$CALLSUM" ]
+# (g) AI_RUN_SEAT=login (a Gmail connector job): the Mac's login, no token even when the caller carries one, no credit
+reset; echo open > "$TMP/vault-mode"
+out="$(run env -u CLAUDE_CONFIG_DIR ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN="$TOKEN" AI_RUN_SEAT=login "$AI" --role brain -- "read my mail")"; rc=$?
+check "AI_RUN_SEAT=login: one run on the Mac's login (rc=$rc)" [ "$rc|$out|$(claude_calls)" = "0|BRAIN-DONE|1" ]
+check "…with NO token in claude's environment, though the caller carried both names" [ "$(token_of 1)|$(names_of 1 | grep -cE '^(ANTHROPIC_)?CLAUDE_CODE_OAUTH_TOKEN$')" = "unset|0" ]
+check "…the vault never opened, and the log names the login's account: seat=login:seq.taylor" [ "$(npm_calls)|$(seat_of)" = "0|login:seq.taylor" ]
+reset
+run env CLAUDE_CONFIG_DIR="$TMP/home/.claude-wp" AI_RUN_SEAT=login "$AI" --role brain -- "x" > /dev/null 2>&1
+check "…on the West Peek config dir the log says seat=login:west-peek" [ "$(seat_of)" = login:west-peek ]
+reset; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"
+out="$(run env AI_RUN_SEAT=login "$AI" --role brain -- "x")"; rc=$?
+check "a login run at its limit is the plain CLAUDE_LIMIT stop: no Antigravity, Codex or credit, no vault (rc=$rc)" [ "$rc|$(claude_calls)|$(npm_calls)|$(calls agy)|$(calls codex)" = "76|1|0|0|0" ]
 reset; echo ended > "$TMP/mac-login"
-AI_RUN_VAULT_REPO="$TMP/no-such-checkout" signin_fails "no vault checkout on this machine" none VAULT_UNREADABLE 'the Boss OS vault cannot be run on this machine \(it needs [^)]*\)'
-check "…and nothing was run in its place" no_vault
+out="$(run env AI_RUN_SEAT=login "$AI" --role brain -- "x")"; rc=$?
+check "a login run whose sign-in has ended: exit 69 NAMED STOP [CLAUDE_SIGNED_OUT], never moved to the token (rc=$rc)" \
+  [ "$rc|$(claude_calls)|$(token_of 1)|$(npm_calls)" = "69|1|unset|0" ] && grep -q '^NAMED STOP \[CLAUDE_SIGNED_OUT\]' <<<"$out"
+# (h) Claude in Chrome implies the login; the knob takes nothing else
+reset
+run env AI_RUN_CLAUDE_ARGS="--chrome --allowedTools=mcp__claude-in-chrome__*" "$AI" --role brain -- "x" > /dev/null 2>&1; rc=$?
+check "--chrome runs on the login with no token (rc=$rc, $(token_of 1))" [ "$rc|$(token_of 1)" = "0|unset" ] && [ "$(seat_of)" != caller-token ]
+reset
+out="$(run env AI_RUN_SEAT=token AI_RUN_CLAUDE_ARGS="--chrome" "$AI" --role brain -- "x" 2>&1)"; rc=$?
+check "AI_RUN_SEAT=token with --chrome is refused before any run (rc=$rc)" [ "$rc" -eq 64 ] && no_claude
+out="$(run env AI_RUN_SEAT=westpeek "$AI" --role brain -- "x" 2>&1)"; rc=$?
+check "AI_RUN_SEAT takes only token or login (rc=$rc)" [ "$rc" -eq 64 ] && no_claude
 out="$(run env ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN="$TOKEN" "$AI" --signin-child extra 2>&1)"; rc=$?
 check "the sign-in child is internal: refused with any argument (rc=$rc)" [ "$rc" -eq 64 ]
 absent "…and says nothing of the token" grep -qF -- "$TOKEN" <<<"$out"
-reset; echo open > "$TMP/vault-mode"; echo ended > "$TMP/mac-login"; echo slow > "$TMP/claude-mode"
-env PATH="$BIN:$PATH" "$AI" --role brain --out "$TMP/out.log" -- "long" > /dev/null 2>&1 & AIPID=$!
+# (i) the token is in no process's arguments, and a kill reaches claude
+reset; echo open > "$TMP/vault-mode"; echo slow > "$TMP/claude-mode"
+env PATH="$BIN:$PATH" CLAUDE_CODE_OAUTH_TOKEN= "$AI" --role brain --out "$TMP/out.log" -- "long" > /dev/null 2>&1 & AIPID=$!
 for _ in $(seq 1 100); do grep -q STARTED "$TMP/out.log" 2>/dev/null && break; sleep 0.1; done
 check "the token's run started" grep -q STARTED "$TMP/out.log"
 absent "…and the token is in NO process's arguments while it runs" grep -qF -- "$TOKEN" <<<"$(ps -A -ww -o args= 2>/dev/null)"
@@ -683,7 +723,7 @@ check "the vault's other secret is in no file either" [ -z "$(leaks "$OTHER")" ]
 check "the vault's one-year sign-in is in NO file either: the 13b runs' --out, stdout, stderr, logs and arguments, and these ($(leaks "$TOKEN" | head -3 | tr '\n' ' '))" [ -z "$(leaks "$TOKEN")" ]
 check "…and that search had the 13b runs' files to read" [ "$(find "$TMP" -maxdepth 1 -name 'kept-signin-ok-*' | grep -c .)" -ge 6 ]
 check "the usage log of these runs never names more than cost, source and a reason code" \
-  [ "$(grep -cvE $'\texit=[0-9]+(\tstop=[A-Z_]+)?(\treset=[^\t]+)?(\tusage=[^\t]+)?(\tlane=[a-z0-9:-]+\tnext=[a-z0-9:-]+\twhy=[^\t]*)?(\tcost_usd=[0-9.]+\tkey_source=[A-Za-z_]+\tprompt=restarted|\tcredit=[A-Z_]+(\tcost_usd=(unknown|[0-9.]+))?)?\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' "$AI_RUN_LOG")|$(grep -c 'engine=claude-credit' "$AI_RUN_LOG")" = "0|10" ]
+  [ "$(grep -cvE $'\texit=[0-9]+(\tstop=[A-Z_]+)?(\tseat=[a-z.:-]+(\tsignin=[A-Z_]+)?)?(\treset=[^\t]+)?(\tusage=[^\t]+)?(\tlane=[a-z0-9:-]+\tnext=[a-z0-9:-]+\twhy=[^\t]*)?(\tcost_usd=[0-9.]+\tkey_source=[A-Za-z_]+\tprompt=restarted|\tcredit=[A-Z_]+(\tcost_usd=(unknown|[0-9.]+))?)?\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' "$AI_RUN_LOG")|$(grep -c 'engine=claude-credit' "$AI_RUN_LOG")" = "0|10" ]
 absent "ai-run itself never assigns, exports or stores the key (the vault's child process is the only holder)" \
   grep -nE '(export|declare -x|launchctl setenv|defaults write)[^#]*ANTHROPIC_API_KEY|ANTHROPIC_API_KEY=|settings\.json|\.zshrc|\.zprofile|\.bash_profile' "$AI"
 
@@ -716,7 +756,7 @@ check "…with no further plan run and no further vault call" [ "$(claude_calls)
 
 echo "=== 17. her model plan (draft 3, 4 Dec 2026): the worker chain, in order, every fall logged by name ==="
 order() { tr '\n' ' ' < "$TMP/order.log" 2>/dev/null | sed 's/ $//'; }
-falls() { grep -oE $'\tstop=[A-Z_]+_TO_[A-Z]+\tlane=[^\t]+\tnext=[^\t]+' "$AI_RUN_LOG" | sed -E 's/^\tstop=//; s/\tlane=/ /; s/\tnext=/>/' | tr '\n' ',' | sed 's/,$//'; }
+falls() { grep -oE $'\tstop=[A-Z_]+_TO_[A-Z]+(\tseat=[^\t]+)?\tlane=[^\t]+\tnext=[^\t]+' "$AI_RUN_LOG" | sed -E 's/^\tstop=//; s/\tseat=[a-z.:-]+//; s/\tlane=/ /; s/\tnext=/>/' | tr '\n' ',' | sed 's/,$//'; }
 reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"
 echo limit > "$TMP/agy-mode"; echo weekly0 > "$TMP/claude-mode"
 out="$(run "$AI" --role worker --cwd "$REPO" -- "fix the build")"; rc=$?

@@ -30,7 +30,9 @@ export function problems(text) {
 export function claimsDone(text) {
   const lines = String(text || '').trim().split('\n').map((l) => l.trim()).filter(Boolean);
   lines.pop();
-  return /✅|\b(done|landed|merged|shipped|fixed|finished)\b/i.test(lines.join('\n'));
+  // A negated word ("not finished", "isn't done", "not yet landed") says the opposite: drop it first.
+  const body = lines.join('\n').replace(/\b(not|n't|never|yet to be|nothing)\s+(yet\s+)?(been\s+)?(done|landed|merged|shipped|fixed|finished)\b/gi, '');
+  return /✅|\b(done|landed|merged|shipped|fixed|finished)\b/i.test(body);
 }
 
 // state = { unsaved: [paths with `git status --short` output], red: [repo names whose main CI failed] }
@@ -89,6 +91,8 @@ function selfTest() {
   ok(doneProblems('Merged and live.\n✅ nothing needed from you', { unsaved: [], red: ['/x'] })[0]?.startsWith('DONE_RED'), 'done with red main is caught');
   ok(doneProblems('Merged and live.\n✅ nothing needed from you', { unsaved: [], red: [] }).length === 0, 'done with clean state passes');
   ok(doneProblems('Still building, CI running.\n🔴 NEEDS YOU: say go', { unsaved: ['/x'], red: ['/x'] }).length === 0, 'no done claim is not checked');
+  ok(doneProblems('- Site editor: not finished. Work in progress is in /x.\n✅ nothing needed from you', { unsaved: ['/x'], red: [] }).length === 0, 'a negated done word is not a done claim');
+  ok(doneProblems('PR #9 landed. Other job: not finished.\n✅ nothing needed from you', { unsaved: ['/x'], red: [] })[0]?.startsWith('DONE_UNSAVED'), 'a real done claim beside a negated one is still caught');
   ok(doneProblems('Reading now.\n✅ nothing needed from you', { unsaved: ['/x'], red: [] }).length === 0, 'the last-line ✅ alone is not a done claim');
   console.log(f ? `SELF-TEST FAILED (${f})` : 'SELF-TEST OK'); process.exit(f ? 1 : 0);
 }

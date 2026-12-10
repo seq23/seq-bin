@@ -11,8 +11,8 @@ Review class: <money | private-data | delete | store | launch | outreach> — <w
 Forms: none — <why no form page or server path is touched, 3+ words>
 Forms: <which form(s)> — preview: <the marked TEST submission you made on the preview and what received it>
 
-<!-- land:OUTCOME_UNDECLARED,OUTCOME_CHECK_NOT_READ_ONLY — keep ONE of the two lines; never delete both. A PR touching a schedule, plist, workflow cron, sender or agent script may not say none. The check is ONE read and its pipes, run with no shell and no sign-in: first `gh api <path> [--jq <filter>]` (public, no token), `curl -fsS[L] <https url>`, `curl -s -o /dev/null -w '%{http_code}' <https url>`, or cat/grep/wc/head/tail/ls on a file under ~/Work/tasks, ~/Library/Logs, ~/bin or ~/HANDOFF.md; then after each | grep, jq, wc, head, tail, sort, uniq, cut or tr. Nothing behind a sign-in (no D1 query, admin page or script). `outcome-read --explain '<check>'` says whether yours can run. by: same day for anything that works on request (a page, an API, a form, a fix): land checks it right after the deploy, with one retry 10 minutes on. A scheduled job gives the day of its first real run (YYYY-MM-DD or N days); before that day only a PASS is posted, on that day the verdict is final. by: may be left off (the next day). Outcome: none still gets ONE verdict on her Notices line: COULDN'T CHECK, with your reason. -->
-Outcome: none — <why nothing scheduled or produced changes, 3+ words>
+<!-- land:OUTCOME_UNDECLARED,OUTCOME_CHECK_NOT_READ_ONLY — keep ONE of the two lines; never delete both. none is only for a docs-only or test-only PR (5 Dec 2026), and a PR touching a schedule, plist, workflow cron, sender or agent script may never say none. The check is ONE read and its pipes, run with no shell and no sign-in: first `gh api <path> [--jq <filter>]` (public, no token), `curl -fsS[L] <https url>`, `curl -s -o /dev/null -w '%{http_code}' <https url>`, or cat/grep/wc/head/tail/ls on a file under ~/Work/tasks, ~/Library/Logs, ~/bin or ~/HANDOFF.md; then after each | grep, jq, wc, head, tail, sort, uniq, cut or tr. Nothing behind a sign-in (no D1 query, admin page or script). `outcome-read --explain '<check>'` says whether yours can run. by: same day for anything that works on request (a page, an API, a form, a fix): land checks it right after the deploy, with one retry 10 minutes on. A scheduled job gives the day of its first real run (YYYY-MM-DD or N days); before that day only a PASS is posted, on that day the verdict is final. by: may be left off (the next day). Outcome: none still gets ONE verdict on her Notices line: COULDN'T CHECK, with your reason. -->
+Outcome: none — <docs-only | test-only: the only two reasons none may give>
 Outcome: <the real output that proves it works> — check: <one read and its pipes> — expect: >= <N> — by: <same day | YYYY-MM-DD | next day | N days>
 
 <!-- land:PATCH_OR_REBUILD_MISSING — delete if the PR changes no function a fix commit changed in the last 30 days (pr-patch-check says so when the PR opens). -->
@@ -21,7 +21,6 @@ Patch or rebuild: <why a patch and not a rebuild of that design, 5+ words> (<eac
 <!-- land:NOT_CLICKED_THROUGH — delete if the PR changes no screen people operate (src/client, .tsx, .jsx, .vue, .svelte). -->
 Clicked through: <what you clicked, at 390 px, console clean>
 
-<!-- builder:SELF_REVIEW — the builder's own proof, one line per check and per claim; the reviewer re-runs each command. land does not read it. -->
 <!-- land:ASKED_FOR_UNDECLARED,ASKED_FOR_NOT_HER_WORDS,ASKED_FOR_UNREAD — never delete. One row per part of her request, her exact words in "…" (typos and all: land matches them against her messages), marked ✅, ❌ or not built; a ❌ is listed under Not built. A repair nobody asked for: `n/a — <why, 4+ words>` under the heading. -->
 ## Asked for → done
 | Her words | Done? | Where |
@@ -31,6 +30,7 @@ Clicked through: <what you clicked, at 390 px, console clean>
 <!-- land:BUYER_READ_MISSING,BUYER_READ_UNREAD — only for a repo that sells something (business map offers[].repos). A fresh reader opens the real output as the paying buyer; or n/a for a change no buyer sees. -->
 Buyer read: <yes|no> — <YYYY-MM-DD> — <why, as the buyer>   (or: Buyer read: n/a — <why no buyer sees this change>)
 
+<!-- land:SELF_REVIEW_MISSING — the builder's own proof, one line per check and per claim; the reviewer re-runs each command. land stops a PR that changes live behaviour (anything but docs or tests) without it. -->
 ## Self-review
 - <what is true>: `<the command you ran>` → <what it printed>
 - <check>: n/a — <why, 4+ words>

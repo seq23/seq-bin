@@ -80,27 +80,37 @@ problems() { grep -cE '^  [0-9]+\. \[[A-Z_]+\] ' <<<"$OUT"; }
 codes() { sed -nE 's/^  [0-9]+\. \[([A-Z_]+)\] .*/\1/p' <<<"$OUT" | paste -sd' ' -; }
 wcodes() { sed -nE 's/^  warn \[([A-Z_]+)\] .*/\1/p' <<<"$OUT" | paste -sd' ' -; }
 clean() { [ "$RC" -eq 0 ] && has "description has everything land asks" && [ "$(problems)" -eq 0 ]; }
-DOCS=$'Review class: none — docs only, nothing runs\nOutcome: none — a readme change runs nothing\n\n## Not built\nNothing cut.'
+DOCS=$'Review class: none — docs only, nothing runs\nOutcome: none — docs-only: a readme change runs nothing\n\n## Not built\nNothing cut.'
 CODE='[{"path": "README.md"}, {"path": "src/app.js"}]'
-FULL=$'Changes alpha.\n\nReview class: none — a small local tool fix\nForms: none — no form page or server path here\nOutcome: none — a helper change runs nothing\n\n## Mutation proof\n- put alpha back to 1 and test-alpha went red\n\n## Not built\nNothing cut.'
+FULL=$'Changes alpha.\n\nReview class: none — a small local tool fix\nForms: none — no form page or server path here\nOutcome: alpha returns 2 — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n## Self-review\n- alpha returns 2: `node -e "console.log(2)"` → 2\n\n## Mutation proof\n- put alpha back to 1 and test-alpha went red\n\n## Not built\nNothing cut.'
 
 echo "=== one run lists everything (the review you will face, 1 and 2) ==="
 reset ""; chk
 check "a README-only PR with an EMPTY body, in a repo not on live-repos.json: exit 1" [ "$RC" -eq 1 ]
-check "…both missing lines in ONE run (Outcome stops, Not built warns since 4 Dec 2026), each with the line to add" eval '[ "$(codes)" = "OUTCOME_UNDECLARED" ] && [ "$(wcodes)" = "NOT_BUILT_UNDECLARED" ] && has "       add: Outcome: none — <why nothing scheduled or produced changes, 3+ words>" && has "       add: Outcome: <the real output that proves it works> — check: <one read and its pipes> — expect: >= <N>" && has "       add: ## Not built"'
+check "…both missing lines in ONE run (Outcome stops, Not built warns since 4 Dec 2026), each with the line to add" eval '[ "$(codes)" = "OUTCOME_UNDECLARED" ] && [ "$(wcodes)" = "NOT_BUILT_UNDECLARED" ] && has "       add: Outcome: none — <docs-only | test-only: the only two reasons none may give>" && has "       add: Outcome: <the real output that proves it works> — check: <one read and its pipes> — expect: >= <N>" && has "       add: ## Not built"'
 check "…and no reviewer is asked for (a repo not yet launched is no class; docs touch no class path)" eval '! grep -qiE "review|PASS" <<<"$(grep -E "^  [0-9]+\. |add: " <<<"$OUT")"'
 check "…ending in ONE named stop that counts the rest" eval '[ "$(grep -c "STOPPED:" <<<"$OUT")" -eq 1 ] && has "STOPPED: NAMED STOP [OUTCOME_UNDECLARED]" && ! has "And 1 more"'
 reset "$DOCS"; chk
 check "the same PR with its lines filled in: exit 0, nothing to fix, and no reviewer PASS anywhere on it" clean
 reset ""; echo "$CODE" > "$F/files"; chk
-check "a code PR with an empty body: three lines missing, all three listed in one run (Outcome stops, the rest warn), no reviewer" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "OUTCOME_UNDECLARED" ] && [ "$(wcodes)" = "MUTATION_PROOF_MISSING NOT_BUILT_UNDECLARED" ] && has "       add: ## Mutation proof" && ! has "needs a review"'
+check "a code PR with an empty body: four lines missing, all four listed in one run (Outcome and Self-review stop, the rest warn), no reviewer" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "OUTCOME_UNDECLARED SELF_REVIEW_MISSING" ] && has "       add: ## Self-review" && [ "$(wcodes)" = "MUTATION_PROOF_MISSING NOT_BUILT_UNDECLARED" ] && has "       add: ## Mutation proof" && ! has "needs a review"'
 reset "$FULL"; echo "$CODE" > "$F/files"; chk
 check "…and filled in: exit 0" clean
 # LIGHTER GATES (her yes to the redo plan, 4 Dec 2026): a missing description line warns; never a missing Outcome.
 reset "${FULL/$'\n\n## Mutation proof\n- put alpha back to 1 and test-alpha went red\n\n## Not built\nNothing cut.'/}"; echo "$CODE" > "$F/files"; chk
 check "lighter: no Mutation proof and no Not built: exit 0, both WARNED with their lines, never a stop" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = "MUTATION_PROOF_MISSING NOT_BUILT_UNDECLARED" ] && has "do not stop it" && has "       add: ## Not built" && ! has "STOPPED:"'
-reset "${FULL/$'Outcome: none — a helper change runs nothing\n'/}"; echo "$CODE" > "$F/files"; chk
+reset "${FULL/$'Outcome: alpha returns 2 — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n'/}"; echo "$CODE" > "$F/files"; chk
 check "lighter never lets a PR through with NO Outcome: stopped OUTCOME_UNDECLARED" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "OUTCOME_UNDECLARED" ] && has "STOPPED: NAMED STOP [OUTCOME_UNDECLARED]"'
+
+# 5 Dec 2026 (lessons-adopt: 22 PRs on 2 and 4 Dec landed with a free-text "Outcome: none" or no Self-review).
+reset "${FULL/Outcome: alpha returns 2 — check: grep -c ok ~\/Work\/tasks\/x.log — expect: >= 1 — by: same day/Outcome: none — a helper change runs nothing}"; echo "$CODE" > "$F/files"; chk
+check "a code PR saying 'Outcome: none' with a free-text reason: stopped OUTCOME_UNDECLARED, naming the fixed list" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "OUTCOME_UNDECLARED" ] && has "no reason from the fixed list" && has "docs-only"'
+reset "${FULL/Outcome: alpha returns 2 — check: grep -c ok ~\/Work\/tasks\/x.log — expect: >= 1 — by: same day/Outcome: none — docs-only}"; echo "$CODE" > "$F/files"; chk
+check "…and saying 'docs-only' on a diff that changes src/app.js: stopped, naming the live file" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "OUTCOME_UNDECLARED" ] && has "changes live behaviour (src/app.js)"'
+reset "${FULL/$'## Self-review\n- alpha returns 2: `node -e "console.log(2)"` → 2\n\n'/}"; echo "$CODE" > "$F/files"; chk
+check "a code PR with no ## Self-review: stopped SELF_REVIEW_MISSING with the section to add" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "SELF_REVIEW_MISSING" ] && has "STOPPED: NAMED STOP [SELF_REVIEW_MISSING]" && has "       add: ## Self-review"'
+reset "${DOCS/Outcome: none — docs-only: a readme change runs nothing/Outcome: none — test-only}"; echo '[{"path": "tests/test-alpha.sh"}]' > "$F/files"; chk
+check "a test-only PR: 'Outcome: none — test-only' and no Self-review: exit 0" clean
 
 echo "=== the ONE template carries every line land can ask for ==="
 BLOCK="$(sed -n '/^# --- gates begin/,/^# --- gates end/p' "$LAND")"
@@ -122,12 +132,13 @@ check "…and so is a marker land never asks for" eval '! covered "$W/template-r
 check "the template points nowhere else: land, land-after and README name pr-body-template.md" eval 'grep -q "pr-body-template.md" "$LAND" && grep -q "pr-body-template.md" "$HERE/land-after" && grep -q "pr-body-template.md" "$HERE/README.md"'
 UI='[{"path": "src/app.js"}, {"path": "src/client/App.tsx"}]'
 reset "$(cat "$HERE/pr-body-template.md")"; echo "$UI" > "$F/files"; chk
-check "edge: the template pasted UNTOUCHED (every <placeholder> left in) passes nothing: all five lines are still asked for (forms, outcome and the changed screen's click stop, two warn)" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "FORMS_UNDECLARED OUTCOME_UNDECLARED NOT_CLICKED_THROUGH" ] && [ "$(wcodes)" = "MUTATION_PROOF_MISSING NOT_BUILT_UNDECLARED" ]'
+check "edge: the template pasted UNTOUCHED (every <placeholder> left in) passes nothing: all six lines are still asked for (forms, outcome, self-review and the changed screen's click stop, two warn)" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "FORMS_UNDECLARED OUTCOME_UNDECLARED SELF_REVIEW_MISSING NOT_CLICKED_THROUGH" ] && [ "$(wcodes)" = "MUTATION_PROOF_MISSING NOT_BUILT_UNDECLARED" ]'
 check "…and its placeholder Ship-ready line is never read as a reviewer's PASS" eval '! has "STALE_PASS" && ! has "signed by"'
 FILLED="$(sed -E \
   -e 's/^Review class: none — <.*/Review class: none — a local tool with no data/' -e '/^Review class: <money/d' \
   -e 's/^Forms: none — <.*/Forms: none — the screen holds no form/' -e '/^Forms: <which/d' \
-  -e 's/^Outcome: none — <.*/Outcome: none — a screen change runs nothing/' -e '/^Outcome: <the real/d' \
+  -e '/^Outcome: none — </d' -e 's/^Outcome: <the real.*/Outcome: the app screen answers — check: grep -c ok ~\/Work\/tasks\/x.log — expect: >= 1 — by: same day/' \
+  -e 's/^- <what is true>: .*/- the screen renders: `npm test` → 12 passed/' \
   -e 's/^Patch or rebuild: .*/Patch or rebuild: a one line fix of the constant, no redesign needed (#41)/' \
   -e 's/^Clicked through: .*/Clicked through: the app screen at 390 px, console clean/' \
   -e 's/^\| <the fix> .*/| alpha returns 2 | put it back to 1 | test-alpha went red |/' -e '/^Mutation proof: none/d' \

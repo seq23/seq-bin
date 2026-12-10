@@ -1443,7 +1443,7 @@ REVIEW_CLASSES="money|private-data|delete|store|launch|outreach"
 # second copy here. LAND_BODY_CODES is every stop a line fixes (tests/test-land-check.sh fails when one has no
 # template entry, or when a gate raises a code this list lacks); LAND_STATE_CODES are stops no line fixes.
 LAND_TEMPLATE="${LAND_DIR:-$HOME/bin}/pr-body-template.md"
-LAND_BODY_CODES="REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING FORMS_UNDECLARED OUTCOME_UNDECLARED OUTCOME_CHECK_NOT_READ_ONLY NOT_BUILT_UNDECLARED NOT_CLICKED_THROUGH ASKED_FOR_UNDECLARED ASKED_FOR_NOT_HER_WORDS ASKED_FOR_UNREAD BUYER_READ_MISSING BUYER_READ_UNREAD"
+LAND_BODY_CODES="REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING FORMS_UNDECLARED OUTCOME_UNDECLARED OUTCOME_CHECK_NOT_READ_ONLY NOT_BUILT_UNDECLARED NOT_CLICKED_THROUGH ASKED_FOR_UNDECLARED ASKED_FOR_NOT_HER_WORDS ASKED_FOR_UNREAD BUYER_READ_MISSING BUYER_READ_UNREAD SELF_REVIEW_MISSING"
 LAND_STATE_CODES="LAND_SURFACES_UNREAD STACKED_PR"
 # Of LAND_BODY_CODES, the ones that only WARN (her yes to the redo plan, 4 Dec 2026): every other code still stops.
 # NOT_CLICKED_THROUGH is not one (coordinator's ruling on the #245 review): it is raised only when the diff changes a
@@ -1846,14 +1846,30 @@ $b"; then echo "$f"; fi
   done
   return 0
 }
+# WHAT CHANGES LIVE BEHAVIOUR (lessons-adopt, 5 Dec 2026: 22 PRs on 2 and 4 Dec landed saying "Outcome: none" with a
+# free-text reason, or with no Self-review). Structure only: of the changed paths (stdin, one per line), every one that
+# is NOT docs (README/CHANGELOG/LICENSE, docs/, a .md/.txt/.rst that is not a prompt, template or skill) and NOT a test
+# (tests/, __tests__/, e2e/, fixtures/, *.test.*, *.spec.*, test_*.py, *_test.*). Prints nothing for a docs-only or
+# test-only change; a CI workflow, a prompt, a template or a script is live. Pure.
+live_files() {
+  local f
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if grep -qE '(^|/)(tests?|__tests__|e2e|fixtures)/|\.(test|spec)\.[^/]+$|(^|/)test_[^/]+\.py$|_test\.[a-z]+$' <<<"$f"; then continue; fi
+    if ! grep -qiE '(^|/)(skills?|prompts?|\.claude|\.github)/|prompt|template|SKILL\.md$|CLAUDE\.md$' <<<"$f" \
+       && grep -qiE '(^|/)docs?/|(^|/)(README|CHANGELOG|LICENSE|NOTICE|CONTRIBUTING)[^/]*$|\.(md|mdx|txt|rst)$' <<<"$f"; then continue; fi
+    printf '%s\n' "$f"
+  done
+  return 0
+}
 # The check runs with NO shell and NONE of her logins (rebuilt 27 Nov 2026): outcome_parse asks the one reader that
 # will run it (`outcome-read --explain`, beside this land: LAND_DIR), never a copy of its rules; a check it would
 # refuse is rc 3, NAMED STOP [OUTCOME_CHECK_NOT_READ_ONLY], saying why. A reader that cannot be run refuses too.
-outcome_parse() { # $1 PR  $2 PR body + owner comments  $3 job files  $4 today (YYYY-MM-DD) -> rc 0 stdout "none\t<the none line>" | "<by>\t<N>\t<outcome>\t<check>"; rc 1 one plain line; rc 3 the check is not read-only
-  python3 - "$1" "$2" "$3" "$4" "${LAND_DIR:-$HOME/bin}/outcome-read" <<'PY'
+outcome_parse() { # $1 PR  $2 PR body + owner comments  $3 job files  $4 today (YYYY-MM-DD)  [$5 live files, live_files] -> rc 0 stdout "none\t<the none line>" | "<by>\t<N>\t<outcome>\t<check>"; rc 1 one plain line; rc 3 the check is not read-only
+  python3 - "$1" "$2" "$3" "$4" "${LAND_DIR:-$HOME/bin}/outcome-read" "${5:-}" <<'PY'
 import re, sys, datetime, subprocess
 pr, text, jobs, today = sys.argv[1], sys.argv[2], [j for j in sys.argv[3].splitlines() if j.strip()], sys.argv[4]
-gate = sys.argv[5]
+gate, live = sys.argv[5], [f for f in sys.argv[6].splitlines() if f.strip()]
 # Only <placeholder>-shaped text (<pr>, <the real output>, <N>) marks a template line; a real "<" in a check (a jq
 # "select(.n < 3)", an HTML "<title>" inside quotes) does not.
 PH = re.compile(r"<[A-Za-z](?:[^<>\n]{0,60}[^\s<>])?>")
@@ -1867,7 +1883,10 @@ for l in text.replace("\r", "").splitlines():
     if m and not placeholder(m.group(1)): lines.append(m.group(1).strip())
 SEP = r"\s+(?:—|–|--)\s*"
 full = re.compile(r"^(?P<out>.+?)" + SEP + r"check:\s*(?P<cmd>.+?)" + SEP + r"expect:\s*(?:>=|≥)\s*(?P<n>\d+)(?:" + SEP + r"by:\s*(?P<by>.+?))?\s*$", re.I)
-none = re.compile(r"^(?:none|no)\s*(?:—|–|--|-|:)\s*\S+(?:\s+\S+){2,}", re.I)
+# "none" is for a docs-only or test-only PR, said as the first words of its reason (lessons-adopt, 5 Dec 2026): any
+# other none line is a "none" line all the same (it never reads as a real outcome), and is refused below.
+none = re.compile(r"^(?:none|no)\b(?!.*check:)", re.I)
+NONE_WHY = re.compile(r"^(?:none|no)\s*(?:—|–|--|-|:)\s*(?P<why>docs|tests?)[- ]only\b", re.I)
 found = [(l, full.match(l)) for l in lines if not none.match(l)]
 good = [(l, m) for l, m in found if m]
 if len({m.group("out").strip() for _, m in good}) > 1:
@@ -1899,8 +1918,6 @@ if good:
               "Nothing behind a sign-in (a D1 query, an admin page, a script). Fix the check: command."); sys.exit(3)
     print("\t".join([d.isoformat(), m.group("n"), m.group("out").strip(), m.group("cmd").strip()])); sys.exit(0)
 for l, _ in found:
-    if re.fullmatch(r"(?i)(none|no)\b.*", l) and not re.search(r"(?i)check:", l):
-        print(f"PR #{pr}'s 'Outcome: none' gives no reason: say why nothing scheduled or produced changes, in 3+ words ({add})."); sys.exit(1)
     if re.search(r"(?i)check:", l) and not re.search(r"(?i)check:\s*(?!(?:—|–|--)(?:\s|$))\S", l):
         print(f"PR #{pr}'s Outcome names no check command: {add}."); sys.exit(1)
     if not re.search(r"(?i)check:", l):
@@ -1912,7 +1929,15 @@ if any(none.match(l) for l in lines):
     if jobs:
         print(f"PR #{pr} says 'Outcome: none' but changes a scheduled job, pipeline or agent ({', '.join(jobs[:6])}): "
               "name the real output it produces and the check that proves it tomorrow, as 'Outcome: <the real output> — check: <cmd> — expect: >= <N>'."); sys.exit(1)
-    print("none\t" + next(l for l in lines if none.match(l))); sys.exit(0)
+    ok = [l for l in lines if NONE_WHY.match(l)]
+    if not ok:
+        print(f"PR #{pr}'s 'Outcome: none' gives no reason from the fixed list: none is only 'Outcome: none — docs-only' or "
+              f"'Outcome: none — test-only'; anything else names its real output and the check that proves it ({add})."); sys.exit(1)
+    if live:
+        kind = "docs-only" if NONE_WHY.match(ok[0]).group("why").lower() == "docs" else "test-only"
+        print(f"PR #{pr} says 'Outcome: none — {kind}' but changes live behaviour ({', '.join(live[:6])}): "
+              "name the real output and the check that proves it, as 'Outcome: <the real output> — check: <cmd> — expect: >= <N>'."); sys.exit(1)
+    print("none\t" + ok[0]); sys.exit(0)
 print(f"PR #{pr} says nothing about its outcome: {add}."); sys.exit(1)
 PY
 }
@@ -1923,6 +1948,18 @@ gate_not_built() { # $1 PR  $2 PR body + owner comments -> rc 0 stdout the secti
   local sec; sec="$(not_built_section <<<"$2" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}' | sed '/./,$!d')"
   if grep -vE '^[[:space:]]*([-*][[:space:]]*)?(<[^>]*>[[:space:]]*)*$' <<<"$sec" | grep -qE '[[:alnum:]]+[^[:alnum:]]+[[:alnum:]]+'; then printf '%s\n' "$sec"; return 0; fi
   echo "PR #$1 has no '## Not built' section saying what was cut: list each item from the plan or brief that is not built (or 'Nothing cut.'); land prints it word for word and the coordinator quotes it to her."
+  return 1
+}
+# SELF-REVIEW ON EVERY LIVE CHANGE (lessons-adopt, 5 Dec 2026; CLAUDE.md §3 "The PR body carries ## Self-review"): a PR
+# whose diff changes live behaviour (live_files) carries a '## Self-review' section with at least one real line (the
+# command run and what it printed), never only the template's <placeholders>. Docs-only and test-only PRs are asked nothing.
+self_review_section() { # stdin: PR body + owner comments -> the first '## Self-review' section's lines, word for word
+  awk 'BEGIN{IGNORECASE=1} /^#{1,6}[[:space:]]/ { if (on) exit; h=tolower($0); sub(/^#+[[:space:]]*/, "", h); sub(/[[:space:]:]*$/, "", h); if (h == "self-review" || h == "self review") { on=1; next } } on' | tr -d '\r'
+}
+gate_self_review() { # $1 PR  $2 PR body + owner comments  $3 live files -> rc 0 | rc 1 one plain line
+  local sec; sec="$(self_review_section <<<"$2" | sed -E 's/<[A-Za-z][^<>]{0,60}>//g')"
+  if grep -qE '[[:alnum:]]{2,}[^[:alnum:]]+[[:alnum:]]{2,}' <<<"$sec"; then return 0; fi
+  echo "PR #$1 changes live behaviour ($(head -3 <<<"$3" | paste -sd' ' -)) and has no '## Self-review' section with a real line: one line per claim, the command you ran and what it printed."
   return 1
 }
 # The screens people operate, out of a list of changed paths (stdin, one per line): the app's client
@@ -1937,7 +1974,7 @@ operated_ui_files() { grep -E '(^|/)src/client/|\.(tsx|jsx|vue|svelte)$' | grep 
 body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carries --owner
   # Called WITHOUT a subshell. Sets BODY_PROBLEMS (problem lines), BODY_NOTES (what land says on a pass), BODY_UNREAD
   # (why it could not read), FORMS_DUE, OUTCOME_DUE and NOT_BUILT. rc 0 nothing to fix | 1 problems | 75 could not read.
-  local out rc text base bypass="" formfiles jobs today ui
+  local out rc text base bypass="" formfiles jobs today ui live
   BODY_PROBLEMS=""; BODY_WARNINGS=""; BODY_NOTES=""; BODY_UNREAD=""; FORMS_DUE=""; OUTCOME_DUE=""; NOT_BUILT=""
   body_add() { BODY_PROBLEMS="${BODY_PROBLEMS:+$BODY_PROBLEMS
 }$(problem "$1" "$2")"; }
@@ -1972,7 +2009,10 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
   [ "$(jq -r '(.files | length) < (.changedFiles // 0)' <<<"$3")" = true ] && jobs="${jobs:+$jobs
 }(GitHub cut the file list short: unread files count as a job)"
   today="${LAND_TODAY:-$(TZ=America/Chicago date +%F)}"
-  out="$(outcome_parse "$1" "$text" "$jobs" "$today")"; rc=$?
+  live="$(jq -r '.files[]?.path' <<<"$3" | live_files)"
+  [ "$(jq -r '(.files | length) < (.changedFiles // 0)' <<<"$3")" = true ] && live="${live:+$live
+}(GitHub cut the file list short: unread files count as live)"
+  out="$(outcome_parse "$1" "$text" "$jobs" "$today" "$live")"; rc=$?
   if [ "$rc" -eq 0 ] && [ "${out%%$'\t'*}" != none ]; then
     OUTCOME_DUE="$out"; body_note "outcome: $(cut -f3 <<<"$out") — checked live by post-land-check from $(cut -f1 <<<"$out") (expect >= $(cut -f2 <<<"$out"))"
   elif [ "$rc" -eq 0 ]; then
@@ -2002,6 +2042,12 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
     --repo "$(jq -r '.url // "" | capture("github.com/(?<r>[^/]+/[^/]+)/").r // ""' <<<"$3")" \
     --created "$(jq -r '.createdAt // ""' <<<"$3")" --owner-words "${OWNER_WORDS:-}" 2>&1)
   rm -f "$qf"
+  if [ -n "$live" ]; then
+    out="$(gate_self_review "$1" "$text" "$live")"; rc=$?
+    if [ "$rc" -ne 0 ]; then
+      if [ -n "$bypass" ]; then body_note "Self-review: UNDECLARED (owner bypass)"; else body_add SELF_REVIEW_MISSING "$out"; fi
+    fi
+  fi
   # CHANGED SCREENS ARE CLICKED THROUGH BEFORE THEY LAND (owner, 6 Nov 2026; loop olp_m6qyb1m4wke6h9dx).
   # 5 Nov 2026 the P&P request form shipped green with a script that never ran: every service showed
   # every section, and only a click would have caught it. So a PR that changes a screen people operate
@@ -2019,7 +2065,7 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
   fi
   # LIGHTER GATES (her yes to the redo plan, 4 Dec 2026, item 9: "missing description lines warn instead of blocking";
   # 3 green PRs sat blocked only by these that day). A missing description line WARNS; only the review class, the
-  # reviewer's PASS a class needs, the outcome and a form the diff touches still stop the land.
+  # reviewer's PASS a class needs, the outcome, a form the diff touches and a live change's Self-review still stop the land.
   BODY_WARNINGS="$(grep -E "^($(tr ' ' '|' <<<"$LAND_WARN_CODES"))	" <<<"$BODY_PROBLEMS" || true)"
   BODY_PROBLEMS="$(grep -vE "^($(tr ' ' '|' <<<"$LAND_WARN_CODES"))	" <<<"$BODY_PROBLEMS" || true)"
   [ -z "$BODY_WARNINGS" ] || ! grep -q '^NOT_BUILT_UNDECLARED	' <<<"$BODY_WARNINGS" || NOT_BUILT="UNDECLARED (warned: the PR body has no ## Not built)"

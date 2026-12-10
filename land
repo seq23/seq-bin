@@ -1986,15 +1986,15 @@ pr_live_files() { # stdin: PR view JSON -> the files that change live behaviour 
   printf '%s' "$live"
 }
 post_land_dues() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "" | why undeclared is let through  $5 body + owner comments  $6 base sha
-  local out rc formfiles jobs today live
+  local out rc formfiles jobs today live text="$5" base="$6"
   # Forms (gate_forms): a safety check, read under her bypass too. NO FORMS LINE IS NOT A STOP BY ITSELF (her words
   # 27 Nov 2026: "not eveyrhting has a fucking form and does not need a test"): a PR whose diff touches no form needs
   # no Forms: line and no form test. Only a PR whose diff DOES touch a form and says nothing is stopped.
-  out="$(gate_forms "$1" "$5")"; rc=$?
+  out="$(gate_forms "$1" "$text")"; rc=$?
   if [ "$rc" -eq 0 ]; then
     [ -z "$out" ] || { FORMS_DUE="$out"; body_note "forms: $out — proven on the preview; production is proven right after the deploy"; }
   else
-    formfiles="$(jq -r '.files[]?.path' <<<"$3" | form_files "$2" "$6" | paste -sd' ' -)"
+    formfiles="$(jq -r '.files[]?.path' <<<"$3" | form_files "$2" "$base" | paste -sd' ' -)"
     if [ -z "$formfiles" ]; then body_note "forms: no Forms: line; the diff touches no form, so no form test runs"
     elif [ -n "$4" ]; then
       if [ "$4" = "owner bypass" ]; then FORMS_DUE="undeclared (landed under her bypass; the diff touches $formfiles)"
@@ -2004,12 +2004,12 @@ post_land_dues() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "" | why undeclared
   fi
   # Outcome and Not built (outcome_parse, gate_not_built): safety checks, read under her bypass too, which is never
   # blocked by them: it records UNDECLARED, and a job PR still gets its next-day check (the checker infers it).
-  jobs="$(jq -r '.files[]?.path' <<<"$3" | job_files "$2" "$6")"
+  jobs="$(jq -r '.files[]?.path' <<<"$3" | job_files "$2" "$base")"
   [ "$(jq -r '(.files | length) < (.changedFiles // 0)' <<<"$3")" = true ] && jobs="${jobs:+$jobs
 }(GitHub cut the file list short: unread files count as a job)"
   today="${LAND_TODAY:-$(TZ=America/Chicago date +%F)}"
   live="$(pr_live_files <<<"$3")"
-  out="$(outcome_parse "$1" "$5" "$jobs" "$today" "$live")"; rc=$?
+  out="$(outcome_parse "$1" "$text" "$jobs" "$today" "$live")"; rc=$?
   if [ "$rc" -eq 0 ] && [ "${out%%$'\t'*}" != none ]; then
     OUTCOME_DUE="$out"; body_note "outcome: $(cut -f3 <<<"$out") — checked live by post-land-check from $(cut -f1 <<<"$out") (expect >= $(cut -f2 <<<"$out"))"
   elif [ "$rc" -eq 0 ]; then

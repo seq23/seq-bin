@@ -1,0 +1,6 @@
+{
+  "about": "Real-sale proof per sold product, read by reply-check.mjs (LIVE_CLAIM). Key: the business map unit key (boss-os src/shared/boss/business-map.json, a unit with offers[]). Value: a URL whose GET answers {\"ok\": true|false, \"checked_at\": \"<ISO>\"}; ok true with checked_at today (Central) is PASS. A sold product not listed here has no proof, so a reply calling it live is refused. Contract set 10 Dec 2026 (WKYS live-proof brief, part B); the WKYS endpoint is built in the WKYS repo (part A).",
+  "proofs": {
+    "we-keep-you-spry": "https://wekeepyouspry.com/api/health/real-sale"
+  }
+}

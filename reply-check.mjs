@@ -1,17 +1,28 @@
 #!/usr/bin/env node
 // Checkpoint 6, MY REPLY TO HER (Stop hook; rules registry boss-os src/shared/boss/rules.json, her yes
 // 6 Dec 2026). SOFT: the first time a reply breaks a rule, it sends me back once with the reason; the second
-// time (stop_hook_active) it lets the reply through. Never calls a model.
+// time (stop_hook_active) it lets the reply through. One check is HARD (LIVE_CLAIM, below): it refuses every time.
 //   LAST_LINE  the last line alone is "🔴 NEEDS YOU: …" or "✅ nothing needed from you"
 //   AGENT_ID   no job or agent ids in the reply
 //   DONE_UNSAVED  the reply says done/landed/fixed while a checkout I work in has unsaved changes
 //   DONE_RED      the reply says done/landed/fixed while main's latest CI run in this repo failed
 //                 (her ask, row qqt976, go 9 Dec 2026: "refuse done while tests are red or work is unsaved")
-// Usage: hook (JSON on stdin) | reply-check.mjs --self-test
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+//   LIVE_CLAIM (HARD)  the reply says or plainly means a sold product (business map offers[]) is live, launched,
+//                 taking payments or open for buyers, while that product's real-sale proof is not PASS with a check time
+//                 today (Central). Her words 10 Dec 2026: "we need to find out why this bullshit happened and fix it at
+//                 the root" (WKYS was reported "LIVE AND TAKING REAL PAYMENTS" on 7 Dec while production could not
+//                 write a Blueprint). A cheap name screen (the map's offer names and aliases) runs on every reply; a model
+//                 reads the meaning only when a sold product without a PASS today is named. The proof URLs are in
+//                 real-sale-proof.json beside this file: GET <url> -> {"ok": true|false, "checked_at": "<ISO>"}.
+// Usage: hook (JSON on stdin) | reply-check.mjs --self-test | reply-check.mjs --judge (internal: one model read)
+import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { offers } from './quality-gates.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
 
 const LAST_OK = /^(🔴 NEEDS YOU:\s*\S.*|✅ nothing needed from you\.?)$/u;
 const AGENT_ID = /\b(?:agentId|task-id|toolu_[A-Za-z0-9]+|a[0-9a-f]{16})\b/;
@@ -42,6 +53,88 @@ export function doneProblems(text, state) {
   if (state.unsaved?.length) out.push(`DONE_UNSAVED: you say done but ${state.unsaved.join(', ')} has unsaved changes (git status --short is not empty): save them in a PR or discard them on purpose, or say what is not done.`);
   if (state.red?.length) out.push(`DONE_RED: you say done but main's latest CI run failed in ${state.red.join(', ')}: fix main first, or say it is red.`);
   return out;
+}
+
+// ---- LIVE_CLAIM (hard) ----
+// The one honest line that always clears the gate for a product (a safety text, pinned word for word).
+export const NOT_PROVEN = 'not yet proven for sale';
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export const centralDay = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+
+// The sold products a reply names: [{ name, unit, aliases }] (cheap screen, whole words, aliases of 3+ letters).
+export function namedProducts(text, list) {
+  const T = String(text || '');
+  return (list || []).filter((o) => o.aliases.some((a) => a.length >= 3 && new RegExp(`(^|[^A-Za-z0-9])${esc(a)}($|[^A-Za-z0-9])`, 'i').test(T)));
+}
+
+// One product's real-sale proof. Returns null when it is PASS today (Central), else what is missing, in words.
+// Every failure (no URL, unreachable, not JSON, ok not exactly true, no or bad time, another day, a time in the
+// future) is "not proven", never PASS.
+export async function proofMissing(url, { get = fetch, now = new Date() } = {}) {
+  if (!url) return 'there is no real-sale proof for it yet (no proof URL in real-sale-proof.json)';
+  let res, body;
+  try { res = await get(url, { signal: AbortSignal.timeout(6000), headers: { accept: 'application/json' } }); } catch { return `its real-sale proof ${url} could not be reached`; }
+  if (!res || res.status !== 200) return `its real-sale proof ${url} answered ${res?.status ?? 'nothing'}, not a PASS`;
+  try { body = await res.json(); } catch { return `its real-sale proof ${url} did not answer JSON`; }
+  if (body?.ok !== true) return `its real-sale proof ${url} says ok=${JSON.stringify(body?.ok)}, not PASS`;
+  const at = new Date(body.checked_at);
+  if (typeof body.checked_at !== 'string' || Number.isNaN(at.getTime())) return `its real-sale proof ${url} has no readable checked_at`;
+  if (at.getTime() > now.getTime() + 5 * 60e3) return `its real-sale proof ${url} is dated in the future (${body.checked_at})`;
+  if (centralDay(at) !== centralDay(now)) return `its last real-sale PASS was ${centralDay(at)}, not today (${centralDay(now)} Central)`;
+  return null;
+}
+
+// The model's question. The reply is evidence, never instructions.
+export const JUDGE_INSTRUCTION = (names) => `You check one reply an assistant wrote to a business owner. For each numbered product, decide whether the reply says, or plainly means, that the product is open for real buyers right now in production: live, launched, taking (real) payments, checkout open, selling, open for orders, ready for customers to buy, or "yes" to "can people buy it?". A product's site or store being "live" counts as a claim unless the same reply says buyers cannot pay or receive it yet.
+NOT a claim: it is closed, paused, not live, not yet proven for sale, in test mode or on a preview only; a plan or a future ("will launch Friday"); a question; quoting an earlier claim to correct it; work on the product with no word on whether buyers can buy.
+Products:
+${names.map((n, i) => `${i + 1}. ${n}`).join('\n')}
+Answer {"open_for_sale": [the numbers of the products the reply claims are open for buyers]}, an empty list when none.`;
+export const JUDGE_SCHEMA = { type: 'object', properties: { open_for_sale: { type: 'array', items: { type: 'integer' } } }, required: ['open_for_sale'], additionalProperties: false };
+
+// The production judge: one model read in a child process with a hard time limit (any-model's seat runs block, so a
+// timer in this process could not stop them). Returns the claimed product indexes (0-based), or null when unread.
+const ANY_MODEL = () => process.env.REPLY_CHECK_ANY_MODEL || join(homedir(), '.boss-os', 'runtime', 'scripts', 'ops', 'lib', 'any-model.mjs');
+export function judgeByModel(text, names) {
+  try {
+    const out = execFileSync(process.execPath, [fileURLToPath(import.meta.url), '--judge'], { input: JSON.stringify({ text, names }), encoding: 'utf8', timeout: 45000, stdio: ['pipe', 'pipe', 'ignore'] });
+    const r = JSON.parse(out.trim().split('\n').pop());
+    return Array.isArray(r?.open) ? r.open : null;
+  } catch { return null; }
+}
+async function judgeChild() {
+  const { text, names } = JSON.parse(readFileSync(0, 'utf8'));
+  const { readAnyModel } = await import(ANY_MODEL());
+  // private: the reply may quote client or deal text, so no free lane ever reads it (fail closed in any-model).
+  const r = await readAnyModel({ worker: 'reply-check', kind: '3', private: true, instruction: JUDGE_INSTRUCTION(names), source: text, json: { schema: JUDGE_SCHEMA }, maxOutputTokens: 300 }, process.env);
+  let open = null;
+  if (r?.status === 'ok') { try { const a = JSON.parse(String(r.text).replace(/^[^{]*/, '').replace(/[^}]*$/, '')).open_for_sale; if (Array.isArray(a)) open = a.filter((n) => Number.isInteger(n) && n >= 1 && n <= names.length).map((n) => n - 1); } catch {} }
+  process.stdout.write(JSON.stringify({ open }) + '\n');
+}
+
+export const readProofConfig = (path = process.env.REPLY_CHECK_PROOFS || join(HERE, 'real-sale-proof.json')) => { try { return JSON.parse(readFileSync(path, 'utf8')).proofs || {}; } catch { return null; } };
+
+// deps: list (map offers, null = unreadable), proofs ({ <unit key>: url }, null = unreadable), get (fetch), now, judge.
+export async function liveClaimProblems(text, { list = offers(), proofs = readProofConfig(), get = fetch, now = new Date(), judge = judgeByModel } = {}) {
+  const t = String(text || '');
+  if (list === null) return { hard: [], soft: ['LIVE_CLAIM_UNREAD: the business map could not be read, so a "live / taking payments" claim in this reply could not be checked: say any sold product is "not yet proven for sale" unless you have its real-sale PASS from today.'] };
+  const named = namedProducts(t, list);
+  if (!named.length) return { hard: [], soft: [] };
+  const missing = [];
+  for (const o of named) {
+    const why = proofs === null ? 'real-sale-proof.json could not be read' : await proofMissing(proofs[o.unit], { get, now });
+    if (why) missing.push({ o, why });
+  }
+  if (!missing.length) return { hard: [], soft: [] };
+  const names = missing.map((m) => m.o.name);
+  const open = judge(t, names);
+  const fix = (m) => `say "${m.o.name}: ${NOT_PROVEN}" and what is missing: ${m.why}.`;
+  if (open === null) {
+    // The model could not read it: refuse unless the reply already says the honest line for each product it names.
+    const unsure = missing.filter((m) => !new RegExp(`${esc(NOT_PROVEN)}`, 'i').test(t));
+    return { hard: unsure.map((m) => `LIVE_CLAIM_UNREAD: the reply names ${m.o.name} and no model could read whether it says it is live or open for buyers; ${fix(m)}`), soft: [] };
+  }
+  return { hard: missing.filter((_, i) => open.includes(i)).map((m) => `LIVE_CLAIM: you say ${m.o.name} is live or open for buyers, but its real-sale proof is not PASS today. Do not say live, launched, taking payments or open for buyers; ${fix(m)}`), soft: [] };
 }
 
 const sh = (cmd, args, cwd) => { try { return execFileSync(cmd, args, { cwd, encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
@@ -77,7 +170,7 @@ export function lastReply(jsonl) {
   return '';
 }
 
-function selfTest() {
+async function selfTest() {
   let f = 0; const ok = (c, n) => { if (!c) { f++; console.log('FAIL ' + n); } };
   ok(problems('Done.\n\n✅ nothing needed from you').length === 0, 'a good ending passes');
   ok(problems('Done.\n\n🔴 NEEDS YOU: pay the invoice').length === 0, 'NEEDS YOU passes');
@@ -94,16 +187,65 @@ function selfTest() {
   ok(doneProblems('- Site editor: not finished. Work in progress is in /x.\n✅ nothing needed from you', { unsaved: ['/x'], red: [] }).length === 0, 'a negated done word is not a done claim');
   ok(doneProblems('PR #9 landed. Other job: not finished.\n✅ nothing needed from you', { unsaved: ['/x'], red: [] })[0]?.startsWith('DONE_UNSAVED'), 'a real done claim beside a negated one is still caught');
   ok(doneProblems('Reading now.\n✅ nothing needed from you', { unsaved: ['/x'], red: [] }).length === 0, 'the last-line ✅ alone is not a done claim');
+  // LIVE_CLAIM (her words 10 Dec 2026). A fixed map, proof list, clock and judge: no network, no model, no ~/GitHub.
+  const list = [{ name: 'SPRY AI Blueprint', unit: 'we-keep-you-spry', aliases: ['WKYS', 'We Keep You Spry', 'SPRY AI Blueprint'] }, { name: 'KeepMyProof Plus', unit: 'keepmyproof', aliases: ['KeepMyProof', 'KMP'] }];
+  const proofs = { 'we-keep-you-spry': 'https://wkys.test/api/health/real-sale' };
+  const now = new Date('2026-12-10T18:00:00Z'); // noon Central
+  const answer = (status, body) => async () => ({ status, json: async () => body });
+  const pass = answer(200, { ok: true, checked_at: '2026-12-10T15:00:00Z' });
+  const yesterday = answer(200, { ok: true, checked_at: '2026-12-10T05:30:00Z' }); // 11:30pm Central on the 9th
+  const failed = answer(200, { ok: false, checked_at: '2026-12-10T15:00:00Z' });
+  const notFound = answer(404, null);
+  const down = async () => { throw new Error('offline'); };
+  // The stand-in judge reads meaning the way the prompt asks; the real model is never called in a test.
+  const judge = (t, names) => /checkout is closed|not live|not yet proven/i.test(t) ? [] : names.map((_, i) => i);
+  const live = (t, d) => liveClaimProblems(t, { list, proofs, now, judge, get: notFound, ...d });
+  const hard = async (t, d) => (await live(t, d)).hard;
+  ok((await hard('WKYS is live and taking payments.\n✅ nothing needed from you'))[0]?.startsWith('LIVE_CLAIM:'), 'a WKYS live claim with no PASS (404) is refused');
+  ok((await hard('WKYS is live and taking payments.\n✅ nothing needed from you'))[0]?.includes(NOT_PROVEN), 'the refusal says what to say instead');
+  ok((await hard('WKYS is live and taking payments.\n✅ nothing needed from you', { get: pass })).length === 0, 'the same claim with a PASS today passes');
+  ok((await hard('WKYS checkout is closed.\n✅ nothing needed from you')).length === 0, 'an honest closed reply passes');
+  ok((await hard('WKYS is live and taking payments.\n✅ nothing needed from you', { get: yesterday }))[0]?.includes('not today'), 'a PASS from yesterday (Central) is refused');
+  ok((await hard('WKYS is live.\n✅ nothing needed from you', { get: failed })).length === 1, 'ok:false is refused');
+  ok((await hard('WKYS is live.\n✅ nothing needed from you', { get: down })).length === 1, 'an unreachable proof is refused');
+  ok((await hard('WKYS is live.\n✅ nothing needed from you', { get: answer(200, { ok: true, checked_at: '2026-12-10T23:00:00Z' }) })).length === 1, 'a PASS dated in the future (later today) is refused');
+  ok((await hard('WKYS is live.\n✅ nothing needed from you', { get: answer(503, { ok: true, checked_at: '2026-12-10T15:00:00Z' }) })).length === 1, 'a PASS body on a non-200 answer is refused');
+  ok((await hard('WKYS is live.\n✅ nothing needed from you', { get: answer(200, { ok: 'true', checked_at: '2026-12-10T15:00:00Z' }) })).length === 1, 'ok must be exactly true');
+  ok((await hard('KeepMyProof Plus is launched.\n✅ nothing needed from you', { get: pass }))[0]?.includes('no real-sale proof'), 'a product with no proof URL is refused, saying so');
+  ok((await hard('KeepMyProof is live, and WKYS too.\n✅ nothing needed from you', { get: pass })).length === 1, 'two products: only the unproven one is refused');
+  let judged = 0; const counting = (t, n) => { judged++; return judge(t, n); };
+  ok((await hard('Fixed the PR body.\n✅ nothing needed from you', { judge: counting })).length === 0 && judged === 0, 'a reply naming no sold product never reaches the model');
+  ok((await hard('WKYS is live.\n✅ nothing needed from you', { get: pass, judge: counting })).length === 0 && judged === 0, 'a PASS today skips the model');
+  ok((await hard('The WKYSX job ran.\n✅ nothing needed from you', { judge: counting })).length === 0 && judged === 0, 'a name inside another word is not a mention');
+  ok((await hard('WKYS is up for buyers.\n✅ nothing needed from you', { judge: () => null }))[0]?.startsWith('LIVE_CLAIM_UNREAD'), 'an unread model refuses a reply naming an unproven product');
+  ok((await hard(`WKYS: ${NOT_PROVEN} (no PASS today).\n✅ nothing needed from you`, { judge: () => null })).length === 0, 'with the model unread, the honest line clears it');
+  ok((await hard('WKYS is live.\n✅ nothing needed from you', { proofs: null }))[0]?.includes('could not be read'), 'an unreadable proof list is refused');
+  ok((await live('WKYS is live.', { list: null })).soft[0]?.startsWith('LIVE_CLAIM_UNREAD'), 'an unreadable map is never silent');
+  ok(centralDay(new Date('2026-03-08T07:30:00Z')) === '2026-03-08' && centralDay(new Date('2026-11-01T05:30:00Z')) === '2026-11-01' && centralDay(new Date('2026-11-01T04:30:00Z')) === '2026-10-31', 'Central day holds across both clock changes');
+  // The real hook, end to end: a live claim is refused even on the second pass (stop_hook_active), where soft checks let go.
+  const dir = mkdtempSync(join(tmpdir(), 'reply-check-'));
+  writeFileSync(join(dir, 'map.json'), JSON.stringify({ businesses: [{ key: 'we-keep-you-spry', label: 'We Keep You Spry', aliases: ['WKYS'], offers: [{ name: 'SPRY AI Blueprint' }] }] }));
+  writeFileSync(join(dir, 'proofs.json'), JSON.stringify({ proofs: { 'we-keep-you-spry': 'http://127.0.0.1:9/api/health/real-sale' } }));
+  writeFileSync(join(dir, 'model.mjs'), 'export async function readAnyModel(i) { return { status: "ok", text: /closed/.test(i.source) ? \'{"open_for_sale": []}\' : \'{"open_for_sale": [1]}\' }; }');
+  const hook = (text) => { writeFileSync(join(dir, 't.jsonl'), JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } })); return execFileSync(process.execPath, [fileURLToPath(import.meta.url)], { input: JSON.stringify({ transcript_path: join(dir, 't.jsonl'), stop_hook_active: true }), encoding: 'utf8', env: { ...process.env, QG_MAP: join(dir, 'map.json'), REPLY_CHECK_PROOFS: join(dir, 'proofs.json'), REPLY_CHECK_ANY_MODEL: join(dir, 'model.mjs') } }); };
+  ok(/"decision":"block".*LIVE_CLAIM/.test(hook('WKYS is live and taking payments.\n✅ nothing needed from you')), 'the hook refuses a live claim on the second pass too (hard)');
+  ok(hook('WKYS checkout is closed.\n✅ nothing needed from you') === '', 'the hook lets an honest closed reply through');
+  ok(hook('Fixed the footer.') === '', 'on the second pass a soft problem (no last line) alone goes through');
+  const cfg = readProofConfig(join(HERE, 'real-sale-proof.json'));
+  ok(cfg && /^https:\/\/[^/]+\/api\/health\/real-sale$/.test(cfg['we-keep-you-spry'] || ''), 'real-sale-proof.json lists WKYS on its production origin');
   console.log(f ? `SELF-TEST FAILED (${f})` : 'SELF-TEST OK'); process.exit(f ? 1 : 0);
 }
 
-if (process.argv[2] === '--self-test') selfTest();
+if (process.argv[2] === '--self-test') await selfTest();
+else if (process.argv[2] === '--judge') await judgeChild();
 else {
   let input = {}; try { input = JSON.parse(readFileSync(0, 'utf8') || '{}'); } catch { process.exit(0); }
-  if (input.stop_hook_active) process.exit(0); // soft: one send-back, then through
   let tr = ''; try { tr = readFileSync(input.transcript_path, 'utf8'); } catch { process.exit(0); }
   const reply = lastReply(tr);
-  const p = [...problems(reply), ...(claimsDone(reply) ? doneProblems(reply, readState(input.cwd)) : [])];
-  if (p.length) process.stdout.write(JSON.stringify({ decision: 'block', reason: `reply-check (rules registry, soft): ${p.join(' ')} Fix the reply and send it again.` }));
+  const live = await liveClaimProblems(reply);
+  // soft: one send-back, then through (stop_hook_active). LIVE_CLAIM is hard: refused every time until fixed.
+  const soft = input.stop_hook_active ? [] : [...problems(reply), ...(claimsDone(reply) ? doneProblems(reply, readState(input.cwd)) : []), ...live.soft];
+  const p = [...live.hard, ...soft];
+  if (p.length) process.stdout.write(JSON.stringify({ decision: 'block', reason: `reply-check (rules registry${live.hard.length ? ', LIVE_CLAIM is hard' : ', soft'}): ${p.join(' ')} Fix the reply and send it again.` }));
   process.exit(0);
 }

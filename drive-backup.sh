@@ -89,20 +89,29 @@ rclone delete "$DEST/handoff" --include 'HANDOFF-*.md' --log-file "$LOG" 2>/dev/
 [ -d ~/Notes ] && sync ~/Notes Notes
 # A purge Drive answers with an error can still have done its job. On 3 Dec 2026 Drive trashed
 # _old/2026-11-02 and then refused one child it said this app never made (403 appNotAuthorizedToChild:
-# the remote's scope is drive.file), and the whole backup ended DRIVE_BACKUP_FAILED. So the result is
-# judged by a fresh listing of the parent: the folder gone = done, said in the log; still listed, or a
-# listing that cannot be read = a failure, as before.
-removed() { # $1 parent, $2 folder name -> rc 0 only when a fresh listing of $1 no longer holds $2
-  local l; l=$(rclone lsf --dirs-only "$1" 2>/dev/null) || return 1
-  print -r -- "$l" | grep -qxF "$2/" && return 1
-  echo "NOTE purge of $1/$2 reported an error, but the folder is gone (a fresh listing of $1 no longer holds it)" >> "$LOG"; }
+# the remote's scope is drive.file, so rclone may delete only what it made itself), and the whole backup
+# ended DRIVE_BACKUP_FAILED, night after night (5-9 Dec). So a refused purge falls back to deleting only
+# what this backup made (every file rclone can see, then the emptied folders) and the result is judged by a
+# fresh listing: the folder gone = done; still there but holding nothing of ours = a named NOTE (an item
+# another app made keeps it, and that item is not ours to delete), never a failed night; a file of ours
+# still there, or a listing that cannot be read = a failure, as before.
+clear_own() { # $1 parent, $2 folder name, rest = extra purge flags -> rc 0 when nothing of ours is left
+  local p=$1 n=$2 l left; shift 2
+  rclone purge "$p/$n" "$@" --log-file "$LOG" && { echo "removed $p/$n" >> "$LOG"; return 0; }
+  rclone delete "$p/$n" --rmdirs "$@" --log-file "$LOG" 2>/dev/null; rclone rmdir "$p/$n" --log-file "$LOG" 2>/dev/null
+  l=$(rclone lsf --dirs-only "$p" 2>/dev/null) || return 1
+  if ! print -r -- "$l" | grep -qxF "$n/"; then
+    echo "NOTE purge of $p/$n reported an error, but the folder is gone (a fresh listing of $p no longer holds it)" >> "$LOG"; return 0; fi
+  left=$(rclone lsf -R --files-only "$p/$n" 2>/dev/null) || return 1
+  [ -n "$left" ] && return 1
+  print -r -- "NOTE DRIVE_OLD_NOT_OURS: $p/$n is emptied of everything this backup made, but Drive keeps the folder because it holds an item another app made (403 appNotAuthorizedToChild); left in place, never a failed night" | tee -a "$LOG"; }
 # Anything in Drive this job no longer covers goes to Drive's trash, never _old (her call 8 Nov 2026).
 TOP_KEEP=(boss-os bin Work claude handoff Notes LaunchAgents _old)
 prune() {  # $1 = Drive folder; the rest = the folder names kept there
   local dir=$1 n k keep; shift
   rclone lsf --dirs-only "$dir" 2>/dev/null | tr -d / | while read -r n; do
     keep=0; for k in "$@"; do [ "$n" = "$k" ] && keep=1; done
-    [ $keep -eq 0 ] && { rclone purge "$dir/$n" --drive-use-trash=true --log-file "$LOG" && echo "trashed $dir/$n" >> "$LOG" || removed "$dir" "$n" || fail=1; }
+    [ $keep -eq 0 ] && { clear_own "$dir" "$n" --drive-use-trash=true || fail=1; }
   done; }
 prune "$DEST" "${TOP_KEEP[@]}"
 prune "$DEST/boss-os" "${BOSS_KEEP[@]}"
@@ -112,7 +121,7 @@ done
 # Old copies (_old/<date>) are kept 30 days, then removed so Drive does not fill up.
 cut=$(date -v-30d +%Y-%m-%d)
 rclone lsf --dirs-only "$DEST/_old" 2>/dev/null | tr -d / | while read -r d; do
-  [[ "$d" == 20??-??-?? && "$d" < "$cut" ]] && { rclone purge "$DEST/_old/$d" --log-file "$LOG" || removed "$DEST/_old" "$d" || fail=1; }
+  [[ "$d" == 20??-??-?? && "$d" < "$cut" ]] && { clear_own "$DEST/_old" "$d" || fail=1; }
 done
 find ~/Library/Logs/drive-backup -name '*.log' -mtime +30 -delete
 # Each stop also goes into the dated log, where housekeeping.sh reads it at 03:30 CT and opens an Open Loops row.

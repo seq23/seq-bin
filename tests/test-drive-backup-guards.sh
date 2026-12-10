@@ -87,28 +87,40 @@ grep -q "^TOO_SLOW $(date +%Y-%m-%d) [0-9]" "$T/Library/Application Support/driv
 zsh "$S" >/dev/null 2>&1; rc=$?
 [ $rc -eq 0 ] || bad "clean rerun exit $rc"
 grep -q "^OK $(date +%Y-%m-%d) [0-9]" "$T/Library/Application Support/drive-backup/last-run.txt" || bad "clean run left no OK result"
-# An old copy whose purge Drive answers with an error (3 Dec 2026: 403 appNotAuthorizedToChild after the
-# folder was trashed). A fake rclone fails `purge` on _old/2000-01-01: FAKE_PURGE=did removes it first
-# (Drive did the job), FAKE_PURGE=did-not leaves it, FAKE_PURGE=blind also fails every listing after it.
+# An old copy whose purge Drive answers with an error (3 Dec 2026: 403 appNotAuthorizedToChild; 5-9 Dec
+# every night failed on it). A fake rclone fails `purge` on _old/2000-01-01: FAKE_PURGE=did removes it first
+# (Drive did the job); FAKE_PURGE=foreign leaves it and its `rmdir` fails too (an item another app made keeps
+# the folder, unseen by rclone); FAKE_PURGE=stuck also refuses to delete our own file; FAKE_PURGE=blind
+# fails every listing after the purge.
 REAL=$(command -v rclone); FB=$T/fakebin; mkdir -p $FB
 cat > $FB/rclone <<FAKE
 #!/bin/zsh
-if [ "\$1" = purge ] && [[ "\$2" == */_old/2000-01-01 ]]; then
-  [ "\$FAKE_PURGE" = did ] && rm -rf "\$2"; touch $T/purged-once
-  echo "googleapi: Error 403: appNotAuthorizedToChild" >&2; exit 1
+if [[ "\$2" == */_old/2000-01-01 ]]; then
+  if [ "\$1" = purge ]; then
+    [ "\$FAKE_PURGE" = did ] && rm -rf "\$2"; touch $T/purged-once
+    echo "googleapi: Error 403: appNotAuthorizedToChild" >&2; exit 1
+  fi
+  [ "\$1" = rmdir ] && [ "\$FAKE_PURGE" != did ] && { echo "googleapi: Error 403: appNotAuthorizedToChild" >&2; exit 1; }
+  [ "\$1" = delete ] && [ "\$FAKE_PURGE" = stuck ] && { echo "googleapi: Error 403" >&2; exit 1; }
 fi
 [ "\$1" = lsf ] && [ "\$FAKE_PURGE" = blind ] && [ -e $T/purged-once ] && exit 1
 exec $REAL "\$@"
 FAKE
 chmod +x $FB/rclone
-old_copy(){ rm -f $T/purged-once; mkdir -p $T/dest/_old/2000-01-01/Work; touch $T/dest/_old/2000-01-01/Work/x; }
+LOGF=$T/Library/Logs/drive-backup/$(date +%Y-%m-%d).log
+old_copy(){ rm -f $T/purged-once; rm -rf $T/dest/_old/2000-01-01; mkdir -p $T/dest/_old/2000-01-01/Work; touch $T/dest/_old/2000-01-01/Work/x; }
 old_copy; out=$(FAKE_PURGE=did DRIVE_BACKUP_TEST_BIN=$FB zsh "$S" 2>&1); rc=$?
 [ $rc -eq 0 ] || bad "purge error on a folder that is gone: exit $rc (want 0): $out"
 [ -e $T/dest/_old/2000-01-01 ] && bad "old copy still there after the 'did' purge"
-grep -q "NOTE purge of .*_old/2000-01-01 reported an error, but the folder is gone" $T/Library/Logs/drive-backup/$(date +%Y-%m-%d).log || bad "no NOTE line for the purge that erred but removed the folder"
-old_copy; out=$(FAKE_PURGE=did-not DRIVE_BACKUP_TEST_BIN=$FB zsh "$S" 2>&1); rc=$?
-[ $rc -eq 2 ] || bad "purge error with the folder still there: exit $rc (want 2)"
-print -r -- "$out" | grep -q DRIVE_BACKUP_FAILED || bad "no DRIVE_BACKUP_FAILED when the old copy is still there"
+grep -q "NOTE purge of .*_old/2000-01-01 reported an error, but the folder is gone" $LOGF || bad "no NOTE line for the purge that erred but removed the folder"
+old_copy; out=$(FAKE_PURGE=foreign DRIVE_BACKUP_TEST_BIN=$FB zsh "$S" 2>&1); rc=$?
+[ $rc -eq 0 ] || bad "old copy kept only by another app's item failed the night: exit $rc (want 0): $out"
+[ -e $T/dest/_old/2000-01-01/Work/x ] && bad "our own file in the refused old copy was not deleted"
+print -r -- "$out" | grep -q "NOTE DRIVE_OLD_NOT_OURS: .*_old/2000-01-01" || bad "no named DRIVE_OLD_NOT_OURS note for the old copy left in place"
+print -r -- "$out" | grep -q DRIVE_BACKUP_FAILED && bad "DRIVE_BACKUP_FAILED for an old copy that holds nothing of ours"
+old_copy; out=$(FAKE_PURGE=stuck DRIVE_BACKUP_TEST_BIN=$FB zsh "$S" 2>&1); rc=$?
+[ $rc -eq 2 ] || bad "our own file could not be deleted from the old copy: exit $rc (want 2)"
+print -r -- "$out" | grep -q DRIVE_BACKUP_FAILED || bad "no DRIVE_BACKUP_FAILED when our own old file is still there"
 old_copy; out=$(FAKE_PURGE=blind DRIVE_BACKUP_TEST_BIN=$FB zsh "$S" 2>&1); rc=$?
 [ $rc -eq 2 ] || bad "purge error and a listing that cannot be read: exit $rc (want 2, never 'gone')"
 rm -rf $T/dest/_old/2000-01-01

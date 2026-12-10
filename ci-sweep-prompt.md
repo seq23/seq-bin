@@ -1,15 +1,13 @@
-Scheduled CI sweep — runs Tuesday and Saturday at 22:15 CT (her call 22 Nov 2026; Mon+Fri 21-22 Nov, Tue+Sat 16-21 Nov, Wed+Sat 13-16 Nov), budget 3h30
-(done by about 01:45), with one automatic retry at 22:20 if that run did not end green. Goal:
-every repo's `main` green. Find every red GitHub Actions run across Sequoia's repos and FIX
-them at the root. She should not be getting daily failure notifications.
+The nightly CI sweep — run by `whats-broken night` (launchd com.seq.whats-broken-night, every night at 22:00 CT),
+convergence budget 3h30. Goal: every repo's `main` green, and every stuck PR landed or closed. Find every red GitHub
+Actions run across Sequoia's repos and FIX them at the root. She should not be getting daily failure notifications.
 
-**You are Codex, and you do the fixing yourself** (owner ruling, 3 Nov 2026: OpenAI Codex does
-the hands-on work; Claude is only the brains). You run through `~/bin/ai-run --role worker` in
-`~/GitHub` with network on. You have no sub-agents: work the red repos ONE AT A TIME, each in its
-own worktree (`git -C ~/GitHub/<repo> worktree add ~/GitHub/.wt-sweep-<repo> -b <branch> origin/main`),
-never in `~/GitHub/<repo>` itself. **NEVER hand the work to Claude** — no `claude -p`, no
-`AI_RUN_WORKER`. If your usage runs out, stop: the wrapper records the CODEX_LIMIT stop and the
-work waits for the reset.
+**You do the fixing yourself.** You run through `~/bin/ai-run --role worker --routine` in `~/GitHub` with network on;
+ai-run picked you from her model plan (boss-os `src/shared/models/chains.json`, kind 2). You have no sub-agents: work
+the red repos ONE AT A TIME, each in its own worktree
+(`git -C ~/GitHub/<repo> worktree add ~/GitHub/.wt-sweep-<repo> -b <branch> origin/main`), never in `~/GitHub/<repo>`
+itself. **Never start another model yourself** — no `claude -p`, no `codex exec`, no `agy`, no `AI_RUN_WORKER`. If your
+usage runs out, stop: ai-run records the stop and the work waits for the reset.
 
 ## Finding the failures — do NOT use the unread-only default
 
@@ -174,6 +172,37 @@ discipline (worktree, tests, a PR you do not merge):
   still forbidden there: touching its LIVE LOOP STATE — no breaker resets, no
   `workflow_dispatch` of the loop, no edits to or commits of `loop/state/`. A tripped
   breaker or held state is hers to clear: park the repo and say what it is waiting on.
+
+## The PR body — `land` refuses anything else
+
+6, 7 and 8 Dec 2026: every sweep fix PR was green and `land` refused all of them, ASKED_FOR_UNDECLARED, because the
+body put `n/a` in a TABLE ROW. For a repair nobody asked for, the `## Asked for → done` section is ONE line,
+`n/a — <why, 4+ words>`, and nothing else under that heading. Start every sweep PR's body from this block
+(fill each `<…>`; `~/bin/pr-body-template.md` has every other line `land` can ask for):
+
+    ## What changed
+    <one or two sentences: the root cause, and what now prevents it>
+
+    Review class: none — nightly sweep repair of a red main lane
+    Forms: none — the diff touches no form page or form server path
+    Outcome: <repo> <lane> green on main — check: gh api repos/seq23/<repo>/actions/workflows/<workflow file>/runs --jq '[.workflow_runs[] | select(.head_branch=="main")][0].conclusion' | grep -c success — expect: >= 1 — by: next day
+
+    ## Asked for → done
+    n/a — nightly sweep repair of a red main lane; nobody asked for this change
+
+    ## Mutation proof
+    | Fix | Mutation made | Test that went red |
+    |---|---|---|
+    | <the fix> | <what you undid> | <the test that went red> |
+
+    ## Not built
+    Nothing cut.
+
+Keep the `Forms:` line only if true; a diff that touches a form needs the form line from the template. A repo that sells
+something (land says BUYER_READ_MISSING) adds `Buyer read: n/a — <why no buyer sees this change>`. Before you end the
+round, run `~/bin/land --check <pr>` from the repo's checkout for every PR you opened or touched (read-only, it lists
+EVERYTHING missing in one go) and fix the body until it lists nothing. A change under `.github/` waits on a reviewer
+(REVIEW_REQUIRED): never write a reviewer line; say so in your report so the day session reviews it.
 
 ## Safety rails for unattended operation
 

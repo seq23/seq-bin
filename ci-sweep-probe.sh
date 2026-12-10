@@ -83,19 +83,21 @@ log() { echo "$*" >&2; }
 # three identical reads of sprylabs-hpc-site in the window gave 0, 0, then 9 runs
 # (round 1 declared it SILENT), and hicks-consulting-canonical Content Publish
 # read as its 09-28 failure while newer runs existed (declared RED twice). A stale
-# snapshot only ever MISSES runs, so the union of several reads by run id is the
-# freshest view; any read that fails is dropped, all failing is a failure.
+# snapshot only ever MISSES runs, so the union of several reads by run id was the
+# freshest view, until the shared cache made the later reads copies of the first.
+# ONE READ, NO SLEEPS (10 Dec 2026). The three reads were made one after another with `sleep 2` between them,
+# but since 22 Nov every gh call goes through ~/bin/gh, whose shared cache answers the same read for 5 seconds:
+# the 2nd and 3rd reads were the 1st one's cached answer (474 cache hits in the 9 Dec round-0 probe), so the
+# union added nothing and the sleeps cost ~4 s per workflow outside the newest 80 runs. The probe still reads a
+# RED lane again from its own workflow endpoint before calling it red (below).
+runs_read() { # runs_read <gh run list args...>: one JSON array, newest first; returns 1 when the read failed
+  local one
+  one="$(gh run list "$@" 2>/dev/null)" || return 1
+  printf '%s' "$one" | jq -e 'type=="array"' >/dev/null 2>&1 || return 1
+  printf '%s' "$one" | jq 'unique_by(.databaseId)|sort_by(.createdAt)|reverse'
+}
 merged_runs() {
-  local repo="$1" branch="$2" acc="" one i
-  for i in 1 2 3; do
-    one="$(gh run list --repo "$OWNER/$repo" --branch "$branch" --limit 80 \
-          --json workflowName,conclusion,status,createdAt,databaseId 2>/dev/null)" || one=""
-    printf '%s' "$one" | jq -e 'type=="array"' >/dev/null 2>&1 || continue
-    acc="$acc$one"
-    [ "$i" -lt 3 ] && sleep 2
-  done
-  [ -z "$acc" ] && return 1
-  printf '%s' "$acc" | jq -s 'add|unique_by(.databaseId)|sort_by(.createdAt)|reverse'
+  runs_read --repo "$OWNER/$1" --branch "$2" --limit 80 --json workflowName,conclusion,status,createdAt,databaseId
 }
 
 # THE REPO-WIDE LIST IS A WINDOW, NOT THE HISTORY. `--limit 80` on a busy repo
@@ -105,20 +107,11 @@ merged_runs() {
 # 17:10Z, Daily Authority Cycle 18:14Z) were absent from it and reported
 # SILENT|NEVER_RAN — unclearable lanes that blocked convergence. A workflow
 # missing from that list is therefore asked for its OWN newest run on the
-# branch, with the same three-read union as merged_runs: prints a JSON array
+# branch, read the same way as merged_runs: prints a JSON array
 # (empty only when GitHub says the lane has never run there), returns 1 when
 # every read failed, so an unreadable answer is never mistaken for "never ran".
 workflow_runs() {
-  local repo="$1" branch="$2" wfile="$3" acc="" one i
-  for i in 1 2 3; do
-    one="$(gh run list --repo "$OWNER/$repo" --workflow "$wfile" --branch "$branch" --limit 1 \
-          --json workflowName,conclusion,status,createdAt,databaseId 2>/dev/null)" || one=""
-    printf '%s' "$one" | jq -e 'type=="array"' >/dev/null 2>&1 || continue
-    acc="$acc$one"
-    [ "$i" -lt 3 ] && sleep 2
-  done
-  [ -z "$acc" ] && return 1
-  printf '%s' "$acc" | jq -s 'add|unique_by(.databaseId)|sort_by(.createdAt)|reverse'
+  runs_read --repo "$OWNER/$1" --workflow "$3" --branch "$2" --limit 1 --json workflowName,conclusion,status,createdAt,databaseId
 }
 
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/ci-sweep-probe.XXXXXX")"
@@ -313,8 +306,13 @@ for dir in "$GITHUB_DIR"/*/; do
   # answering it anyway is precisely the bug being removed.
   CUTOFF="$(date -u -v-"${GRACE_MIN}"M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null \
           || date -u -d "${GRACE_MIN} minutes ago" +%Y-%m-%dT%H:%M:%SZ)"
-  commits_json="$(gh api "repos/$OWNER/$repo/commits?since=$SINCE&sha=$branch&per_page=100" 2>/dev/null || echo '[]')"
-  commits="$(printf '%s' "$commits_json" | jq 'length' 2>/dev/null || echo 0)"
+  # One number, always (6 and 7 Dec 2026: a half-read answer plus the `|| echo` fallback made commits "1\n0", and the
+  # arithmetic below died with "syntax error in expression").
+  # A gh that printed its page and then exited non-zero is still that page; anything but ONE JSON array is no page.
+  commits_json="$(gh api "repos/$OWNER/$repo/commits?since=$SINCE&sha=$branch&per_page=100" 2>/dev/null)"
+  printf '%s' "$commits_json" | jq -se 'length==1 and (.[0]|type)=="array"' >/dev/null 2>&1 || commits_json='[]'
+  commits="$(printf '%s' "$commits_json" | jq 'length' 2>/dev/null)"
+  case "$commits" in ''|*[!0-9]*) commits=0 ;; esac
   CHANGED="$WORKDIR/changed.txt"
   : > "$CHANGED"
   # Only commits older than the grace period count. A push landed 30 seconds ago

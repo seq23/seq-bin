@@ -481,6 +481,9 @@ Outcome: the site's search-loop run reads the new seeds into its seeds ledger �
 - Design: n/a — writes into the engine's one seeds input, no second input.
 - CI: the repo's own checks run on this PR; land-after lands it on green.
 ${refused?.length ? `\nRefused by the seed checks (not added): ${refused.join("; ")}\n` : ""}
+## Asked for → done
+n/a — the standing weekly ChatGPT-searches seed job; nobody asked for this PR
+
 ## Not built
 Nothing cut.
 

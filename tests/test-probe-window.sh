@@ -64,6 +64,8 @@ case "$1 $2" in
     if [ -n "${FAKE_WF:-}" ]; then case " $* " in *" --all "*) echo "$FAKE_WF" ;; *) echo "$FAKE_WF" | jq -c '[.[]|select(.state=="active")]' ;; esac; exit 0; fi
     echo '[{"name":"Validate","state":"active","path":".github/workflows/validate.yml"},{"name":"Ingestion Sync","state":"active","path":".github/workflows/ingestion.yml"}]' ;;
   "run list")
+    # FAKE_SLOW: every run-list read takes 1 s, as a real one does (the speed case below).
+    [ -n "${FAKE_SLOW:-}" ] && /bin/sleep 1
     case " $* " in
       *" --workflow ingestion.yml "*)
         case "$FAKE_MODE" in
@@ -78,7 +80,9 @@ case "$1 $2" in
     case "$*" in
       *"commits?path="*) printf '[{"commit":{"committer":{"date":"%s"}}}]\n' "${FAKE_FIRST_SEEN:-2026-01-01T00:00:00Z}" ;;
       *"commits?since="*"-q length"*) echo 1 ;;
-      *"commits?since="*) printf '[{"sha":"abc","committer":{"type":"User"},"commit":{"committer":{"date":"%s","email":"a@b.c","name":"Person"}}}]\n' "$FAKE_RECENT" ;;
+      # FAKE_HALF: gh prints its page, then exits non-zero (6 and 7 Dec 2026: the count became "1\n0").
+      *"commits?since="*) [ -n "${FAKE_HALF:-}" ] && { printf '[{"sha":"abc","committer":{"type":"User"},"commit":{"committer":{"date":"%s","email":"a@b.c","name":"Person"}}}]\n' "$FAKE_RECENT"; exit 1; }
+                          printf '[{"sha":"abc","committer":{"type":"User"},"commit":{"committer":{"date":"%s","email":"a@b.c","name":"Person"}}}]\n' "$FAKE_RECENT" ;;
       *"/commits/"*) echo 'README.md' ;;
       *) echo '[]' ;;
     esac ;;
@@ -152,6 +156,30 @@ BOSS_OS_REPO="$TMP/boss" PATH="$TMP/bin:$PATH" FAKE_MODE=window FAKE_ALERT=red C
   CI_SWEEP_TRIGGERS_BIN="$TMP/bin/triggers" CI_SWEEP_GRID_LANES_BIN="$TMP/bin/grid" CI_SWEEP_ALERT_LANES_BIN="$TMP/bin/alerts" \
   "$PROBE" >"$TMP/out" 2>"$TMP/err"
 if grep -q 'security:' "$TMP/out"; then echo "  FAIL alertparked — a parked repo got a security lane"; fails=$((fails+1)); else echo "  ok   alertparked → no security lane for a parked repo"; fi
+
+# A probe of the fleet took 70-95 minutes (6-9 Dec 2026) and ran past the sweep's 240-minute ceiling: each
+# workflow outside the newest 80 runs was read three times with `sleep 2` between (and the 2nd and 3rd were the shared
+# cache's copy of the 1st). Six such workflows whose reads take 1 s each: three reads with their sleeps
+# cost 7 x 7 = 49 s; one read each about 9 s.
+# The sleep stub above is bypassed for this case so a real `sleep` between reads would count.
+for i in 1 2 3 4 5 6; do echo 'on: {schedule: [{cron: "0 17 * * *"}]}' > "$TMP/gh/r/.github/workflows/cron$i.yml"; done
+SLOW_WF='[{"name":"Validate","state":"active","path":".github/workflows/validate.yml"}'
+for i in 1 2 3 4 5 6; do SLOW_WF="$SLOW_WF,{\"name\":\"Cron $i\",\"state\":\"active\",\"path\":\".github/workflows/cron$i.yml\"}"; done
+SLOW_WF="$SLOW_WF]"
+mv "$TMP/bin/sleep" "$TMP/sleep.stub"
+START=$(date +%s)
+FAKE_SLOW=1 FAKE_WF="$SLOW_WF" case_ speed 1 '^SILENT	r	Cron 1	'
+SECS=$(( $(date +%s) - START )); mv "$TMP/sleep.stub" "$TMP/bin/sleep"
+n=$((n+1))
+if [ "$SECS" -lt 30 ]; then echo "  ok   speed → the probe read 7 slow run lists in ${SECS}s (serial reads with sleeps take 49 s)"
+else echo "  FAIL speed → ${SECS}s for 7 slow run lists: the probe still reads each list more than once or sleeps between reads"; fails=$((fails+1)); fi
+rm -f "$TMP/gh/r/.github/workflows/cron"*.yml
+
+# A half-read commit list is one number, never "1\n0" and a syntax error (the probe's own stderr is read).
+FAKE_MODE_OVERRIDE=window FAKE_HALF=1 case_ halfread 0 '^GREEN	r	Ingestion Sync	'
+n=$((n+1))
+if grep -q 'syntax error' "$TMP/err"; then echo "  FAIL halfread-stderr → the commit count broke the arithmetic:"; sed 's/^/         /' "$TMP/err" | head -3; fails=$((fails+1))
+else echo "  ok   halfread-stderr → no arithmetic error on a half-read commit list"; fi
 
 [ "$n" -gt 0 ] || { echo "FAIL: examined zero cases"; exit 1; }
 [ "$fails" -eq 0 ] || { echo "test-probe-window: $fails failure(s)"; exit 1; }

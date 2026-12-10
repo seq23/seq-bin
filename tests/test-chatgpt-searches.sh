@@ -155,6 +155,13 @@ node -e 'const c=require(process.argv[1]); const q=c.seeds.map(s=>typeof s==="st
 grep -q "pr create -R seq23/kmp-test" "$D/gh.txt" || bad "seeds: no PR opened"
 grep -q "^7 --repo seq23/kmp-test --task chatgpt-seeds-keepmyproof" "$D/land.txt" || bad "seeds: land-after not run on the PR"
 grep -q "Review class: none" "$D/state/pr-body-keepmyproof-2026-W48.md" && grep -q "^## Not built" "$D/state/pr-body-keepmyproof-2026-W48.md" && grep -q "^Outcome: " "$D/state/pr-body-keepmyproof-2026-W48.md" || bad "seeds: PR body lacks land's lines"
+# land's own Asked-for gate on the real body (10 Dec 2026: hicks-consulting-canonical#87 sat green 3 days, refused
+# ASKED_FOR_UNDECLARED, because the body put its "no ask" in a table row).
+asked="$(node --input-type=module -e '
+  const b = (await import("node:fs")).readFileSync(process.argv[1], "utf8");
+  const { askedForProblems } = await import(process.argv[2]);
+  console.log(JSON.stringify(askedForProblems(b, { inHer: () => false })));' "$D/state/pr-body-keepmyproof-2026-W48.md" "$BIN/quality-gates.mjs" 2>&1)"
+[ "$asked" = "[]" ] || bad "seeds: land would refuse the PR body's Asked for section: $asked"
 grep -q "PR https://github.com/seq23/kmp-test/pull/7" "$D/out/2026-11-27/keepmyproof.md" || bad "seeds: the site file does not link the PR"
 [ -z "$(git -C "$D/repos/kmp-test" worktree list | sed 1d)" ] || bad "seeds: the worktree was left behind"
 

@@ -82,6 +82,7 @@ if [ "$1 $2" = "login status" ]; then
 fi
 args=("$@"); unset 'args[${#args[@]}-1]'
 echo "${args[*]}" >> "$FAKE_DIR/codex-args.log"
+echo "${AI_RUN_MAX_SECS:-unset} ${AI_RUN_AGY_MAX_SECS:-unset}" >> "$FAKE_DIR/round-engine-caps.log"
 # Like the real `codex exec`, echo the prompt into the output first (its templates included).
 echo "user"; printf '%s\n' "${!#}"; echo "codex"
 case "$(cat "$FAKE_DIR/codex-mode" 2>/dev/null)" in
@@ -137,7 +138,8 @@ echo "$*" >> "$FAKE_DIR/gh-calls.log"
 repo=""; for ((i=1;i<=$#;i++)); do [ "${!i}" = "--repo" ] && { j=$((i+1)); repo="${!j##*/}"; }; done
 case "$1 $2" in
   "auth status"|"repo view") exit 0 ;;
-  "pr list") [ -f "$FAKE_DIR/open-prs" ] && grep -E "^$repo	" "$FAKE_DIR/open-prs"; exit 0 ;;
+  "pr list") echo "${GH_SHARE_PER_CALLER:-unset} ${GH_SHARE_UNTIL:-unset}" >> "$FAKE_DIR/gh-share-env.log"
+             [ -f "$FAKE_DIR/open-prs" ] && grep -E "^$repo	" "$FAKE_DIR/open-prs"; exit 0 ;;
   "pr checks") [ -f "$FAKE_DIR/checks-$repo-$3" ] && cat "$FAKE_DIR/checks-$repo-$3"; exit 0 ;;
   "pr view")
     case "$*" in
@@ -208,6 +210,7 @@ case "$mode" in
   red-a*)  R alpha "${mode#red-}"; G beta; exit 1 ;;
   red-g)   R gamma unit; G alpha; exit 1 ;;
   green-g) G gamma; G alpha; exit 0 ;;
+  slow)    exec sleep 120 ;;
   pending) printf 'PENDING\talpha\tplaywright\talpha|playwright|PENDING\trun #1 is in_progress\n'; exit 2 ;;
 esac
 SH
@@ -217,6 +220,7 @@ cat > "$TMP/audit.sh" <<'SH'
 echo "$CI_SWEEP_AUDIT_REPOS" > "$FAKE_DIR/audit-repos"
 case "$(cat "$FAKE_DIR/audit-mode")" in
   fatal)         echo "  ✗ FATAL alpha#7 (a fix) — a command's failure is being swallowed"; echo "TEMP FIXES DETECTED"; exit 1 ;;
+  fatal-foreign) echo "  ✗ FATAL alpha#8 (a day session's, merged) — an exception handler's entire body is \`pass\`"; echo "TEMP FIXES DETECTED"; exit 1 ;;
   fatal-outside) echo "  ✗ FATAL zeta#9 (someone else's) — a command's failure is being swallowed"; echo "TEMP FIXES DETECTED"; exit 1 ;;
   suspect)       echo "  ? SUSPECT alpha#7 (a fix) — a broad except was added with no comment"; exit 3 ;;
   *)             echo "  ✓ alpha#7 — no weakening pattern"; echo "No weakening patterns found."; exit 0 ;;
@@ -232,7 +236,7 @@ LOGS="$TMP/logs"; LEDGER="$LOGS/state/outcomes.tsv"; CARRY="$LOGS/state/carryove
 # setup <probe-seq...> — fresh fakes for one scenario
 setup() {
   printf '%s\n' "$@" > "$TMP/probe-seq"; rm -f "$TMP/probe-n" "$TMP"/merged-* "$TMP"/checks-* "$TMP/audit-called" "$TMP/merge-refuse" "$TMP/no-dispatch" "$TMP/land-unverified" "$TMP/probe-now" "$TMP/audit-repos"
-  : > "$TMP/open-prs"; : > "$TMP/worked-probes.log"; : > "$TMP/gh-calls.log"; : > "$TMP/codex-args.log"; : > "$TMP/claude-calls.log"; : > "$TMP/land-calls.log"; : > "$TMP/ai-run.log"; : > "$TMP/agy-calls.log"
+  : > "$TMP/open-prs"; : > "$TMP/worked-probes.log"; : > "$TMP/gh-calls.log"; : > "$TMP/codex-args.log"; : > "$TMP/claude-calls.log"; : > "$TMP/land-calls.log"; : > "$TMP/ai-run.log"; : > "$TMP/agy-calls.log"; : > "$TMP/round-engine-caps.log"; : > "$TMP/gh-share-env.log"
   echo clean > "$TMP/audit-mode"; echo fixed > "$TMP/codex-mode"; echo fail > "$TMP/claude-mode"; echo out > "$TMP/agy-mode"
 }
 # ai-run's Claude lane runs only on a plan token (ai-run THE SEAT, 9 Dec 2026); the real sweep's comes from the vault,
@@ -296,6 +300,17 @@ check "an issue is filed on beta naming the decision" grep -q 'notify:dry\] issu
 check "…titled as parked" grep -q 'title: \[ci-sweep\] beta is parked on your decision' "$LOGS/run-park.log"
 absent "no issue is filed on alpha (it is fixed)" grep -q 'notify:dry\] issue -> seq23/alpha' "$LOGS/run-park.log"
 check "every round was codex exec -s workspace-write with network, and claude never ran" every_round_is_codex
+# ai-run's own cap ends inside the round's (10 Dec 2026): both at 60 min, the round was killed the moment agy hit its
+# cap and no stop was ever written. Round 1's cap is 60 min, so ai-run's must be 58 (3480 s), for Claude and agy alike.
+# The sweep's GitHub share (10 Dec 2026): ~/bin/gh held its process group to 500 requests an hour and one probe
+# needs ~700, so the probe waited 38 minutes at a time. Its gh calls carry the night share, and a deadline 10
+# minutes before the ceiling past which no rate wait is slept.
+read -r share until_ts < <(head -1 "$TMP/gh-share-env.log")
+check "the sweep's gh calls carry the night share (GH_SHARE_PER_CALLER=$share >= 1500)" [ "${share:-0}" -ge 1500 ] 2>/dev/null
+check "…and a deadline inside the run's ceiling (GH_SHARE_UNTIL=$until_ts)" \
+  [ "${until_ts:-0}" -gt "$(date +%s)" ] 2>/dev/null && [ "$until_ts" -lt $(( $(date +%s) + 240 * 60 )) ]
+check "ai-run is capped 2 minutes inside the round's cap, Claude and agy alike ($(head -1 "$TMP/round-engine-caps.log"))" \
+  [ "$(head -1 "$TMP/round-engine-caps.log")" = "3480 3480" ]
 check "round 2 is a fresh run briefed that it starts fresh" grep -q 'You start fresh: this brief is the record' "$LOGS/run-park.d/carryover-2.md"
 check "the next run's carryover names the parked repo" grep -q 'beta: rotate the BETA_API_KEY' "$CARRY"
 check "nothing schedules a retry" no_retry_anywhere run-park
@@ -372,11 +387,12 @@ check "…and the log says so" grep -q 'alpha#7: the audit named it SUSPECT' "$L
 
 # =============================================================================
 echo "=== 7. TEMPFIX rejects the PR — never merges, never closes — and ends the run ==="
-setup red-a1
+setup red-ab
 echo fatal > "$TMP/audit-mode"
 printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"
 sweep run-tempfix
 check "verdict is MAIN-RED-TEMPFIX" [ "$(last_verdict)" = "MAIN-RED-TEMPFIX" ]
+check "…and it names only the repo with the rejected PR, never every red repo (9 Dec: all 16)" grep -q 'weakened a test or a check in \[alpha\] ' "$LOGS/run-tempfix.log"
 check "a REJECTED note went on the PR" grep -q '^pr comment 7 --repo seq23/alpha' "$TMP/gh-calls.log"
 absent "the sweep never merged or closed anything" grep -qE '^pr (merge|close)' "$TMP/gh-calls.log"
 check "the next run is told what was rejected" grep -q 'alpha#7' "$CARRY"
@@ -387,6 +403,19 @@ echo fatal-outside > "$TMP/audit-mode"
 sweep run-tempfix-outside
 check "a FATAL outside the run's repos is not the sweep's to reject" grep -q 'not rejecting zeta#9: outside this run' "$LOGS/run-tempfix-outside.log"
 absent "…so no note went on that PR" grep -q '^pr comment 9' "$TMP/gh-calls.log"
+check "…and it does not end the run (it is not this run's PR)" [ "$(last_verdict)" != "MAIN-RED-TEMPFIX" ]
+
+echo "=== 7b. a weakening in a PR this run did NOT open (a day session's) never ends the run: carried red + an issue ==="
+setup red-a1
+echo fatal-foreign > "$TMP/audit-mode"
+printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"
+sweep run-foreign
+check "the run is not ended on it: no MAIN-RED-TEMPFIX (got $(last_verdict))" [ "$(last_verdict)" != "MAIN-RED-TEMPFIX" ]
+check "…it says the run did not open alpha#8" grep -q 'not rejecting alpha#8: this run did not open it' "$LOGS/run-foreign.log"
+absent "…no REJECTED note on the day session's PR" grep -q '^pr comment 8' "$TMP/gh-calls.log"
+check "…this run's own green PR alpha#7 is still landed" grep -q 'land 7' "$TMP/land-calls.log"
+check "…the next run gets it as a RED item" grep -q 'alpha#8: an exception handler' "$CARRY"
+check "…and an issue is filed on alpha naming it" grep -q 'notify:dry\] title: \[ci-sweep\] alpha: a pull request weakened a check' "$LOGS/run-foreign.log"
 
 # =============================================================================
 echo "=== 8. SLEEP IS NOT A HANG: a heartbeat gap is INTERRUPTED and parks its PR ==="
@@ -421,10 +450,17 @@ fi
 echo "=== 9. a stall with NO gap is HUNG, on awake time ==="
 setup red-a1
 echo sleep > "$TMP/codex-mode"
-sweep run-hang CI_SWEEP_TICK_SECS=1 CI_SWEEP_HARD_KILL_MIN=1; rc=$?
+sweep run-hang CI_SWEEP_TICK_SECS=1 CI_SWEEP_HARD_KILL_MIN=1 CI_SWEEP_PROBE_RESERVE_SECS=0; rc=$?
 check "the run ends as MAIN-RED-HUNG (rc=$rc)" [ "$rc" -eq 21 ]
 check "no sleep gap was recorded" [ ! -f "$LOGS/run-hang.d/interrupted" ]
 check "the ceiling was counted in ticks" grep -q 'ticks of 1s awake' "$LOGS/run-hang.d/hung"
+
+echo "=== 9b. a probe still reading GitHub near the ceiling is stopped by name: MAIN-UNKNOWN, never HUNG (6-8 Dec) ==="
+setup slow
+sweep run-slowprobe CI_SWEEP_TICK_SECS=1 CI_SWEEP_HARD_KILL_MIN=1 CI_SWEEP_PROBE_RESERVE_SECS=55; rc=$?
+check "the run writes its own verdict MAIN-UNKNOWN (rc=$rc, verdict $(last_verdict))" [ "$(last_verdict)" = "MAIN-UNKNOWN" ]
+check "…naming the probe it stopped" grep -q 'NAMED STOP \[PROBE_TIMEOUT\]' "$LOGS/run-slowprobe.log"
+absent "…and the sentry never had to kill it" test -f "$LOGS/run-slowprobe.d/hung"
 
 # =============================================================================
 echo "=== 10. a precondition stop is MAIN-UNKNOWN, with a banner and an issue ==="
@@ -447,10 +483,10 @@ absent "nothing is filed for a run in flight" grep -q 'notify:dry\] issue' "$LOG
 echo "=== 12. the dry run prints the plan and dispatches nothing ==="
 setup red-ab
 out="$(env PATH="$BIN:$PATH" CI_SWEEP_DRY_RUN=1 CI_SWEEP_LOG_DIR="$LOGS" CI_SWEEP_PROBE_BIN="$TMP/probe.sh" \
-        CI_SWEEP_LAND_BIN="$TMP/land" CI_SWEEP_GITHUB_DIR="$TMP/github" "$SWEEP" 2>&1)"; rc=$?
+        CI_SWEEP_AI_RUN_BIN="$ROOT/ai-run" CI_SWEEP_LAND_BIN="$TMP/land" CI_SWEEP_GITHUB_DIR="$TMP/github" "$SWEEP" 2>&1)"; rc=$?
 check "dry run exits 0 (rc=$rc)" [ "$rc" -eq 0 ]
 check "it names the schedule and the model" grep -q 'nightly 22:00 CT through whats-broken night.*never retries itself' <<<"$out"
-check "…the engine (her model plan, routine)" grep -q 'engine: every round runs ai-run --role worker --routine: Codex -> agy Gemini -> agy Sonnet -> Claude -> API credit' <<<"$out"
+check "…the engine (her model plan, routine), its lanes read from chains.json" grep -qE 'engine: every round runs ai-run --role worker --routine, whose lanes come from boss-os chains.json: kind 2: codex agy:' <<<"$out"
 check "…and the repos round 1 would dispatch to, with their merge route" grep -q 'beta — build — merge route: gh' <<<"$out"
 check "no round was run" [ "$(rounds)" -eq 0 ]
 check "no lock was taken" [ ! -d "$LOGS/.lock" ]

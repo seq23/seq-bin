@@ -41,7 +41,8 @@ export const offers = (path = MAP()) => {
 
 // ---- 3. BUYER BAR (briefs) ----
 export const buyerBarProblem = (txt, list = offers()) => {
-  if (!list || !list.length) return null;
+  // An unreadable or empty business map is unknown, never a silent pass (engfix #268 item 3).
+  if (!list || !list.length) return `BUYER BAR unknown: the business map (${MAP()}) could not be read or lists no offers, so whether this brief names a sold product is unknown; fix the map`;
   const T = String(txt);
   const hit = list.find((o) => o.aliases.some((a) => a.length >= 3 && new RegExp(`(^|[^A-Za-z0-9])${a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^A-Za-z0-9])`, 'i').test(T)));
   if (!hit) return null;
@@ -128,6 +129,7 @@ export const herWordsText = ({ dir = TRANSCRIPTS(), days = 30, cache = CACHE() }
 // true / false, or null when no transcript could be read (never a pass on nothing read).
 export const inHerWords = (quote, { owner = '', text } = {}) => {
   const q = norm(quote);
+  if (!q) return false; // a quote with no words matches nothing, never everything (engfix #268 item 4)
   if (owner && norm(owner).includes(q)) return true;
   const all = text !== undefined ? text : herWordsText();
   if (all === null) return null;
@@ -210,6 +212,10 @@ const selfTest = () => {
   ok(/AI leader/.test(buyerBarProblem(bar + '\nMUST FIND: solo: usable tonight', typed) || ''), 'a MUST FIND missing a buyer type stops, naming it');
   ok(!buyerBarProblem(bar + '\nMUST FIND:\n- solo: usable tonight\n- AI leader: a 10-case test per workflow', typed), 'every buyer type named passes');
   ok(!buyerBarProblem(bar, list), 'an offer with no buyer types asks no MUST FIND');
+  ok(/unknown/.test(buyerBarProblem('fix the WKYS footer', null) || ''), 'an unreadable map stops, never passes');
+  ok(/unknown/.test(buyerBarProblem('fix boss-os', []) || ''), 'an empty map stops, never passes');
+  ok(inHerWords('!!! — ???', { text: 'yes do it all now\n' }) === false, 'a quote with no words matches nothing');
+  ok(inHerWords('do it all', { text: 'yes do it all now\n' }) === true, 'a real quote still matches');
   const her = (q) => /do it all now/.test(q);
   const good = '## Asked for → done\n| Her words | Done? |\n|---|---|\n| "yes do it all now" | ✅ |\n## Not built\nNothing cut.';
   ok(askedForProblems(good, { inHer: her }).length === 0, 'quoted, marked, her words → clear');

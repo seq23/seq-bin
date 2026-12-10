@@ -49,6 +49,7 @@ printf '#!/bin/bash\necho "$*" >> "%s/plc-default-calls"\n' "$W" > "$W/plc-defau
 # PRs land on green CI unless a case makes them review-class.
 printf '{"live": ["o/r", "seq23/boss-os"]}\n' > "$W/live-repos.json"
 cp "$HERE/../pr-body-template.md" "$W/"   # the ONE template beside land (same LAND_DIR): every "add:" line land prints comes from it
+cp "$HERE/../outcome-read" "$W/"   # the one reader land asks about every real Outcome check (same LAND_DIR)
 cp "$HERE/../quality-gates.mjs" "$W/"   # land runs its quality checks from beside itself (LAND_DIR)
 FAKE="$W/fake"; BIN="$W/bin"; mkdir -p "$FAKE" "$BIN"
 # The build-first shape (staging on every land, a named e2e workflow, promote.yml on a green e2e)
@@ -120,8 +121,9 @@ case "$a" in
       | if [ -f "$FAKE_DIR/no-url" ]; then cat; else jq -c '.url //= "https://github.com/o/r/pull/7"'; fi \
       | if [ -f "$FAKE_DIR/no-class" ]; then cat; else jq -c '.body = ((.body // "") + "\n\nReview class: none — a fixture change in no risk class")'; fi \
       | if [ -f "$FAKE_DIR/no-forms" ]; then cat; else jq -c '.body = ((.body // "") + "\nForms: none — a fixture change touching no form")'; fi \
-      | if [ -f "$FAKE_DIR/no-outcome" ]; then cat; else jq -c '.body = ((.body // "") + "\nOutcome: none — a fixture change that runs nothing")'; fi \
-      | if [ -f "$FAKE_DIR/no-notbuilt" ]; then cat; else jq -c '.body = ((.body // "") + "\n\n## Not built\nNothing cut.")'; fi; exit 0 ;;
+      | if [ -f "$FAKE_DIR/no-outcome" ]; then cat; else jq -c '.body = ((.body // "") + "\n" + ((.files // []) | if length > 0 and all(.[]; .path | test("(^|/)(tests?|__tests__|e2e|fixtures)/|\\.(test|spec)\\.")) then "Outcome: none — test-only: a fixture change to tests alone" elif length > 0 and all(.[]; .path | test("(^|/)(tests?|__tests__|e2e|fixtures)/|\\.(test|spec)\\.|(^|/)(README|CHANGELOG)[^/]*$|(^|/)docs/")) then "Outcome: none — docs-only: a fixture change to docs alone" else "Outcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day" end))'; fi \
+      | if [ -f "$FAKE_DIR/no-notbuilt" ]; then cat; else jq -c '.body = ((.body // "") + "\n\n## Not built\nNothing cut.")'; fi \
+      | if [ -f "$FAKE_DIR/no-selfreview" ]; then cat; else jq -c '.body = ((.body // "") + "\n\n## Self-review\n- the fixture answers: `bash tests/x.sh` → 1 passed")'; fi; exit 0 ;;
   "pr view "*headRefOid*) answer head "$HEADSHA" ;;
   # label-events = every label ever added (gh's --jq answer over the PR's issue events); default none; tls = down.
   "api --paginate repos/"*"/issues/7/events "*) answer label-events '[]' ;;

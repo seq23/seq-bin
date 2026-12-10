@@ -71,10 +71,12 @@ case "$1 $2" in
     # ...and so are the other lines land asks of a code change (land-after runs the real `land --check` first), each
     # unless its no-<line> file is there: forms, outcome, mutation proof, not built.
     [ -f "$F/no-forms" ] || body="$body"$'\n''Forms: none — a fixture change touching no form'
-    [ -f "$F/no-outcome" ] || body="$body"$'\n''Outcome: none — a fixture change that runs nothing'
     [ -f "$F/no-proof" ] || body="$body"$'\n\n## Mutation proof\n- undid the fixture change and the fixture test went red'
     [ -f "$F/no-notbuilt" ] || body="$body"$'\n\n## Not built\nNothing cut.'
+    [ -f "$F/no-selfreview" ] || body="$body"$'\n\n## Self-review\n- the fixture answers: `bash tests/x.sh` → 1 passed'
     fl="$(cat "$F/files" 2>/dev/null || echo '[{"path": "worker/x.ts"}]')"   # the changed files: $F/files, default one code file
+    # the Outcome a real PR of these files sends: none only for an all-tests or docs diff, else a real check
+    [ -f "$F/no-outcome" ] || body="$body"$'\n'"$(jq -r 'if length > 0 and all(.[]; .path | test("(^|/)(tests?|__tests__|e2e|fixtures)/|\\.(test|spec)\\.")) then "Outcome: none — test-only: a fixture change to tests alone" elif length > 0 and all(.[]; .path | test("(^|/)(tests?|__tests__|e2e|fixtures)/|\\.(test|spec)\\.|(^|/)(README|CHANGELOG)[^/]*$|(^|/)docs/")) then "Outcome: none — docs-only: a fixture change to docs alone" else "Outcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day" end' <<<"$fl")"
     jq -n --arg head "$HEADSHA" --arg body "$body" --arg st "$st" --argjson mc "$mc" --arg n "$3" --argjson cm "$cm" --argjson lb "$lb" --argjson fl "$fl" \
       --arg url "$(cat "$F/url" 2>/dev/null || echo "https://github.com/seq23/seq-bin/pull/$3")" \
       '{state: $st, body: $body, comments: $cm, headRefOid: $head, headRefName: "feat", title: "A change",

@@ -27,6 +27,7 @@ grep -q 'BASELINE_RED="$(baseline_red "$CHECKS")" && die' "$LAND" || { echo "FAI
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 export LAND_DIR="$W/landdir"; mkdir -p "$LAND_DIR"; printf '{"live": ["o/live"]}\n' > "$LAND_DIR/live-repos.json"   # the list beside land (its re-exec sets LAND_DIR)
 cp "$(dirname "$0")/../quality-gates.mjs" "$LAND_DIR/"   # land runs its quality checks from beside itself
+cp "$(dirname "$0")/../outcome-read" "$LAND_DIR/"   # the one reader land asks about every real Outcome check
 cp "$HERE/pr-body-template.md" "$LAND_DIR/"   # the ONE template, beside land: where every "add:" line comes from
 export GIT_AUTHOR_NAME=builder GIT_AUTHOR_EMAIL=builder@example.test GIT_COMMITTER_NAME=builder GIT_COMMITTER_EMAIL=builder@example.test
 fails=0; passes=0
@@ -397,11 +398,11 @@ bg() { # PR-view JSON, owner flag -> BRC, BP: body_gates' problems
   BP="$(cd "$W/r" && PATH="$W/bin:$PATH" bash -c "$BLOCK"$'\n''body_gates 9 "$1" "$2" "$3"; rc=$?; printf "%s\n%s" "$BODY_PROBLEMS" "$BODY_WARNINGS"; exit "$rc"' _ "$PR_HEAD" "${1//@HEAD@/$(sha_name "$PR_HEAD")}" "$2")"; BRC=$?
 }
 repo; pr_head 2 '  return x + 2;'
-bg "$(FAST=1 NOREVIEW=1 meta 'Bumps CI.' "$WF" | jq -c '.body += "\nOutcome: none — a fixture change that runs nothing\n\n## Not built\nNothing cut."')" 1
+bg "$(FAST=1 NOREVIEW=1 meta 'Bumps CI.' "$WF" | jq -c '.body += "\nOutcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n## Not built\nNothing cut."')" 1
 check "a .github/ change under --owner: REVIEW_REQUIRED stands (rc 1)" eval '[ "$BRC" -eq 1 ] && grep -q "^REVIEW_REQUIRED" <<<"$BP"'
 bg "$(FAST=1 NOREVIEW=1 meta 'Bumps CI.' "$WF" | owner_says "$GOOD")" 1
 check "…with no Outcome or Not built line, --owner does not record them UNDECLARED: Outcome stops, Not built is warned" eval '[ "$BRC" -eq 1 ] && grep -q "^OUTCOME_UNDECLARED" <<<"$BP" && grep -q "^NOT_BUILT_UNDECLARED" <<<"$BP" && ! grep -q "^REVIEW_REQUIRED" <<<"$BP"'
-bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE" | jq -c '.body += "\nOutcome: none — a fixture change that runs nothing"')" 1
+bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE" | jq -c '.body += "\nOutcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day"')" 1
 check "control: a normal PR under --owner: no problems (rc 0)" [ "$BRC" -eq 0 ]
 echo "=== protected: the exact git diff of the head (verified_workflow_paths), deletes and renames included ==="
 # shellcheck disable=SC2034 # VW and VRC are read by the eval'd check lines below

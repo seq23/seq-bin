@@ -16,7 +16,7 @@
 // Usage: quality-gates.mjs pr --body-file F --repo owner/name --created ISO [--owner-words TEXT] [--today YYYY-MM-DD]
 //        → "CODE<TAB>why" per problem and "NOTE<TAB>…" lines on stdout; exit 0 clear, 1 problems, 75 could not read.
 //        quality-gates.mjs --self-test
-import { readFileSync, readdirSync, statSync, mkdirSync, openSync, readSync, closeSync, appendFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, mkdirSync, openSync, readSync, closeSync, writeFileSync, chmodSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -92,9 +92,15 @@ export const herWordsText = ({ dir = TRANSCRIPTS(), days = 30, cache = CACHE() }
     }
   } catch { return null; }
   if (!files.length) return null;
-  mkdirSync(cache, { recursive: true });
+  // Her words are private: the cache is hers alone (0700/0600), and each line carries its day so a quote
+  // older than `days` never matches (engfix seq-bin #268).
+  mkdirSync(cache, { recursive: true, mode: 0o700 }); try { chmodSync(cache, 0o700); } catch {}
   const idxF = join(cache, 'offsets.json'), wordsF = join(cache, 'words.txt');
+  const cutDay = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
   let idx = {}; try { idx = JSON.parse(readFileSync(idxF, 'utf8')); } catch {}
+  let kept = ''; try { kept = readFileSync(wordsF, 'utf8'); } catch {}
+  const keptLines = kept.split('\n').filter(Boolean);
+  if (keptLines.some((l) => !/^\d{4}-\d{2}-\d{2}\t/.test(l))) { idx = {}; keptLines.length = 0; } // an old unstamped cache: rebuild it
   const add = [];
   for (const [fp, size] of files) {
     let off = idx[fp] || 0; if (off > size) off = 0; if (off === size) continue;
@@ -107,15 +113,17 @@ export const herWordsText = ({ dir = TRANSCRIPTS(), days = 30, cache = CACHE() }
         for (const l of lines) {
           if (!(l.includes('"type":"user"') || l.includes('queued'))) continue;
           let o; try { o = JSON.parse(l); } catch { continue; }
-          for (const t of userTexts(o)) { const w = norm(t); if (w.length >= 8) add.push(w); }
+          const day = String(o.timestamp || new Date().toISOString()).slice(0, 10);
+          for (const t of userTexts(o)) { const w = norm(t); if (w.length >= 8) add.push(`${day}\t${w}`); }
         }
       }
     } finally { closeSync(fd); }
     idx[fp] = last;
   }
-  if (add.length) appendFileSync(wordsF, add.join('\n') + '\n');
-  writeFileSync(idxF, JSON.stringify(idx));
-  try { return readFileSync(wordsF, 'utf8'); } catch { return ''; }
+  const live = keptLines.concat(add).filter((l) => l.slice(0, 10) >= cutDay);
+  writeFileSync(wordsF, live.length ? live.join('\n') + '\n' : '', { mode: 0o600 }); chmodSync(wordsF, 0o600);
+  writeFileSync(idxF, JSON.stringify(idx), { mode: 0o600 }); chmodSync(idxF, 0o600);
+  return live.map((l) => l.slice(11)).join('\n') + (live.length ? '\n' : '');
 };
 // true / false, or null when no transcript could be read (never a pass on nothing read).
 export const inHerWords = (quote, { owner = '', text } = {}) => {

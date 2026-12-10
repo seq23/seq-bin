@@ -205,6 +205,10 @@ jobs:
         run: ./tests/test-chatgpt-searches.sh
       - name: the agent launch gate refuses general agents and full re-reviews of a failed PR, and never caps agents
         run: ./tests/test-brief-gate.sh
+      # 10 Dec 2026 (her words: "we need to find out why this bullshit happened and fix it at the root"): the reply
+      # checkpoint, incl. the hard LIVE_CLAIM check (a "live / taking payments" claim needs a real-sale PASS today).
+      - name: the reply check refuses a live claim without a real-sale PASS today, and the ask hook flags a ruling
+        run: ./tests/test-rules-checkpoints.sh
       # status reads every row live (launchd, Boss OS duties, task sheets, gh); an unread source is UNREAD, exit 3.
       - name: status prints last run, idle and last output from the systems, never a clean list on nothing read
         run: ./tests/test-status.sh

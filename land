@@ -1814,7 +1814,7 @@ gate_forms() { # $1 PR  $2 PR body + owner comments -> rc 0 (stdout: the forms t
 # bypass too (her bypass is never blocked by them: it records UNDECLARED and the check is still owed). Structure
 # only here; whether the words are honest is the reviewer's and the engineering check's call (a model reads meaning).
 # Every PR body (or an owner-account comment) carries ONE Outcome line:
-#   Outcome: none — <why nothing scheduled or produced changes, 3+ words>
+#   Outcome: none — docs-only   (or: Outcome: none — test-only; the only two none forms, 5 Dec 2026, and only on a docs- or test-only diff: live_files)
 #   Outcome: <the real output> — check: <one read and its pipes, in outcome-read's tools> — expect: >= <N> — by: <YYYY-MM-DD | next day | N days>
 # (`by:` may be left off: the next day, Central). The count is the bare number a check prints on its last line,
 # else its number of non-empty lines. A PR that touches a job (job_files) may not say none. On a green land the
@@ -2018,7 +2018,7 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
     OUTCOME_DUE="$out"; body_note "outcome: $(cut -f3 <<<"$out") — checked live by post-land-check from $(cut -f1 <<<"$out") (expect >= $(cut -f2 <<<"$out"))"
   elif [ "$rc" -eq 0 ]; then
     # EVERY LAND ENDS IN ONE POSTED VERDICT (4 Dec 2026): "none" too, as COULDN'T CHECK naming why, posted right after the land.
-    OUTCOME_DUE="$today	none	$(cut -f2- <<<"$out")	none"; body_note "outcome: none (no job, pipeline or agent changed); her Notices line gets COULDN'T CHECK with the reason once it lands"
+    OUTCOME_DUE="$today	none	$(cut -f2- <<<"$out")	none"; body_note "outcome: none (a docs-only or test-only diff); her Notices line gets COULDN'T CHECK with the reason once it lands"
   elif [ -n "$bypass" ]; then
     [ "$rc" -eq 3 ] && body_note "outcome check refused, never run: $out"
     body_note "Outcome: UNDECLARED (owner bypass)"

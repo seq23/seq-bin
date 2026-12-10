@@ -24,7 +24,11 @@ if used is None and d.get("transcript_path"):
                 if t:
                     size = size or 1_000_000; used = t; pct = used * 100 / size; break
     except Exception: pass
-parts = [c(model, "1")]
+# Which Claude account this session runs on (her ask 9 Dec 2026): West Peek sessions start with
+# CLAUDE_CONFIG_DIR=~/.claude-wp; everything else is her seq.taylor login.
+wp = os.path.basename(os.environ.get("CLAUDE_CONFIG_DIR", "").rstrip("/")) == ".claude-wp"
+badge = c(" WEST PEEK ", "97;42;1") if wp else c(" SEQ.TAYLOR ", "97;44;1")
+parts = [badge, c(model, "1")]
 if used is not None:
     k = f"{used//1000}K/{size//1000}K ({pct:.0f}%)"
     # 22 Nov 2026 (her ask, token review): yellow from 150K, red + HAND OFF at 200K.

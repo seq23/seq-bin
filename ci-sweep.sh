@@ -1079,7 +1079,7 @@ PROGRESS_LOG="$WORK/progress.tsv"; : > "$PROGRESS_LOG"
 # site-audit-lib.mjs stale-grid): open >24h and green -> ~/bin/land; already on main -> closed;
 # a draft or conflict -> her Search Readiness run is re-armed and its next pass finishes it first.
 # The grid lanes call them QUIET (handed off), so no sweep agent works the same branch.
-[ "${CI_SWEEP_NEW_FAILURES_ONLY:-0}" = 1 ] || stale_grid_handoff
+stale_grid_handoff
 
 while :; do
   say "--- probing main (after round $round) ---"

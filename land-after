@@ -313,7 +313,7 @@ worker() {
 
   # 2. land — the ONE lander. Its words go to the log (masked) and to a scratch copy for the failing step.
   echo "=== land $PR ($(now))"
-  (cd "$DIR" && LAND_TASK="$SLUG" "$LAND_BIN" "$PR" </dev/null) 2>&1 | redact | tee "$LANDOUT"   # LAND_TASK: the slug goes on land's OUTCOME-CHECK DUE line
+  (cd "$DIR" && LAND_TASK="$SLUG" LAND_AUTO_INTENT=1 "$LAND_BIN" "$PR" </dev/null) 2>&1 | redact | tee "$LANDOUT"   # LAND_TASK: the slug goes on land's OUTCOME-CHECK DUE line
   local rc="${PIPESTATUS[0]}" step
   echo "=== land exited $rc ($(now))"
   if [ "$rc" -ne 0 ]; then

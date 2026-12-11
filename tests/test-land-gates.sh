@@ -403,13 +403,20 @@ check "a .github/ change under --owner: the coordinator's hand review stands, no
 bg "$(FAST=1 NOREVIEW=1 meta 'Bumps CI.' "$WF" | jq -c '.body += "\nOutcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n## Not built\nNothing cut."')" ""
 check "…the same .github/ change WITHOUT --owner: REVIEW_REQUIRED stands (rc 1)" eval '[ "$BRC" -eq 1 ] && grep -q "^REVIEW_REQUIRED" <<<"$BP"'
 bg "$(FAST=1 NOREVIEW=1 meta 'Bumps CI.' "$WF" | owner_says "$GOOD")" 1
-check "…with no Outcome line, --owner does not record it UNDECLARED: OUTCOME_UNDECLARED stops it" eval '[ "$BRC" -eq 1 ] && grep -q "^OUTCOME_UNDECLARED" <<<"$BP" && ! grep -q "^REVIEW_REQUIRED" <<<"$BP"'
+check "…with no Outcome line under --owner: intent, not wording (11 Dec 2026): lands (rc 0), the proof inferred after the land" eval '[ "$BRC" -eq 0 ] && ! grep -q "^OUTCOME_UNDECLARED" <<<"$BP" && ! grep -q "^REVIEW_REQUIRED" <<<"$BP"'
 bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE" | jq -c '.body += "\nOutcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n## Self-review\n- the fixture answers: `grep -c ok x.log` → 1"')" 1
 check "control: a normal PR under --owner: no problems (rc 0)" [ "$BRC" -eq 0 ]
 bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE")" 1
-check "a normal PR under --owner with no Outcome: OUTCOME_UNDECLARED stops it (her bypass keeps the Outcome check, 10 Dec 2026)" eval '[ "$BRC" -eq 1 ] && grep -q "^OUTCOME_UNDECLARED" <<<"$BP"'
+check "a normal PR under --owner with no Outcome: lands with a warning; post-land-check infers the proof (11 Dec 2026)" eval '[ "$BRC" -eq 0 ] && ! grep -q "^OUTCOME_UNDECLARED" <<<"$BP"'
 bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE" | jq -c '.body += "\nOutcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day"')" 1
-check "a live change under --owner with no ## Self-review: SELF_REVIEW_MISSING stops it (her bypass keeps the Self-review check, 10 Dec 2026)" eval '[ "$BRC" -eq 1 ] && grep -q "^SELF_REVIEW_MISSING" <<<"$BP"'
+check "a live change under --owner with no ## Self-review: lands with SELF_REVIEW_MISSING as a warning (11 Dec 2026)" eval '[ "$BRC" -eq 0 ] && grep -q "^SELF_REVIEW_MISSING" <<<"$BP"'
+echo "=== auto intent (land-after sets LAND_AUTO_INTENT=1; speed plan item 6, 11 Dec 2026) ==="
+LAND_AUTO_INTENT=1 bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE")" ""
+check "auto intent: a no-class PR with no Outcome or Self-review lands (rc 0), each line only warns" eval '[ "$BRC" -eq 0 ] && grep -q "^SELF_REVIEW_MISSING" <<<"$BP"'
+LAND_AUTO_INTENT=1 bg "$(FAST=1 NOREVIEW=1 meta 'Bumps CI.' "$WF" | jq -c '.body += "\nOutcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n## Not built\nNothing cut."')" ""
+check "auto intent never clears a protected (.github/) PR: REVIEW_REQUIRED stands (rc 1)" eval '[ "$BRC" -eq 1 ] && grep -q "^REVIEW_REQUIRED" <<<"$BP"'
+bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE")" ""
+check "control: the same no-class PR without auto intent or --owner still stops (rc 1)" [ "$BRC" -eq 1 ]
 echo "=== protected: the exact git diff of the head (verified_workflow_paths), deletes and renames included ==="
 # shellcheck disable=SC2034 # VW and VRC are read by the eval'd check lines below
 vwp() { # head -> VRC, VW (from_git_github, or empty)
@@ -460,8 +467,7 @@ neg "an exact diff that git could not read counted as no .github change" '/^veri
 neg "a deleted .github file missed by the exact diff" 's/git diff --name-only --no-renames "\$base" "\$2" -- .github/git diff --name-only --no-renames --diff-filter=AM "$base" "$2" -- .github/'
 neg "--owner not clearing a protected PR (the rule before her ruling of 10 Dec 2026)" 's/^  { \[ -n "\${4:-}" \] || pr_owner_override <<<"\$3"; } \&\& bypass=1$/  if ! trusted_review_required <<<"$3"; then { [ -n "${4:-}" ] || pr_owner_override <<<"$3"; } \&\& bypass=1; fi/'
 neg "gate_pr not told of this run's --owner" 's/out="\$(gate_pr "\$1" "\$2" "\$3" "\$bypass")"/out="$(gate_pr "$1" "$2" "$3")"/'
-neg "her bypass letting a missing Outcome through" '/^  elif \[ "\$rc" -eq 3 \]; then body_add OUTCOME_CHECK_NOT_READ_ONLY/i\
-  elif [ -n "$bypass" ]; then :'
+# (11 Dec 2026: her bypass now lets a missing Outcome through on purpose, intent not wording; post-land-check infers it.)
 neg "her bypass letting a missing Self-review through" 's/^      body_add SELF_REVIEW_MISSING "\$out"   # under her bypass too.*$/      [ -n "$bypass" ] || body_add SELF_REVIEW_MISSING "$out"/'
 neg "a signoff that never asks who signed" '/^is_builder()/a\
   return 1'

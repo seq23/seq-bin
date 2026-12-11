@@ -2019,9 +2019,11 @@ post_land_dues() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "" | why undeclared
   elif [ "$rc" -eq 0 ]; then
     # EVERY LAND ENDS IN ONE POSTED VERDICT (4 Dec 2026): "none" too, as COULDN'T CHECK naming why, posted right after the land.
     OUTCOME_DUE="$today	none	$(cut -f2- <<<"$out")	none"; body_note "outcome: none (a docs-only or test-only diff); her Notices line gets COULDN'T CHECK with the reason once it lands"
-  elif [ -n "$4" ] && [ "$4" != "owner bypass" ]; then   # a merged PR's re-run; her bypass is held to the Outcome (10 Dec 2026)
-    [ "$rc" -eq 3 ] && body_note "outcome check refused, never run: $out"
-    body_note "Outcome: UNDECLARED ($4)"
+  elif [ -n "$4" ]; then   # a merged PR's re-run, or her bypass: intent, not wording (her words 11 Dec 2026: "its about
+    # intent not petty wording"). An Outcome line that is missing or worded so land cannot run it never stops a land on her
+    # words: post-land-check infers the proof from what the PR changed, the next day, and its verdict still reaches her.
+    [ "$rc" -eq 3 ] && body_note "outcome check as written could not be run ($out); post-land-check infers one instead"
+    body_note "Outcome: UNDECLARED ($4): post-land-check infers the proof"
     OUTCOME_DUE="$(python3 -c 'import datetime,sys; print(datetime.date.fromisoformat(sys.argv[1]) + datetime.timedelta(days=1))' "$today")	infer	UNDECLARED ($4)	infer"
   elif [ "$rc" -eq 3 ]; then body_add OUTCOME_CHECK_NOT_READ_ONLY "$out"
   else body_add OUTCOME_UNDECLARED "$out"; fi
@@ -2086,8 +2088,26 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
   # LIGHTER GATES (her yes to the redo plan, 4 Dec 2026, item 9: "missing description lines warn instead of blocking";
   # 3 green PRs sat blocked only by these that day). A missing description line WARNS; only the review class, the
   # reviewer's PASS a class needs, the outcome, a form the diff touches and a live change's Self-review still stop the land.
-  BODY_WARNINGS="$(grep -E "^($(tr ' ' '|' <<<"$LAND_WARN_CODES"))	" <<<"$BODY_PROBLEMS" || true)"
-  BODY_PROBLEMS="$(grep -vE "^($(tr ' ' '|' <<<"$LAND_WARN_CODES"))	" <<<"$BODY_PROBLEMS" || true)"
+  # INTENT, NOT WORDING (her words 11 Dec 2026: "its about intent not petty wording"; 497 PRs' last stops read that day:
+  # about 80% were description wording, about 15 were real CI or deploy faults). On her words (--owner) every description
+  # line is a warning, printed with the line that would fix it; only a form the diff touches without its TEST submission
+  # still stops, because that is a safety proof, not wording. CI, the tested-tree merge and the deploy watch are untouched.
+  local warn_codes="$LAND_WARN_CODES"
+  # AUTO INTENT (speed plan item 6, her "go all" 11 Dec 2026): land-after (pr-watch's lands) sets LAND_AUTO_INTENT=1. A PR
+  # in no review class, not protected, touching no form without its proof, whose Asked for row quotes words she really
+  # wrote (quality-gates found them in her messages), lands on those words as if run with --owner. Anything risky still
+  # stops for the coordinator's hand review.
+  if [ -z "$bypass" ] && [ -n "${LAND_AUTO_INTENT:-}" ] && [ -n "$BODY_PROBLEMS" ] \
+     && ! grep -qE "^(REVIEW_[A-Z_]+|STALE_PASS|LAUNCH_PASS_MISSING|ASKED_FOR_[A-Z_]+|FORMS_UNDECLARED|NOT_CLICKED_THROUGH)	" <<<"$BODY_PROBLEMS"; then
+    bypass=auto; body_note "auto intent: no review class, her words verified in its Asked for row; description lines only warn"
+    if grep -qE "^OUTCOME_(UNDECLARED|CHECK_NOT_READ_ONLY)	" <<<"$BODY_PROBLEMS"; then
+      OUTCOME_DUE="$(python3 -c 'import datetime,sys; print(datetime.date.fromisoformat(sys.argv[1]) + datetime.timedelta(days=1))' "${LAND_TODAY:-$(TZ=America/Chicago date +%F)}")	infer	UNDECLARED (auto intent)	infer"
+      body_note "Outcome: UNDECLARED (auto intent): post-land-check infers the proof"
+    fi
+  fi
+  [ -z "$bypass" ] || warn_codes="$(tr ' ' '\n' <<<"$LAND_BODY_CODES" | grep -vx FORMS_UNDECLARED | paste -sd' ' -)"
+  BODY_WARNINGS="$(grep -E "^($(tr ' ' '|' <<<"$warn_codes"))	" <<<"$BODY_PROBLEMS" || true)"
+  BODY_PROBLEMS="$(grep -vE "^($(tr ' ' '|' <<<"$warn_codes"))	" <<<"$BODY_PROBLEMS" || true)"
   [ -z "$BODY_WARNINGS" ] || ! grep -q '^NOT_BUILT_UNDECLARED	' <<<"$BODY_WARNINGS" || NOT_BUILT="UNDECLARED (warned: the PR body has no ## Not built)"
   [ -z "$BODY_PROBLEMS" ]
 }

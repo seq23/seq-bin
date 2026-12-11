@@ -155,7 +155,7 @@ check "edge: the lines in a comment by the repo's OWNER account count: exit 0" c
 reset ""; jq -nc --arg b "$DOCS" '[{authorAssociation: "CONTRIBUTOR", body: $b}]' > "$F/comments"; chk
 check "abuse: the same lines in a stranger's comment do not: still 1 stop and 1 warning" eval '[ "$RC" -eq 1 ] && [ "$(problems)" -eq 1 ] && [ "$(wcodes)" = NOT_BUILT_UNDECLARED ]'
 reset "Owner override: ship it now please (27 Nov 2026)"; echo "$UI" > "$F/files"; chk
-check "her bypass (an Owner override line) still needs its Outcome (her ruling 10 Dec 2026): exit 1, OUTCOME_UNDECLARED, never recorded UNDECLARED" eval '[ "$RC" -eq 1 ] && has "OUTCOME_UNDECLARED" && ! has "Outcome: UNDECLARED (owner bypass)"'
+check "her bypass (an Owner override line) with no Outcome: intent, not wording (11 Dec 2026): no stop, the proof is inferred after the land" eval '[ "$RC" -eq 0 ] && has "Outcome: UNDECLARED (owner bypass)"'
 
 echo "=== only her list waits on a reviewer (the review you will face, 3) ==="
 for cls in money private-data delete store launch outreach; do

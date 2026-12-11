@@ -22,6 +22,12 @@ else due="$("$BIN/paused-jobs" due)" || { echo "NAMED STOP [PAUSED_LIST_UNREADAB
 n=0 ok=0 bad=""
 for l in $due; do
   n=$((n + 1))
+  # A Boss OS duty (pause-job duty_...) comes back in Boss OS itself; pause-job --resume reads it back and takes its line off.
+  if [[ "$l" =~ ^duty_[a-z0-9_]+$ ]]; then
+    if out="$("${PAUSE_JOB:-$BIN/pause-job}" --resume "$l" 2>&1)"; then ok=$((ok + 1)); echo "RESUMED $l"
+    else bad="$bad $l(duty-not-resumed)"; echo "NAMED STOP [RESUME_DUTY_FAILED] $l: $(grep -m1 'NAMED STOP' <<<"$out" || tail -n 1 <<<"$out")"; fi
+    continue
+  fi
   if [ ! -f "$AGENTS/$l.plist" ]; then
     if [ -f "$AGENTS.paused/$l.plist" ]; then mv "$AGENTS.paused/$l.plist" "$AGENTS/$l.plist"
     else bad="$bad $l(no-file)"; echo "NAMED STOP [RESUME_NO_FILE] $l: no file in $AGENTS.paused or $AGENTS"; continue; fi

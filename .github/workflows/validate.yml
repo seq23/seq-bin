@@ -393,3 +393,8 @@ jobs:
       # 4 Dec 2026 (her order: make pauses real): one paused list; a paused job stays off through a reboot.
       - name: a paused job stays off through a reboot, a reinstall and catch-up, and comes back on its date
         run: ./tests/test-paused-jobs.sh
+      # 11 Dec 2026 (her ask: agents pause a job on her command): pause-job is the one door; Boss OS duties read back.
+      - name: pause-job pauses and resumes a Mac job or a Boss OS duty, refuses never-paused and unknown jobs, and puts the list back on an outage
+        run: ./tests/test-pause-job.sh
+      - name: duty-pause is done only when Boss OS reads the duty back in the asked state
+        run: node tests/test-duty-pause.mjs

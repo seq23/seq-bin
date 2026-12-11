@@ -308,10 +308,10 @@ start_live_repairs() {
     say "Live repair intake is available to the daytime worker; the scoped overnight worker is awaiting deployment."
     return 0
   fi
-  nohup "$HERE/mac-window" run HEAVY com.seq.live-outcome-repairs -- \
-    bash "$runtime/repo-change.sh" --live-outcome-repairs </dev/null >>"$LOG" 2>&1 &
+  "$HERE/mac-window" run HEAVY com.seq.live-outcome-repairs -- \
+    bash "$runtime/repo-change.sh" --live-outcome-repairs </dev/null >>"$LOG" 2>&1
 }
-trap 'for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; start_live_repairs; lessons_on_exit' EXIT
+trap 'for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; lessons_on_exit; start_live_repairs' EXIT
 
 # The fixes earlier FAILs still owe, before any new check (and on nights with nothing due).
 if [ -z "$NOW_KEY$SAME_KEY" ] && [ -z "$DRY" ]; then

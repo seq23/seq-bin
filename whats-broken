@@ -217,7 +217,9 @@ list() {
   work="$(kv "$nt" sweep_work)"
   probe="$(ls -1 "$work"/probe-*.tsv 2>/dev/null | sort -V | tail -1)"
   [ -n "$probe" ] && [ ! -s "$probe" ] && not_read "the night's probe read 0 repos ($probe)"
+  local sweep_skipped=0
   if [[ "$(kv "$nt" sweep)" == skipped* ]]; then
+    sweep_skipped=1
     local previous
     previous="$(kv "$LOGS/last-sweep/night.txt" day)"
     L+=("- **CI repair skipped**. Last recorded sweep: ${previous:-unknown}. Next scheduled slot: Tuesday or Saturday at 22:00 CT.")
@@ -236,7 +238,7 @@ list() {
     [ -n "$what" ] || continue
     case "$what" in
       landing|to-fix)
-        if [ "$what" = to-fix ] && [[ "$(kv "$nt" sweep)" == skipped* ]]; then
+        if [ "$what" = to-fix ] && [ "$sweep_skipped" -eq 1 ]; then
           L+=("- **$key queued for the next repair night**: ${detail:0:200} ($url)")
           continue
         fi
@@ -267,7 +269,9 @@ list() {
   cat "$LIST_OUT"
   local hrc=0; write_handoff < "$LIST_OUT" || { hrc=1; say "NAMED STOP [HANDOFF_NOT_WRITTEN] $HANDOFF"; }
   local nrev; nrev="$(grep -c '^reviewer	' "$dir/prs.tsv")"
-  "$NOTIFY" --banner "What's broken" "$nred red mains, $nrev need a reviewer" \
+  local banner="$nred red mains, $nrev need a reviewer"
+  [ "$sweep_skipped" -eq 0 ] || banner="CI repair skipped, $nrev need a reviewer"
+  "$NOTIFY" --banner "What's broken" "$banner" \
     "$( [ "${#L[@]}" -eq 0 ] && echo "all green: $nrepos repos read" || printf '%s; ' "${L[@]:0:3}" | sed -E 's/\*\*//g; s/ \(https[^)]*\)//g' | cut -c1-200)" >/dev/null 2>&1 \
     || say "the banner could not be shown"
   echo "OUTPUT whats-broken list: $nrepos repos read, $nred red mains, $(grep -c . "$dir/prs.tsv") stuck PRs, $unk couldn't check"

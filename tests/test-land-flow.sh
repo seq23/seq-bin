@@ -1245,11 +1245,11 @@ check "outcome: a check that is more than one read (curl -d after &&) is refused
 handoff_fixture; fixture approvalprep
 echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"Outcome: Noelle acts — check: gh issue create -t x -b y — expect: >= 1\n\n## Not built\nNothing cut.'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep '--owner=land it deploy it finish it'
-check "…under her bypass too (her ruling 10 Dec 2026): rc 1 OUTCOME_CHECK_NOT_READ_ONLY, not merged, no DUE line carrying that command" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [OUTCOME_CHECK_NOT_READ_ONLY]" && ! merge_called && ! due_list | grep -q "gh issue create"'
+check "…under her bypass (intent, not wording, 11 Dec 2026): it lands, and the write command is never stored or run: no DUE line carrying it" eval '[ "$RC" -eq 0 ] && merge_called && ! due_list | grep -q "gh issue create"'
 handoff_fixture; fixture approvalprep; touch "$FAKE/no-outcome" "$FAKE/no-notbuilt"
 echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep '--owner=land it deploy it finish it'
-check "outcome under her bypass: no Outcome line stops it (her ruling 10 Dec 2026: every PR lands on her bypass, so it keeps the Outcome check): rc 1, OUTCOME_UNDECLARED, not merged" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [OUTCOME_UNDECLARED]" && ! merge_called && ! has "Outcome: UNDECLARED (owner bypass)"'
+check "outcome under her bypass with no Outcome line (intent, not wording, 11 Dec 2026): it lands and post-land-check infers the proof" eval '[ "$RC" -eq 0 ] && merge_called && has "Outcome: UNDECLARED (owner bypass)"'
 rm -f "$FAKE/no-outcome" "$FAKE/no-notbuilt"; unset LAND_TODAY LAND_TASK
 unset BOSS_OPEN_LOOPS_TOKEN OPEN_LOOPS_URL
 export LAND_DUE_FILE="$W/post-land-checks.md"

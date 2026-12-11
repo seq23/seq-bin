@@ -21,7 +21,9 @@ export const NOAGENTS = /\b(no subagents?|no agents?|(?:u|you) yourself|do it yo
 export function stuckNote(handoff) {
   const m = String(handoff || '').match(/### Stuck PRs[^\n]*\n([\s\S]*?)<!-- STUCK-PRS:END -->/);
   if (!m) return null;
-  const rows = m[1].split('\n').filter((l) => /^- \*\*/.test(l)).map((l) => l.replace(/^- \*\*([^*]+)\*\*\s*/, '$1: ').slice(0, 160));
+  // A PR on hold (left alone, hold or do-not-merge) asks nothing of the coordinator: it is never repeated (11 Dec 2026,
+  // join-west-peek-main#51 on hold for Scooter was put in front of every message for a day).
+  const rows = m[1].split('\n').filter((l) => /^- \*\*/.test(l) && !/left alone|do-not-merge|\bhold\b/i.test(l)).map((l) => l.replace(/^- \*\*([^*]+)\*\*\s*/, '$1: ').slice(0, 160));
   if (!rows.length) return null;
   return 'STUCK PRS (pr-watch): land or take over each this turn; never leave a green PR waiting.\n' + rows.join('\n');
 }
@@ -29,7 +31,10 @@ export function stuckNote(handoff) {
 export function notes(prompt) {
   const p = String(prompt || '');
   if (!p.trim()) return [];
-  const out = ['ENTAILS: name the expert and judge as them; list what this ask fully entails; check each part against the live system; name every gap in this reply with a fix or a dated Open Loops row.'];
+  // A short reply ("go", "ok", "yes", a status question) is not a new ask: no ENTAILS note (11 Dec 2026, speed plan item 5:
+  // reminders only when they apply).
+  const words = p.trim().split(/\s+/).length;
+  const out = words < 6 ? [] : ['ENTAILS: name the expert and judge as them; list what this ask fully entails; check each part against the live system; name every gap in this reply with a fix or a dated Open Loops row.'];
   if (RULING.test(p)) out.push('RULING: her words may set a standing rule. Add it to the rules registry (boss-os src/shared/boss/rules.json) with what enforces it, or a dated Open Loops row, this turn.');
   if (DISCUSS.test(p)) out.push('DISCUSS: discussion mode. Build nothing until she says go.');
   if (NOAGENTS.test(p)) out.push('NOAGENTS: work directly, no agents.');
@@ -40,16 +45,19 @@ export function notes(prompt) {
 
 function selfTest() {
   let f = 0; const ok = (c, n) => { if (!c) { f++; console.log('FAIL ' + n); } };
-  ok(notes('fix the footer')[0].startsWith('ENTAILS'), 'every ask gets ENTAILS');
+  ok(notes('fix the footer on the pricing page')[0].startsWith('ENTAILS'), 'every real ask gets ENTAILS');
   ok(notes('make sure the delete all works').some((n) => n.startsWith('RULING')), 'a ruling is flagged');
   ok(notes("let's discuss how it works").some((n) => n.startsWith('DISCUSS')), 'discussion is flagged');
   ok(notes('do it yourself no subagents').some((n) => n.startsWith('NOAGENTS')), 'no agents is flagged');
   ok(!notes('fix the footer').some((n) => /^(RULING|DISCUSS)/.test(n)), 'a plain ask is not over-flagged');
   ok(notes('').length === 0, 'an empty prompt adds nothing');
+  ok(!notes('go').some((n) => n.startsWith('ENTAILS')) && !notes('ok thanks').some((n) => n.startsWith('ENTAILS')), 'a short reply gets no ENTAILS');
+  ok(notes('lets discuss').some((n) => n.startsWith('DISCUSS')), 'a short reply still gets its mode flags');
   const block = (rows) => `### Stuck PRs (pr-watch 17:32 CT)\n${rows}\n<!-- STUCK-PRS:END -->`;
   ok(/p-n-p#267 green/.test(stuckNote(block('- **seq23/p-n-p#267 green** 2 h, land not started')) || ''), 'a green stuck PR is named');
   ok(stuckNote(block('- _Red: the night fix pass takes them._')) === null, 'a block with no PR rows adds nothing');
   ok(stuckNote('no block here') === null, 'no block adds nothing');
+  ok(stuckNote(block('- **seq23/join-west-peek-main#51 green** 34 h, labelled hold/do-not-merge: left alone')) === null, 'a PR on hold is not repeated');
   console.log(f ? `SELF-TEST FAILED (${f})` : 'SELF-TEST OK'); process.exit(f ? 1 : 0);
 }
 

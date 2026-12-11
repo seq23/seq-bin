@@ -205,6 +205,10 @@ jobs:
         run: ./tests/test-chatgpt-searches.sh
       - name: the agent launch gate refuses general agents and full re-reviews of a failed PR, and never caps agents
         run: ./tests/test-brief-gate.sh
+      # 10 Dec 2026: the Asked-for and Buyer read gates, and the her-words cache they read (it lost all but one day's lines
+      # and land refused her true quotes); this file had no step, so it guarded nothing in CI.
+      - name: quality gates read her real words from a cache that never loses them
+        run: bash tests/test-quality-gates.sh
       # 10 Dec 2026 (her words: "we need to find out why this bullshit happened and fix it at the root"): the reply
       # checkpoint, incl. the hard LIVE_CLAIM check (a "live / taking payments" claim needs a real-sale PASS today).
       - name: the reply check refuses a live claim without a real-sale PASS today, and the ask hook flags a ruling

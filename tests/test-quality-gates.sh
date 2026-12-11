@@ -23,7 +23,8 @@ Buyer read: no — 2026-12-05 — one workflow, spreadsheet formulas sold as AI"
 grep -q 'yes do it all now' "$T/c/words.txt" && ! grep -q 'perfect today' "$T/c/words.txt" || { echo "FAIL the cache holds her words and nothing else"; fail=1; }
 QG_TRANSCRIPTS="$T/none" HER_WORDS_CACHE="$T/c2" q 1 "$good" "no transcripts stops"; [ "$got" = 1 ] && grep -q ASKED_FOR_UNREAD <<<"$out" || { echo "FAIL no transcripts stops as UNREAD ($got $out)"; fail=1; }
 # engfix #268: her words are hers alone (0600) and a quote older than the window never matches.
-[ "$(stat -f %Lp "$T/c/words.txt")" = 600 ] && [ "$(stat -f %Lp "$T/c")" = 700 ] || { echo "FAIL her words cache is not private"; fail=1; }
+mode(){ stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }   # GNU (CI) or BSD (her Mac)
+[ "$(mode "$T/c/words.txt")" = 600 ] && [ "$(mode "$T/c")" = 700 ] || { echo "FAIL her words cache is not private"; fail=1; }
 printf '2020-01-01\tan ancient ruling nobody said lately\n' >> "$T/c/words.txt"
 node -e "import('$PWD/quality-gates.mjs').then(m=>process.exit(m.inHerWords('an ancient ruling nobody said lately')===false?0:1))" || { echo "FAIL a quote older than 30 days still matches"; fail=1; }
 ! grep -q 'ancient ruling' "$T/c/words.txt" || { echo "FAIL the expired line was not pruned"; fail=1; }

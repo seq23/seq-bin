@@ -273,6 +273,14 @@ check "no carryover is left" [ ! -f "$CARRY" ]
 check "the log names tomorrow's 22:00 night pass, nothing more today" grep -q 'next run: 22:00 CT tomorrow night (launchd com.seq.whats-broken-night). Nothing else runs today.' "$LOGS/run-green.log"
 check "nothing schedules a retry" no_retry_anywhere run-green
 
+echo "=== scheduled repair investigates a failure once ==="
+setup red-a1
+sweep run-new-failure CI_SWEEP_NEW_FAILURES_ONLY=1
+check "new failure reaches Codex only once" [ "$(rounds)" -eq 1 ]
+setup red-a1
+sweep run-seen-failure CI_SWEEP_NEW_FAILURES_ONLY=1
+check "unchanged failure stays visible without a Codex call" eval '[ "$(rounds)" -eq 0 ] && grep -q "Previously investigated failures" "$LOGS/run-seen-failure.log"'
+
 # =============================================================================
 echo "=== 2. a PARKED repo does not end the run; the others are fixed and merged ==="
 setup red-ab red-a2b red-b

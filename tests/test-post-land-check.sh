@@ -73,6 +73,7 @@ cat > "$W/bin/free-read-down" <<'FR'
 echo x >> "$PLC_STORE/ai-calls"; cat >/dev/null; echo "NAMED STOP [FREE_ALLOWANCE_EXHAUSTED] both free days spent" >&2; exit 3
 FR
 chmod +x "$W/bin/gh" "$W/bin/ai-run" "$W/bin/free-read" "$W/bin/free-read-down"
+export POST_LAND_REPAIR=/usr/bin/true
 export POST_LAND_SKIP="$W/no-skip-file" PATH="$W/bin:$PATH" PLC_STORE="$W/store" POST_LAND_AI_RUN="$W/bin/ai-run" POST_LAND_FREE_READ="$W/bin/free-read" POST_LAND_LOG="$W/log" \
   POST_LAND_DUE_FILE="$W/post-land-checks.md" POST_LAND_LOCKS="$W/locks" POST_LAND_NOTIFY="$W/bin/notify" POST_LAND_TASKS="$W/tasks"
 printf '#!/bin/bash\necho "$1" >> "%s/store/banners"\n' "$W" > "$W/bin/notify"; chmod +x "$W/bin/notify"
@@ -205,13 +206,21 @@ check "…no banner on a PASS" [ ! -f "$W/store/banners" ]
 check "…the check's raw output went to the local log only" grep -q '^4$' "$W/log"
 check "replay: a second run tonight posts no second comment and no second Notices line" eval '[ "$(orun)" = 0 ] && [ "$(calls)" = 1 ] && [ "$(notices)" = 1 ] && [ "$(comments)" = 1 ]'
 
+reset; osheet; due_list "$(oline "$FOUR" 'count:>=3')"
+check "declared live count passes without a model" eval '[ "$(orun)" = 0 ] && [ "$(calls)" = 0 ] && grep -q "^- OUTCOME-CHECK DONE" "$W/post-land-checks.md"'
+
 reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): FAIL — saw 0 of 11 decisions acted on; the 4 lines are log headers"
 check "outcome model FAIL (count met, meaning wrong): a result, exit 0" [ "$(orun)" = 0 ]
+check "the live FAIL enters the repair queue" test -f "$POST_LAND_TASKS/livefix-app-5.md"
 check "…the line is FAIL" grep -q '^- OUTCOME-CHECK FAIL o/app#5 ' "$W/post-land-checks.md"
 check "…the sheet's line 1 is FAIL and it stays open" eval 'head -1 "$POST_LAND_TASKS/job5.md" | grep -q "^STATUS: FAIL o/app#5 aaa111 2026-11-25 — outcome NOT WORKING: saw 0 of 11"'
 check "…the local log keeps the Notices line she reads" grep -q 'Notices: app #5 Noelle acts on her decisions: NOT WORKING — expected at least 3; saw ' "$W/log"
 check "…the banner says NOT WORKING: expected, saw, look" grep -q '^NOT WORKING: app #5 Noelle acts on her decisions — expected at least 3; saw 0 of 11 decisions acted on; the 4 lines are log headers; look: https://github.com/o/app/pull/5#code$' "$W/store/banners"
 check "…the Notices line says NOT WORKING" grep -qx $'outcome:o/app#5:not-working\tapp #5 Noelle acts on her decisions: NOT WORKING — expected at least 3; saw 0 of 11 decisions acted on; the 4 lines are log headers; look: https://github.com/o/app/pull/5#code' "$W/store/notices"
+
+reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): FAIL — the promised result is absent"
+check "a refused repair handoff leaves the check DUE and the fix sheet open" eval '[ "$(POST_LAND_REPAIR=/usr/bin/false orun)" = 1 ] && [ -f "$POST_LAND_TASKS/livefix-app-5.md" ] && grep -q "^- OUTCOME-CHECK DUE" "$W/post-land-checks.md"'
+check "the next run retries handoff using the same reported evidence" eval '[ "$(orun)" = 0 ] && [ "$(comments)" = 1 ] && grep -q "^- OUTCOME-CHECK FAIL" "$W/post-land-checks.md"'
 
 reset; osheet; due_list "$(oline 'grep -c one ~/Work/tasks/one.log')"; export VERDICT_5="Outcome check (live): PASS — fine"
 check "below the floor (1 < 3): FAIL by code, exit 0" [ "$(orun)" = 0 ]

@@ -136,6 +136,7 @@ GH_OWNER="${CI_SWEEP_GH_OWNER:-seq23}"
 #                      acting for her) may append a dated "## OWNER DECISIONS" section.
 STATE_DIR="$LOG_DIR/state"
 LEDGER="$STATE_DIR/outcomes.tsv"
+INVESTIGATED="$STATE_DIR/investigated-failures.tsv"
 NEXT_CARRY="$STATE_DIR/carryover-next.md"
 # Boss OS's grid inbox: stale PRs its grid watcher found, one open task per repo, rewritten
 # daily by `npm run grid:post` in boss-os. ci-sweep-grid-lanes.sh turns it into lanes.
@@ -744,6 +745,9 @@ conclude() {
   else
     next_note="22:00 CT tomorrow night (launchd com.seq.whats-broken-night), briefed with this run's carryover; nothing retries tonight."
   fi
+  if [ "${CI_SWEEP_NEW_FAILURES_ONLY:-0}" = 1 ]; then
+    next_note="Tuesday or Saturday at 22:00 CT (whats-broken night)."
+  fi
   echo "[$(date +%H:%M:%S)] next run: $next_note" >> "$RUN_LOG"
   # THE LAST LINE: the verdict and the morning summary, written by bash from what
   # GitHub said, never by the model.
@@ -1085,6 +1089,14 @@ while :; do
     finish "MAIN-UNKNOWN" "the probe could not read the fleet (named stop above); main's state is UNVERIFIED — treat as red."
   fi
 
+  if [ "${CI_SWEEP_NEW_FAILURES_ONLY:-0}" = 1 ]; then
+    # A green result resets the history for that lane. Pending or unread lanes
+    # leave it intact so a temporary GitHub failure cannot restart repair.
+    touch "$INVESTIGATED"
+    awk -F '\t' 'FILENAME == ARGV[1] { if ($1 == "GREEN") green[$2 FS $3]=1; next }
+      !(($1 FS $2) in green)' "$PROBE_OUT" "$INVESTIGATED" > "$WORK/investigated.tmp" &&
+      mv "$WORK/investigated.tmp" "$INVESTIGATED"
+  fi
   ALL_RED="$(grep -E '^(RED|SILENT)	' "$PROBE_OUT" || true)"
   # Lanes in a PARKED repo wait on her; they are reported, never worked again this run.
   RED_LINES="$(printf '%s\n' "$ALL_RED" | awk -F'\t' -v pf="$WORK/parked-repos.tsv" '
@@ -1142,6 +1154,15 @@ while :; do
   if [ -z "$RED_LINES" ]; then
     park_open_prs "its repo is parked on her decision, so the sweep did not merge it"
     finish "MAIN-RED-BLOCKED" "every repo still red is parked on her decision, after $round round(s): $(awk -F'\t' '{printf "[%s] %s; ", $1, $2}' "$WORK/parked-repos.tsv")"
+  fi
+
+  if [ "${CI_SWEEP_NEW_FAILURES_ONLY:-0}" = 1 ]; then
+    candidates="$RED_LINES"
+    RED_LINES="$(awk -F '\t' 'FILENAME == ARGV[1] { seen[$0]=1; next }
+      !(($2 FS $3 FS $4) in seen)' "$INVESTIGATED" - <<<"$candidates")"
+    if [ -z "$RED_LINES" ]; then
+      finish "MAIN-RED-UNFINISHED" "Previously investigated failures are still open. No new or changed signature; no repair worker started for these failures: $(cut -f2,3 <<<"$candidates" | paste -sd ';' -)."
+    fi
   fi
 
   RED_COUNT="$(printf '%s\n' "$RED_LINES" | grep -c . )"
@@ -1312,6 +1333,10 @@ $(cat "$CARRY")"
     "$AI_RUN" --role worker --routine --cwd "$GITHUB_DIR" --network --out "$ROUND_LOG" -- "$ROUND_PROMPT" \
     < /dev/null > /dev/null 2>&1 &
   tpid=$!; echo "$tpid" >> "$WORK/child-pgids"; wait "$tpid"; RC=$?; forget_pgid "$tpid"
+  if [ "${CI_SWEEP_NEW_FAILURES_ONLY:-0}" = 1 ] && [ "$RC" -eq 0 ] && [ -s "$ROUND_LOG" ]; then
+    { cat "$INVESTIGATED"; cut -f2-4 <<<"$RED_LINES"; } | sort -u > "$WORK/investigated.tmp" &&
+      mv "$WORK/investigated.tmp" "$INVESTIGATED"
+  fi
   cat "$ROUND_LOG" >> "$RUN_LOG"
   say "=== round $round: worker exited rc=$RC ==="
 

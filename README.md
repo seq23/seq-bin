@@ -262,3 +262,14 @@ rclone's shared Google sign-in is being retired by Google during 2026; a Drive r
   *Desktop app*, name `rclone` → Create. Then `rclone config reconnect <remote>:` after putting the
   client in with `rclone config` (choose the remote → Edit → paste client_id and client_secret).
 
+
+
+Scheduled CI repair runs on Tuesday and Saturday at 22:00 Central through
+`whats-broken night`. The stuck-PR check still runs nightly. For a reported
+unchanged CI failure, recheck GitHub first. An operator can explicitly retry
+the scoped repo with `CI_SWEEP_ONLY_REPOS=<repo> ~/bin/ci-sweep.sh`.
+
+A post-merge Outcome can add `— proof: count` after `expect: >= N` when the
+approved read command returns the actual promised live count as one integer.
+Legacy Outcome lines still receive their existing semantic checks. Confirmed
+live failures create a fix sheet and go to Boss OS repair intake that night.

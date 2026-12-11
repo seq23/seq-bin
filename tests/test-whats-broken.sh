@@ -21,8 +21,8 @@ export FAKE_DIR="$F" PATH="$BIN:$PATH" TMPDIR="$W"
 export PR_WATCH_LAND_AFTER="$W/fake-land-after" PR_WATCH_NOTIFY="$W/fake-notify" PR_WATCH_STATE="$W/pw-state" PR_WATCH_HANDOFF="$W/pw-HANDOFF.md"
 export WHATS_BROKEN_DIR="$W/logs" WHATS_BROKEN_SWEEP="$W/fake-sweep" WHATS_BROKEN_LAND="$W/fake-land" WHATS_BROKEN_NOTIFY="$W/fake-notify"
 export WHATS_BROKEN_HANDOFF="$W/HANDOFF.md" WHATS_BROKEN_GITHUB_DIR="$W/github" WHATS_BROKEN_GRID_INBOX="$W/grid-inbox.tsv"
-NIGHT=1796443200   # 2026-12-04 22:00 CT (2026-12-05 04:00Z)
-MORNING=$((NIGHT + 8 * 3600 + 25 * 60))   # 2026-12-05 06:25 CT
+NIGHT=1796788800   # 2026-12-08 22:00 CT (2026-12-09 04:00Z)
+MORNING=$((NIGHT + 8 * 3600 + 25 * 60))   # 2026-12-09 06:25 CT
 pass=0; failn=0
 check() { local d="$1"; shift; if "$@"; then pass=$((pass + 1)); echo "  ok  $d"; else failn=$((failn + 1)); echo "  FAIL $d"; fi; }
 
@@ -47,7 +47,7 @@ case "$1 $2" in
     fi
     k="${5//\//_}-$3"; [ -f "$F/view-$k" ] || { echo "HTTP 502" >&2; exit 1; }; cat "$F/view-$k" ;;
   "pr checks") k="${5//\//_}-$3"; cat "$F/checks-$k" ;;
-  "run view") echo "x	y	2026-12-04T03:00:00Z FAIL tests/a.test.ts > breaks" ;;
+  "run view") echo "x	y	2026-12-08T03:00:00Z FAIL tests/a.test.ts > breaks" ;;
   *) echo "FORBIDDEN $*" >> "$F/forbidden"; exit 1 ;;
 esac
 SH
@@ -103,7 +103,7 @@ night() { (cd "$W" && PR_WATCH_NOW_EPOCH="${AT:-$NIGHT}" WHATS_BROKEN_NOW_EPOCH=
 list() { (cd "$W" && WHATS_BROKEN_NOW_EPOCH="${AT:-$MORNING}" "$WB" list) > "$W/lout" 2>&1; LRC=$?; }
 has() { grep -qF -- "$1" "$W/out"; }
 lhas() { grep -qF -- "$1" "$W/lout"; }
-row() { grep -q "^$1	$2	" "$W/logs/night/2026-12-04/prs.tsv"; }
+row() { grep -q "^$1	$2	" "$W/logs/night/2026-12-08/prs.tsv"; }
 fleet() {
   pr seq23/dailystory 184 seq23 45 pass                       # green, complete -> landed
   pr seq23/boss-os 700 seq23 60 pass; echo review > "$F/la-seq23_boss-os-700"   # needs a reviewer
@@ -127,7 +127,7 @@ check "the description land refuses: handed to the workers with its codes" eval 
 check "the grid inbox is merged in, one line per PR" eval 'grep -q "dailystory/pull/90" "$F/sweep-inbox" && [ "$(grep -c "boss-os/pull/701" "$F/sweep-inbox")" -eq 1 ]'
 check "the sweep ran in its OWN state folder" grep -qx "LOG_DIR=$W/logs/sweep" "$F/sweep-env"
 check "the night record says COMPLETE with the sweep's verdict" eval 'grep -q "^status=COMPLETE" "$W/logs/last-night/night.txt" && grep -q "^sweep=CI-SWEEP-COMPLETE: MAIN-RED-UNFINISHED" "$W/logs/last-night/night.txt"'
-check "clock: 22:00 CT is that Central day (04:00 UTC is already the 5th)" eval '[ -d "$W/logs/night/2026-12-04" ] && [ ! -d "$W/logs/night/2026-12-05" ]'
+check "clock: 22:00 CT is that Central day (04:00 UTC is already the 9th)" eval '[ -d "$W/logs/night/2026-12-08" ] && [ ! -d "$W/logs/night/2026-12-09" ]'
 check "the night writes no HANDOFF block and no banner (the 06:25 list owns them)" eval '! grep -q "STUCK-PRS\|WHATS-BROKEN" "$WHATS_BROKEN_HANDOFF" && ! grep -qs "STUCK-PRS" "$PR_WATCH_HANDOFF" && [ ! -s "$F/banners" ]'
 check "only read verbs reached gh" eval '[ ! -s "$F/forbidden" ]'
 
@@ -165,10 +165,10 @@ reset; fleet
 printf 'seq23/boss-os\tpr_stale\thttps://github.com/seq23/boss-os/pull/678\tgrid-3\twip\nseq23/boss-os\tpr_stale\thttps://github.com/seq23/boss-os/pull/679\tgrid-4\tbot\nseq23/boss-os\tpr_stale\thttps://github.com/seq23/boss-os/pull/680\tgrid-5\tdraft\nseq23/boss-os\tpr_stale\thttps://github.com/seq23/boss-os/pull/681\tgrid-6\tno answer\nseq23/boss-os\tpr_stale\thttps://github.com/seq23/boss-os/pull/682\tgrid-7\tok\n' > "$W/grid-inbox.tsv"
 gridpr seq23/boss-os-678 OPEN false seq23 "big,wip"; gridpr seq23/boss-os-679 OPEN false dependabot ""; gridpr seq23/boss-os-680 OPEN true seq23 ""; gridpr seq23/boss-os-682 OPEN false seq23 "small"
 night
-check "#678-style wip label: never handed, left with the reason" eval '! grep -q "pull/678" "$F/sweep-inbox" && row left "seq23/boss-os#678" && grep -q "boss-os#678.*wip: left alone" "$W/logs/night/2026-12-04/prs.tsv"'
-check "another author's PR: never handed" eval '! grep -q "pull/679" "$F/sweep-inbox" && grep -q "boss-os#679.*by dependabot" "$W/logs/night/2026-12-04/prs.tsv"'
-check "a draft: never handed" eval '! grep -q "pull/680" "$F/sweep-inbox" && grep -q "boss-os#680.*a draft" "$W/logs/night/2026-12-04/prs.tsv"'
-check "GitHub won't answer for its labels: never handed, couldn't check" eval '! grep -q "pull/681" "$F/sweep-inbox" && grep -q "boss-os#681.*couldn.t check" "$W/logs/night/2026-12-04/prs.tsv"'
+check "#678-style wip label: never handed, left with the reason" eval '! grep -q "pull/678" "$F/sweep-inbox" && row left "seq23/boss-os#678" && grep -q "boss-os#678.*wip: left alone" "$W/logs/night/2026-12-08/prs.tsv"'
+check "another author's PR: never handed" eval '! grep -q "pull/679" "$F/sweep-inbox" && grep -q "boss-os#679.*by dependabot" "$W/logs/night/2026-12-08/prs.tsv"'
+check "a draft: never handed" eval '! grep -q "pull/680" "$F/sweep-inbox" && grep -q "boss-os#680.*a draft" "$W/logs/night/2026-12-08/prs.tsv"'
+check "GitHub won't answer for its labels: never handed, couldn't check" eval '! grep -q "pull/681" "$F/sweep-inbox" && grep -q "boss-os#681.*couldn.t check" "$W/logs/night/2026-12-08/prs.tsv"'
 check "her own open, unlabelled PR is still handed" grep -q "pull/682" "$F/sweep-inbox"
 
 echo "=== a sweep PR in a repo land can't handle is listed for her, never merged ==="
@@ -192,7 +192,16 @@ mkdir -p "$HOME/Library/Logs/ci-sweep/state"; echo 2099-12-31 > "$HOME/Library/L
 printf '#!/bin/bash\nexit 0\n' > "$W/probe"; chmod +x "$W/probe"
 printf '#!/bin/bash\nCI_SWEEP_DRY_RUN=1 CI_SWEEP_PROBE_BIN="%s" CI_SWEEP_LAND_BIN="%s" CI_SWEEP_GITHUB_DIR="%s" exec "%s"\n' "$W/probe" "$W/fake-land" "$W/github" "$HERE/../ci-sweep.sh" > "$W/real-sweep"; chmod +x "$W/real-sweep"
 WHATS_BROKEN_SWEEP="$W/real-sweep" night
-check "the real sweep ran past the old pause file (no PAUSED), in the night's own folder" eval '! grep -q "PAUSED" "$W/logs/night/2026-12-04/sweep.out" && grep -q "\[dry-run\] schedule: nightly 22:00 CT" "$W/logs/night/2026-12-04/sweep.out"'
+check "the real sweep ran past the old pause file (no PAUSED), in the night's own folder" eval '! grep -q "PAUSED" "$W/logs/night/2026-12-08/sweep.out" && grep -q "\[dry-run\] schedule: nightly 22:00 CT" "$W/logs/night/2026-12-08/sweep.out"'
+
+echo "=== only Tuesday and Saturday start a repair sweep ==="
+reset; fleet; AT=$((NIGHT + 2 * 86400)) night
+check "Thursday checks PRs and starts no sweep" eval '[ "$RC" -eq 0 ] && has "5 open checked" && has "sweep skipped" && [ ! -e "$F/sweep-env" ]'
+echo MERGED > "$F/state-seq23_dailystory-184"
+AT=$((MORNING + 2 * 86400)) list
+check "Friday reports that CI repair was skipped" eval '[ "$LRC" -eq 0 ] && lhas "CI repair skipped"'
+reset; fleet; AT=$((NIGHT + 4 * 86400)) night
+check "Saturday starts a sweep" eval '[ "$RC" -eq 0 ] && [ -e "$F/sweep-env" ]'
 
 echo "=== the window and the dry run ==="
 reset; fleet; CLOCK=07:30 night

@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <!-- What's broken (her words 4 Dec 2026: "whatever in its place should also deal with stuck PRs at end of each day"):
-     every night 22:00 Central, whats-broken night: pr-watch in night mode lands green complete PRs (land-after; one needing a reviewer is listed, never landed), hands red PRs and PRs whose description land refuses to the Codex workers via ci-sweep.sh in its own state folder (~/Library/Logs/whats-broken/sweep), which also fixes red mains. HEAVY class (boss-os Schedule row com.seq.whats-broken-night): install-launchd.sh moves the Hour to the Mac zone (plist-central.mjs) and wraps it in mac-window run HEAVY; whats-broken checks the window itself too. Replaces com.seq.ci-sweep, -retry and -resume (launchd/retired.txt).
+     every night 22:00 Central, whats-broken night: pr-watch in night mode lands green complete PRs (land-after; one needing a reviewer is listed, never landed), on Tuesday and Saturday hands red PRs and PRs whose description land refuses to the Codex workers via ci-sweep.sh in its own state folder (~/Library/Logs/whats-broken/sweep), which also fixes red mains. HEAVY class (boss-os Schedule row com.seq.whats-broken-night): install-launchd.sh moves the Hour to the Mac zone (plist-central.mjs) and wraps it in mac-window run HEAVY; whats-broken checks the window itself too. Replaces com.seq.ci-sweep, -retry and -resume (launchd/retired.txt).
      Versioned copy: ~/bin/launchd; install with ~/bin/install-launchd.sh com.seq.whats-broken-night. -->
 <dict>
 	<key>Label</key>

@@ -5,7 +5,7 @@
 # of each day"; "we just fucking said we are retiring the ci sweep?!!!!!!!". It replaces the Tue/Sat CI sweep and
 # its retry and resume-on-wake jobs (com.seq.ci-sweep, -retry, -resume, retired in launchd/retired.txt).
 #
-#   whats-broken night [--dry-run]   launchd com.seq.whats-broken-night, daily 22:00 CT, HEAVY.
+#   whats-broken night [--dry-run]   launchd com.seq.whats-broken-night, daily 22:00 CT, HEAVY. Repairs run Tuesday and Saturday.
 #       1. pr-watch --night <dir>: every open PR in the owner's repos, quiet 30+ min:
 #            green, the owner's own, complete      -> land-after (its review-class gate decides; up to 20 a night)
 #            green but needs a reviewer (exit 4)   -> listed for her, never landed
@@ -126,16 +126,28 @@ night() {
   n_land="$(grep -cE '^(landing|would-land)	' "$dir/prs.tsv")"; n_rev="$(grep -c '^reviewer	' "$dir/prs.tsv")"
   n_fix="$(grep -c '^to-fix	' "$dir/prs.tsv")"; n_left="$(grep -c '^left	' "$dir/prs.tsv")"; n_unk="$(grep -c '^unknown	' "$dir/prs.tsv")"
   echo "handed=$kept" >> "$dir/night.tmp"
+  local repair=0
+  case "$(ct %u)" in 2|6) repair=1 ;; esac
   if [ -n "$dry" ]; then
     say "DRY RUN ($day CT): ${census#OUTPUT }"
     while IFS=$'\t' read -r what key url detail; do printf '  %-10s %s %s — %s\n' "$what" "$key" "$url" "${detail:0:160}"; done < "$dir/prs.tsv"
-    say "would run ci-sweep.sh (own state $LOGS/sweep) with $kept PR(s) handed to the workers ($dropped not handed: no land route), plus every red main"
+    if [ "$repair" -eq 1 ]; then say "would run ci-sweep.sh (own state $LOGS/sweep) with $kept PR(s) handed to the workers ($dropped not handed: no land route), plus every red main"; else say "CI repair skipped (Tuesday and Saturday only)"; fi
     echo "OUTPUT whats-broken night: dry run, $n_land would land, $n_rev need a reviewer, $kept to the workers, $n_left left, $n_unk couldn't check; nothing started or written"
     rm -rf "$scratch"; [ "$prc" -eq 0 ] && exit 0; exit 2
   fi
+  if [ "$repair" -eq 0 ]; then
+    local report_status=COMPLETE
+    [ "$prc" -eq 0 ] || report_status=PARTIAL
+    { echo "status=$report_status"; echo "sweep=skipped (Tuesday and Saturday at 22:00 CT)"
+      echo "finished=$(date +%s)"; } >> "$dir/night.tmp"
+    mv "$dir/night.tmp" "$dir/night.txt"; ln -sfn "$dir" "$LOGS/last-night"
+    echo "OUTPUT whats-broken night: ${census#OUTPUT pr-watch: }; $n_land lands started, $n_rev need a reviewer, $kept queued for the next repair night; sweep skipped"
+    [ "$prc" -eq 0 ] && exit 0
+    exit 2
+  fi
   local run_id="night-$day-$(date +%H%M%S)" sweep_rc verdict
   mkdir -p "$LOGS/sweep"
-  CI_SWEEP_LOG_DIR="$LOGS/sweep" CI_SWEEP_GRID_INBOX="$dir/sweep-inbox.tsv" CI_SWEEP_RUN_ID="$run_id" \
+  CI_SWEEP_LOG_DIR="$LOGS/sweep" CI_SWEEP_GRID_INBOX="$dir/sweep-inbox.tsv" CI_SWEEP_RUN_ID="$run_id" CI_SWEEP_NEW_FAILURES_ONLY=1 \
     "$SWEEP" > "$dir/sweep.out" 2>&1 </dev/null; sweep_rc=$?
   verdict="$(grep -h '^CI-SWEEP-COMPLETE:' "$LOGS/sweep/$run_id.log" "$dir/sweep.out" 2>/dev/null | tail -1)"
   { echo "sweep_rc=$sweep_rc"; echo "sweep_log=$LOGS/sweep/$run_id.log"; echo "sweep_work=$LOGS/sweep/$run_id.d"
@@ -145,6 +157,7 @@ night() {
   elif [ "$prc" -ne 0 ]; then status=PARTIAL; rc=2; echo "why=pr-watch could not read every PR (exit $prc)" >> "$dir/night.tmp"; fi
   { echo "status=$status"; echo "finished=$(date +%s)"; } >> "$dir/night.tmp"
   mv "$dir/night.tmp" "$dir/night.txt"; ln -sfn "$dir" "$LOGS/last-night"
+  ln -sfn "$dir" "$LOGS/last-sweep"
   [ "$rc" -eq 4 ] && say "NAMED STOP [SWEEP_NO_VERDICT] the sweep ended (exit $sweep_rc) without a verdict line; see $dir/sweep.out"
   echo "OUTPUT whats-broken night: ${census#OUTPUT pr-watch: }; $n_land lands started, $n_rev need a reviewer, $kept to the workers; sweep ${verdict:-NO VERDICT}"
   exit $rc
@@ -204,7 +217,13 @@ list() {
   work="$(kv "$nt" sweep_work)"
   probe="$(ls -1 "$work"/probe-*.tsv 2>/dev/null | sort -V | tail -1)"
   [ -n "$probe" ] && [ ! -s "$probe" ] && not_read "the night's probe read 0 repos ($probe)"
-  if [ -z "$probe" ]; then
+  local sweep_skipped=0
+  if [[ "$(kv "$nt" sweep)" == skipped* ]]; then
+    sweep_skipped=1
+    local previous
+    previous="$(kv "$LOGS/last-sweep/night.txt" day)"
+    L+=("- **CI repair skipped**. Last recorded sweep: ${previous:-unknown}. Next scheduled slot: Tuesday or Saturday at 22:00 CT.")
+  elif [ -z "$probe" ]; then
     L+=("- **red mains: couldn't check** — the night's sweep left no probe ($work)"); unk=$((unk + 1))
   else
     nrepos="$(cut -f2 "$probe" | sort -u | grep -c .)"
@@ -219,6 +238,10 @@ list() {
     [ -n "$what" ] || continue
     case "$what" in
       landing|to-fix)
+        if [ "$what" = to-fix ] && [ "$sweep_skipped" -eq 1 ]; then
+          L+=("- **$key queued for the next repair night**: ${detail:0:200} ($url)")
+          continue
+        fi
         st="$(gh pr view "$url" --json state -q .state 2>/dev/null)"
         case "$st" in
           MERGED) [ "$what" = landing ] && L+=("- **$key landed** overnight ($url)") || L+=("- **$key fixed and landed** overnight by the workers ($url)") ;;
@@ -246,7 +269,9 @@ list() {
   cat "$LIST_OUT"
   local hrc=0; write_handoff < "$LIST_OUT" || { hrc=1; say "NAMED STOP [HANDOFF_NOT_WRITTEN] $HANDOFF"; }
   local nrev; nrev="$(grep -c '^reviewer	' "$dir/prs.tsv")"
-  "$NOTIFY" --banner "What's broken" "$nred red mains, $nrev need a reviewer" \
+  local banner="$nred red mains, $nrev need a reviewer"
+  [ "$sweep_skipped" -eq 0 ] || banner="CI repair skipped, $nrev need a reviewer"
+  "$NOTIFY" --banner "What's broken" "$banner" \
     "$( [ "${#L[@]}" -eq 0 ] && echo "all green: $nrepos repos read" || printf '%s; ' "${L[@]:0:3}" | sed -E 's/\*\*//g; s/ \(https[^)]*\)//g' | cut -c1-200)" >/dev/null 2>&1 \
     || say "the banner could not be shown"
   echo "OUTPUT whats-broken list: $nrepos repos read, $nred red mains, $(grep -c . "$dir/prs.tsv") stuck PRs, $unk couldn't check"

@@ -75,6 +75,7 @@
 #   POST_LAND_LOCKS, POST_LAND_LOOPS (a command given pr, verdict, seen and day; default: open-loops-proof.mjs via the vault),
 #   POST_LAND_SYNC (a command given the list's path; default: open-loops-proof.mjs --sync via the vault).
 set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
 
 DUE_FILE="${POST_LAND_DUE_FILE:-$HOME/Work/tasks/post-land-checks.md}"
 AI_RUN="${POST_LAND_AI_RUN:-$HOME/bin/ai-run}"
@@ -131,23 +132,29 @@ notify() {
 
 # An engineering FAIL's fix sheet. One per PR: an existing open or done sheet is never overwritten. Line 1
 # never names <owner/repo>#<n>: land-after reads that as the sheet's own PR and would refuse the FIX PR's land.
-fix_sheet() { # $1 owner/repo#pr  $2 verdict url
-  local repo="${1%#*}" pr="${1##*#}" slug sheet
-  slug="engfix-${repo##*/}-$pr"; sheet="$TASKS/$slug.md"
+fix_sheet() { # $1 owner/repo#pr  $2 verdict url  $3 kind (optional)  $4 observed result
+  local repo="${1%#*}" pr="${1##*#}" slug sheet tmp title
+  case "${3:-engineering}" in
+    live) slug="livefix-${repo##*/}-$pr"; title="Investigate live proof";;
+    *) slug="engfix-${repo##*/}-$pr"; title="Fix the engineering-check FAIL";;
+  esac
+  sheet="$TASKS/$slug.md"
   { [ -e "$sheet" ] || [ -e "$TASKS/done/$slug.md" ]; } && return 0
-  mkdir -p "$TASKS" 2>/dev/null
+  mkdir -p "$TASKS" || return 1
+  tmp="$(mktemp "$TASKS/.$slug.XXXXXX")" || return 1
   if printf '%s\n' \
-      "STATUS: TODO engineering-check FAIL on ${repo##*/} PR $pr, fix it today — $2" \
-      "# Fix the engineering-check FAIL on $1" "" \
-      "Written by post-land-check $(TZ=America/Chicago date '+%d %b %Y %H:%M CT'). The verdict: $2" "" \
-      "1. Read the verdict comment. Fix every CONFIRMED finding (and each SUSPECTED one that proves real) in ONE PR" \
-      "   on $repo, briefed with agent-brief like any fix; a refactor the verdict names is built, never logged as debt." \
-      "2. Land it: land-after <fix pr> --task $slug --repo $repo. Its PASS moves this sheet to done/, which ends the" \
-      "   nightly banner." > "$sheet" 2>/dev/null
-  then say "  fix sheet: $sheet"; else say "  (the fix sheet $sheet could not be written; the FAIL line and banner stand)"; fi
+      "STATUS: TODO $title on ${repo##*/} PR $pr — $2" \
+      "# $title on $1" "" \
+      "Written by post-land-check $(TZ=America/Chicago date '+%d %b %Y %H:%M CT'). Evidence: $2" \
+      "${4:-Read the findings in the verdict comment.}" "" \
+      "1. Recheck the current live state and the check itself. Fix the underlying defect in $repo if confirmed." \
+      "2. Land the fix through land-after <fix pr> --task $slug --repo $repo and attach fresh live proof." > "$tmp" &&
+      { ln "$tmp" "$sheet" 2>/dev/null || [ -e "$sheet" ] || [ -e "$TASKS/done/$slug.md" ]; }
+  then rm -f "$tmp"; say "  fix sheet: $sheet"
+  else rm -f "$tmp"; say "NAMED STOP [FIX_SHEET_UNWRITTEN] $sheet could not be written"; return 1
+  fi
 }
-# Every fix sheet still open (not yet moved to done/ by its land): the nightly reminder.
-open_fixes() { local f; for f in "$TASKS"/engfix-*.md; do [ -f "$f" ] && basename "$f" .md; done; return 0; }
+open_fixes() { local f; for f in "$TASKS"/{engfix,livefix}-*.md; do [ -f "$f" ] && basename "$f" .md; done; return 0; }
 
 # The DUE lines: kind <TAB> key <TAB> sha <TAB> the rest.
 due_lines() {
@@ -292,7 +299,19 @@ lessons_on_exit() {
   notify "Lessons pass did not finish (exit $rc): see ~/Work/tasks/lessons"
   notice "lessons-not-written-$day" "The nightly lessons pass for $day did not finish (exit $rc): no check lines were drafted from that day's failures yet. The 05:00 lessons-adopt run tries the day again; see ~/Work/tasks/lessons/$day.md." || true
 }
-trap 'for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; lessons_on_exit' EXIT
+# The daytime repo-change schedule ends before post-land verification. Reuse
+# its existing worker after the nightly check, scoped to live-proof repairs.
+start_live_repairs() {
+  [ -z "$NOW_KEY$DRY$SAME_KEY$OUTCOMES_ONLY$PAUSED_UNTIL${POST_LAND_REPAIR:-}" ] || return 0
+  local runtime="$HOME/.boss-os/runtime/scripts/ops"
+  if ! grep -q -- '--live-outcome-repairs' "$runtime/repo-change.mjs" 2>/dev/null; then
+    say "Live repair intake is available to the daytime worker; the scoped overnight worker is awaiting deployment."
+    return 0
+  fi
+  "$HERE/mac-window" run HEAVY com.seq.live-outcome-repairs -- \
+    bash "$runtime/repo-change.sh" --live-outcome-repairs </dev/null >>"$LOG" 2>&1
+}
+trap 'for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; lessons_on_exit; start_live_repairs' EXIT
 
 # The fixes earlier FAILs still owe, before any new check (and on nights with nothing due).
 if [ -z "$NOW_KEY$SAME_KEY" ] && [ -z "$DRY" ]; then
@@ -390,11 +409,11 @@ fi
 #    the Notices line says NOT CHECKED, the exit is 1.
 TODAY="${POST_LAND_TODAY:-$(TZ=America/Chicago date +%F)}"
 outcome_lines() { # key <TAB> sha <TAB> task <TAB> by <TAB> expect <TAB> outcome <TAB> check
-  sed -nE 's/^- OUTCOME-CHECK DUE ([^ ]+#[0-9]+) ([^ ]+) — task:([^ ]*) by:([0-9]{4}-[0-9]{2}-[0-9]{2}) expect:(>=[0-9]+|infer|none) — outcome: (.*) — check: (.*)$/\1\t\2\t\3\t\4\t\5\t\6\t\7/p' "$DUE_FILE" \
+  sed -nE 's/^- OUTCOME-CHECK DUE ([^ ]+#[0-9]+) ([^ ]+) — task:([^ ]*) by:([0-9]{4}-[0-9]{2}-[0-9]{2}) expect:(>=[0-9]+|count:>=[0-9]+|infer|none) — outcome: (.*) — check: (.*)$/\1\t\2\t\3\t\4\t\5\t\6\t\7/p' "$DUE_FILE" \
     | sed -E 's/[[:space:]]+$//'
 }
 expected_words() { # $1 ">=N" | infer -> the expected part of a notice
-  case "$1" in ">="*) printf 'at least %s' "${1#>=}" ;; *) printf 'the outcome the PR promised' ;; esac
+  case "$1" in *">="*) printf 'at least %s' "${1##*>=}" ;; *) printf 'the outcome the PR promised' ;; esac
 }
 days_since() { python3 -c 'import sys,datetime as d; print((d.date.fromisoformat(sys.argv[2])-d.date.fromisoformat(sys.argv[1])).days)' "$1" "$2"; }
 mask() { sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[email]/g'; }   # public comments: counts, never an address
@@ -568,7 +587,7 @@ evaluate() { # one attempt at the line in key sha task by expect outc cmd -> set
     io="$(printf '%s\n' "$ians" | answer_line Outcome)" && outc="$io" && shortout="$(printf '%s' "$outc" | one_line | cut -c1-90)"
   fi
   outf="$(mktemp)"
-  run_check "$cmd" "${expect#>=}" "$sha" "${key%%#*}" > "$outf"; crc=$?
+  run_check "$cmd" "${expect##*>=}" "$sha" "${key%%#*}" > "$outf"; crc=$?
   printf '=== outcome check %s: %s (exit %s)\n' "$key" "$cmd" "$crc" >> "$LOG"; head -200 "$outf" >> "$LOG"   # raw output: the local log only
   IFS=$'\t' read -r n count_kind <<<"$(count_of < "$outf")"
   lines_out="$(grep -c '[^[:space:]]' "$outf")"
@@ -582,9 +601,14 @@ evaluate() { # one attempt at the line in key sha task by expect outc cmd -> set
     [ "$crc" -eq 124 ] && seen="the check took longer than 5 minutes and was stopped"
     [ "$crc" -eq 0 ] && seen="the check printed nothing"
     [ "$crc" -eq 4 ] && why="outcome-read: $(head -1 "$outf" | mask | cut -c1-200)"
-  elif [ "$n" -lt "${expect#>=}" ]; then
-    if [ "$count_kind" = integer ]; then verdict=FAIL; seen="saw $n, needed at least ${expect#>=}"
+  elif [ "$n" -lt "${expect##*>=}" ]; then
+    if [ "$count_kind" = integer ]; then verdict=FAIL; seen="saw $n, needed at least ${expect##*>=}"
     else verdict=COULDNT; seen="the output has $n lines without an explicit count of the promised result"; fi
+  fi
+  if [ -z "$verdict" ] && [[ "$expect" == count:* ]]; then
+    if [ "$count_kind" = integer ]; then
+      verdict=PASS; seen="the declared live count was $n (needed at least ${expect##*>=})"
+    fi
   fi
   if [ -z "$verdict" ]; then   # the floor is met: ONE model with no tools judges what the output means; code posts its verdict
     ans="$(ask_model "$(outcome_prompt "$key" "$sha" "$outc" "$cmd" "$expect" "$n")" "$(outcome_source "$outf" "$(pr_text "$key")" "$sheet_text")" "Outcome check (live):")"; arc=$?
@@ -634,7 +658,7 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
     else
       if [ -n "$DRY" ] && [ "$expect" = infer ]; then say "[dry-run] would ask the model to write a check for $key, run it and post its final verdict"; continue; fi
       if [ -n "$DRY" ]; then   # read-only: the check runs (it can only read), no model, nothing posted
-        outf="$(mktemp)"; run_check "$cmd" "${expect#>=}" "$sha" "${key%%#*}" > "$outf"; crc=$?
+        outf="$(mktemp)"; run_check "$cmd" "${expect##*>=}" "$sha" "${key%%#*}" > "$outf"; crc=$?
         if [ "$crc" -eq 3 ]; then say "[dry-run] the check would not be run: $(head -1 "$outf")"
         elif [ "$crc" -eq 5 ]; then say "[dry-run] evidence is inconclusive: $(head -1 "$outf")"
         else say "[dry-run] the check printed $(count_of < "$outf" | cut -f1) (exit $crc); its final verdict would be posted now"; fi
@@ -663,6 +687,13 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
     # she was promised follows it (4 Dec 2026: the first backfill's 26 COULDN'T CHECK lines were refused for lacking it).
     *)       nkey="outcome:$key:not-checked:$TODAY";   ntext="$slugp $shortout: NOT CHECKED — COULDN'T CHECK — $seen; look: $url" ;;
   esac
+  if [ "$expect" != none ] && [ "$verdict" != PASS ]; then
+    if ! fix_sheet "$key" "$url" live "$seen"; then
+      ounproved=$((ounproved + 1))
+      notify "Live proof for $key is unresolved and the repair sheet could not be written. The check stays DUE."
+      continue
+    fi
+  fi
   loopnote=""; lv="$verdict"
   proof_rows "$key" "$lv" "$seen" || loopnote=" (Open Loops could not be reached: a row waiting on this PR was left as it was)"
   if [ "$expect" = none ]; then :   # nothing was promised live, so nothing goes to her Notices line
@@ -670,6 +701,20 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
     ounproved=$((ounproved + 1))
     say "  COULDN'T CHECK posted for $key: its verdict ($verdict) is not on her Notices line yet (Boss OS did not answer); the line stays DUE and the next run posts this same verdict"
     continue
+  fi
+  if [ "$expect" != none ] && [ "$verdict" = FAIL ]; then
+    if [ -n "${POST_LAND_REPAIR:-}" ]; then
+      "$POST_LAND_REPAIR" "$key" "$sha" "$url" >> "$LOG" 2>&1
+    else
+      (cd "$HOME/.boss-os/runtime" && npm run --silent vault:run -- node "$HERE/live-repair-intake.mjs" "$key" "$sha" "$url") >> "$LOG" 2>&1
+    fi
+    repair_rc=$?
+    if [ "$repair_rc" -ne 0 ]; then
+      ounproved=$((ounproved + 1))
+      say "NAMED STOP [REPAIR_HANDOFF_FAILED] $key repair was not accepted; the live failure and fix sheet are recorded, and the check stays DUE for retry"
+      notify "Live failure for $key: repair intake did not accept it. The fix sheet is open and handoff will retry."
+      continue
+    fi
   fi
   case "$verdict" in
     PASS) outcome_mark "$key" DONE "$url"; say "  PASS $key $url — $seen"

@@ -1245,29 +1245,32 @@ check "outcome: a check that is more than one read (curl -d after &&) is refused
 handoff_fixture; fixture approvalprep
 echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"Outcome: Noelle acts — check: gh issue create -t x -b y — expect: >= 1\n\n## Not built\nNothing cut.'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep '--owner=land it deploy it finish it'
-check "…under her bypass: never blocked, says the check was refused, and writes no DUE line carrying that command" eval '[ "$RC" -eq 0 ] && merge_called && has "outcome check refused, never run" && has "Outcome: UNDECLARED (owner bypass)" && ! due_list | grep -q "gh issue create"'
+check "…under her bypass too (her ruling 10 Dec 2026): rc 1 OUTCOME_CHECK_NOT_READ_ONLY, not merged, no DUE line carrying that command" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [OUTCOME_CHECK_NOT_READ_ONLY]" && ! merge_called && ! due_list | grep -q "gh issue create"'
 handoff_fixture; fixture approvalprep; touch "$FAKE/no-outcome" "$FAKE/no-notbuilt"
 echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep '--owner=land it deploy it finish it'
-check "outcome under her bypass: never blocked; records UNDECLARED and writes a check the checker infers" eval '[ "$RC" -eq 0 ] && merge_called && has "Outcome: UNDECLARED (owner bypass)" && due_list | grep -qF -- "- OUTCOME-CHECK DUE seq23/approvalprep#7 $MERGESHA — task:noelle-levers by:2026-11-25 expect:infer — outcome: UNDECLARED (owner bypass) — check: infer" && sed -n "/^--- NOT BUILT/,/^--- END/p" <<<"$OUT" | grep -qx "UNDECLARED (owner bypass)"'
+check "outcome under her bypass: no Outcome line stops it (her ruling 10 Dec 2026: every PR lands on her bypass, so it keeps the Outcome check): rc 1, OUTCOME_UNDECLARED, not merged" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [OUTCOME_UNDECLARED]" && ! merge_called && ! has "Outcome: UNDECLARED (owner bypass)"'
 rm -f "$FAKE/no-outcome" "$FAKE/no-notbuilt"; unset LAND_TODAY LAND_TASK
 unset BOSS_OPEN_LOOPS_TOKEN OPEN_LOOPS_URL
 export LAND_DUE_FILE="$W/post-land-checks.md"
 
-echo "=== 22. protected PRs (#175): a noelle/ branch or a .github/ change lands only on a separate reviewer's comment for its head ==="
+echo "=== 22. protected PRs (#175): a noelle/ branch or a .github/ change lands on a reviewer's comment for its head, or (her ruling 10 Dec 2026) on a run of land --owner after the coordinator's hand review; its own body is never a bypass ==="
 edited() { grep -q '^pr edit' "$FAKE/calls"; }
 NPASS='Ship-ready: PASS — hostile-review session_01REVIEW looked at the diff and its tests at @HEAD@; Engineering: PASS'
 NBODY='Moves the CI file.\n'"$NPASS"'\n## Mutation proof\n| Mutation | Red |\n|---|---|\n| undo the gate in land | tests/x.test.sh goes red |\nOwner override: \"ship it all now\" (25 Nov 2026 13:07 CT)'
 handoff_fixture; fixture approvalprep; rm -f "$LAND_DUE_FILE"
 echo '{"files":[{"path":"pr.txt"}],"headRefName":"noelle/levers","labels":[],"body":"'"$NBODY"'","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep '--owner=land it deploy it finish it'
-check "abuse: a noelle/ PR with a body PASS, an Owner override AND --owner: rc 1, NAMED STOP [REVIEW_REQUIRED], not merged" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [REVIEW_REQUIRED]" && ! merge_called'
-check "…her words were not written onto it (no pr edit), and land says the bypass does not apply" eval '! edited && has "owner override: does not apply to PR #7"'
-check "…no ENG-CHECK DUE bypass line was written" eval '! grep -q "landed under her bypass" "$LAND_DUE_FILE" 2>/dev/null'
+check "a noelle/ PR under --owner (the coordinator hand-reviewed it): rc 0, merged, and land says it lands on her words and the hand review of its head" eval '[ "$RC" -eq 0 ] && merge_called && has "owner override on a protected PR" && has "hand review of head"'
+check "…the ENG-CHECK DUE bypass line was written (no reviewer read it)" eval 'grep -q "landed under her bypass" "$LAND_DUE_FILE"'
+handoff_fixture; fixture approvalprep; rm -f "$LAND_DUE_FILE"
+echo '{"files":[{"path":"pr.txt"}],"headRefName":"noelle/levers","labels":[],"body":"'"$NBODY"'","comments":[]}' > "$FAKE/pr-meta"
+run_land approvalprep
+check "abuse: the same noelle/ PR with a body PASS and an Owner override line but NO --owner run: rc 1, NAMED STOP [REVIEW_REQUIRED], not merged" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [REVIEW_REQUIRED]" && ! merge_called'
 handoff_fixture; fixture approvalprep; rm -f "$LAND_DUE_FILE"
 jq -c --arg c "$NPASS" '.comments = [{authorAssociation: "OWNER", body: $c}]' <<<'{"files":[{"path":"pr.txt"}],"headRefName":"noelle/levers","labels":[],"body":"Moves the CI file.\n## Mutation proof\n| Mutation | Red |\n|---|---|\n| undo the gate in land | tests/x.test.sh goes red |","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep '--owner=land it deploy it finish it'
-check "a noelle/ PR with a separate reviewer's owner comment for its head, under --owner: rc 0, merged, nothing written onto it" eval '[ "$RC" -eq 0 ] && merge_called && ! edited && ! grep -q "landed under her bypass" "$LAND_DUE_FILE" 2>/dev/null'
+check "a noelle/ PR with a separate reviewer's owner comment for its head, under --owner: rc 0, merged, her words and the hand-reviewed head on the record" eval '[ "$RC" -eq 0 ] && merge_called && edited && jq -r .body "$FAKE/pr-meta" | grep -q "the coordinator hand-reviewed head"'
 # A .github file renamed out in the REAL head commit, while GitHub's file list names only the new path.
 handoff_fixture; fixture approvalprep promote; rm -f "$LAND_DUE_FILE"
 git -C "$W/pusher" checkout -q pr; mkdir -p "$W/pusher/ci"; git -C "$W/pusher" mv .github/workflows/promote.yml ci/promote.yml
@@ -1316,7 +1319,7 @@ check "(e) outage: chief-signoff's log cannot be read: rc 1, not green — chief
 signoff_fixture
 jq -c --arg c "$NPASS" '.headRefName = "noelle/levers" | .comments = [{authorAssociation: "OWNER", body: $c}]' "$FAKE/pr-meta" > "$FAKE/pr-meta.new" && mv "$FAKE/pr-meta.new" "$FAKE/pr-meta"
 run_land approvalprep '--owner=yes and yes'
-check "(f) a protected noelle/ PR with a reviewer PASS takes no bypass: PROTECTED_PATH stays red, rc 1, not merged" eval '[ "$RC" -eq 1 ] && has "not green — chief-signoff: fail" && has "this PR is protected" && ! merge_called'
+check "(f) a protected noelle/ PR under --owner (her ruling 10 Dec 2026): PROTECTED_PATH is cleared too, rc 0, merged" eval '[ "$RC" -eq 0 ] && merge_called && has "cleared by her --owner words"'
 signoff_fixture
 run_land approvalprep '--owner=yes'
 check "(g) --owner with one word clears nothing that lands: rc 1, not merged" eval '[ "$RC" -eq 1 ] && ! merge_called'

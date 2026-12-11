@@ -299,7 +299,19 @@ lessons_on_exit() {
   notify "Lessons pass did not finish (exit $rc): see ~/Work/tasks/lessons"
   notice "lessons-not-written-$day" "The nightly lessons pass for $day did not finish (exit $rc): no check lines were drafted from that day's failures yet. The 05:00 lessons-adopt run tries the day again; see ~/Work/tasks/lessons/$day.md." || true
 }
-trap 'for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; lessons_on_exit' EXIT
+# The daytime repo-change schedule ends before post-land verification. Reuse
+# its existing worker after the nightly check, scoped to live-proof repairs.
+start_live_repairs() {
+  [ -z "$NOW_KEY$DRY$SAME_KEY$OUTCOMES_ONLY$PAUSED_UNTIL${POST_LAND_REPAIR:-}" ] || return 0
+  local runtime="$HOME/.boss-os/runtime/scripts/ops"
+  if ! grep -q -- '--live-outcome-repairs' "$runtime/repo-change.mjs" 2>/dev/null; then
+    say "Live repair intake is available to the daytime worker; the scoped overnight worker is awaiting deployment."
+    return 0
+  fi
+  nohup "$HERE/mac-window" run HEAVY com.seq.live-outcome-repairs -- \
+    bash "$runtime/repo-change.sh" --live-outcome-repairs </dev/null >>"$LOG" 2>&1 &
+}
+trap 'for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; start_live_repairs; lessons_on_exit' EXIT
 
 # The fixes earlier FAILs still owe, before any new check (and on nights with nothing due).
 if [ -z "$NOW_KEY$SAME_KEY" ] && [ -z "$DRY" ]; then

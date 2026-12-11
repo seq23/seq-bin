@@ -49,6 +49,8 @@ OPEN_LOOPS_URL="http://127.0.0.1:$(cat "$W/api/port")/intake"; export OPEN_LOOPS
 cat > "$BIN/gh" <<'SH'
 #!/bin/bash
 F="$FAKE_DIR"; echo "$*" >> "$F/gh-log"
+[ -z "${LA_GH_DELAY:-}" ] || sleep "$LA_GH_DELAY"   # a machine under load: every GitHub read is slow (F2, 10 Dec 2026)
+now() { cat "${LAND_AFTER_CLOCK_FILE:-/nonexistent}" 2>/dev/null || date +%s; }   # land-after's clock when a case gives it one
 [ "$1 $2" = "pr checks" ] && echo "${GH_SHARE_UNTIL:-none}" > "$F/checks-until"   # the deadline ~/bin/gh is given
 mode() { cat "$F/$1" 2>/dev/null; }
 case "$1 $2" in
@@ -58,7 +60,7 @@ case "$1 $2" in
     if [ -f "$F/reset-at" ]; then jq -n --argjson r "$(cat "$F/reset-at")" '{resources: {core: {remaining: 0, reset: $r}, graphql: {remaining: 5000, reset: $r}}}' | jq -r "${4:-.}"
     else echo 0 | jq -r '.'; fi; exit 0 ;;
   "pr view")
-    [ "$(mode view-mode)" = ratelimit-until ] && [ "$(date +%s)" -lt "$(cat "$F/reset-at")" ] \
+    [ "$(mode view-mode)" = ratelimit-until ] && [ "$(now)" -lt "$(cat "$F/reset-at")" ] \
       && { echo "GraphQL: API rate limit exceeded for user ID 1." >&2; exit 1; }
     { [ "$(mode view-mode)" = down ] || { [ "$(mode view-mode)" = down-after-land ] && [ -f "$F/land-ran" ]; }; } \
       && { echo "error connecting to api.github.com: dial tcp: i/o timeout" >&2; exit 1; }
@@ -90,7 +92,7 @@ case "$1 $2" in
     case "$(mode checks-mode)" in
       ratelimit) echo "HTTP 403: API rate limit exceeded for user" >&2; exit 1 ;;
       ratelimit-until) # spent until the epoch in reset-at, then answers
-        [ "$(date +%s)" -ge "$(cat "$F/reset-at")" ] || { echo "HTTP 403: API rate limit exceeded for user" >&2; exit 1; }
+        [ "$(now)" -ge "$(cat "$F/reset-at")" ] || { echo "HTTP 403: API rate limit exceeded for user" >&2; exit 1; }
         echo '[{"name":"ci","bucket":"pass"}]' ;;
       flaky) # two short network failures, then answers
         n=$(grep -c '^pr checks' "$F/gh-log"); [ "$n" -gt 2 ] || { echo "error connecting to api.github.com: dial tcp: i/o timeout" >&2; exit 1; }
@@ -136,7 +138,7 @@ eval "$(grep '^sha_name() ' "$(dirname "$LA")/land")"   # land's own helper, nev
 GOOD="Ship-ready: PASS — reviewer session_rev123 looked at the self-test output and a detached land at $(sha_name "$HEADSHA"); Engineering: PASS"
 reset() { rm -f "$FAKE"/*; : > "$W/api/posts.jsonl"; printf '%s' "${1-$GOOD}" > "$FAKE/body"; }
 la() { (cd "$W/repo" && "$LA" "$@") > "$W/out" 2>&1; RC=$?; }
-lockgone() { local _; for _ in $(seq 1 150); do [ -z "$(find "$T/locks" -name '*.lock' 2>/dev/null)" ] && return 0; sleep 0.2; done; return 1; }
+lockgone() { local _; for _ in $(seq 1 600); do [ -z "$(find "$T/locks" -name '*.lock' 2>/dev/null)" ] && return 0; sleep 0.2; done; return 1; }
 has() { grep -qF -- "$1" "$W/out"; }
 line1() { head -1 "$1" 2>/dev/null; }
 no_posts() { [ ! -s "$W/api/posts.jsonl" ]; }
@@ -298,12 +300,20 @@ la 10 --task ratelimited; lockgone
 check "allowance spent with its reset after the wait ends: FAIL unknown naming the reset, land never ran" eval 'line1 "$T/ratelimited.md" | grep -q "^STATUS: FAIL .*unknown: .*rate limit: GitHub.s allowance resets in 12[01] min" && [ ! -f "$FAKE/land-ran" ]'
 check "…zero posts to the Open Loops intake" no_posts
 check "…and it did not burn the wait asking again (one checks read)" eval '[ "$(grep -c "^pr checks" "$FAKE/gh-log")" -eq 1 ]'
-reset; echo flaky > "$FAKE/checks-mode"
-LAND_AFTER_READ_PATIENCE_SECS=10 la 23 --task flaky; lockgone   # 1+2 s of backoff; 10 s so a slow second never gives up early
-check "F2: two network failures reading checks are asked again with backoff, then PASS" eval 'line1 "$T/done/flaky.md" | grep -q "^STATUS: PASS" && grep -q "asking again in" "$T/logs/flaky-23.log"'
-reset; echo ratelimit-until > "$FAKE/checks-mode"; echo $(( $(date +%s) + 2 )) > "$FAKE/reset-at"
-LAND_AFTER_READ_PATIENCE_SECS=1 la 24 --task waitreset; lockgone
-check "F2: allowance spent, resetting inside the wait: one sleep to the reset (past the 1 s patience), then PASS" eval 'line1 "$T/done/waitreset.md" | grep -q "^STATUS: PASS" && grep -q "waiting [0-9]*s for its reset" "$T/logs/waitreset-24.log"'
+# F2 runs on land-after's own clock (LAND_AFTER_CLOCK_FILE: nap moves it, nothing sleeps), so its waits are counted,
+# never raced against the wall clock. Until 10 Dec 2026 (Open Loops f1rvdn) both cases flaked under load: a reset
+# "2 s away" had passed before a slow first read, and a slow read spent the 10 s patience. The second pass runs them
+# with every GitHub read taking 3 s (LA_GH_DELAY), the load that made them fail.
+f2() { # $1 label suffix  $2 PR number base
+  reset; echo flaky > "$FAKE/checks-mode"; echo 1800000000 > "$W/clock"
+  LAND_AFTER_CLOCK_FILE="$W/clock" LAND_AFTER_READ_PATIENCE_SECS=10 la "$2" --task "flaky$2"; lockgone
+  check "F2$1: two network failures reading checks are asked again after 1 s then 2 s, then PASS" eval 'line1 "$T/done/flaky'"$2"'.md" | grep -q "^STATUS: PASS" && grep -q "asking again in 1s" "$T/logs/flaky'"$2-$2"'.log" && grep -q "asking again in 2s" "$T/logs/flaky'"$2-$2"'.log" && [ "$(cat "$W/clock")" -eq 1800000003 ]'
+  reset; echo ratelimit-until > "$FAKE/checks-mode"; echo 1800000000 > "$W/clock"; echo 1800000002 > "$FAKE/reset-at"
+  LAND_AFTER_CLOCK_FILE="$W/clock" LAND_AFTER_READ_PATIENCE_SECS=1 la "$(($2 + 1))" --task "waitreset$2"; lockgone
+  check "F2$1: allowance spent, resetting inside the wait: one wait to the reset + 5 s (past the 1 s patience), then PASS" eval 'line1 "$T/done/waitreset'"$2"'.md" | grep -q "^STATUS: PASS" && grep -q "waiting 7s for its reset" "$T/logs/waitreset'"$2-$(($2 + 1))"'.log" && [ "$(cat "$W/clock")" -eq 1800000007 ]'
+}
+f2 "" 23
+LA_GH_DELAY=3 f2 " under load (every GitHub read 3 s)" 90
 reset; echo ratelimit-until > "$FAKE/view-mode"; echo $(( $(date +%s) + 2 )) > "$FAKE/reset-at"
 la 25 --task ratelaunch; lockgone
 check "allowance spent when land-after starts (22 Nov 2026, #134): waits for the reset, then lands; no FAIL, zero posts" eval 'line1 "$T/done/ratelaunch.md" | grep -q "^STATUS: PASS" && [ -f "$FAKE/land-ran" ] && no_posts'

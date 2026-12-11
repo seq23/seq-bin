@@ -107,7 +107,11 @@
 #                          stopped: exit 124 and NAMED STOP [TIME_CAP]. Codex runs have no cap here (her ChatGPT plan).
 #   AI_RUN_MAX_RUNS        Claude runs only: most runs one caller may make in a day (default 100; 0 = none), counted
 #                          from the usage log. Past it: exit 75 and NAMED STOP [RUN_CAP]. This is what stops a retry
-#                          loop that would otherwise spend her plan all night.
+#                          loop that would otherwise spend her plan all night. A run is a model that started: a
+#                          lane hop record (`next=` in the log: the plan said limit, or its seat token was missing,
+#                          and the run moved on) and a credit try whose vault never opened (credit=VAULT_UNREADABLE
+#                          or NO_KEY) are not runs. Counting them let ONE lessons-pass try (a hop line plus a credit
+#                          line) use its whole cap of 2, so the 10 Dec 23:26 nightly run hit RUN_CAP (11 Dec 2026).
 #   AI_RUN_IGNORE_PAUSE=1  a run SHE starts by hand (a build queue, a one-off) ignores the pause below.
 #
 # ONE PAUSE FOR EVERY SCHEDULED AI JOB (her yes 25 Nov 2026: "yea add that to the open loops for friday"; built
@@ -433,7 +437,7 @@ run_cap() { # before any Claude run, the plan's or the credit's: the day's runs 
   [[ "$max" =~ ^[0-9]+$ ]] || { echo "ai-run: AI_RUN_MAX_RUNS must be a whole number (got '$max')" >&2; exit 64; }
   [ "$max" -gt 0 ] && [ -r "$LOG" ] || return 0
   n="$(awk -F'\t' -v d="$(date +%Y-%m-%d)" -v c="caller=$CALLER" \
-    'index($1, d) == 1 && $3 ~ /^engine=claude/ && $4 == c && $0 !~ /stop=(PAUSED|RUN_CAP)/ { n++ } END { print n + 0 }' "$LOG" 2>/dev/null)"
+    'index($1, d) == 1 && $3 ~ /^engine=claude/ && $4 == c && $0 !~ /stop=(PAUSED|RUN_CAP)|\tnext=|\tcredit=(VAULT_UNREADABLE|NO_KEY)(\t|$)/ { n++ } END { print n + 0 }' "$LOG" 2>/dev/null)"
   [ "${n:-0}" -ge "$max" ] &&
     stop 75 RUN_CAP "$CALLER has already made $n Claude runs today (cap $max, AI_RUN_MAX_RUNS) — no model ran; this work waits for tomorrow."
   return 0

@@ -752,12 +752,23 @@ absent "…and the claude child on the key is gone" pgrep -f "$BIN/claude -p"
 check "…the usage log says credit=TIME_CAP and that the cost of the stopped run is unknown, never nothing" grep -qE $'\texit=76\tstop=CLAUDE_LIMIT\tcredit=TIME_CAP\tcost_usd=unknown\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log)"
 
 echo "=== 16. the day's run cap counts the credit run too: a loop cannot drain the credit ==="
+# A run is a model that started. The plan's hop record (`next=credit`) is not a run: counting it let ONE lessons-pass
+# try (hop + credit) use its whole cap of 2, so the 10 Dec 23:26 nightly run hit RUN_CAP and her chat went unread.
 reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"
 out="$(AI_RUN_CALLER=loopy AI_RUN_MAX_RUNS=2 run "$AI" --role brain -- "round 1")"; rc=$?
-check "the first run of the day moves to the credit and answers (rc=$rc): two Claude runs logged" [ "$rc|$(grep -cE $'\tengine=claude[^\t]*\tcaller=loopy\t' "$AI_RUN_LOG")" = "0|2" ]
+check "the first run of the day moves to the credit and answers (rc=$rc): two Claude lines logged" [ "$rc|$(grep -cE $'\tengine=claude[^\t]*\tcaller=loopy\t' "$AI_RUN_LOG")" = "0|2" ]
 out="$(AI_RUN_CALLER=loopy AI_RUN_MAX_RUNS=2 run "$AI" --role brain -- "round 2")"; rc=$?
-check "the next is held by the cap of 2: exit 75 NAMED STOP [RUN_CAP] (rc=$rc)" [ "$rc|${out%%]*}" = "75|NAMED STOP [RUN_CAP" ]
-check "…with no further plan run and no further vault call" [ "$(claude_calls)$(npm_calls)" = "21" ]
+check "…the hop line is not a run: the second try of the day still runs on the credit (rc=$rc)" [ "$rc" -eq 0 ]
+out="$(AI_RUN_CALLER=loopy AI_RUN_MAX_RUNS=2 run "$AI" --role brain -- "round 3")"; rc=$?
+check "the third is held by the cap of 2: exit 75 NAMED STOP [RUN_CAP] naming 2 runs (rc=$rc)" eval '[ "$rc" -eq 75 ] && grep -q "NAMED STOP \[RUN_CAP\] loopy has already made 2 Claude runs today" <<<"$out"'
+check "…with no third plan run and no third vault call (claude 4 = 2 plan + 2 on the key, vault 2)" [ "$(claude_calls)$(npm_calls)" = "42" ]
+# A credit try whose vault never opened started no model: it is not a run either (10 Dec 18:03 and 11 Dec 05:00).
+reset; : > "$AI_RUN_LOG"; echo weekly0 > "$TMP/claude-mode"   # no vault-mode file: the vault is locked
+for i in 1 2; do AI_RUN_CALLER=locked AI_RUN_MAX_RUNS=2 run "$AI" --role brain -- "locked $i" >/dev/null; done
+check "two tries with the vault locked logged credit=VAULT_UNREADABLE twice" [ "$(grep -c $'\tcaller=locked\t.*\tcredit=VAULT_UNREADABLE' "$AI_RUN_LOG")" -eq 2 ]
+echo open > "$TMP/vault-mode"
+out="$(AI_RUN_CALLER=locked AI_RUN_MAX_RUNS=2 run "$AI" --role brain -- "vault open again")"; rc=$?
+check "…and once the vault opens the run goes ahead, never RUN_CAP (rc=$rc)" eval '[ "$rc" -eq 0 ] && ! grep -q RUN_CAP <<<"$out"'
 
 echo "=== 17. her model plan (draft 3, 4 Dec 2026): the worker chain, in order, every fall logged by name ==="
 order() { tr '\n' ' ' < "$TMP/order.log" 2>/dev/null | sed 's/ $//'; }

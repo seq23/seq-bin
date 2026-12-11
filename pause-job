@@ -1,0 +1,135 @@
+#!/bin/bash
+# pause-job — pause or resume ONE scheduled job on her command (her ask 11 Dec 2026: "in teh futuer im going to
+# want them to do it for me on my command"; Open Loops row olp_m9k889e9dzezdhbh). The one door agents (Simone,
+# Noelle, Claude) use: the command guard refuses them a raw `launchctl bootout|unload|disable|remove`, and lets this
+# script through, so a pause always lands on THE ONE LIST and is made real the same way every time.
+#
+#   pause-job <label|duty_id> <YYYY-MM-DD|manual> "<why>"   pause it (a date: held before that Central day)
+#   pause-job --resume <label|duty_id>                       bring it back now and take its line off
+#   pause-job --list                                         every paused job (paused-jobs list)
+#
+#   <label>    a Mac launchd job (com.seq.ci-sweep, ventures.westpeek.os.seat-claimer, ...)
+#   <duty_id>  a Boss OS standing duty (duty_kdp_publish, ...): paused in Boss OS itself through duty-pause.mjs
+#              (POST /api/boss/duties/<id>/pause, signed in through the vault), read back, and listed here too so
+#              a dated one comes back on its day (resume-paused, 06:40 CT)
+#
+# WIRING (one line for a command reader): when she says "pause <job> until <day>" or "pause <job>", run
+#   ~/bin/pause-job <label|duty_id> <YYYY-MM-DD|manual> "<her words>"
+# and send her its last line; "resume <job>" is `~/bin/pause-job --resume <label|duty_id>`. Exit 0 = done and
+# read back; anything else is a NAMED STOP line to pass on to her word for word.
+#
+# Pause, a Mac job: the line goes on ~/.config/paused-jobs.tsv (replacing any line for that label), then
+# apply-pauses unloads it and moves its file out of ~/Library/LaunchAgents; exit 0 only when paused-jobs says HELD,
+# launchd no longer has it loaded and no file is left in LaunchAgents. Pause, a duty: the line goes on the list, then
+# Boss OS pauses it and the read-back must agree, else the list is put back as it was. Never paused, whatever is
+# asked: the jobs paused-jobs names in NEVER_PAUSE (post-land-check, resume-paused). A retired job is never changed
+# here (that is her call). An unknown label or duty is refused: nothing is written.
+# Exit: 0 done · 1 NAMED STOP (not made real; the line says why) · 2 refused (bad arguments, unknown job, never
+#   paused, retired) · 3 the list cannot be read or written.
+# Env (tests/test-pause-job.sh): PAUSED_JOBS_FILE, PAUSED_JOBS_TODAY, PAUSED_JOBS_LOG, LAUNCHCTL, LAUNCH_AGENTS_DIR,
+#   PAUSE_JOB_DUTY (stands in for the vault + duty-pause.mjs call), PAUSE_JOB_VAULT_REPO (default ~/GitHub/boss-os).
+set -uo pipefail
+BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LIST="${PAUSED_JOBS_FILE:-$HOME/.config/paused-jobs.tsv}"
+LOG="${PAUSED_JOBS_LOG:-$HOME/Library/Logs/paused-jobs.log}"
+TODAY="${PAUSED_JOBS_TODAY:-$(TZ=America/Chicago date +%F)}"
+LCTL="${LAUNCHCTL:-launchctl}"
+AGENTS="${LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
+DOM="gui/$(id -u)"
+usage() { echo "usage: pause-job <label|duty_id> <YYYY-MM-DD|manual> \"<why>\" · pause-job --resume <label|duty_id> · pause-job --list" >&2; exit 2; }
+refuse() { echo "NAMED STOP [$1] $2"; exit 2; }
+say_log() { mkdir -p "$(dirname "$LOG")" 2>/dev/null; printf '%s pause-job %s\n' "$(date '+%F %T')" "$1" >> "$LOG" 2>/dev/null; }
+
+duty() { # $1 id  $2 pause|resume -> duty-pause.mjs's line and exit code
+  if [ -n "${PAUSE_JOB_DUTY:-}" ]; then "$PAUSE_JOB_DUTY" "$1" "$2"; return; fi
+  (cd "${PAUSE_JOB_VAULT_REPO:-$HOME/GitHub/boss-os}" && npm run -s vault:run -- node "$BIN/duty-pause.mjs" "$1" "$2") </dev/null 2>&1 | tail -n 1
+  return "${PIPESTATUS[0]}"
+}
+is_duty() { [[ "$1" =~ ^duty_[a-z0-9_]+$ ]]; }
+known_job() { # a launchd label this Mac knows: loaded, or a file in LaunchAgents (or its paused folders)
+  [[ "$1" =~ ^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$ ]] || return 1
+  "$LCTL" print "$DOM/$1" >/dev/null 2>&1 && return 0
+  local f; for f in "$AGENTS/$1.plist" "$AGENTS.paused/$1.plist" "$AGENTS"/paused-*/"$1.plist"; do [ -f "$f" ] && return 0; done
+  return 1
+}
+line_of() { [ -f "$LIST" ] && awk -F'\t' -v l="$1" '$1 == l' "$LIST" | tail -n 1; }
+lock() {
+  local _; for _ in $(seq 1 50); do mkdir "$LIST.lock" 2>/dev/null && { trap 'rmdir "$LIST.lock" 2>/dev/null' EXIT; return 0; }; sleep 0.2; done
+  echo "NAMED STOP [PAUSED_LIST_BUSY] another pause holds $LIST.lock; nothing changed"; exit 3
+}
+put_list() { # $1 the whole new list -> written atomically, or exit 3
+  mkdir -p "$(dirname "$LIST")" && printf '%s' "$1" > "$LIST.tmp" && mv -f "$LIST.tmp" "$LIST" ||
+    { echo "NAMED STOP [PAUSED_LIST_UNWRITABLE] $LIST could not be written; nothing changed"; exit 3; }
+}
+
+[ $# -ge 1 ] || usage
+case "$1" in
+  --list) exec "$BIN/paused-jobs" list ;;
+  --resume)
+    t="${2:-}"; [ -n "$t" ] && [ $# -eq 2 ] || usage
+    [ "$(cut -f2 <<<"$(line_of "$t")")" = retired ] && refuse JOB_RETIRED "$t is retired (gone for good); bringing it back is her call, by hand"
+    is_duty "$t" || known_job "$t" || refuse JOB_UNKNOWN "$t is neither a duty id (duty_…) nor a job this Mac knows; nothing changed"
+    if is_duty "$t"; then
+      lock
+      out="$(duty "$t" resume)"; rc=$?
+      [ $rc -eq 0 ] || { echo "${out:-NAMED STOP [DUTY_RESUME_FAILED] duty-pause exit $rc}"; exit 1; }
+      if [ -f "$LIST" ]; then
+        awk -F'\t' -v l="$t" '$1 != l' "$LIST" > "$LIST.tmp" && mv -f "$LIST.tmp" "$LIST" ||
+          { echo "NAMED STOP [PAUSED_LIST_UNWRITABLE] $t runs again in Boss OS, but its line could not be taken off $LIST"; exit 3; }
+      fi
+      say_log "resumed $t"
+      echo "$out"; echo "OUTPUT pause-job: $t resumed; its line is off the list"; exit 0
+    fi
+    out="$("${RESUME_PAUSED:-$BIN/resume-paused}" --now "$t" 2>&1)"; rc=$?
+    echo "$out" | tail -n 3
+    if [ $rc -eq 0 ] && "$LCTL" print "$DOM/$t" >/dev/null 2>&1 && ! "$BIN/paused-jobs" held "$t" >/dev/null 2>&1; then
+      say_log "resumed $t"; echo "OUTPUT pause-job: $t resumed: loaded again, off the list"; exit 0
+    fi
+    echo "NAMED STOP [RESUME_NOT_REAL] $t is not loaded again (resume-paused exit $rc)"; exit 1 ;;
+esac
+
+[ $# -eq 3 ] || usage
+t="$1" until="$2" why="$3"
+# the why: one line, no TAB (the list is TAB separated), 3 to 200 characters
+why="$(printf '%s' "$why" | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
+[ "${#why}" -ge 3 ] && [ "${#why}" -le 200 ] || refuse PAUSE_NO_WHY "say why in 3 to 200 characters (her words); nothing changed"
+case "$until" in
+  manual) ;;
+  [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])
+    python3 -c 'import datetime,sys; datetime.date.fromisoformat(sys.argv[1])' "$until" 2>/dev/null ||
+      refuse PAUSE_BAD_DATE "$until is not a real date; nothing changed"
+    [[ "$TODAY" < "$until" ]] || refuse PAUSE_BAD_DATE "$until is not after today ($TODAY, Central): a pause must end on a later day; nothing changed" ;;
+  *) refuse PAUSE_BAD_DATE "until must be YYYY-MM-DD or manual (got '$until'); nothing changed" ;;
+esac
+never_set="$(sed -n 's/^NEVER_PAUSE="\(.*\)"$/\1/p' "$BIN/paused-jobs")"
+[ -n "$never_set" ] || { echo "NAMED STOP [NEVER_PAUSE_UNREAD] the never-paused set in $BIN/paused-jobs could not be read; nothing changed"; exit 1; }
+[[ " $never_set " == *" $t "* ]] && refuse NEVER_PAUSE "$t is never paused (it is how every land is proven, or how paused jobs come back); nothing changed"
+is_duty "$t" || known_job "$t" || refuse JOB_UNKNOWN "$t is neither a duty id (duty_…) nor a job this Mac knows (loaded, or a file in $AGENTS); nothing changed"
+lock
+if [ -e "$LIST" ] && [ ! -r "$LIST" ]; then echo "NAMED STOP [PAUSED_LIST_UNREADABLE] $LIST cannot be read; nothing changed"; exit 3; fi
+[ "$(cut -f2 <<<"$(line_of "$t")")" = retired ] && refuse JOB_RETIRED "$t is retired (gone for good); its line is left as it is"
+before="$( [ -f "$LIST" ] && cat "$LIST"; echo x)"; before="${before%x}"   # kept byte for byte, to put back
+new="$( [ -f "$LIST" ] && awk -F'\t' -v l="$t" '$1 != l' "$LIST")"
+put_list "${new:+$new
+}$(printf '%s\t%s\t%s' "$t" "$until" "$why")
+"
+if is_duty "$t"; then
+  out="$(duty "$t" pause)"; rc=$?
+  if [ $rc -ne 0 ]; then
+    if [ -n "$before" ]; then put_list "$before"; else rm -f "$LIST"; fi
+    echo "${out:-NAMED STOP [DUTY_PAUSE_FAILED] duty-pause exit $rc}"; echo "NAMED STOP [PAUSE_NOT_REAL] $t was not paused in Boss OS; the list is as it was"
+    exit 1
+  fi
+  say_log "paused $t until $until: $why"
+  echo "$out"; echo "OUTPUT pause-job: $t paused until $until (Boss OS read back; on the list)"; exit 0
+fi
+out="$("${APPLY_PAUSES:-$BIN/apply-pauses}" 2>&1)"; rc=$?
+held="$("$BIN/paused-jobs" held "$t" 2>/dev/null)"
+if [ -n "$held" ] && ! "$LCTL" print "$DOM/$t" >/dev/null 2>&1 && [ ! -f "$AGENTS/$t.plist" ]; then
+  say_log "paused $t until $until: $why"
+  [ $rc -eq 0 ] || echo "note: apply-pauses also said: $(grep -m1 'NAMED STOP' <<<"$out" | cut -c1-240)"
+  echo "OUTPUT pause-job: $t paused until $until: unloaded, its file out of LaunchAgents, so a reboot cannot load it"; exit 0
+fi
+echo "$out" | grep -E 'NAMED STOP|RESUMER_NOT_LOADED|KEPT' | head -3
+echo "NAMED STOP [PAUSE_NOT_REAL] $t is on the list but still $( "$LCTL" print "$DOM/$t" >/dev/null 2>&1 && echo loaded || echo "has its file in LaunchAgents") (apply-pauses exit $rc)"
+exit 1

@@ -12,7 +12,8 @@
 //   wrangler         deploy / publish / versions deploy outside the repo's deploy script (`land`, `npm run deploy…`);
 //                    d1 execute --remote with DROP / DELETE / TRUNCATE; d1 delete / time-travel restore;
 //                    deleting a Worker, a KV namespace, an R2 bucket or a queue
-//   launchctl        unload / bootout / remove / disable of a com.seq.* job
+//   launchctl        unload / bootout / remove / disable of a com.seq.* job. To pause a job on her command an
+//                    agent runs ~/bin/pause-job (it writes the one paused list and makes it real), never launchctl
 //   gh repo delete; security delete-*-password; diskutil erase*
 //   gh pr create     a PR that changes a function a fix changed in the last 30 days, with no
 //                    `Patch or rebuild:` line naming that fix (her ruling 23 Nov 2026: asked when the PR opens,
@@ -232,7 +233,7 @@ export function verdict(line, { cwd = process.cwd(), env = { branchOf, dirtyOf }
     } else if (cmd === "git") why = gitProblem(a, cwd, env);
     else if (cmd === "launchctl") {
       if (["unload", "bootout", "remove", "disable"].includes(a[1]) && a.slice(2).some((x) => x.includes("com.seq.") || x.includes("$"))) {
-        why = `it stops a com.seq.* scheduled job (launchctl ${a[1]}); jobs are reloaded with ~/bin/install-launchd.sh or the repo's installer, never stopped by hand`;
+        why = `it stops a com.seq.* scheduled job (launchctl ${a[1]}); to pause a job on her command run ~/bin/pause-job <label|duty_id> <YYYY-MM-DD|manual> "<her words>" (resume: ~/bin/pause-job --resume <label|duty_id>); jobs are reloaded with ~/bin/install-launchd.sh, never stopped by hand`;
       }
     } else if (cmd === "gh" && a[1] === "repo" && a[2] === "delete") why = "it deletes a GitHub repository";
     else if (cmd === "gh" && a[1] === "run" && a[2] === "rerun") why = rerunProblem(a, env);
@@ -265,6 +266,7 @@ export const MUST_BLOCK = [
   "npx wrangler d1 execute WP_OS_DB --remote --command \"DELETE FROM prospects\"", "wrangler d1 execute db --remote --command='DROP TABLE x'", "wrangler d1 delete boss-os", "wrangler d1 time-travel restore db --timestamp=1",
   "wrangler r2 bucket delete media", "wrangler delete --name boss-os",
   "launchctl unload ~/Library/LaunchAgents/com.seq.ci-sweep.plist", "launchctl disable gui/501/$j", "gh run rerun 123 -R seq23/x", "launchctl bootout gui/501/com.seq.housekeeping",
+  "~/bin/pause-job com.seq.ci-sweep manual x && launchctl bootout gui/501/com.seq.ci-sweep", "bash -c 'launchctl remove com.seq.noelle'",
   "gh repo delete seq23/x --yes", "security delete-generic-password -s west-peek-os-vault", "diskutil eraseDisk APFS X disk2",
 ];
 export const MUST_PASS = [
@@ -272,7 +274,7 @@ export const MUST_PASS = [
   "git push -u origin phase1-drill-guard", "git push --force origin my-branch", "git status", "git reset --soft HEAD~1", "git clean -n",
   "wrangler deploy --dry-run", "npm run deploy:production", "~/bin/land 12", "npx wrangler d1 execute WP_OS_DB --local --command \"DELETE FROM x\"",
   "npx wrangler d1 execute WP_OS_DB --remote --command \"SELECT COUNT(*) FROM standing_duties\"", "npx wrangler d1 export WP_OS_DB --env production --remote --output /tmp/x.sql",
-  "launchctl list | grep com.seq.", "gh run rerun 456", "launchctl enable gui/501/$j", "launchctl kickstart gui/501/com.seq.housekeeping", "echo 'rm -rf ~' > notes.txt", "grep -n \"git push --force\" README.md",
+  "launchctl list | grep com.seq.", "gh run rerun 456", "~/bin/pause-job com.seq.ci-sweep 2026-12-20 \"her words\"", "/Users/x/bin/pause-job --resume duty_kdp_publish", "launchctl enable gui/501/$j", "launchctl kickstart gui/501/com.seq.housekeeping", "echo 'rm -rf ~' > notes.txt", "grep -n \"git push --force\" README.md",
 ];
 export function selfTest() {
   const cwd = `${HOME}/GitHub/boss-os`;

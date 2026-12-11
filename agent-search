@@ -13,6 +13,11 @@
 # 5M ingestion tokens per account) is billed. The guard reads the account's AI Search usage each morning and
 # switches the trial zone off at 80% of any allowance, or when it has not been able to read the usage on
 # two days running. A guard that cannot read never says "under the limit".
+# EVERY search-for-agents-* INSTANCE (11 Dec 2026): the switch-off also pauses every AI Search instance on the account
+# whose id starts search-for-agents- (PUT /accounts/<id>/ai-search/instances/<id> {"paused":true}, read back), and the
+# Notices line names each by its site. Until then the guard managed the trial zone only, so it said
+# USAGE_NOT_FROM_TRIAL every morning while 11 such instances (one per zone where the setting had been on) used 30M
+# ingestion tokens; they were paused by hand on 11 Dec. Other AI Search instances are never touched, only named.
 #
 # Usage is summed over the trailing 31 days, not the calendar month: the account's billing month starts on
 # its own day, and 31 trailing days always hold at least the current billing month's usage.
@@ -20,7 +25,8 @@
 # Secrets: CLOUDFLARE_AI_SEARCH_TOKEN and CLOUDFLARE_ACCOUNT_ID from the Boss OS vault. Run bare, the script
 # runs itself again under `npm run vault:run`. A missing token is NAMED STOP [ACCOUNT], exit 2.
 #
-# Exit codes: 0 done / under the limit; 1 COULDNT-CHECK or refused; 2 NAMED STOP; 3 guard switched the zone off.
+# Exit codes: 0 done / under the limit (or over, with everything it owns already paused); 1 COULDNT-CHECK or refused;
+#   2 NAMED STOP; 3 guard switched the zone and/or search-for-agents instances off.
 # Test seams (tests/test-agent-search.sh only): AGENT_SEARCH_CURL, AGENT_SEARCH_LAUNCHCTL, AGENT_SEARCH_NOTICE,
 # AGENT_SEARCH_STATE, AGENT_SEARCH_SITES, AGENT_SEARCH_TODAY, AGENT_SEARCH_NO_VAULT.
 set -uo pipefail
@@ -86,6 +92,17 @@ setting() { # $1 zone id -> on|off, rc 1 unknown
 set_setting() { # $1 zone id $2 on|off -> rc 0 only when a read-back shows the new value
   cf PATCH "/zones/$1/settings/search_for_agents" "{\"value\":\"$2\"}" >/dev/null || return 1
   [ "$(setting "$1")" = "$2" ]
+}
+
+# Every AI Search instance on the account: "<id><TAB><paused true|false><TAB><site>" per line; rc 1 when unreadable
+# (an error, a refused call, or more instances than one page holds: a partial list is never "all paused").
+instances() {
+  local b; b=$(cf GET "/accounts/$ACCOUNT/ai-search/instances?per_page=100") || return 1
+  printf '%s' "$b" | jq -r 'if (.result | type) != "array" or ((.result_info.total_count // 0) > (.result | length)) then error("list")
+    else .result[] | "\(.id)\t\(.paused == true)\t\(.search_for_agents.zone_name // .source // .id)" end' 2>/dev/null
+}
+pause_instance() { # $1 instance id -> rc 0 when the call was accepted (the caller reads the list back)
+  cf PUT "/accounts/$ACCOUNT/ai-search/instances/$1" '{"paused":true}' >/dev/null
 }
 
 # Account AI Search usage over the trailing 31 days. Prints "semantic fulltext tokens"; rc 1 when unreadable.
@@ -194,24 +211,50 @@ disable)
 
 guard)
   fails="$STATE/guard-fails"     # one line per UTC day the read failed, since the last good read
-  switch_off() { # $1 why, $2 'over' when usage read over the limit -> exit 3 when off, 2 when it could not be switched off or was already off
-    local id=""
-    # Already off: the usage is the account's, so it comes from AI Search instances the guard does not own
-    # (4 Dec 2026: 11 other instances kept ingesting while this zone had been off since 29 Nov, and the guard
-    # said "switched OFF" every morning). Saying so, never "switched off", is the only true line.
-    if [ "${2:-}" = over ] && [ -n "$TOKEN" ] && id=$(zone_id "$TRIAL_ZONE") && [ -n "$id" ] && [ "$(setting "$id")" = off ]; then
-      say "NAMED STOP [USAGE_NOT_FROM_TRIAL] $1, and $TRIAL_ZONE was already off"
-      notice "agent-search:elsewhere:$today" "AI Search use on the Cloudflare account is over the money guard's limit ($1), but Search for Agents on $TRIAL_ZONE was already off: the use is from other AI Search instances on the account, which this guard does not switch off. See Cloudflare, AI Search."
+  switch_off() { # $1 why, $2 'over' when usage read over the limit -> exit 3 when something was switched off now,
+    # 0 when over but everything this guard owns was already off and nothing else runs, 2 when anything could not be
+    # switched off or read, or other instances still run
+    local id="" lst="" iid p site paused_now="" stuck="" others="" sfa=0 zone_was_off="" zone_ok=""
+    # A. every search-for-agents-* instance: paused, then read back; any other running instance is only named
+    if [ -n "$TOKEN" ] && [ -n "$ACCOUNT" ] && lst=$(instances); then
+      while IFS=$'\t' read -r iid p site; do
+        [ -n "$iid" ] || continue
+        case "$iid" in
+          search-for-agents-*) sfa=$((sfa + 1)); [ "$p" = true ] || { pause_instance "$iid" || true; paused_now="$paused_now $site"; } ;;
+          *) [ "$p" = true ] || others="$others $site($iid)" ;;
+        esac
+      done <<<"$lst"
+      if [ -n "$paused_now" ]; then
+        if lst=$(instances); then
+          stuck=$(awk -F'\t' '$1 ~ /^search-for-agents-/ && $2 != "true" {printf " %s", $3}' <<<"$lst")
+        else stuck=" (the instance list could not be read back after the pause)"; fi
+      fi
+    else stuck=" (the AI Search instance list could not be read)"; fi
+    # B. the trial zone's own switch
+    if [ -n "$TOKEN" ] && id=$(zone_id "$TRIAL_ZONE") && [ -n "$id" ]; then
+      if [ "${2:-}" = over ] && [ "$(setting "$id")" = off ]; then zone_was_off=1; zone_ok=1
+      elif set_setting "$id" off; then zone_ok=1; fi
+    fi
+    if [ -n "$stuck" ] || [ -z "$zone_ok" ]; then
+      say "NAMED STOP [GUARD_COULDNT_SWITCH_OFF] $1; still running:${stuck:-}${zone_ok:+}$([ -z "$zone_ok" ] && printf ' %s (zone setting)' "$TRIAL_ZONE")"
+      notice "agent-search:stuck:$today" "Search for Agents money guard could NOT switch everything off ($1). Still running:${stuck:-}$([ -z "$zone_ok" ] && printf ' %s' "$TRIAL_ZONE"). Pause by hand: Cloudflare dashboard, AI Search (each search-for-agents instance), and $TRIAL_ZONE, Overview, Search for Agents."
       exit 2
     fi
-    if [ -n "$TOKEN" ] && id=$(zone_id "$TRIAL_ZONE") && [ -n "$id" ] && set_setting "$id" off; then
-      say "GUARD SWITCHED-OFF $TRIAL_ZONE: $1"
-      notice "agent-search:off:$today" "Search for Agents switched OFF on $TRIAL_ZONE by its money guard: $1. Turn it back on only after a look: agent-search enable $TRIAL_ZONE."
+    if [ -n "$paused_now" ] || [ -z "$zone_was_off" ]; then
+      say "GUARD SWITCHED-OFF $1:$([ -z "$zone_was_off" ] && printf ' %s zone setting;' "$TRIAL_ZONE")${paused_now:+ paused search-for-agents instances:$paused_now}${others:+; NOT ours, still running:$others}"
+      notice "agent-search:off:$today" "Search for Agents switched OFF by its money guard: $1.${paused_now:+ Paused AI Search instances (one per site):$paused_now.}${others:+ Other AI Search instances still running, not run by this guard:$others.} Turn it back on only after a look: agent-search enable $TRIAL_ZONE."
       exit 3
     fi
-    say "NAMED STOP [GUARD_COULDNT_SWITCH_OFF] $TRIAL_ZONE: $1, and the switch-off failed"
-    notice "agent-search:stuck:$today" "Search for Agents money guard could NOT switch off $TRIAL_ZONE ($1). Turn it off by hand: Cloudflare dashboard, $TRIAL_ZONE, Overview, Search for Agents."
-    exit 2
+    # Over the limit with nothing of ours running: the trailing 31 days still hold the use from before the pause, or
+    # another instance is using it. Say which, never "switched off".
+    if [ -n "$others" ]; then
+      say "NAMED STOP [USAGE_NOT_FROM_TRIAL] $1; every search-for-agents instance ($sfa) and $TRIAL_ZONE are off; still running, not this guard's:$others"
+      notice "agent-search:elsewhere:$today" "AI Search use on the Cloudflare account is over the money guard's limit ($1). Every search-for-agents instance ($sfa) and $TRIAL_ZONE are already off; these other AI Search instances still run and this guard does not pause them:$others. See Cloudflare, AI Search."
+      exit 2
+    fi
+    say "GUARD ALL-OFF $1: every search-for-agents instance ($sfa) and $TRIAL_ZONE are already off; the count is the trailing 31 days, so it falls as the older days leave the window"
+    notice "agent-search:all-off:${today%-*}" "AI Search use on the Cloudflare account is over the money guard's limit ($1) for the trailing 31 days, from before the pause; every search-for-agents instance ($sfa) and $TRIAL_ZONE are paused now, and nothing else runs. Nothing to do; this line is said once a month."
+    exit 0
   }
   if [ -n "$TOKEN" ] && [ -n "$ACCOUNT" ] && u=$(usage); then
     read -r sem ft tok <<<"$u"; rm -f "$fails"

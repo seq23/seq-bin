@@ -79,9 +79,39 @@ for u in "800 0 0" "0 800 0" "0 0 4000000" "5000 0 0"; do
   ok "guard at '$u' switches off, writes Notices, exit 3" '[ $rc -eq 3 ] && [ "$(setting)" = off ] && grep -q "agent-search:off:" "$T/notices" && ! echo "$out" | grep -q "GUARD UNDER"'
 done
 
-fresh off; run "$TOK" FAKE_USAGE="0 0 24988823" "$BIN/agent-search" guard
-ok "over the limit with the trial zone ALREADY off: USAGE_NOT_FROM_TRIAL, exit 2, never 'switched OFF'" \
-  '[ $rc -eq 2 ] && echo "$out" | grep -q "NAMED STOP \[USAGE_NOT_FROM_TRIAL\]" && ! echo "$out" | grep -q "SWITCHED-OFF" && grep -q "agent-search:elsewhere:" "$T/notices" && ! grep -q "agent-search:off:" "$T/notices"'
+# 5b. Every search-for-agents-* instance (11 Dec 2026: 11 of them used 30M tokens while the guard said
+# USAGE_NOT_FROM_TRIAL daily and managed only the trial zone). Instances: "<id> <paused> <site>".
+inst() { printf '%s\n' "$@" > "$T/f/instances"; }
+paused_of() { awk -v i="$1" '$1 == i {print $2}' "$T/f/instances"; }
+fresh off; inst "search-for-agents-aaa false wekeepyouspry.com" "search-for-agents-bbb false theindustryguides.com" "search-for-agents-ccc true westpeekproductions.com" "other-index false docs.example.com"
+run "$TOK" FAKE_USAGE="0 0 24988823" "$BIN/agent-search" guard
+ok "over the limit with the trial zone off but search-for-agents instances running: every one paused, exit 3" \
+  '[ $rc -eq 3 ] && [ "$(paused_of search-for-agents-aaa)$(paused_of search-for-agents-bbb)" = truetrue ] && echo "$out" | grep -q "GUARD SWITCHED-OFF"'
+ok "…the Notices line names each paused instance by its site" 'grep "agent-search:off:" "$T/notices" | grep -q "wekeepyouspry.com theindustryguides.com"'
+ok "…an instance that is not search-for-agents is never paused, only named" '[ "$(paused_of other-index)" = false ] && grep "agent-search:off:" "$T/notices" | grep -q "docs.example.com(other-index)"'
+ok "…an already paused one is not sent again" '! grep -q "PUT .*search-for-agents-ccc" "$T/f/calls"'
+fresh off; inst "search-for-agents-aaa true wekeepyouspry.com" "search-for-agents-bbb true theindustryguides.com"
+run "$TOK" FAKE_USAGE="0 0 24988823" "$BIN/agent-search" guard
+ok "over the limit with every one of ours already paused and nothing else running: ALL-OFF, exit 0, never 'switched OFF'" \
+  '[ $rc -eq 0 ] && echo "$out" | grep -q "GUARD ALL-OFF" && echo "$out" | grep -q "(2)" && ! echo "$out" | grep -q "SWITCHED-OFF" && grep -q "agent-search:all-off:2026-" "$T/notices"'
+run "$TOK" FAKE_USAGE="0 0 24988823" "$BIN/agent-search" guard
+ok "…said once a month, not every morning" '[ "$(grep -c "agent-search:all-off:" "$T/notices")" -eq 1 ]'
+fresh off; inst "search-for-agents-aaa true wekeepyouspry.com" "other-index false docs.example.com"
+run "$TOK" FAKE_USAGE="0 0 24988823" "$BIN/agent-search" guard
+ok "over the limit with ours off and ANOTHER instance running: USAGE_NOT_FROM_TRIAL naming it, exit 2, never 'switched OFF'" \
+  '[ $rc -eq 2 ] && echo "$out" | grep -q "NAMED STOP \[USAGE_NOT_FROM_TRIAL\].*docs.example.com(other-index)" && ! echo "$out" | grep -q "SWITCHED-OFF" && grep -q "agent-search:elsewhere:" "$T/notices"'
+for m in FAKE_INST=down FAKE_INST=paged; do
+  fresh off; inst "search-for-agents-aaa false wekeepyouspry.com"
+  run "$TOK" "$m" FAKE_USAGE="0 0 24988823" "$BIN/agent-search" guard
+  ok "the instance list unreadable ($m): GUARD_COULDNT_SWITCH_OFF, exit 2, never ALL-OFF or switched off" \
+    '[ $rc -eq 2 ] && echo "$out" | grep -q "GUARD_COULDNT_SWITCH_OFF" && ! echo "$out" | grep -qE "ALL-OFF|SWITCHED-OFF" && grep -q "agent-search:stuck:" "$T/notices"'
+done
+for m in FAKE_INST_PUT=denied FAKE_INST_PUT=ignored; do
+  fresh on; inst "search-for-agents-aaa false wekeepyouspry.com"
+  run "$TOK" "$m" FAKE_USAGE="900 0 0" "$BIN/agent-search" guard
+  ok "a pause the API refuses or does not apply ($m): GUARD_COULDNT_SWITCH_OFF naming the site, exit 2" \
+    '[ $rc -eq 2 ] && echo "$out" | grep -q "GUARD_COULDNT_SWITCH_OFF.*wekeepyouspry.com" && ! echo "$out" | grep -q "SWITCHED-OFF"'
+done
 
 fresh off; run "$TOK" FAKE_USAGE=errors AGENT_SEARCH_TODAY=2026-12-02 "$BIN/agent-search" guard
 run "$TOK" FAKE_USAGE=errors AGENT_SEARCH_TODAY=2026-12-03 "$BIN/agent-search" guard

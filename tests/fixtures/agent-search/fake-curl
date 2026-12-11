@@ -7,6 +7,9 @@
 #   FAKE_SETTING_READ=denied  GET of the setting answers 403 (a token without Zone Settings)
 #   FAKE_USAGE          "<semantic> <fulltext> <tokens>" | errors | errors_with_data | partial | noaccount
 #   FAKE_SEARCH         the code /.well-known/search answers once on (default 200)
+#   $FAKE_DIR/instances AI Search instances, one "<id> <paused true|false> <site>" per line (none when missing)
+#   FAKE_INST=down      the instance list answers 500 · FAKE_INST=paged: total_count past the page
+#   FAKE_INST_PUT=denied the pause answers 403 · FAKE_INST_PUT=ignored: success, but nothing changes
 out=""; fmt=""; method=GET; data=""; url=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -35,6 +38,21 @@ case "$url" in
           else v=$(printf '%s' "$data" | jq -r .value); echo "$v" > "$FAKE_DIR/setting"; body="{\"success\":true,\"result\":{\"id\":\"search_for_agents\",\"value\":\"$v\"}}"; fi
         elif [ "${FAKE_SETTING_READ:-}" = denied ]; then code=403; body='{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}'
         else body="{\"success\":true,\"result\":{\"id\":\"search_for_agents\",\"value\":\"$setting\"}}"; fi ;;
+      */ai-search/instances\?per_page=100)
+        if [ "${FAKE_INST:-}" = down ]; then code=500; body='{"success":false}'
+        else
+          [ -f "$FAKE_DIR/instances" ] || : > "$FAKE_DIR/instances"
+          body=$(awk -v paged="${FAKE_INST:-}" 'NF { printf "%s{\"id\":\"%s\",\"paused\":%s,\"search_for_agents\":{\"zone_name\":\"%s\"}}", (n++ ? "," : ""), $1, $2, $3 }
+            END { printf "], \"result_info\":{\"total_count\":%d}}", (paged == "paged" ? n + 100 : n) }' "$FAKE_DIR/instances" 2>/dev/null)
+          body="{\"success\":true,\"result\":[$body"
+        fi ;;
+      */ai-search/instances/*)
+        iid=${url##*/}
+        if [ "${FAKE_INST_PUT:-}" = denied ]; then code=403; body='{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}'
+        else
+          [ "${FAKE_INST_PUT:-}" = ignored ] || awk -v i="$iid" '$1 == i { $2 = "true" } { print }' "$FAKE_DIR/instances" > "$FAKE_DIR/instances.tmp" && mv "$FAKE_DIR/instances.tmp" "$FAKE_DIR/instances"
+          body='{"success":true,"result":{}}'
+        fi ;;
       */graphql)
         case "${FAKE_USAGE:-0 0 0}" in
           errors) body='{"data":null,"errors":[{"message":"not authorized for that account"}]}' ;;

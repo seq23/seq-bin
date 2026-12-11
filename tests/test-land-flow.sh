@@ -1216,11 +1216,28 @@ check "…and prints the Not built section word for word between its markers" ev
 run_land approvalprep
 check "…a re-run on the merged PR adds no second OUTCOME-CHECK line" eval '[ "$(outcome_lines)" -eq 1 ]'
 check "…a next-day Outcome starts no same-day check at land" eval '! grep -q -- "--same-day seq23/approvalprep#7" "$W/plc-default-calls" 2>/dev/null'
+check "…and that re-run still prints its post-land line, the earlier land's due day, starting nothing (f1rvdn, 10 Dec 2026)" eval '[ "$RC" -eq 0 ] && has "is already MERGED" && has "OUTCOME: check due 2026-11-25 — recorded by an earlier land"'
+# A LAND THAT MERGED AND THEN STOPPED (Open Loops f1rvdn, 10 Dec 2026): its exit trap never ran green, so no line was
+# written; the re-run found the PR merged and skipped the description, so the live check was owed and written nowhere.
+handoff_fixture; fixture approvalprep; : > "$FAKE/merged"; rm -f "$LAND_DUE_FILE" "$W/plc-default-calls"
+echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"Outcome: Noelle acts on her decisions — check: grep -c acted ~/Library/Logs/noelle.log — expect: >= 3\n\n## Not built\nNothing cut.'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
+run_land approvalprep
+check "re-run on a PR merged by a land that stopped: rc 0, nothing merged again, ONE OUTCOME-CHECK DUE line from its description, and the OUTCOME line printed" eval '[ "$RC" -eq 0 ] && has "is already MERGED" && ! merge_called && [ "$(outcome_lines)" -eq 1 ] && due_list | grep -qF -- "- OUTCOME-CHECK DUE seq23/approvalprep#7 $MERGESHA — task:noelle-levers by:2026-11-25 expect:>=3 — outcome: Noelle acts on her decisions — check: grep -c acted ~/Library/Logs/noelle.log" && has "OUTCOME: check due 2026-11-25 — Noelle acts on her decisions"'
+perl -pi -e 's{^- OUTCOME-CHECK DUE (seq23/approvalprep#7 .*)$}{- OUTCOME-CHECK COULDNT $1 → https://x}' "$LAND_DUE_FILE"
+run_land approvalprep
+check "…a re-run after its COULDN'T CHECK verdict adds no fresh DUE line (a second verdict) and says it was judged" eval '[ "$RC" -eq 0 ] && [ "$(outcome_lines)" -eq 0 ] && [ "$(in_list "^- OUTCOME-CHECK COULDNT seq23/approvalprep#7 ")" -eq 1 ] && has "OUTCOME: judged COULDNT since an earlier land"'
+handoff_fixture; fixture approvalprep; : > "$FAKE/merged"; rm -f "$LAND_DUE_FILE"; touch "$FAKE/no-outcome"
+echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"","comments":[]}' > "$FAKE/pr-meta"
+run_land approvalprep
+check "…a merged PR with no Outcome is never refused: rc 0, a check the checker infers, saying why" eval '[ "$RC" -eq 0 ] && due_list | grep -qF -- "- OUTCOME-CHECK DUE seq23/approvalprep#7 $MERGESHA — task:noelle-levers by:2026-11-25 expect:infer — outcome: UNDECLARED (merged before this run of land read it) — check: infer"'
+rm -f "$FAKE/no-outcome"
 # SAME DAY (4 Dec 2026): an Outcome due the day it lands is checked right after the deploy, from land's exit trap.
 handoff_fixture; fixture approvalprep; rm -f "$W/plc-default-calls"
 echo '{"files":[{"path":"src/page.ts"}],"labels":[],"body":"Outcome: the page answers 200 — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n## Not built\nNothing cut.'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep
 check "same day: the line is due today, and land starts post-land-check --same-day for it once the land ended green" eval '[ "$RC" -eq 0 ] && due_list | grep -qF -- "- OUTCOME-CHECK DUE seq23/approvalprep#7 $MERGESHA — task:noelle-levers by:2026-11-24 expect:>=1 — outcome: the page answers 200" && plc_wait "$W/plc-default-calls" "^--same-day seq23/approvalprep#7$" && has "same-day outcome check started"'
+rm -f "$W/plc-default-calls"; run_land approvalprep
+check "…a same-day re-run on the merged PR starts no second same-day check" eval '[ "$RC" -eq 0 ] && has "OUTCOME: check due 2026-11-24 — recorded by an earlier land" && sleep 0.5 && [ ! -s "$W/plc-default-calls" ]'
 handoff_fixture; fixture approvalprep
 echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"Outcome: Noelle acts — check: echo ok && curl -s -d x=1 https://e.x/api | wc -l — expect: >= 1\n\n## Not built\nNothing cut.'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep

@@ -1973,24 +1973,21 @@ operated_ui_files() { grep -E '(^|/)src/client/|\.(tsx|jsx|vue|svelte)$' | grep 
 # and collects every problem, so one run of land, or of the read-only `land --check <pr>`, lists everything a
 # description still lacks, each with the line to add (problems_print). Her bypass is never blocked by forms,
 # outcome or not-built: they are recorded UNDECLARED and their live checks are still owed.
-body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carries --owner
-  # Called WITHOUT a subshell. Sets BODY_PROBLEMS (problem lines), BODY_NOTES (what land says on a pass), BODY_UNREAD
-  # (why it could not read), FORMS_DUE, OUTCOME_DUE and NOT_BUILT. rc 0 nothing to fix | 1 problems | 75 could not read.
-  local out rc text base bypass="" formfiles jobs today ui live
-  BODY_PROBLEMS=""; BODY_WARNINGS=""; BODY_NOTES=""; BODY_UNREAD=""; FORMS_DUE=""; OUTCOME_DUE=""; NOT_BUILT=""
-  body_add() { BODY_PROBLEMS="${BODY_PROBLEMS:+$BODY_PROBLEMS
+# The post-land checks a land owes (forms, outcome), read from the description. Sets FORMS_DUE and OUTCOME_DUE, and
+# calls body_add / body_note (body_gates defines them). $4 is why the description may go undeclared ("owner bypass",
+# or a merged PR's re-run): then nothing is refused and an undeclared Outcome becomes a check the checker infers.
+body_add() { BODY_PROBLEMS="${BODY_PROBLEMS:+$BODY_PROBLEMS
 }$(problem "$1" "$2")"; }
-  body_note() { BODY_NOTES="${BODY_NOTES:+$BODY_NOTES
+body_note() { BODY_NOTES="${BODY_NOTES:+$BODY_NOTES
 }$1"; }
-  # Her bypass (this run's --owner, or the Owner override line) never applies to a protected PR (pr_owner_override).
-  if ! trusted_review_required <<<"$3"; then { [ -n "${4:-}" ] || pr_owner_override <<<"$3"; } && bypass=1; fi
-  # Review class, the reviewer's PASS, mutation proof, patch or rebuild.
-  out="$(gate_pr "$1" "$2" "$3")"; rc=$?
-  [ "$rc" -eq 75 ] && { BODY_UNREAD="$out"; [ -n "$out" ] || BODY_UNREAD="the commits of PR #$1 could not be read"; return 75; }
-  [ "$rc" -eq 0 ] || BODY_PROBLEMS="$out"
-  text="$(owner_text <<<"$3")"
-  git cat-file -e "$2^{commit}" 2>/dev/null || git fetch -q origin "pull/$1/head" 2>/dev/null
-  base="$(git merge-base origin/main "$2" 2>/dev/null || echo origin/main)"
+pr_live_files() { # stdin: PR view JSON -> the files that change live behaviour (live_files); a cut-short file list counts as live
+  local j live; j="$(cat)"; live="$(jq -r '.files[]?.path' <<<"$j" | live_files)"
+  [ "$(jq -r '(.files | length) < (.changedFiles // 0)' <<<"$j")" = true ] && live="${live:+$live
+}(GitHub cut the file list short: unread files count as live)"
+  printf '%s' "$live"
+}
+post_land_dues() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "" | why undeclared is let through  $5 body + owner comments  $6 base sha
+  local out rc formfiles jobs today live text="$5" base="$6"
   # Forms (gate_forms): a safety check, read under her bypass too. NO FORMS LINE IS NOT A STOP BY ITSELF (her words
   # 27 Nov 2026: "not eveyrhting has a fucking form and does not need a test"): a PR whose diff touches no form needs
   # no Forms: line and no form test. Only a PR whose diff DOES touch a form and says nothing is stopped.
@@ -2000,9 +1997,10 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
   else
     formfiles="$(jq -r '.files[]?.path' <<<"$3" | form_files "$2" "$base" | paste -sd' ' -)"
     if [ -z "$formfiles" ]; then body_note "forms: no Forms: line; the diff touches no form, so no form test runs"
-    elif [ -n "$bypass" ]; then
-      FORMS_DUE="undeclared (landed under her bypass; the diff touches $formfiles)"
-      body_note "forms: undeclared under her bypass; the diff touches $formfiles, so the form is proven on production right after the deploy"
+    elif [ -n "$4" ]; then
+      if [ "$4" = "owner bypass" ]; then FORMS_DUE="undeclared (landed under her bypass; the diff touches $formfiles)"
+      else FORMS_DUE="undeclared ($4; the diff touches $formfiles)"; fi
+      body_note "forms: undeclared ($4); the diff touches $formfiles, so the form is proven on production right after the deploy"
     else body_add FORMS_UNDECLARED "the diff touches a form ($formfiles). $out"; fi
   fi
   # Outcome and Not built (outcome_parse, gate_not_built): safety checks, read under her bypass too, which is never
@@ -2011,21 +2009,35 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
   [ "$(jq -r '(.files | length) < (.changedFiles // 0)' <<<"$3")" = true ] && jobs="${jobs:+$jobs
 }(GitHub cut the file list short: unread files count as a job)"
   today="${LAND_TODAY:-$(TZ=America/Chicago date +%F)}"
-  live="$(jq -r '.files[]?.path' <<<"$3" | live_files)"
-  [ "$(jq -r '(.files | length) < (.changedFiles // 0)' <<<"$3")" = true ] && live="${live:+$live
-}(GitHub cut the file list short: unread files count as live)"
+  live="$(pr_live_files <<<"$3")"
   out="$(outcome_parse "$1" "$text" "$jobs" "$today" "$live")"; rc=$?
   if [ "$rc" -eq 0 ] && [ "${out%%$'\t'*}" != none ]; then
     OUTCOME_DUE="$out"; body_note "outcome: $(cut -f3 <<<"$out") — checked live by post-land-check from $(cut -f1 <<<"$out") (expect >= $(cut -f2 <<<"$out"))"
   elif [ "$rc" -eq 0 ]; then
     # EVERY LAND ENDS IN ONE POSTED VERDICT (4 Dec 2026): "none" too, as COULDN'T CHECK naming why, posted right after the land.
     OUTCOME_DUE="$today	none	$(cut -f2- <<<"$out")	none"; body_note "outcome: none (a docs-only or test-only diff); her Notices line gets COULDN'T CHECK with the reason once it lands"
-  elif [ -n "$bypass" ]; then
+  elif [ -n "$4" ]; then
     [ "$rc" -eq 3 ] && body_note "outcome check refused, never run: $out"
-    body_note "Outcome: UNDECLARED (owner bypass)"
-    OUTCOME_DUE="$(python3 -c 'import datetime,sys; print(datetime.date.fromisoformat(sys.argv[1]) + datetime.timedelta(days=1))' "$today")	infer	UNDECLARED (owner bypass)	infer"
+    body_note "Outcome: UNDECLARED ($4)"
+    OUTCOME_DUE="$(python3 -c 'import datetime,sys; print(datetime.date.fromisoformat(sys.argv[1]) + datetime.timedelta(days=1))' "$today")	infer	UNDECLARED ($4)	infer"
   elif [ "$rc" -eq 3 ]; then body_add OUTCOME_CHECK_NOT_READ_ONLY "$out"
   else body_add OUTCOME_UNDECLARED "$out"; fi
+}
+body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carries --owner
+  # Called WITHOUT a subshell. Sets BODY_PROBLEMS (problem lines), BODY_NOTES (what land says on a pass), BODY_UNREAD
+  # (why it could not read), FORMS_DUE, OUTCOME_DUE and NOT_BUILT. rc 0 nothing to fix | 1 problems | 75 could not read.
+  local out rc text base bypass="" ui live
+  BODY_PROBLEMS=""; BODY_WARNINGS=""; BODY_NOTES=""; BODY_UNREAD=""; FORMS_DUE=""; OUTCOME_DUE=""; NOT_BUILT=""
+  # Her bypass (this run's --owner, or the Owner override line) never applies to a protected PR (pr_owner_override).
+  if ! trusted_review_required <<<"$3"; then { [ -n "${4:-}" ] || pr_owner_override <<<"$3"; } && bypass=1; fi
+  # Review class, the reviewer's PASS, mutation proof, patch or rebuild.
+  out="$(gate_pr "$1" "$2" "$3")"; rc=$?
+  [ "$rc" -eq 75 ] && { BODY_UNREAD="$out"; [ -n "$out" ] || BODY_UNREAD="the commits of PR #$1 could not be read"; return 75; }
+  [ "$rc" -eq 0 ] || BODY_PROBLEMS="$out"
+  text="$(owner_text <<<"$3")"
+  git cat-file -e "$2^{commit}" 2>/dev/null || git fetch -q origin "pull/$1/head" 2>/dev/null
+  base="$(git merge-base origin/main "$2" 2>/dev/null || echo origin/main)"
+  post_land_dues "$1" "$2" "$3" "${bypass:+owner bypass}" "$text" "$base"
   out="$(gate_not_built "$1" "$text")"; rc=$?
   if [ "$rc" -eq 0 ]; then NOT_BUILT="$out"
   elif [ -n "$bypass" ]; then NOT_BUILT="UNDECLARED (owner bypass)"
@@ -2044,6 +2056,7 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
     --repo "$(jq -r '.url // "" | capture("github.com/(?<r>[^/]+/[^/]+)/").r // ""' <<<"$3")" \
     --created "$(jq -r '.createdAt // ""' <<<"$3")" --owner-words "${OWNER_WORDS:-}" 2>&1)
   rm -f "$qf"
+  live="$(pr_live_files <<<"$3")"
   if [ -n "$live" ]; then
     out="$(gate_self_review "$1" "$text" "$live")"; rc=$?
     if [ "$rc" -ne 0 ]; then
@@ -2094,11 +2107,13 @@ warnings_print() { # $1 PR; stdin: warning lines -> each, with the line that wou
 # post-land-check reads that list nightly, runs the check, then turns DUE into DONE or FAIL. It is never a row on
 # her Open Loops list (her ruling 22 Nov 2026, on Monday's list: "they should have been done today and
 # 0 out"; that list is only her decisions, money, her-only accounts and waits on someone else). A re-run
-# on the same PR adds no second line (nor after its DUE was turned into DONE). A line that cannot be written is NAMED STOP [ENG_CHECK_NOT_NOTED],
+# on the same PR adds no second line (nor after its DUE was turned into DONE, FAIL or COULDNT): it prints the line already
+# there and sets NOTED_BEFORE to it, so its callers start no second check. A line that cannot be written is NAMED STOP [ENG_CHECK_NOT_NOTED],
 # exit 4: the PR IS landed but its check is not noted, so it never ends a silent 0.
 LAND_RC_ENG_CHECK_NOT_NOTED=4
 note_eng_check() { # $1 why no reviewer saw it: bypass | unreviewed
   local slug sha line out how due_file="${LAND_DUE_FILE:-$HOME/Work/tasks/post-land-checks.md}"
+  NOTED_BEFORE=""
   case "${1:-bypass}" in
     unreviewed) how="landed on green CI with no reviewer's PASS (Fast PRs)" ;;
     *) how="landed under her bypass" ;;
@@ -2114,15 +2129,19 @@ path, key, line = sys.argv[1], sys.argv[2], sys.argv[3]
 lock = open(os.path.join(os.environ.get("TMPDIR", "/tmp"), "handoff-md.lock"), "w"); fcntl.flock(lock, fcntl.LOCK_EX)
 doc = open(path, encoding="utf-8").read() if os.path.exists(path) else "# Post-land checks\n\nOne line per check a land still owes. `land` adds a line; `post-land-check` runs it and turns DUE into DONE or FAIL. Never hand-delete a DUE line.\n\n"
 kind = line.split(" DUE ", 1)[0]
-if re.search(r"(?m)^- " + re.escape(kind) + " (DUE|DONE|FAIL) " + re.escape(key) + " ", doc):
-    print(kind + " for " + key + " is already in " + path); sys.exit(0)
+m = re.search(r"(?m)^- " + re.escape(kind) + " (DUE|DONE|FAIL|COULDNT) " + re.escape(key) + " .*$", doc)
+if m: print("ALREADY\t" + m.group(0)[2:]); sys.exit(0)
 os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
 tmp = path + ".land.tmp"
 with open(tmp, "w", encoding="utf-8") as f:
     f.write(doc + ("" if doc.endswith("\n") else "\n") + "- " + line + "\n"); f.flush(); os.fsync(f.fileno())
 os.replace(tmp, path)
 print(line + "  (in " + path + ")")
-' "$due_file" "$slug#$PR" "$line" 2>&1)"; then echo "     $out"; return 0; fi
+' "$due_file" "$slug#$PR" "$line" 2>&1)"; then
+    if [[ "$out" == ALREADY$'\t'* ]]; then NOTED_BEFORE="${out#ALREADY$'\t'}"; echo "     already in $due_file (an earlier land): ${NOTED_BEFORE:0:240}"
+    else echo "     $out"; fi
+    return 0
+  fi
   printf '\n\033[31;1mNAMED STOP [ENG_CHECK_NOT_NOTED] #%s LANDED, but its post-land check was NOT written to %s: %s\nAdd this line to %s by hand:\n  - %s\033[0m\n' \
     "$PR" "$due_file" "$(tail -1 <<<"$out")" "$due_file" "$line"
   return 1
@@ -2137,6 +2156,7 @@ note_form_proof() { # $1 the forms touched (from gate_forms), or "undeclared (�
   sha="${MERGESHA:-$(gh pr view "$PR" --json mergeCommit -q '.mergeCommit.oid // empty' 2>/dev/null)}"
   line="FORM-PROOF DUE $slug#$PR ${sha:-merge-sha-unread} — forms: $1; deployed $(TZ=America/Chicago date '+%d %b %Y %H:%M CT'); a marked TEST submission on production proves each one"
   LAND_ENG_LINE="$line" note_eng_check line || return 1
+  [ -z "$NOTED_BEFORE" ] || { echo "     production form proof: $(cut -d' ' -f2 <<<"$NOTED_BEFORE") since an earlier land; no second TEST submission"; return 0; }
   if [ -x "$runner" ]; then
     nohup "$runner" --now "$slug#$PR" >/dev/null 2>&1 </dev/null &
     echo "     production form proof started (post-land-check --now $slug#$PR; log ~/Work/tasks/logs/post-land-check.log)"
@@ -2155,6 +2175,14 @@ note_outcome_check() { # $1 "<by>\t<N|infer>\t<outcome>\t<check|infer>" (outcome
   case "$n" in infer|none) ;; *) n=">=$n" ;; esac
   line="OUTCOME-CHECK DUE $slug#$PR ${sha:-merge-sha-unread} — task:${LAND_TASK:--} by:$by expect:$n — outcome: $(printf %s "$out" | tr '\n' ' ') — check: $(printf %s "$cmd" | tr '\n' ' ')"
   LAND_ENG_LINE="$line" note_eng_check line || return 1
+  if [ -n "$NOTED_BEFORE" ]; then # a re-run: the line an earlier land wrote is the one that counts, said in the same words
+    case "$NOTED_BEFORE" in
+      "OUTCOME-CHECK DUE "*"expect:none "*) echo "     OUTCOME: none declared; its COULDN'T CHECK verdict is owed from the earlier land's line" ;;
+      "OUTCOME-CHECK DUE "*) echo "     OUTCOME: check due $(grep -oE 'by:[0-9]{4}-[0-9]{2}-[0-9]{2}' <<<"$NOTED_BEFORE" | head -1 | cut -d: -f2) — recorded by an earlier land; no second check is started" ;;
+      *) echo "     OUTCOME: judged $(cut -d' ' -f2 <<<"$NOTED_BEFORE") since an earlier land; nothing more is owed" ;;
+    esac
+    return 0
+  fi
   # SAME DAY (her yes 4 Dec 2026: "anything that works on request gets its live check the same day it lands"). This runs in
   # land's exit trap, after the deploy and smoke ended green, so the check never reads the old deploy. A line due today
   # (`by: same day`, or Outcome: none) is checked now, detached, with one retry 10 minutes on; post-land-check posts ONE verdict.
@@ -2245,11 +2273,32 @@ fi
 # a merged PR — which this script answered "UNKNOWN/UNKNOWN — not landing", so the card never went
 # DONE for a change that was live. A merged PR skips verify+merge and goes straight to watching the
 # merge commit's run on main and deploying, which is the only work still owed.
+# A RE-RUN STILL OWES ITS POST-LAND LINES (Open Loops f1rvdn, 10 Dec 2026). A first land that merged and then stopped
+# (a red deploy, a lost answer) never ended green, so its exit trap wrote no OUTCOME-CHECK or FORM-PROOF line; the
+# re-run skipped the description, so the PR's live check was owed and written nowhere, and the re-run printed no
+# OUTCOME line. Now the re-run reads the description as a first land does (post_land_dues), never refusing (the PR is
+# merged), and the exit trap writes each line once, or prints the one an earlier land wrote, with its verdict.
+merged_dues() {
+  local text base
+  BODY_PROBLEMS=""; BODY_NOTES=""; FORMS_DUE=""; OUTCOME_DUE=""
+  if PRMETA="$(gh_read '^\{' pr view "$PR" --json files,body,comments,author,commits,labels,url,createdAt,changedFiles,additions,deletions,headRefName,headRefOid)"; then
+    HEAD="$(jq -r '.headRefOid // ""' <<<"$PRMETA")"; text="$(owner_text <<<"$PRMETA")"
+    git cat-file -e "$HEAD^{commit}" 2>/dev/null || git fetch -q origin "pull/$PR/head" 2>/dev/null
+    base="$(git merge-base origin/main "$HEAD" 2>/dev/null || echo origin/main)"
+    post_land_dues "$PR" "$HEAD" "$PRMETA" "merged before this run of land read it" "$text" "$base"
+  else # unread: one check too many, never one too few
+    PRMETA=""
+    OUTCOME_DUE="$(python3 -c 'import datetime,sys; print(datetime.date.fromisoformat(sys.argv[1]) + datetime.timedelta(days=1))' "${LAND_TODAY:-$(TZ=America/Chicago date +%F)}")	infer	UNDECLARED (its description could not be read at the re-run)	infer"
+    BODY_NOTES="Outcome: UNDECLARED (PR #$PR's description could not be read: $(gh_err | head -1)); the checker infers its check"
+  fi
+  [ -z "$BODY_NOTES" ] || while IFS= read -r BODY_NOTE; do say "    $BODY_NOTE"; done <<<"$BODY_NOTES"
+}
 PRSTATE="$(gh pr view "$PR" --json state,mergeCommit -q '.state+"/"+(.mergeCommit.oid // "")' 2>/dev/null)"
 if [ "${PRSTATE%%/*}" = "MERGED" ]; then
   MERGESHA="${PRSTATE##*/}"
   say "1/5  PR #$PR is already MERGED as ${MERGESHA:0:7} — verifying main and the deploy for it, nothing to merge"
   ALREADY_MERGED=1
+  merged_dues
 else
   ALREADY_MERGED=""
 fi

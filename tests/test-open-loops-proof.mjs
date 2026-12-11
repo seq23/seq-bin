@@ -117,6 +117,8 @@ const LIST = [
   "- FORM-PROOF DUE seq23/seq-bin#305 abc — forms: x",
 ].join("\n");
 
+const WPOS_682_DUE = "- OUTCOME-CHECK DUE seq23/west-peek-os#682 375305e770c8cb3d0ad21489ff74988b0dfd6777 — task:- by:2026-12-09 expect:none — outcome: none — the wording of one status email and a card title; nothing scheduled or produced changes. — check: none";
+
 test("readDue: only OUTCOME-CHECK DUE lines, one per PR; DONE, FAIL and other kinds make nothing", () => {
   const { due, unread, outcomeLines } = readDue(LIST);
   assert.deepEqual(due.map((d) => d.pr), ["seq23/seq-bin#301", "seq23/p-n-p#7"]);
@@ -127,6 +129,11 @@ test("readDue: only OUTCOME-CHECK DUE lines, one per PR; DONE, FAIL and other ki
   // 5 Dec 2026: post-land-check writes COULDNT as a verdict; it was read as unknown, so every land logged OPEN_LOOPS_SYNC_FAILED.
   const couldnt = readDue("- OUTCOME-CHECK COULDNT seq23/seq-bin#7 abc — task:t by:2026-12-05 expect:>=1 — outcome: o — check: grep -c x ~/a → https://x");
   assert.equal(couldnt.unread.length, 0, "COULDNT is a final verdict, never unread"); assert.equal(couldnt.due.length, 0);
+  // 10 Dec 2026: west-peek-os #682's real line, as land wrote it for `Outcome: none`. It owes no row, and is never unread.
+  const n = readDue(WPOS_682_DUE);
+  assert.deepEqual(n.unread, [], "an Outcome: none DUE line is land's own shape, never unread"); assert.equal(n.due.length, 0); assert.equal(n.owesNone, 1);
+  const noneOdd = readDue("- OUTCOME-CHECK DUE seq23/x#1 abc — task:- by:2026-12-09 expect:none — outcome: none — x — check: grep -c x ~/a");
+  assert.equal(noneOdd.unread.length, 1, "expect:none with a real check is out of shape: unread, never skipped");
 });
 
 test("syncActions: the row's fields; a row naming the PR, open or closed, in any section, means none", () => {
@@ -211,7 +218,12 @@ test("sync Rule 0: a non-empty list read as nothing is a NAMED STOP, exit 3, not
   assert.equal(part.status, 3, part.out); assert.match(part.out, /NAMED STOP \[SYNC_LINES_UNREAD\]/); assert.match(part.out, /OPEN_LOOPS CREATED seq23\/seq-bin#310/);
   const done = await runSync(f.origin, listFile("- OUTCOME-CHECK DONE seq23/seq-bin#302 abc — task:j by:2026-11-26 expect:>=1 — outcome: o — check: c → u\n"));
   assert.equal(done.status, 0, done.out); assert.match(done.out, /OPEN_LOOPS SYNC 0 due/);
+  // 10 Dec 2026, the land-after syncs after west-peek-os #682 landed: its Outcome: none line beside a real DUE line.
+  const wpos = await runSync(f.origin, listFile(`${DUE("seq23/seq-bin#311")}\n${WPOS_682_DUE}\n`));
+  assert.equal(wpos.status, 0, wpos.out); assert.doesNotMatch(wpos.out, /NAMED STOP/); assert.match(wpos.out, /OPEN_LOOPS CREATED seq23\/seq-bin#311/);
+  const onlyNone = await runSync(f.origin, listFile(`${WPOS_682_DUE}\n`));
+  assert.equal(onlyNone.status, 0, onlyNone.out); assert.match(onlyNone.out, /OPEN_LOOPS SYNC 0 due: .*owes none \(1 declared Outcome: none\)/);
   const missing = await runSync(f.origin, path.join(dir, "nope.md")); await f.close();
   assert.equal(missing.status, 2, missing.out); assert.match(missing.out, /NAMED STOP \[DUE_FILE_UNREADABLE\]/);
-  assert.equal(f.posts.length, 1, "only the readable DUE line made a row");
+  assert.equal(f.posts.length, 2, "only the readable DUE lines made rows (seq-bin#310, seq-bin#311), none for #682");
 });

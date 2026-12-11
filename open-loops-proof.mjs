@@ -22,7 +22,7 @@
 // outcome is done; counting only open rows re-made 27 closed rows in one land-after sync, and 65 on 2 Dec). The list
 // holds closed rows for 30 days (routes/openLoops.ts), so that is how long a closed row guards its PR: title "<repo> #<n>: <outcome, short>", finish line "Next-day live check
 // passes: <check>", next date the by: day, owner claude, business the repo's brain (REPO_BRAIN, else spry). A line
-// with no Outcome (her bypass) gets one too. Only DUE lines make rows; a DONE or FAIL line never does. Re-runs make
+// with no Outcome (her bypass) gets one too. Only DUE lines make rows; a DONE or FAIL line never does, nor a DUE line of `Outcome: none` (NONE_LINE). Re-runs make
 // nothing twice (matched on proof_pr first; Boss OS also keeps one open row per title). post-land-check runs it each
 // night before its checks, and land-after after each land that owes a live check.
 //   npm run -s vault:run -- node ~/bin/open-loops-proof.mjs --sync ~/Work/tasks/post-land-checks.md [--dry-run]
@@ -65,25 +65,32 @@ export const REPO_BRAIN = Object.freeze({
 // (the same shape post-land-check's outcome_lines reads; the outcome may itself hold " — ", the last " — check: " ends it).
 const DUE_LINE = /^- OUTCOME-CHECK DUE ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9]\d{0,6}) (\S+) — task:(\S*) by:(\d{4}-\d{2}-\d{2}) expect:(>=\d+|infer) — outcome: (.*) — check: (.*?)\s*$/;
 const KIND_LINE = /^- OUTCOME-CHECK (\S+) /;
+// land's line for `Outcome: none` (note_outcome_check, `expect:none`, `check: none`): no live outcome to prove, and
+// post-land-check posts its COULDN'T CHECK verdict the same day, so it owes no row. Until 10 Dec 2026 it was read as
+// out of shape: west-peek-os #682's line made every land-after sync between its land and its verdict exit 3
+// (NAMED STOP [SYNC_LINES_UNREAD], so OPEN_LOOPS_SYNC_FAILED on each land's sheet).
+const NONE_LINE = /^- OUTCOME-CHECK DUE [A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9]\d{0,6} \S+ — task:\S* by:\d{4}-\d{2}-\d{2} expect:none — outcome: .* — check: none\s*$/;
 
-/** Every OUTCOME-CHECK line of the list, read. Pure. `due` holds one entry per PR (its first DUE line); `unread`
+/** Every OUTCOME-CHECK line of the list, read. Pure. `due` holds one entry per PR (its first DUE line); `owesNone`
+ *  counts DUE lines of `Outcome: none` (NONE_LINE), which owe no row; `unread`
  *  holds each OUTCOME-CHECK line that is DUE but not in land's shape, or carries a status word that is not
  *  DUE/DONE/FAIL (a format that moved on must never read as "nothing due"). */
 export function readDue(text) {
-  const due = [], unread = [], seen = new Set(); let outcomeLines = 0;
+  const due = [], unread = [], seen = new Set(); let outcomeLines = 0, owesNone = 0;
   for (const line of String(text ?? "").split("\n")) {
     const k = KIND_LINE.exec(line); if (!k) continue;
     outcomeLines++;
     // COULDNT is post-land-check's third verdict ("the check was not run"), as final as DONE or FAIL. Before 5 Dec 2026
     // it was read as an unknown word, so every land logged OPEN_LOOPS_SYNC_FAILED (exit 3) though its own row was made.
     if (k[1] === "DONE" || k[1] === "FAIL" || k[1] === "COULDNT") continue;
+    if (k[1] === "DUE" && NONE_LINE.test(line)) { owesNone++; continue; }
     const m = k[1] === "DUE" ? DUE_LINE.exec(line) : null;
     if (!m) { unread.push(line.slice(0, 120)); continue; }
     const [, pr, sha, task, by, expect, outcome, check] = m;
     if (seen.has(pr)) continue; seen.add(pr);
     due.push({ pr, sha, task, by, expect, outcome: outcome.trim(), check: check.trim() });
   }
-  return { due, unread, outcomeLines };
+  return { due, unread, outcomeLines, owesNone };
 }
 
 const short = (s, n) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); if (t.length <= n) return t; const c = t.slice(0, n); return `${c.slice(0, c.lastIndexOf(" ") > n / 2 ? c.lastIndexOf(" ") : n).replace(/[\s,;:.—-]+$/, "")}…`; };
@@ -125,13 +132,13 @@ async function readLoops(O) {
 async function sync(a, O) {
   let text;
   try { text = fs.readFileSync(String(a.sync), "utf8"); } catch (e) { console.log(`NAMED STOP [DUE_FILE_UNREADABLE] ${a.sync} could not be read (${e.code ?? "error"}); no row was made`); return 2; }
-  const { due, unread, outcomeLines } = readDue(text);
+  const { due, unread, outcomeLines, owesNone } = readDue(text);
   const stopRead = (name, why) => { console.log(`NAMED STOP [${name}] ${why}`); for (const l of unread) console.log(`  unread: ${l}`); return 3; };
   // Rule 0: a list with words in it that yields nothing is a reader gone wrong, never "nothing due".
   if (text.trim() && !outcomeLines) return stopRead("SYNC_READ_NOTHING", `${a.sync} is not empty but holds no OUTCOME-CHECK line: the wrong file, or land's line changed shape; no row was made`);
   if (!due.length && unread.length) return stopRead("SYNC_READ_NOTHING", `${unread.length} OUTCOME-CHECK line(s) in ${a.sync} and none could be read; no row was made`);
   const stop = (why) => { console.log(`NAMED STOP [OPEN_LOOPS_UNREACHABLE] ${why}`); return 75; };
-  if (!due.length) { console.log(`OPEN_LOOPS SYNC 0 due: every one of ${outcomeLines} outcome check(s) in ${a.sync} has its verdict`); return 0; }
+  if (!due.length) { console.log(`OPEN_LOOPS SYNC 0 due: every one of ${outcomeLines} outcome check(s) in ${a.sync} has its verdict${owesNone ? ` or owes none (${owesNone} declared Outcome: none)` : ""}`); return 0; }
   const got = await readLoops(O);
   if (got.why) return stop(`${got.why}; no row was made for the ${due.length} PR(s) waiting on proof`);
   const acts = syncActions(got.loops, due);

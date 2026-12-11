@@ -66,7 +66,8 @@ $(cat "$REAL/list.txt" 2>/dev/null || echo "REAL WORK ON THIS MAC: none could be
 # free API credit is never tried (a key has no Claude in Chrome either; ai-run THE SEAT). --chrome implies it too.
 LIMIT_RE='usage limit|limit reached|hit your [a-z ]*limit|out of (extra )?usage|rate.?limit|overloaded'
 WAIT=${LISTINGS_LIMIT_WAIT:-3600}
-last=""; model=opus; try=0; plain=0
+BROWSER_RE="log ?in|sign ?in|password|checkpoint|captcha|verif|two-factor|2fa|browser|chrome|extension|not connected|no tab"
+last=""; model=opus; try=0; plain=0; browser_round=0
 while :; do
   try=$((try + 1))
   mark=$(wc -l < "$LOG" 2>/dev/null || echo 0)
@@ -76,8 +77,19 @@ while :; do
   last=$(printf "%s\n" "$new" | grep -E "^(RESULT|STOP):" | tail -1)
   echo "$(date) try $try ($model): ${last:-no result}" >> "$LOG"
   [[ "$last" == RESULT:* ]] && break
-  # Facebook wanting her own sign-in is not cured by trying again: stop and tell her.
-  echo "$last" | grep -qiE "log ?in|sign ?in|password|checkpoint|captcha|verif|two-factor|2fa" && break
+  # Browser not reachable or Facebook wants her sign-in: tell her at once, then try again up to 3 more
+  # times today, never "tomorrow" (her words 11 Dec 2026: "she should alert me to open a browser and try
+  # again 2 -3 more times today").
+  if echo "$last" | grep -qiE "$BROWSER_RE"; then
+    [ $browser_round -ge ${LISTINGS_BROWSER_TRIES:-3} ] && break
+    [ "$(date +%H)" -ge 21 ] && break
+    browser_round=$((browser_round + 1))
+    at=$(date -v+${LISTINGS_BROWSER_WAIT_MIN:-45}M +%-I:%M%p)
+    (cd ~/GitHub/boss-os && npm run -s notify -- --from Camille --subject "Marketplace listings: please open Chrome and sign in to Facebook" \
+      --body "I could not get into the browser for the Marketplace listings (${last}). Please open Chrome on your Mac and make sure Facebook is signed in. I will try again by myself at ${at} (retry ${browser_round} of ${LISTINGS_BROWSER_TRIES:-3} today)." >> "$LOG" 2>&1)
+    echo "$(date) browser not reachable; told her, retry $browser_round at $at" >> "$LOG"
+    sleep $(( ${LISTINGS_BROWSER_WAIT_MIN:-45} * 60 )); open -ga "Google Chrome"; sleep 20; model=opus; continue
+  fi
   if [ -z "$last" ] && printf "%s\n" "$new" | tail -n 20 | grep -qiE "$LIMIT_RE"; then
     if [ $model = opus ]; then model=sonnet; echo "$(date) usage limit on the first model; trying the next model now" >> "$LOG"; continue; fi
     [ "$(date +%H)" -ge 21 ] && { last="STOP: Claude usage limit on every model, all day"; break; }
@@ -100,11 +112,11 @@ else
   [ "${FORCE:-0}" = 1 ] && exit 1
   days=$(( $(cat $STATE/retry 2>/dev/null || echo 0) + 1 )); echo $days > $STATE/retry
   echo "$today NAMED STOP [LISTINGS_NOT_DONE] ${last:-no result} (failed day $days in a row; the next daily run tries again)" >> "$LOG"
-  if echo "$last" | grep -qiE "log ?in|sign ?in|password|checkpoint|captcha|verif|two-factor|2fa"; then
-    # The one real to-do: only she can sign in to her own Facebook. Once a day.
+  if echo "$last" | grep -qiE "$BROWSER_RE"; then
+    # She was told at each retry today; one last line so she knows today's tries are over.
     if [ "$(cat $STATE/signin-told 2>/dev/null)" != "$today" ]; then
-      cd ~/GitHub/boss-os && npm run -s notify -- --from Camille --subject "Marketplace listings: Facebook needs you to sign in" \
-        --body "Please sign in to Facebook in Chrome on your Mac; that is the one thing to do. What happened: Facebook asked for your sign-in, so the listings were not renewed or updated today. What we did: nothing was changed. Status: I try again tomorrow by myself once you are signed in." >> "$LOG" 2>&1 \
+      cd ~/GitHub/boss-os && npm run -s notify -- --from Camille --subject "Marketplace listings: not done today, the browser stayed closed" \
+        --body "I tried $((browser_round + 1)) times today and could not get into Chrome or Facebook (${last}). Nothing was changed. Nothing else is needed from you today; the next run starts by itself." >> "$LOG" 2>&1 \
         && echo "$today" > $STATE/signin-told
     fi
   elif [ $days = 3 ]; then

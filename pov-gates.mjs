@@ -1,0 +1,301 @@
+#!/usr/bin/env node
+// pov-gates — THE ONE set of POV gates (her words 11 Dec 2026: "what can we do to make sure u do the POVs and 5 lines and
+// entails with and buyeer customer will pay for it"; and "we have an open loop about that too cutomer ready ? maybe
+// incorpoate that int ot todays tasks"). One module, three hard stops that all call it:
+//   · at launch  — brief-gate.mjs (PreToolUse Agent): a builder brief carries EXPERT POV, CUSTOMER POV, ENTAILS, a CARD
+//                  that exists, WILL PAY + SAMPLE for a sold product, and the five lines were SHOWN TO HER IN CHAT first
+//                  (the hook's transcript_path is read; the brief's lines must match the chat by meaning).
+//   · at land    — land --reads="expert: … | buyer: … | lawyer: …" (lawyer may be "n/a — <why>"); a buyer read may
+//                  cite a customer-read panel run (customer-read:<id>), which must exist and have passed.
+//   · at an agent's run — ai-run --deliverable <stakes> (Simone's and Noelle's deliverables): the prompt carries the same
+//                  lines or no model runs; the output then goes to the CUSTOMER READ panel and is held unless it passes.
+// Matching is by meaning, never exact phrasing: normalised, stemmed word overlap with a ~25% margin (MATCH_MIN).
+// The CUSTOMER READ panel: fresh readers, each a different persona, as many as the stakes (1 small copy, 3 a page,
+// 5 paid or launched; 0 for her own tools and internal team work). Each answers worth it yes/no, the one gap that would
+// stop them, a line quoted from the work, and the concrete fix. Every run logs whether readers 2-5 added a gap reader 1
+// missed (so readers can be cut later). Reads run ONLY on the paid Claude route (ai-run, bare, no credit): children's
+// (Time-2-Read), LP, deal and WKYS client text never reach a free or training route; any other route is refused.
+//
+// CLI:  pov-gates.mjs deliverable [--file F]          (prompt on stdin) → problems on stderr, exit 0 clear / 2 refused
+//       pov-gates.mjs reads "<expert: … | buyer: … | lawyer: …>" → exit 0 / 2, the problem on stderr
+//       pov-gates.mjs customer-read --file F --stakes copy|page|paid|launch|internal [--label L] [--private] [--json]
+//             → one line per reader, then "CUSTOMER READ: PASS|FAIL|UNKNOWN …"; exit 0 PASS/skipped, 1 FAIL, 75 UNKNOWN
+//       pov-gates.mjs score <test-set.json>             → a scored agent test set ("noelle: 5/5"); exit 0 only at 100%
+//       pov-gates.mjs --self-test
+import { readFileSync, readdirSync, existsSync, appendFileSync, mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { buyerBarProblem, BUYER_BAR_FIX, MUST_FIND_FIX, norm } from './quality-gates.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const MATCH_MIN = 0.75; // ~25% margin (CLAUDE.md margin rule): 3 of 4 of a line's words seen in chat is a match
+const words = (s) => String(s).split(/[\s/]+/).filter((w) => /[\p{L}\p{N}]/u.test(w));
+// A field's value: the rest of its line, cut at the next ALL-CAPS label ("… HER YES: …"). A label in quotes or
+// backticks is a mention, never the line.
+const field = (txt, label) => {
+  const ms = [...String(txt).matchAll(new RegExp(`(?<![\`"“'])${label}\\s*:[ \\t]*(?=([^\\n]*))`, 'gi'))];
+  return ms.map((m) => m[1].split(/\s(?=[A-Z][A-Z ]{2,}[A-Z]\s*:)/)[0].trim());
+};
+
+// ---- EXPERT POV (her ask 4 Dec 2026) ----
+const POV_ROLE = /\b(senior|lead|principal|head|chief|staff|veteran|expert|specialist|engineer|developer|architect|designer|lawyer|attorney|counsel|paralegal|marketer|copywriter|writer|editor|producer|director|manager|strategist|analyst|reviewer|auditor|researcher|scientist|consultant|operator|accountant|cpa|planner|officer|founder|investor|broker|banker|recruiter|teacher|educator|coach|photographer|illustrator|animator|tester|sre|cfo|cto|cmo|ceo|coo|partner|owner|stylist|chef|nurse|doctor|clinician|therapist|pastor|librarian|journalist|publisher|agent)s?\b/i;
+const POV_ROLE_WORD = new RegExp('^' + POV_ROLE.source.replace(/^\\b|\\b$/g, '') + '$', 'i');
+const POV_GENERIC = new Set('a an the and or of in on at for to with who which that this it its is are be by as from any some many much very really most best good great top world-class seasoned experienced experience expertise years year 20-year 10-year 15-year long-time longtime field relevant appropriate domain industry kind work job task thing things area subject matter professional person someone people knows know knowing skilled highly deep broad general all every one their his her our your my they them whole proper right correct'.split(' '));
+export const povProblem = (txt) => {
+  const [line] = field(txt, 'EXPERT POV');
+  if (line === undefined) return 'no EXPERT POV: line';
+  const w = words(line);
+  if (w.length < 4) return `EXPERT POV has ${w.length} word(s), needs 4+ ("${line}")`;
+  if (!POV_ROLE.test(line)) return `EXPERT POV names no role (Senior …, … lead, engineer, designer, lawyer, marketer, copywriter …): "${line}"`;
+  const specific = w.map((x) => x.toLowerCase().replace(/[^\p{L}\p{N}'-]/gu, '').replace(/'s$/, '')).filter((x) => x && !POV_GENERIC.has(x) && !POV_ROLE_WORD.test(x));
+  if (!specific.length) return `EXPERT POV is generic: it names no field ("${line}"); say which veteran, e.g. "Senior lifecycle-email copywriter for Etsy sellers"`;
+  return null;
+};
+export const POV_FIX = 'Add one line, EXPERT POV: <the veteran this work is judged by, 4+ words, a role and its field>, e.g. "EXPERT POV: Senior iOS engineer who has shipped 50 App Store releases" (CLAUDE.md expert-first rule, her ask 4 Dec 2026).';
+
+// ---- CUSTOMER POV (her yes 4 Dec 2026: "YES: add the customer POV") ----
+const CPOV_GENERIC = new Set([...POV_GENERIC, ...'user users end-user end-users enduser customer customers consumer consumers client clients buyer buyers shopper shoppers visitor visitors audience audiences target targeted persona personas segment segments demographic demographics market prospect prospects lead leads human humans individual individuals anyone anybody everyone everybody somebody typical average normal regular everyday ordinary generic potential ideal end our we us me i you product products app apps site sites website websites service services platform tool tools feature features content experience use uses using used want wants wanting need needs needing like likes would could should will can may might buy buys buying purchase purchases interested interest who whom whose what when where how'.split(' ')]);
+const cpovLine = (line) => {
+  const none = line.match(/^(?:none|n\/a)\b\s*(?:—|–|--|-|:|,)?\s*(.*)$/i);
+  if (none) { const why = words(none[1]); return why.length < 4 ? `CUSTOMER POV says none with ${why.length ? 'a reason of ' + why.length + ' word(s)' : 'no reason'}; give why no customer sees this work, 4+ words ("${line}")` : null; }
+  const w = words(line);
+  if (w.length < 4) return `CUSTOMER POV has ${w.length} word(s), needs 4+ ("${line}")`;
+  const specific = w.map((x) => x.toLowerCase().replace(/[^\p{L}\p{N}'-]/gu, '').replace(/'s$/, '')).filter((x) => x && !CPOV_GENERIC.has(x));
+  if (specific.length < 2) return `CUSTOMER POV is generic: it names no real buyer or moment ("${line}"); say who and when, e.g. "a bride 6 months out, on her phone at 11pm, comparing free checklists"`;
+  return null;
+};
+// Every CUSTOMER POV: line is tried (a brief may name the label in prose): one good line passes.
+export const customerPovProblem = (txt) => {
+  const ls = field(txt, 'CUSTOMER POV');
+  if (!ls.length) return 'no CUSTOMER POV: line';
+  const probs = ls.map(cpovLine); return probs.includes(null) ? null : probs[0];
+};
+export const CPOV_FIX = 'Add one line, CUSTOMER POV: <a real buyer in a real moment, 4+ words>, e.g. "CUSTOMER POV: a bride 6 months out, on her phone at 11pm, comparing free checklists", or "CUSTOMER POV: none — <why no customer sees this, 4+ words>" (expert-pov skill, Customer POV; her yes 4 Dec 2026).';
+
+// ---- ENTAILS (her ask 5 Dec 2026: "smart enough to know what that entials") ----
+export const entailsProblem = (txt) => {
+  const m = String(txt).match(/(?<![`"“'])ENTAILS\s*:[ \t]*([^\n]*)/i);
+  if (!m) return 'no ENTAILS: line';
+  const line = m[1].replace(/\s+(?:[A-Z][A-Z ]{2,}):.*$/, '').trim();
+  const parts = line.split(/\s*(?:;|,|·|\band\b|\s\d+\.\s|\s\(\d+\)\s)\s*/).map((x) => x.trim()).filter((x) => x.split(/\s+/).length >= 2);
+  return parts.length < 2 ? `ENTAILS lists ${parts.length} part(s), needs 2+ ("${line}")` : null;
+};
+export const ENTAILS_FIX = 'Add one line, ENTAILS: <every part her ask really includes, as the expert sees it, 2+ parts split by ; >, e.g. "ENTAILS: a real browser that renders JS; signed-in posting on her accounts; email from her own sender" (CLAUDE.md expert first, the whole ask; her ask 5 Dec 2026).';
+
+// ---- CARD: the expert-pov card the brief was judged by (item 7) ----
+const CARDS = () => process.env.QG_CARDS_DIR || join(homedir(), '.claude', 'skills', 'expert-pov', 'cards');
+export const cardNames = (dir = CARDS()) => { try { return readdirSync(dir).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)).sort(); } catch { return null; } };
+export const cardProblem = (txt, dir = CARDS()) => {
+  const [line] = field(txt, 'CARD');
+  const names = cardNames(dir);
+  if (!names || !names.length) return `CARD unknown: the expert-pov cards (${dir}) could not be read, so no card can be checked`;
+  const list = `valid cards: ${names.join(', ')}`;
+  if (line === undefined || !line.trim()) return `no CARD: <expert-pov card name> line (${list})`;
+  const asked = line.split(/[,;+&]|\band\b/).map((x) => x.trim().toLowerCase().replace(/\.md$/, '').replace(/^cards\//, '').split(/\s/)[0]).filter(Boolean);
+  const bad = asked.filter((n) => !names.includes(n));
+  return bad.length ? `CARD names no card that exists (${bad.join(', ')}); ${list}` : null;
+};
+
+// ---- WILL PAY + SAMPLE: a sold product (BUYER BAR with a $ price) (item 8) ----
+export const soldPrice = (txt) => { const [bb] = field(txt, 'BUYER BAR'); return bb && !/^n\/?a\b/i.test(bb) && /\$\s?\d/.test(bb) ? (bb.match(/\$\s?[\d,.]+/) || [''])[0] : null; };
+export const willPayProblems = (txt) => {
+  const price = soldPrice(txt); if (!price) return [];
+  const out = [];
+  const [wp] = field(txt, 'WILL PAY');
+  if (wp === undefined) out.push(`no WILL PAY: line (a sold product at ${price}: the buyer's own reason to pay ${price} over the free option)`);
+  else if (words(wp).length < 4) out.push(`WILL PAY has ${words(wp).length} word(s), needs the buyer's own reason in 4+ ("${wp}")`);
+  const [sm] = field(txt, 'SAMPLE');
+  if (sm === undefined || !sm) out.push('no SAMPLE: <path to the hand-made sample, or "make first"> line');
+  else if (!/^make first\b/i.test(sm) && !/^https?:\/\//i.test(sm)) {
+    const p = sm.split(/\s/)[0].replace(/^~(?=\/)/, homedir());
+    if (!existsSync(p)) out.push(`SAMPLE ${p} does not exist (give its real path, a URL, or "make first")`);
+  }
+  return out;
+};
+export const WILL_PAY_FIX = 'Add WILL PAY: <the buyer\'s own reason, in their words, to pay $X over the free option (ChatGPT, a free template, doing nothing)> and SAMPLE: <path to the hand-made sample, or "make first"> (her words 11 Dec 2026: "buyeer customer will pay for it").';
+
+// ---- the chat check: the five lines were shown to her BEFORE the launch (item 6) ----
+const STOP = new Set('a an the and or of in on at for to with who which that this it its is are be by as from any some into than then so not no yes do does did done her his our your my their them they we us i you me he she was were will would can could should may might must have has had just also only every each all one two'.split(' '));
+const stem = (w) => (w.length > 4 ? w.replace(/(?:ing|ed|es|s)$/, '') : w);
+export const toks = (s) => norm(s).split(' ').filter((w) => w.length > 1 && !STOP.has(w)).map(stem);
+export const overlap = (line, pool) => { const t = [...new Set(toks(line))]; if (!t.length) return 0; const P = pool instanceof Set ? pool : new Set(toks(pool)); return t.filter((w) => P.has(w)).length / t.length; };
+// Her real messages vs everything else that arrives as a "user" entry (tool results, meta, summaries).
+const humanText = (o) => {
+  if (!o || o.type !== 'user' || !o.message || o.isMeta || o.isCompactSummary) return null;
+  const c = o.message.content;
+  if (typeof c === 'string') return c;
+  if (Array.isArray(c) && c.some((x) => x && x.type === 'text') && !c.some((x) => x && x.type === 'tool_result')) return c.filter((x) => x.type === 'text').map((x) => x.text).join('\n');
+  return null;
+};
+// The assistant's chat text since the second-to-last message she typed: this turn, and the one before it (so "here
+// are the five lines" → her "go" → the launch counts). null when the transcript cannot be read (never a pass).
+export const chatText = (path) => {
+  let raw; try { raw = readFileSync(path, 'utf8'); } catch { return null; }
+  const L = raw.split('\n'); const out = []; let humans = 0;
+  for (let i = L.length - 1; i >= 0 && humans < 2; i--) {
+    let o; try { o = JSON.parse(L[i]); } catch { continue; }
+    if (humanText(o) !== null) { humans++; continue; }
+    if (o.type === 'assistant' && o.message && Array.isArray(o.message.content)) for (const x of o.message.content) if (x && x.type === 'text') out.unshift(x.text);
+  }
+  return out.join('\n');
+};
+const quotesOf = (txt, label) => [...String(txt).matchAll(new RegExp(`${label}:\\s*((?:["“][^"”]+["”][\\s,;and]*)+)`, 'gi'))].flatMap((m) => [...m[1].matchAll(/["“]([^"”]+)["”]/g)].map((q) => q[1]));
+export const chatProblem = (brief, chat) => {
+  if (chat === null) return 'the chat could not be read (no transcript), so whether she saw the five lines is unknown';
+  const pool = new Set(toks(chat)); const miss = [];
+  const asked = quotesOf(brief, 'ASKED FOR').join(' ');
+  const lines = [['her ASKED FOR words', asked], ['EXPERT POV', field(brief, 'EXPERT POV')[0]], ['CUSTOMER POV', field(brief, 'CUSTOMER POV').find((l) => cpovLine(l) === null) ?? field(brief, 'CUSTOMER POV')[0]], ['ENTAILS', field(brief, 'ENTAILS')[0]]];
+  for (const [name, v] of lines) {
+    if (!v || !toks(v).length) continue; // a missing or empty line is the brief's own refusal, named elsewhere
+    const r = overlap(v, pool); if (r < MATCH_MIN) miss.push(`${name} (${Math.round(r * 100)}% of its words in chat, needs ${MATCH_MIN * 100}%)`);
+  }
+  return miss.length ? `the chat before this launch does not show ${miss.join(', ')}` : null;
+};
+export const CHAT_FIX = 'show her the five lines in chat first (her words quoted, EXPERT POV, CUSTOMER POV, ENTAILS, scope and review class), then launch with the same lines in the brief (her words 11 Dec 2026: "what can we do to make sure u do the POVs and 5 lines and entails").';
+
+// ---- a deliverable run's lines (ai-run --deliverable; Simone's and Noelle's runs) ----
+export const deliverableProblems = (txt, { list } = {}) => {
+  const out = [];
+  const p = povProblem(txt); if (p) out.push(p + '. ' + POV_FIX);
+  const c = customerPovProblem(txt); if (c) out.push(c + '. ' + CPOV_FIX);
+  const e = entailsProblem(txt); if (e) out.push(e + '. ' + ENTAILS_FIX);
+  const bb = buyerBarProblem(txt, list); if (bb) out.push(bb + '. ' + (/^MUST FIND/.test(bb) ? MUST_FIND_FIX : BUYER_BAR_FIX));
+  const wp = willPayProblems(txt); if (wp.length) out.push(wp.join('; ') + '. ' + WILL_PAY_FIX);
+  return out;
+};
+
+// ---- the model (the paid Claude route only) ----
+// ai-run, bare (no tools) and no credit: Claude-only (ai-run's chain for a bare brain run), never a free or training
+// lane. QG_MODEL_CMD replaces it in tests; private text never goes to a replacement unless QG_MODEL_PRIVATE_OK=1 (tests).
+export const PRIVATE = /\b(time-?2-?read|t2r|dailystory|children'?s|child'?s|kids?'? (?:story|writing)|LPs?|limited partners?|deal terms?|term sheet|wkys client|blueprint for)\b/i;
+export const askModel = (prompt, { priv = false, secs = 180 } = {}) => {
+  const alt = process.env.QG_MODEL_CMD;
+  if (alt && priv && process.env.QG_MODEL_PRIVATE_OK !== '1') return { ok: false, why: 'private text (children\'s, LP, deal or WKYS client) goes only to the paid Claude route, and this run named another model command: refused' };
+  const r = alt
+    ? spawnSync('/bin/sh', ['-c', alt], { input: prompt, encoding: 'utf8', timeout: secs * 1000 })
+    : spawnSync(process.env.QG_AI_RUN || join(HERE, 'ai-run'), ['--role', 'brain'], { input: prompt, encoding: 'utf8', timeout: secs * 1000, env: { ...process.env, AI_RUN_BARE: '1', AI_RUN_NO_CREDIT: '1', AI_RUN_DELIVERABLE: '', AI_RUN_CALLER: 'pov-gates', AI_RUN_MAX_SECS: String(secs) } });
+  if (r.error || r.status !== 0 || !String(r.stdout).trim()) return { ok: false, why: `the model did not answer (${r.error ? r.error.code || r.error.message : 'exit ' + r.status})` };
+  return { ok: true, text: String(r.stdout) };
+};
+const firstJson = (s) => { const m = String(s).match(/\{[\s\S]*\}/); if (!m) return null; try { return JSON.parse(m[0]); } catch { return null; } };
+// WILL PAY too vague? A cheap read, warn only (item 8): returns a warning string, or null (clear, or not judged).
+export const willPayVague = (txt) => {
+  const [wp] = field(txt, 'WILL PAY'); if (!wp || !soldPrice(txt) || process.env.QG_NO_MODEL === '1') return null;
+  const a = askModel(`A buyer must pay ${soldPrice(txt)} for this instead of a free option. Their stated reason to pay is:\n"${wp}"\nIs this reason SPECIFIC (names what they get that the free option does not give, for a real buyer) or VAGUE? Answer JSON only: {"verdict":"specific|vague","why":"<one line>"}`, { priv: PRIVATE.test(txt), secs: 60 });
+  if (!a.ok) return `WILL PAY not judged (${a.why})`;
+  const j = firstJson(a.text);
+  return j && j.verdict === 'vague' ? `WILL PAY reads as vague: ${j.why || ''}`.trim() : null;
+};
+
+// ---- land --reads (item 9) ----
+const READ_LOG = () => process.env.QG_READ_LOG || join(homedir(), 'Library', 'Logs', 'customer-read.jsonl');
+export const readRun = (id) => { try { return readFileSync(READ_LOG(), 'utf8').split('\n').map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((r) => r && r.id === id).pop() || null; } catch { return null; } };
+export const readsProblem = (s) => {
+  if (!s || !String(s).trim()) return 'no --reads: land needs --reads="expert: <the expert\'s read> | buyer: <the buyer\'s read> | lawyer: <the lawyer\'s read, or n/a — why>"';
+  const parts = {}; for (const seg of String(s).split('|')) { const m = seg.match(/^\s*(expert|buyer|lawyer)\s*:\s*([\s\S]*)$/i); if (m) parts[m[1].toLowerCase()] = m[2].trim(); }
+  const out = [];
+  for (const k of ['expert', 'buyer', 'lawyer']) {
+    const v = parts[k];
+    if (v === undefined) { out.push(`no ${k}: read`); continue; }
+    const na = v.match(/^(?:n\/a|none)\b\s*(?:—|–|--|-|:|,)?\s*(.*)$/i);
+    if (na) { if (k !== 'lawyer') out.push(`the ${k} read cannot be n/a (only the lawyer's may)`); else if (words(na[1]).length < 4) out.push('lawyer: n/a needs why, 4+ words'); continue; }
+    if (words(v).length < 4) out.push(`the ${k} read has ${words(v).length} word(s), needs 4+ ("${v}")`);
+    for (const [, id] of v.matchAll(/customer-read:([a-z0-9-]+)/gi)) {
+      const r = readRun(id);
+      if (!r) out.push(`the ${k} read cites customer-read:${id}, which is not in ${READ_LOG()}`);
+      else if (r.verdict !== 'PASS') out.push(`the ${k} read cites customer-read:${id}, which ended ${r.verdict}`);
+    }
+  }
+  return out.length ? out.join('; ') : null;
+};
+
+// ---- the CUSTOMER READ panel ----
+export const PERSONAS = [
+  ['skimming owner', 'a busy owner who skims for 10 seconds and decides from the headline and first screen'],
+  ['skeptic', 'a skeptic who has been burned before and looks for the claim that is not backed up'],
+  ['ChatGPT comparer', 'someone who asks "why not just use free ChatGPT for this?" and needs a reason only this gives'],
+  ['non-technical', 'a non-technical person who stops at the first word or step they do not understand'],
+  ['refund asker', 'a buyer who would ask for a refund the moment the work falls short of what it promised'],
+];
+export const readerCount = (stakes) => ({ internal: 0, copy: 1, page: 3, paid: 5, launch: 5 })[String(stakes)] ?? null;
+const quoted = (q, text) => { const n = norm(q); return n.split(' ').length >= 2 && norm(text).includes(n); };
+export const customerRead = ({ text, stakes, label = '', priv } = {}) => {
+  const n = readerCount(stakes);
+  if (n === null) return { verdict: 'UNKNOWN', why: `stakes "${stakes}" is not one of internal, copy, page, paid, launch`, readers: [] };
+  if (n === 0) return { verdict: 'SKIPPED', why: 'her own tools or internal team work: no customer reads it', readers: [] };
+  if (!String(text || '').trim()) return { verdict: 'UNKNOWN', why: 'nothing to read (empty work)', readers: [] };
+  const isPriv = priv ?? (PRIVATE.test(label) || PRIVATE.test(String(text).slice(0, 4000)));
+  const body = String(text).slice(0, 16000);
+  const readers = PERSONAS.slice(0, n).map(([name, who]) => {
+    const a = askModel(`You are a fresh reader seeing this for the first time: ${who}. You have never seen it before and owe it nothing.\nWORK (${label || 'untitled'}):\n<<<\n${body}\n>>>\nAnswer as that reader, JSON only:\n{"worth_it":"yes|no","gap":"<the one gap that would stop you, or none>","quote":"<a line copied word for word from the work that shows it>","where":"<which page, screen or section>","fix":"<the concrete change that closes the gap: the new copy, the layout move, or the missing information>"}`, { priv: isPriv });
+    if (!a.ok) return { name, worth: 'unknown', why: a.why };
+    const j = firstJson(a.text);
+    if (!j || !/^(yes|no)$/i.test(String(j.worth_it))) return { name, worth: 'unknown', why: 'the answer was not the asked JSON' };
+    if (!quoted(j.quote || '', text)) return { name, worth: 'unknown', why: `its quote is not in the work ("${String(j.quote || '').slice(0, 80)}")`, gap: j.gap };
+    return { name, worth: j.worth_it.toLowerCase(), gap: String(j.gap || ''), quote: String(j.quote), where: String(j.where || ''), fix: String(j.fix || '') };
+  });
+  const verdict = readers.some((r) => r.worth === 'unknown') ? 'UNKNOWN' : readers.every((r) => r.worth === 'yes') ? 'PASS' : 'FAIL';
+  // Did readers 2-5 add a gap reader 1 missed? (so readers can be cut later)
+  const g1 = readers[0] && readers[0].gap && !/^none\b/i.test(readers[0].gap) ? readers[0].gap : '';
+  const added = readers.slice(1).filter((r) => r.gap && !/^none\b/i.test(r.gap) && overlap(r.gap, g1) < 0.5).map((r) => r.name);
+  const id = createHash('sha1').update(`${Date.now()}${label}${Math.random()}`).digest('hex').slice(0, 10);
+  const row = { id, at: new Date().toISOString(), label, stakes, readers: n, verdict, added_by_later_readers: added, private: isPriv,
+    results: readers.map((r) => ({ name: r.name, worth: r.worth, gap: r.gap, where: r.where, why: r.why, ...(isPriv ? {} : { quote: r.quote, fix: r.fix }) })) };
+  try { mkdirSync(dirname(READ_LOG()), { recursive: true }); appendFileSync(READ_LOG(), JSON.stringify(row) + '\n'); } catch (e) { return { ...row, readers, verdict: 'UNKNOWN', why: `the run could not be logged (${e.message})` }; }
+  return { ...row, readers };
+};
+
+// ---- a scored agent test set (Noelle, Simone): each case is a deliverable run and whether the gate must let it run ----
+export const score = (file) => {
+  const set = JSON.parse(readFileSync(file, 'utf8'));
+  const rows = set.cases.map((c) => { const p = deliverableProblems(c.prompt, { list: set.offers }); const got = p.length ? 'refuse' : 'run'; return { ...c, got, ok: got === c.expect && (!c.because || new RegExp(c.because, 'i').test(p.join(' '))), why: p[0] || '' }; });
+  return { agent: set.agent, ok: rows.filter((r) => r.ok).length, total: rows.length, rows };
+};
+
+// ---- self-test ----
+const selfTest = () => {
+  let bad = 0; const ok = (c, m) => { if (!c) { bad++; console.log('FAIL ' + m); } };
+  const chat = 'Her words: "make sure u do the POVs". Expert: process-control engineer, one module, hard stops. Customer: Sequoia never asks whether POVs were done. Entails: shared gate module; brief-gate changes; land reads.';
+  const brief = 'ASKED FOR: "make sure u do the POVs"\nEXPERT POV: process-control engineer: one module, hard stops\nCUSTOMER POV: Sequoia never has to ask whether POVs were done\nENTAILS: shared gate module; brief-gate changes; land reads';
+  ok(chatProblem(brief, chat) === null, 'the lines shown in chat pass');
+  ok(chatProblem(brief, 'Launching the builder now.') !== null, 'a chat without the lines is refused');
+  ok(chatProblem(brief, null) !== null, 'an unread chat is refused, never passed');
+  ok(chatProblem(brief, chat.replace('Entails: shared gate module; brief-gate changes; land reads.', '')) !== null, 'a chat missing ENTAILS is refused');
+  ok(readsProblem('expert: one shared module holds every gate | buyer: she never asks whether the POVs ran | lawyer: n/a — internal tooling with no terms') === null, 'full reads pass');
+  ok(readsProblem('expert: fine | buyer: ok | lawyer: n/a') !== null, 'thin reads refused');
+  ok(readsProblem('') !== null, 'no reads refused');
+  ok(readerCount('internal') === 0 && readerCount('page') === 3 && readerCount('paid') === 5 && readerCount('copy') === 1, 'readers by stakes');
+  ok(customerRead({ text: 'x', stakes: 'internal' }).verdict === 'SKIPPED', 'internal work is skipped');
+  console.log(bad ? `pov-gates self-test: ${bad} failed` : 'pov-gates self-test: all ok'); process.exit(bad ? 1 : 0);
+};
+
+const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const cmd = process.argv[2];
+  if (cmd === '--self-test') selfTest();
+  else if (cmd === 'deliverable') {
+    let txt; try { txt = arg('--file') ? readFileSync(arg('--file'), 'utf8') : readFileSync(0, 'utf8'); } catch { console.error('DELIVERABLE_UNREAD: the prompt could not be read'); process.exit(2); }
+    const p = deliverableProblems(txt);
+    if (p.length) { console.error('DELIVERABLE_UNBRIEFED: ' + p.join(' | ')); process.exit(2); }
+    const w = willPayVague(txt); if (w) console.error('WARN ' + w);
+    process.exit(0);
+  } else if (cmd === 'reads') {
+    const p = readsProblem(process.argv[3]); if (p) { console.error('READS_MISSING: ' + p); process.exit(2); } process.exit(0);
+  } else if (cmd === 'customer-read') {
+    let text; try { text = readFileSync(arg('--file'), 'utf8'); } catch { console.log('CUSTOMER READ: UNKNOWN — the work could not be read'); process.exit(75); }
+    const r = customerRead({ text, stakes: arg('--stakes'), label: arg('--label') || '', priv: process.argv.includes('--private') ? true : undefined });
+    if (process.argv.includes('--json')) console.log(JSON.stringify(r));
+    else {
+      for (const x of r.readers) console.log(`- ${x.name}: worth it ${x.worth}${x.gap ? ` — gap: ${x.gap}` : ''}${x.quote ? ` — "${x.quote}"` : ''}${x.why ? ` — ${x.why}` : ''}`);
+      console.log(`CUSTOMER READ: ${r.verdict}${r.id ? ` customer-read:${r.id}` : ''} — ${r.why || `${r.readers.filter((x) => x.worth === 'yes').length}/${r.readers.length} worth it; later readers added a gap: ${r.added_by_later_readers.length ? r.added_by_later_readers.join(', ') : 'none'}`}`);
+    }
+    process.exit({ PASS: 0, SKIPPED: 0, FAIL: 1 }[r.verdict] ?? 75);
+  } else if (cmd === 'score') {
+    let s; try { s = score(process.argv[3]); } catch (e) { console.log(`SCORE UNKNOWN: ${process.argv[3]} could not be read (${e.message})`); process.exit(75); }
+    for (const r of s.rows) console.log(`${r.ok ? 'ok  ' : 'MISS'} ${r.panel}: ${r.name} — want ${r.expect}, got ${r.got}${r.why && !r.ok ? ` (${r.why.slice(0, 120)})` : ''}`);
+    console.log(`${s.agent}: ${s.ok}/${s.total}`); process.exit(s.ok === s.total && s.total > 0 ? 0 : 1);
+  } else { console.error('usage: pov-gates.mjs deliverable|reads|customer-read|score|--self-test'); process.exit(64); }
+}

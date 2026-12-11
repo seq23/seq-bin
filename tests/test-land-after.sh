@@ -137,7 +137,9 @@ HEADSHA="$(git -C "$W/repo" rev-parse HEAD)"; export HEADSHA; git -C "$W/repo" r
 eval "$(grep '^sha_name() ' "$(dirname "$LA")/land")"   # land's own helper, never a copy
 GOOD="Ship-ready: PASS — reviewer session_rev123 looked at the self-test output and a detached land at $(sha_name "$HEADSHA"); Engineering: PASS"
 reset() { rm -f "$FAKE"/*; : > "$W/api/posts.jsonl"; printf '%s' "${1-$GOOD}" > "$FAKE/body"; }
-la() { (cd "$W/repo" && "$LA" "$@") > "$W/out" 2>&1; RC=$?; }
+# Every land carries the expert, buyer and lawyer reads (her words 11 Dec 2026; checked by pov-gates.mjs).
+export READS_OK='expert: the fixture lands as land would land it | buyer: nobody buys a fixture, she reads the sheet | lawyer: n/a — test fixture with no terms'
+la() { (cd "$W/repo" && "$LA" "$@" --reads="$READS_OK") > "$W/out" 2>&1; RC=$?; }
 lockgone() { local _; for _ in $(seq 1 600); do [ -z "$(find "$T/locks" -name '*.lock' 2>/dev/null)" ] && return 0; sleep 0.2; done; return 1; }
 has() { grep -qF -- "$1" "$W/out"; }
 line1() { head -1 "$1" 2>/dev/null; }
@@ -184,7 +186,7 @@ check "…and lands: PASS on line 1, in done/" eval 'lockgone && line1 "$T/done/
 # 23 Nov 2026: lands lost because the worker ran inside an agent's worktree that was removed right after.
 reset "Fixes it."; echo '[]' > "$FAKE/labels"
 git -C "$W/repo" worktree add -q "$W/wt-agent" -b agent-branch 2>/dev/null
-(cd "$W/wt-agent" && "$LA" 7 --task fromwt) > "$W/out" 2>&1; RC=$?
+(cd "$W/wt-agent" && "$LA" 7 --task fromwt --reads="$READS_OK") > "$W/out" 2>&1; RC=$?
 git -C "$W/repo" worktree remove --force "$W/wt-agent"
 check "started from a linked worktree that is removed at once: the worker runs in the main checkout and lands" \
   eval '[ "$RC" -eq 0 ] && lockgone && line1 "$T/done/fromwt.md" | grep -q "^STATUS: PASS t/fixture#7 " && grep -qE "in (/private)?$W/repo [(]sheet" "$T"/logs/fromwt-7.log'
@@ -231,7 +233,7 @@ printf 'STATUS: building\nGoal: someone else\n' > "$T/other.md"
 OTHER_SUM="$(cksum < "$T/other.md")"
 echo pending-once > "$FAKE/checks-mode"
 # The "agent": its own process group, which is killed outright the moment land-after has printed its line.
-perl -MPOSIX=setsid -e 'setsid(); exec @ARGV' -- bash -c "cd '$W/repo' && FAKE_LAND_SECS=2 '$LA' 7 --task job1 --then 'echo one >> $W/thens' --then 'echo two >> $W/thens' > '$W/out' 2>&1; echo \$? > '$W/rc'; sleep 30" &
+perl -MPOSIX=setsid -e 'setsid(); exec @ARGV' -- bash -c "cd '$W/repo' && FAKE_LAND_SECS=2 '$LA' 7 --reads=\"\$READS_OK\" --task job1 --then 'echo one >> $W/thens' --then 'echo two >> $W/thens' > '$W/out' 2>&1; echo \$? > '$W/rc'; sleep 30" &
 AGENT=$!
 for _ in $(seq 1 100); do [ -s "$W/rc" ] && break; sleep 0.1; done
 kill -KILL -- "-$AGENT" 2>/dev/null; wait "$AGENT" 2>/dev/null
@@ -245,6 +247,7 @@ check "…both --then ran, in order" eval '[ "$(cat "$W/thens" 2>/dev/null | pas
 check "…pending checks were waited for before land" eval '[ "$(grep -c "^pr checks" "$FAKE/gh-log")" -ge 2 ]'
 check "…land ran in the repo's checkout" grep -q "pwd=$(cd "$W/repo" && pwd -P)" "$FAKE/land-log"
 check "…the log ends with the OUTPUT line" grep -q '^OUTPUT land-after t/fixture#7 PASS bbbbbbb' "$T/logs/job1-7.log"
+check "…and land was handed the reads (--reads, item 9)" grep -q -- '--reads=expert: the fixture lands as land would land it' "$FAKE/land-log"
 check "…another agent's sheet is byte for byte the same" eval '[ "$(cksum < "$T/other.md")" = "$OTHER_SUM" ]'
 check "…nothing posted to Open Loops on a green land" no_posts
 rm -f "$T/other.md"

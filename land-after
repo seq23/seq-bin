@@ -5,7 +5,7 @@
 # a cheap script finishes the job." The token review that day measured polling CI and the cache rewrites
 # after each wait at 14-20% of all usage. A builder whose PR is ready (a review-class PR: with its fresh reviewer's PASS) runs
 #
-#   land-after <pr> [--task <slug>] [--repo owner/name] [--then "<cmd>"]...
+#   land-after <pr> --reads="expert: … | buyer: … | lawyer: …" [--task <slug>] [--repo owner/name] [--then "<cmd>"]...
 #
 # and ends its turn. This prints ONE line (pid + log) and exits 0 at once; a detached worker (its own
 # session, so it outlives the agent's shell) waits for the PR's checks (bounded), runs `land <pr>` (the ONE
@@ -313,7 +313,7 @@ worker() {
 
   # 2. land — the ONE lander. Its words go to the log (masked) and to a scratch copy for the failing step.
   echo "=== land $PR ($(now))"
-  (cd "$DIR" && LAND_TASK="$SLUG" LAND_AUTO_INTENT=1 "$LAND_BIN" "$PR" </dev/null) 2>&1 | redact | tee "$LANDOUT"   # LAND_TASK: the slug goes on land's OUTCOME-CHECK DUE line
+  (cd "$DIR" && LAND_TASK="$SLUG" LAND_AUTO_INTENT=1 "$LAND_BIN" "$PR" --reads="${LAND_AFTER_READS:-}" </dev/null) 2>&1 | redact | tee "$LANDOUT"   # LAND_TASK: the slug goes on land's OUTCOME-CHECK DUE line
   local rc="${PIPESTATUS[0]}" step
   echo "=== land exited $rc ($(now))"
   if [ "$rc" -ne 0 ]; then
@@ -394,7 +394,7 @@ worker() {
 
 # ============================== start ==============================
 main() {
-  local PR="" SLUG="" REPO="" THENS=() DRY=""
+  local PR="" SLUG="" REPO="" THENS=() DRY="" READS=""
   case "${1:-}" in
     --self-test) exec bash "$HERE/tests/test-land-after.sh" ;;
     --status) mkdir -p "$TASKS"; status; exit 0 ;;
@@ -414,12 +414,16 @@ main() {
       --then) THENS+=("${2:-}"); shift ;;
       --then=*) THENS+=("${1#--then=}") ;;
       --dry-run) DRY=1 ;;
-      --*) refuse "unknown flag $1 (land-after <pr> [--task <slug>] [--repo owner/name] [--then \"<cmd>\"]... [--dry-run] | --holds <owner/repo> <pr> | --status | --sweep | --self-test)" ;;
+      --reads=*) READS="${1#--reads=}" ;;
+      --reads) READS="${2:-}"; shift ;;
+      --*) refuse "unknown flag $1 (land-after <pr> --reads=\"expert: … | buyer: … | lawyer: …\" [--task <slug>] [--repo owner/name] [--then \"<cmd>\"]... [--dry-run] | --holds <owner/repo> <pr> | --status | --sweep | --self-test)" ;;
       *) [ -z "$PR" ] || refuse "one PR at a time (got $PR and $1)"; PR="$1" ;;
     esac
     shift
   done
   [[ "$PR" =~ ^[0-9]+$ ]] || refuse "the PR must be a number (got '${PR}')"
+  # The reads land asks for (item 9, her words 11 Dec 2026), checked here first so nothing detached starts without them.
+  local rp; rp="$(node "$HERE/pov-gates.mjs" reads "$READS" 2>&1)" || refuse "NAMED STOP [READS_MISSING] ${rp#READS_MISSING: } (land-after <pr> --reads=\"expert: … | buyer: … | lawyer: …\"); nothing started"
   [ -z "$SLUG" ] || valid_slug "$SLUG" || refuse "task slug '$SLUG' must be letters, digits, . _ - (no / and no ..)"
   local c; for c in ${THENS[@]+"${THENS[@]}"}; do [ -n "$c" ] || refuse "--then needs a command"; done
   if [ -z "$DRY" ]; then mkdir -p "$TASKS" "$DONE" "$LOGS" "$LOCKS/slugs" || refuse "cannot create $TASKS"; cleanup; fi
@@ -519,7 +523,7 @@ main() {
   printf '\n=== land-after %s: %s#%s from %s\n' "$(now)" "$REPO" "$PR" "$DIR" >> "$LOG"
   # Detached: its own session (setsid), no terminal, stdin closed, HUP ignored, so the agent's shell
   # ending (or its process group being killed) does not end the land. A setsid that fails says so in the log.
-  nohup perl -MPOSIX=setsid -e 'defined(setsid()) or print STDERR "land-after: setsid failed ($!): the worker stays in the starting shell session, so ending that session may end the land\n"; exec @ARGV or die "land-after: exec failed: $!\n"' -- \
+  LAND_AFTER_READS="$READS" nohup perl -MPOSIX=setsid -e 'defined(setsid()) or print STDERR "land-after: setsid failed ($!): the worker stays in the starting shell session, so ending that session may end the land\n"; exec @ARGV or die "land-after: exec failed: $!\n"' -- \
     "$SELF" --worker "$DIR" "$REPO" "$PR" "$SLUG" "$LOG" "$LOCK" "$SLOCK" "$HEADSHA" \
     </dev/null >>"$LOG" 2>&1 &
   WPID=$!

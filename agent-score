@@ -1,0 +1,9 @@
+#!/bin/bash
+# agent-score — run an agent's scored test set (her words 11 Dec 2026: "what can we do to make sure u do the POVs and 5
+# lines and entails with and buyeer customer will pay for it"). Each case is a deliverable run the agent would hand to
+# ai-run --deliverable; the ONE gate module (pov-gates.mjs) judges it, and the score is how many it judged as the expert
+# panel expects.   agent-score noelle|simone|<path.json>   → one line per case, then "<agent>: <n>/<total>"; exit 0 only at 100%.
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "${1:-}" in ""|-h|--help) echo "usage: agent-score <agent>|<test-set.json>   (sets: $(ls "$HERE/agent-tests" | sed 's/\.json$//' | tr '\n' ' '))"; exit 64 ;; esac
+f="$1"; [ -f "$f" ] || f="$HERE/agent-tests/$1.json"
+exec node "$HERE/pov-gates.mjs" score "$f"

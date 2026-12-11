@@ -1,0 +1,11 @@
+{
+  "about": "The six apps whose Open Loops 'Buyer read' rows the panel answers (her words 11 Dec 2026). key = the business map unit (its offers[].repos is the repo); url = the live main page buyer-reads.mjs reads.",
+  "apps": [
+    { "key": "a-player-mode", "label": "A Player Mode", "url": "https://aplayermode.com/" },
+    { "key": "keepmyproof", "label": "KeepMyProof", "url": "https://keepmyproof.com/" },
+    { "key": "approvalprep", "label": "ApprovalPrep", "url": "https://approvalprep.com/" },
+    { "key": "dream-wedding", "label": "Dream Wedding", "url": "https://weddingchecklistpdf.com/" },
+    { "key": "peace-be-still", "label": "Peace Be Still", "url": "https://peacebestillapp.com/" },
+    { "key": "time-2-read", "label": "Time-2-Read", "url": "https://time-2-read.com/" }
+  ]
+}

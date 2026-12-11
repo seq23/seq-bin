@@ -1,0 +1,50 @@
+{
+  "agent": "simone",
+  "about": "Simone (Chief of Staff) deliverable runs, scored by her panel: chief-of-staff operator (sre-jobs card: real output seen), counsel (legal-counsel-panel card), and Sequoia as the reader. Each case is a run she would hand to ai-run --deliverable; expect says whether the shared gate (pov-gates.mjs) must let it run. Run: agent-score simone A refuse case scores only when the gate refuses it for its \"because\" reason.",
+  "offers": [
+    {
+      "name": "SPRY AI Blueprint",
+      "price": "$1,500",
+      "aliases": [
+        "WKYS",
+        "Blueprint"
+      ],
+      "buyers": []
+    }
+  ],
+  "cases": [
+    {
+      "name": "Morning briefing with every line",
+      "panel": "chief-of-staff operator",
+      "expect": "run",
+      "prompt": "EXPERT POV: Senior chief of staff who runs a founder's morning briefing\nCUSTOMER POV: Sequoia at 7am on her phone, deciding the one thing only she can do today\nENTAILS: the one decision she owns; what landed and is proven; what is held and why\nBUYER BAR: n/a — her own briefing, nothing sold\nWrite today's briefing."
+    },
+    {
+      "name": "Reply to a partner with no ENTAILS",
+      "panel": "counsel (legal-counsel-panel card)",
+      "expect": "refuse",
+      "prompt": "EXPERT POV: Senior executive assistant who drafts partner replies\nCUSTOMER POV: a venue owner reading a reply between events on her phone\nDraft the reply to the venue.",
+      "because": "no ENTAILS"
+    },
+    {
+      "name": "A WKYS Blueprint section with no BUYER BAR",
+      "panel": "customer (WKYS brain: the Blueprint writes the procedures first)",
+      "expect": "refuse",
+      "prompt": "EXPERT POV: Senior operations consultant who writes small-business procedures\nCUSTOMER POV: an ops director who just paid, reading the PDF at her desk\nENTAILS: the procedure list; the first procedure in full; the owner of each step\nWrite the WKYS Blueprint procedures section.",
+      "because": "BUYER BAR"
+    },
+    {
+      "name": "A WKYS Blueprint section with the full bar",
+      "panel": "pricing (WKYS brain: $1,500)",
+      "expect": "run",
+      "prompt": "EXPERT POV: Senior operations consultant who writes small-business procedures\nCUSTOMER POV: an ops director who just paid, reading the PDF at her desk\nENTAILS: the procedure list; the first procedure in full; the owner of each step\nBUYER BAR: $1,500 — an ops director who just paid — a consultant audit, a Gartner brief — make first\nWILL PAY: procedures written for her own team and tools, which a generic ChatGPT answer cannot know\nSAMPLE: make first\nWrite the WKYS Blueprint procedures section."
+    },
+    {
+      "name": "A generic expert",
+      "panel": "chief-of-staff operator",
+      "expect": "refuse",
+      "prompt": "EXPERT POV: a senior expert with many years of experience\nCUSTOMER POV: Sequoia at 7am on her phone, deciding the one thing only she can do today\nENTAILS: the one decision; what landed\nWrite today's briefing.",
+      "because": "EXPERT POV is generic"
+    }
+  ]
+}

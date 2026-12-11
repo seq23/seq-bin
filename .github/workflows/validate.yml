@@ -205,6 +205,10 @@ jobs:
         run: ./tests/test-chatgpt-searches.sh
       - name: the agent launch gate refuses general agents and full re-reviews of a failed PR, and never caps agents
         run: ./tests/test-brief-gate.sh
+      # 11 Dec 2026 (her words: "what can we do to make sure u do the POVs and 5 lines and entails with and buyeer customer
+      # will pay for it"): land --reads, the customer-read panel, the agent test sets and the buyer-reads fix list.
+      - name: land needs the expert, buyer and lawyer reads; the customer read never passes on an outage; Noelle and Simone score 5/5
+        run: bash tests/test-pov-gates.sh
       # 10 Dec 2026: the Asked-for and Buyer read gates, and the her-words cache they read (it lost all but one day's lines
       # and land refused her true quotes); this file had no step, so it guarded nothing in CI.
       - name: quality gates read her real words from a cache that never loses them

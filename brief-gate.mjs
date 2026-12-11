@@ -14,6 +14,8 @@
 // No limit on how many agents run (her words 22 Nov 2026: "i dont want to cap the agents. i just want to make them work efficiently").
 import { readFileSync } from 'node:fs';
 import { buyerBarProblem, BUYER_BAR_FIX, MUST_FIND_FIX } from './quality-gates.mjs';
+import { povProblem, POV_FIX, customerPovProblem, CPOV_FIX, entailsProblem, ENTAILS_FIX, cardProblem, willPayProblems, WILL_PAY_FIX, willPayVague, chatText, chatProblem, CHAT_FIX } from './pov-gates.mjs';
+export { povProblem, customerPovProblem, entailsProblem };
 // ASK-FIRST IN CODE (her yes to the redo plan, 4 Dec 2026, item 8; review 3 failures 5 and 6: five seats with names,
 // portraits and mail landed from "i like all of this" on a diagnosis, and "discuss" became a builder). A builder brief
 // that CREATES a new agent, seat, persona name or business, or builds on a discussion or diagnosis, must quote her yes
@@ -59,56 +61,9 @@ export const askFirst=(txt,{talk=true}={})=>{
   return out};
 // The Codex launcher (build-phases) runs the same screen on its brief file: `node brief-gate.mjs --ask-first <file>`
 // prints each hit and exits 2, or exits 0; an unreadable file exits 2 (never a pass on nothing read).
-// EXPERT POV (her ask 4 Dec 2026: "we need to make sure we have a system for instilling POVs when u do work to make sure it
-// is good the first time"; 29 Nov: "u r supposed to enact the correct POV everytime u do a job"). #245 dropped it as a stop
-// after 35 refusals; it is back for builder briefs, lenient on form: one line of 4+ words (the brief asked 6; 6 refused real ones like "Senior GitHub Actions security engineer") that names a role
-// and at least one word saying the field (a word that is not a role or filler). Refused: missing, one word, or generic ("a senior expert with years of experience").
-const POV_ROLE=/\b(senior|lead|principal|head|chief|staff|veteran|expert|specialist|engineer|developer|architect|designer|lawyer|attorney|counsel|paralegal|marketer|copywriter|writer|editor|producer|director|manager|strategist|analyst|reviewer|auditor|researcher|scientist|consultant|operator|accountant|cpa|planner|officer|founder|investor|broker|banker|recruiter|teacher|educator|coach|photographer|illustrator|animator|tester|sre|cfo|cto|cmo|ceo|coo|partner|owner|stylist|chef|nurse|doctor|clinician|therapist|pastor|librarian|journalist|publisher|agent)s?\b/i;
-const POV_ROLE_WORD=new RegExp('^'+POV_ROLE.source.replace(/^\\b|\\b$/g,'')+'$','i');
-const POV_GENERIC=new Set('a an the and or of in on at for to with who which that this it its is are be by as from any some many much very really most best good great top world-class seasoned experienced experience expertise years year 20-year 10-year 15-year long-time longtime field relevant appropriate domain industry kind work job task thing things area subject matter professional person someone people knows know knowing skilled highly deep broad general all every one their his her our your my they them whole proper right correct'.split(' '));
-export const povProblem=(txt)=>{const m=String(txt).match(/EXPERT POV\s*:[ \t]*([^\n]*)/i);
-  if(!m)return 'no EXPERT POV: line';
-  return povLine(m[1]);};
-const povLine=(raw)=>{
-  const line=raw.split(/\s(?=[A-Z][A-Z ]{2,}[A-Z]\s*:)/)[0].trim();
-  const words=line.split(/[\s/]+/).filter(w=>/[\p{L}\p{N}]/u.test(w));
-  if(words.length<4)return `EXPERT POV has ${words.length} word(s), needs 4+ ("${line}")`;
-  if(!POV_ROLE.test(line))return `EXPERT POV names no role (Senior …, … lead, engineer, designer, lawyer, marketer, copywriter …): "${line}"`;
-  const specific=words.map(w=>w.toLowerCase().replace(/[^\p{L}\p{N}'-]/gu,'').replace(/'s$/,'')).filter(w=>w&&!POV_GENERIC.has(w)&&!POV_ROLE_WORD.test(w));
-  if(specific.length<1)return `EXPERT POV is generic: it names no field ("${line}"); say which veteran, e.g. "Senior lifecycle-email copywriter for Etsy sellers"`;
-  return null;};
-// CUSTOMER POV (her ask 4 Dec 2026: "what if the POV i want is that of a consumer or someone who consumes the things i
-// sell?"; her yes: "YES: add the customer POV"): beside EXPERT POV, builder briefs name the buyer who meets the
-// work. Two forms: a real buyer in a real moment (4+ words, 2+ of them saying who and when once generic persona words and
-// filler are set aside), or `none — <why, 4+ words>` for work no customer sees. No list of allowed customers (any noun is a
-// customer: a luthier, a bride); only a stoplist of words that name nobody ("the user", "customers", "our target audience").
-const CPOV_GENERIC=new Set([...POV_GENERIC,...'user users end-user end-users enduser customer customers consumer consumers client clients buyer buyers shopper shoppers visitor visitors audience audiences target targeted persona personas segment segments demographic demographics market prospect prospects lead leads human humans individual individuals anyone anybody everyone everybody somebody typical average normal regular everyday ordinary generic potential ideal end our we us me i you product products app apps site sites website websites service services platform tool tools feature features content experience use uses using used want wants wanting need needs needing like likes would could should will can may might buy buys buying purchase purchases interested interest who whom whose what when where how'.split(' ')]);
-// Every CUSTOMER POV: in the brief is tried (a brief may name the label in prose, e.g. "add the CUSTOMER POV: line"):
-// one good line passes; none good returns the first one's problem. A label in quotes or backticks is a mention, never the line.
-export const customerPovProblem=(txt)=>{const ms=[...String(txt).matchAll(/(?<![`"“'])CUSTOMER POV\s*:[ \t]*(?=([^\n]*))/gi)];
-  if(!ms.length)return 'no CUSTOMER POV: line';
-  const probs=ms.map(m=>cpovLine(m[1]));return probs.includes(null)?null:probs[0];};
-const cpovLine=(raw)=>{
-  const line=raw.split(/\s(?=[A-Z][A-Z ]{2,}[A-Z]\s*:)/)[0].trim();
-  const words=s=>s.split(/[\s/]+/).filter(w=>/[\p{L}\p{N}]/u.test(w));
-  const none=line.match(/^(?:none|n\/a)\b\s*(?:—|–|--|-|:|,)?\s*(.*)$/i);
-  if(none){const why=words(none[1]);return why.length<4?`CUSTOMER POV says none with ${why.length?'a reason of '+why.length+' word(s)':'no reason'}; give why no customer sees this work, 4+ words ("${line}")`:null;}
-  const w=words(line);
-  if(w.length<4)return `CUSTOMER POV has ${w.length} word(s), needs 4+ ("${line}")`;
-  const specific=w.map(x=>x.toLowerCase().replace(/[^\p{L}\p{N}'-]/gu,'').replace(/'s$/,'')).filter(x=>x&&!CPOV_GENERIC.has(x));
-  if(specific.length<2)return `CUSTOMER POV is generic: it names no real buyer or moment ("${line}"); say who and when, e.g. "a bride 6 months out, on her phone at 11pm, comparing free checklists"`;
-  return null;};
-const CPOV_FIX='Add one line, CUSTOMER POV: <a real buyer in a real moment, 4+ words>, e.g. "CUSTOMER POV: a bride 6 months out, on her phone at 11pm, comparing free checklists", or "CUSTOMER POV: none — <why no customer sees this, 4+ words>" (expert-pov skill, Customer POV; her yes 4 Dec 2026).';
-// ENTAILS (her ask 5 Dec 2026: "why cant u just make sure when i ask for things u r smart enough to know what that entials"):
-// every builder brief lists, as the expert, the parts her ask really includes (2+ parts), so no build starts on a narrow
-// reading of it (Noelle was a "full agent" on paper for 10 days with no browser).
-export const entailsProblem=(txt)=>{const m=String(txt).match(/(?<![`"“'])ENTAILS\s*:[ \t]*([^\n]*)/i);
-  if(!m)return 'no ENTAILS: line';
-  const line=m[1].replace(/\s+(?:[A-Z][A-Z ]{2,}):.*$/,'').trim();
-  const parts=line.split(/\s*(?:;|,|·|\band\b|\s\d+\.\s|\s\(\d+\)\s)\s*/).map(x=>x.trim()).filter(x=>x.split(/\s+/).length>=2);
-  return parts.length<2?`ENTAILS lists ${parts.length} part(s), needs 2+ ("${line}")`:null;};
-const ENTAILS_FIX='Add one line, ENTAILS: <every part her ask really includes, as the expert sees it, 2+ parts split by ; >, e.g. "ENTAILS: a real browser that renders JS; signed-in posting on her accounts; email from her own sender" (CLAUDE.md expert first, the whole ask; her ask 5 Dec 2026).';
-const POV_FIX='Add one line, EXPERT POV: <the veteran this work is judged by, 4+ words, a role and its field>, e.g. "EXPERT POV: Senior iOS engineer who has shipped 50 App Store releases" (CLAUDE.md expert-first rule, her ask 4 Dec 2026).';
+// EXPERT POV, CUSTOMER POV, ENTAILS, CARD, WILL PAY + SAMPLE and the chat check live in ONE module, pov-gates.mjs, which
+// ai-run (an agent's deliverable run) and land (--reads) call too (her words 11 Dec 2026: "what can we do to make sure u
+// do the POVs and 5 lines and entails with and buyeer customer will pay for it").
 if(process.argv[2]==='--ask-first'){let txt;try{txt=readFileSync(process.argv[3],'utf8')}catch{console.error(`ASK_FIRST: the brief ${process.argv[3]||'(none given)'} could not be read`);process.exit(2)}
   const a=askFirst(txt);if(a.length){console.error('ASK_FIRST: '+a.join('; '));process.exit(2)}process.exit(0)}
 let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
@@ -149,9 +104,19 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     const ent=entailsProblem(i.prompt||'');if(ent)need.push(ent+'. '+ENTAILS_FIX);
     // BUYER BAR (her yes 6 Dec 2026: a buyer's read from the beginning, after 5 of 5 readers said WKYS was not worth $1,500).
     const bb=buyerBarProblem(i.prompt||'');if(bb)need.push(bb+'. '+(/^MUST FIND/.test(bb)?MUST_FIND_FIX:BUYER_BAR_FIX));
-    if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV, entails); the agent-brief skill has the rest as advice.');process.exit(2);}
+    // CARD (item 7, 11 Dec 2026): the expert-pov card the work is judged by, and it must exist.
+    const card=cardProblem(i.prompt||'');if(card)need.push(card);
+    // WILL PAY + SAMPLE (item 8): a sold product (BUYER BAR with a $ price) carries the buyer's own reason to pay.
+    const wp=willPayProblems(i.prompt||'');if(wp.length)need.push(wp.join('; ')+'. '+WILL_PAY_FIX);
+    if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV, entails, card); the agent-brief skill has the rest as advice.');process.exit(2);}
+    // SHOWN IN CHAT FIRST (item 6): the five lines were in the chat she saw before this launch, matching the brief by
+    // meaning. The transcript unread is unknown, so refused (never a pass on nothing read).
+    const chat=chatProblem(i.prompt||'',j.transcript_path?chatText(j.transcript_path):null);
+    if(chat){console.error(`FIVE_LINES_NOT_SHOWN: ${chat}. ${CHAT_FIX}`);process.exit(2);}
     const ask=askFirst(i.prompt||'');
     if(ask.length){console.error(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business, and any build that follows a "discuss" or a diagnosis, is HER call (CLAUDE.md ask-first list, her yes to the redo plan 4 Dec 2026, after the 5 seats nobody asked for). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation (a negation the gate misread), reword it.`);process.exit(2);}
+    // A WILL PAY a cheap read finds vague is a warning only (item 8): the launch goes on, the warning shows in chat.
+    const vague=willPayVague(i.prompt||'');if(vague)process.stdout.write(JSON.stringify({systemMessage:`WILL_PAY_WEAK (warning, the launch goes on): ${vague}`}));
   }
   process.exit(0);
 });

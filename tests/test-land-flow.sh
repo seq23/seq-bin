@@ -37,6 +37,10 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 LAND="${LAND_UNDER_TEST:-$HERE/../land}"
 [ -f "$LAND" ] || { echo "FAIL: no land at $LAND"; exit 1; }
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
+# land checks its --reads with pov-gates.mjs beside it (LAND_DIR): the copies made in $W get the module too.
+cp "$HERE/../pov-gates.mjs" "$HERE/../quality-gates.mjs" "$W/"
+READS_OK='expert: the fixture lands as land would land it | buyer: nobody buys a fixture, she reads the output | lawyer: n/a — test fixture with no terms'
+
 # land writes its post-land-check lines into a list (27 Nov 2026: ~/Work/tasks/post-land-checks.md, no longer
 # HANDOFF's Today): never her real list from a test (case 21 points it elsewhere)
 export LAND_DUE_FILE="$W/post-land-checks.md"
@@ -243,7 +247,7 @@ export LAND_STOPS_DIR="$W/stops"   # land's record of each PR's last stop ("trie
 run_land() { # name [flags...] -> sets OUT, RC
   local name="$1"; shift
   [ -n "${KEEP_STOPS:-}" ] || LAND_STOPS_DIR="$(mktemp -d "$W/stops.XXXXXX")"   # a fresh PR history per scenario, unless it tests "tried before"
-  OUT="$(cd "$W/$name" && PATH="$BIN:$PATH" LAND_SURFACES="$HERE/../land-surfaces.json" LAND_RETRY_SECS=0 PAGES_APPEAR_SECS=0 LAND_PROMOTE_APPEAR_SECS=5 bash "$LAND" 7 "$@" 2>&1)"; RC=$?
+  OUT="$(cd "$W/$name" && PATH="$BIN:$PATH" LAND_SURFACES="$HERE/../land-surfaces.json" LAND_RETRY_SECS=0 PAGES_APPEAR_SECS=0 LAND_PROMOTE_APPEAR_SECS=5 bash "$LAND" 7 --reads="$READS_OK" "$@" 2>&1)"; RC=$?
   printf '%s\n\0' "$OUT" >> "$W/every-out"   # every stop of every run is read for its three parts at the end
   [ -z "${LAND_TEST_SHOW:-}" ] || printf '%s\n' "$OUT" | sed 's/^/    | /'   # LAND_TEST_SHOW=1: print what land said
 }
@@ -537,7 +541,7 @@ check "pending twice, then green: rc 0, merged" eval '[ "$RC" -eq 0 ] && merge_c
 check "…after 3 reads of the checks (two pending, one green)" [ "$(grep -c '^pr checks' "$FAKE/calls")" -eq 3 ]
 check "…and it said what it waited for" has "waiting for 1 pending check(s): test"
 fixture approvalprep; echo forever > "$FAKE/pending-reads"
-OUT="$(cd "$W/approvalprep" && PATH="$BIN:$PATH" LAND_SURFACES="$HERE/../land-surfaces.json" LAND_RETRY_SECS=0 LAND_PENDING_WAIT=0 bash "$LAND" 7 2>&1)"; RC=$?
+OUT="$(cd "$W/approvalprep" && PATH="$BIN:$PATH" LAND_SURFACES="$HERE/../land-surfaces.json" LAND_RETRY_SECS=0 LAND_PENDING_WAIT=0 bash "$LAND" 7 --reads="$READS_OK" 2>&1)"; RC=$?
 check "pending past the bound: rc 1, NAMED STOP [CHECKS_PENDING]" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [CHECKS_PENDING]"'
 check "…and nothing was merged" eval '! merge_called'
 fixture approvalprep; echo forever > "$FAKE/pending-reads"
@@ -582,7 +586,7 @@ fixture approvalprep; echo ratelimit-once > "$FAKE/merge"
 run_land approvalprep
 check "the merge call rate-limited once: waited, merged on the second call, rc 0" eval '[ "$RC" -eq 0 ] && [ "$(grep -c "^pr merge" "$FAKE/calls")" -eq 2 ]'
 fixture approvalprep; echo ratelimit > "$FAKE/checks"
-OUT="$(cd "$W/approvalprep" && PATH="$BIN:$PATH" LAND_SURFACES="$HERE/../land-surfaces.json" LAND_RETRY_SECS=0 LAND_RATE_WAIT=1 bash "$LAND" 7 2>&1)"; RC=$?
+OUT="$(cd "$W/approvalprep" && PATH="$BIN:$PATH" LAND_SURFACES="$HERE/../land-surfaces.json" LAND_RETRY_SECS=0 LAND_RATE_WAIT=1 bash "$LAND" 7 --reads="$READS_OK" 2>&1)"; RC=$?
 check "a reset past the bound: exit 75, could not verify (rate limit), nothing merged" eval '[ "$RC" -eq 75 ] && has "could not verify (rate limit)" && ! merge_called'
 
 # Review F3 of #137: the bound is for the WHOLE land, across reads (each gh_read runs in its own $( )). A clock that
@@ -593,7 +597,7 @@ printf '#!/bin/bash\nn="${1%%%%.*}"; echo $(( $(cat "%s/clock/offset") + ${n:-0}
 chmod +x "$W/clock/date" "$W/clock/sleep"
 fixture approvalprep; echo ratelimit-once > "$FAKE/base"; echo ratelimit > "$FAKE/checks"
 # Under `timeout 60`: a bound that never holds spins the fake clock forever; a hang must be a red check, not a stuck CI job.
-OUT="$(cd "$W/approvalprep" && PATH="$W/clock:$BIN:$PATH" LAND_SURFACES="$HERE/../land-surfaces.json" LAND_RETRY_SECS=0 LAND_RATE_WAIT=12 timeout 60 bash "$LAND" 7 2>&1)"; RC=$?
+OUT="$(cd "$W/approvalprep" && PATH="$W/clock:$BIN:$PATH" LAND_SURFACES="$HERE/../land-surfaces.json" LAND_RETRY_SECS=0 LAND_RATE_WAIT=12 timeout 60 bash "$LAND" 7 --reads="$READS_OK" 2>&1)"; RC=$?
 check "two rate-limited reads, 8 s each, under a 12 s bound: exit 75, could not verify (rate limit), nothing merged" eval '[ "$RC" -eq 75 ] && has "could not verify (rate limit)" && ! merge_called'
 check "…one wait in the whole land, not one per read" [ "$(grep -c "allowance is spent; waiting" <<<"$OUT")" -eq 1 ]
 
@@ -863,6 +867,7 @@ check "…and the small-change reason" grep -qF -- "-f reason=land #7, $SMALL_RE
 check "waited for the run it started" has "promote.yml run 778: success"
 check "read production back from the record" has "recorded by promote.yml: production = ${ORIGIN_MAIN:0:7}"
 check "LANDED" has "LANDED — #7 is merged, main is green, production run ${ORIGIN_MAIN:0:7}"
+check "…followed by the reads it was landed on (item 9)" has "READS — expert: the fixture lands as land would land it | buyer:"
 check "nothing was run from the laptop" [ -z "$(npm_log)" ]
 check "the suite was not run" suite_untouched
 
@@ -1127,7 +1132,7 @@ run_land approvalprep '--owner=land it deploy it finish it'
 check "auth failed (401) under --owner: exit 75 'STOPPED: could not verify (auth)', not merged, no line, nothing posted" eval '[ "$RC" -eq 75 ] && has "STOPPED: could not verify (auth)" && ! merge_called && [ "$(due_lines)" -eq 0 ] && no_posts'
 fixture approvalprep; echo '{"files":[{"path":"README.md"}],"body":"","comments":[]}' > "$FAKE/pr-meta"
 echo ratelimit > "$FAKE/checks"
-OUT="$(cd "$W/approvalprep" && PATH="$BIN:$PATH" LAND_SURFACES="$HERE/../land-surfaces.json" LAND_RETRY_SECS=0 LAND_RATE_WAIT=1 bash "$LAND" 7 '--owner=land it deploy it finish it' 2>&1)"; RC=$?
+OUT="$(cd "$W/approvalprep" && PATH="$BIN:$PATH" LAND_SURFACES="$HERE/../land-surfaces.json" LAND_RETRY_SECS=0 LAND_RATE_WAIT=1 bash "$LAND" 7 --reads="$READS_OK" '--owner=land it deploy it finish it' 2>&1)"; RC=$?
 check "rate limited past the bound under --owner: exit 75 'STOPPED: could not verify (rate limit)', not merged, no line, nothing posted" eval '[ "$RC" -eq 75 ] && has "STOPPED: could not verify (rate limit)" && ! merge_called && [ "$(due_lines)" -eq 0 ] && no_posts'
 # The land path never names the intake at all (the old poster block is gone, not kept beside the new line).
 check "land names no Open Loops poster or intake" eval '! grep -nE "open-loops|open_loops|/intake|OPEN_LOOPS" "$HERE/../land"'

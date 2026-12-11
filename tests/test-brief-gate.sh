@@ -7,12 +7,22 @@ mkdir -p "$T/tasks" "$T/s/subagents"
 printf '%s' '{"businesses":[{"key":"spry","units":[{"key":"wkys","label":"We Keep You Spry","aliases":["WKYS"],"offers":[{"name":"SPRY AI Blueprint","price":"$1,500","repos":["seq23/WKYS"]}]}]}]}' > "$T/map.json"; export QG_MAP="$T/map.json"
 printf 'STATUS: FAIL seq23/boss-os#539 abc 2026-11-22\n' > "$T/tasks/job.md"
 printf 'STATUS: PASS seq23/boss-os#540 abc 2026-11-22\n' > "$T/tasks/ok.md"
+# The expert-pov cards (CARD:, item 7) and the chat (item 6) are fixtures too: every case's brief is first shown in a
+# chat transcript (withchat), with a CARD, so each case fails or passes for the reason it names; the CARD and chat
+# cases near the end run without that help. QG_NO_MODEL: the WILL PAY warning's model read is not run here.
+mkdir -p "$T/cards"; : > "$T/cards/sre-jobs.md"; : > "$T/cards/backend.md"; export QG_CARDS_DIR="$T/cards" QG_NO_MODEL=1
+withchat(){ T="$T" node -e '
+const fs=require("fs");let j;try{j=JSON.parse(fs.readFileSync(0,"utf8"))}catch{process.stdout.write("not json");process.exit(0)}
+const i=j.tool_input||{};if(typeof i.prompt==="string"&&!process.env.NOCARD&&!/CARD:/.test(i.prompt))i.prompt+=" CARD: sre-jobs";
+if(!process.env.NOCHAT&&!j.transcript_path){const f=process.env.T+"/chat-"+process.pid+".jsonl";
+fs.writeFileSync(f,[{type:"user",message:{content:"build it"}},{type:"assistant",message:{content:[{type:"text",text:process.env.CHAT??(i.prompt||"")}]}}].map(JSON.stringify).join("\n")+"\n");j.transcript_path=f}
+process.stdout.write(JSON.stringify(j))'; }
 rev(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os#%s"}}' "$1"; }
 # Every case below carries a real EXPERT POV and CUSTOMER POV (her asks 4-5 Dec 2026), so it fails or passes for the reason it names; the
 # POV cases at the end run raw (pov).
 POV='ENTAILS: the map entry; its test; the morning email line. EXPERT POV: Senior payments engineer who reviews refund flows. CUSTOMER POV: none — gate fixtures that no buyer sees. LAWYER POV: payments lawyer for consumer refund terms. '
 addpov(){ printf '%s' "$1" | sed "s/\"prompt\":\"/\"prompt\":\"$POV/"; }
-run(){ addpov "$2" | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
+run(){ addpov "$2" | withchat | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
 full='THE REVIEW YOU WILL FACE HOW IT BREAKS SELF-PROOF HER WORDS ASKED FOR: “build noelle as she said” NOT ASKED FOR: none EXPERT POV: senior app-store marketer vs top 5 HER YES: “yes go” CLAUDE BECAUSE: needs the browser REVIEW CLASS: none — log wording only'
 run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"some-uncapped-type","prompt":"x"}}' "an agent type with no 200K cap refused"
 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"helper","prompt":"x"}}' "helper (200K cap) passes"
@@ -73,14 +83,14 @@ node brief-gate.mjs --ask-first "$T/ok.md" </dev/null >/dev/null 2>&1 || { echo 
 node brief-gate.mjs --ask-first "$T/missing.md" </dev/null >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL an unreadable brief file passes the launcher check"; fail=1; }
 # NO REVIEWER AGENTS (her ruling 10 Dec 2026: "no separate reviewers needed going forward, just hand review them yourself
 # and land fast"): every reviewer launch is refused, whatever it carries, naming the hand review and land --owner.
-rmsg(){ addpov "$1" | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs 3>&1 1>/dev/null 2>&3; }
+rmsg(){ addpov "$1" | withchat | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs 3>&1 1>/dev/null 2>&3; }
 run 2 "$(rev 540)" "a reviewer brief on a PASSed PR with a proven Self-review is refused"
 run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 F2 on seq23/boss-os#539"}}' "a reviewer recheck is refused"
 run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"hostile-review this brief file"}}' "a reviewer brief naming no PR is refused"
 rmsg "$(rev 540)" | grep -q 'AGENT_TYPE_REFUSED: no reviewer agents.*hand.*land <pr> --owner=' || { echo "FAIL the reviewer refusal does not name the hand review and land --owner"; fail=1; }
 run 0 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"helper\",\"prompt\":\"x\"},\"transcript_path\":\"$T/s.jsonl\"}" "no limit on how many agents run"
 # EXPERT POV, builder briefs (her ask 4 Dec 2026): run raw, so the POV in each case is the only one.
-pov(){ echo "$2" | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
+pov(){ echo "$2" | withchat | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
 CP='ENTAILS: the map entry; its test; the morning email line. CUSTOMER POV: none — gate fixtures that no buyer sees\nLAWYER POV: tech and IP lawyer for agent tooling'
 pb(){ b "$min $1 $CP"; }
 pov 2 "$(b "$min")" "a builder brief with no EXPERT POV refused"
@@ -119,9 +129,56 @@ pov 0 "$(b "$min EXPERT POV: Senior iOS engineer who ships App Store releases CU
 E='EXPERT POV: Senior iOS engineer who ships App Store releases CUSTOMER POV: an ops director who paid, reading the PDF ENTAILS: the page; its test'
 pov 2 "$(b "$min fix the WKYS footer $E")" "a brief naming a sold product (WKYS) with no BUYER BAR is refused"
 pov 2 "$(b "$min fix the WKYS footer $E BUYER BAR: good enough")" "a vague BUYER BAR is refused"
-pov 0 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first")" "a full BUYER BAR passes"
+pov 0 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first WILL PAY: the ops director gets procedures written for her own team, which ChatGPT cannot know SAMPLE: make first")" "a full BUYER BAR with WILL PAY and SAMPLE passes"
+# WILL PAY + SAMPLE (item 8, her words 11 Dec 2026: "buyeer customer will pay for it"): a sold product at a $ price.
+pov 2 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first")" "a sold product with no WILL PAY or SAMPLE is refused"
+pov 2 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first SAMPLE: make first")" "a sold product with no WILL PAY is refused"
+pov 2 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first WILL PAY: worth it SAMPLE: make first")" "a WILL PAY of 2 words is refused"
+pov 2 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first WILL PAY: the ops director gets procedures for her own team")" "a sold product with no SAMPLE is refused"
+pov 2 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first WILL PAY: the ops director gets procedures for her own team SAMPLE: $T/no-such-sample.pdf")" "a SAMPLE path that does not exist is refused"
+: > "$T/sample.pdf"
+pov 0 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first WILL PAY: the ops director gets procedures for her own team SAMPLE: $T/sample.pdf")" "a SAMPLE path that exists passes"
+# The vague WILL PAY read is a warning only: a model answering "vague" still lets the launch through, and says so.
+wpv="$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first WILL PAY: it is better and nicer than the rest SAMPLE: make first")"
+printf '%s\n' 'echo "{\"verdict\":\"vague\",\"why\":\"names nothing ChatGPT lacks\"}"' > "$T/vague.sh"
+out="$(echo "$wpv" | withchat | QG_NO_MODEL='' QG_MODEL_CMD="sh $T/vague.sh" QG_MODEL_PRIVATE_OK=1 node brief-gate.mjs 2>/dev/null)"; rc=$?
+[ $rc = 0 ] && grep -q 'WILL_PAY_WEAK' <<<"$out" || { echo "FAIL a vague WILL PAY is not a warning-only pass (rc $rc, out $out)"; fail=1; }
+out="$(echo "$wpv" | withchat | QG_NO_MODEL='' QG_MODEL_CMD='exit 3' QG_MODEL_PRIVATE_OK=1 node brief-gate.mjs 2>/dev/null)"; rc=$?
+[ $rc = 0 ] && grep -q 'not judged' <<<"$out" || { echo "FAIL a model that does not answer is not named as not judged (rc $rc)"; fail=1; }
 pov 0 "$(b "$min fix the WKYS CI cache $E BUYER BAR: n/a — only the CI workflow changes")" "BUYER BAR n/a with a reason passes"
 pov 0 "$(b "$min fix the boss-os map $E")" "a brief naming no sold product is not asked"
+# CARD (item 7): the brief names an expert-pov card that exists; the refusal lists the valid names.
+good="$min ENTAILS: the map entry; its test. EXPERT POV: Senior SRE who runs batch jobs CUSTOMER POV: none — gate fixtures that no buyer sees"
+# shellcheck disable=SC2069  # stderr only: the refusal text, stdout dropped
+cg(){ b "$good $1" | NOCARD=1 withchat | node brief-gate.mjs 2>&1 >/dev/null; }
+cg 'CARD: sre-jobs' >/dev/null || { echo "FAIL a CARD that exists is refused"; fail=1; }
+cg 'CARD: sre-jobs, backend' >/dev/null || { echo "FAIL two CARDs that exist are refused"; fail=1; }
+msg="$(cg 'CARD: engineering')"; [ $? = 2 ] && grep -q 'valid cards: backend, sre-jobs' <<<"$msg" || { echo "FAIL a CARD that does not exist is not refused with the valid names ($msg)"; fail=1; }
+cg '' >/dev/null; [ $? = 2 ] || { echo "FAIL a brief with no CARD passes"; fail=1; }
+msg="$(b "$good CARD: sre-jobs" | NOCARD=1 withchat | QG_CARDS_DIR="$T/no-cards" node brief-gate.mjs 2>&1 >/dev/null)"; [ $? = 2 ] && grep -q 'CARD unknown' <<<"$msg" || { echo "FAIL an unreadable cards folder passes"; fail=1; }
+# SHOWN IN CHAT FIRST (item 6): the five lines must be in the chat before the launch, by meaning, ~25% margin.
+five="$good CARD: sre-jobs"
+# shellcheck disable=SC2069  # stderr only: the refusal text, stdout dropped
+ch(){ b "$five" | CHAT="$1" withchat | node brief-gate.mjs 2>&1 >/dev/null; }
+ch "$five" >/dev/null || { echo "FAIL the five lines shown word for word are refused"; fail=1; }
+ch 'Here is the plan. Her words: yes to all the plan changes. Expert: a senior SRE running batch jobs. Customer: none, these are gate fixtures no buyer ever sees. It entails the map entry and its test. Scope: the business map; review class none.' >/dev/null || { echo "FAIL the five lines in other words (same meaning) are refused"; fail=1; }
+msg="$(ch 'Launching the builder now.')"; [ $? = 2 ] && grep -q 'FIVE_LINES_NOT_SHOWN.*show her the five lines in chat first' <<<"$msg" || { echo "FAIL a launch with no lines in chat is not refused with the fix ($msg)"; fail=1; }
+msg="$(ch 'Her words: yes to all plan changes. Expert: senior SRE who runs batch jobs. Customer: none — gate fixtures that no buyer sees.')"; [ $? = 2 ] && grep -q 'ENTAILS' <<<"$msg" || { echo "FAIL a chat missing only ENTAILS is not refused naming it ($msg)"; fail=1; }
+b "$five" | NOCHAT=1 withchat | node brief-gate.mjs >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL a launch with no transcript passes (unknown must refuse)"; fail=1; }
+tp(){ b "$five" | NOCHAT=1 withchat | sed "s#}\$#,\"transcript_path\":\"$1\"}#" | node brief-gate.mjs >/dev/null 2>&1; }
+tp "$T/gone.jsonl"; [ $? = 2 ] || { echo "FAIL an unreadable transcript passes"; fail=1; }
+# The chat window is this turn and the one before: lines shown, her "go", then the launch passes; two turns back does not.
+fivetxt="$(b "$five" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).tool_input.prompt)')"
+asst(){ node -e 'console.log(JSON.stringify({type:"assistant",message:{content:[{type:"text",text:process.argv[1]}]}}))' "$1"; }
+usr(){ node -e 'console.log(JSON.stringify({type:"user",message:{content:process.argv[1]}}))' "$1"; }
+{ usr 'plan it'; asst "$fivetxt"; usr 'go'; asst 'launching'; } > "$T/turns.jsonl"
+tp "$T/turns.jsonl" || { echo "FAIL lines shown the turn before her go are refused"; fail=1; }
+{ cat "$T/turns.jsonl"; usr 'and another thing'; asst 'launching'; } > "$T/old.jsonl"
+tp "$T/old.jsonl"; [ $? = 2 ] || { echo "FAIL lines shown two turns back pass"; fail=1; }
+# A tool result is not her message: the window does not close on it.
+{ usr 'plan it'; asst "$fivetxt"; usr 'go'; node -e 'console.log(JSON.stringify({type:"user",message:{content:[{type:"tool_result",content:"ok"}]}}))'; asst 'launching'; } > "$T/tool.jsonl"
+tp "$T/tool.jsonl" || { echo "FAIL a tool result closed the chat window"; fail=1; }
+node pov-gates.mjs --self-test >/dev/null || { echo "FAIL pov-gates self-test"; fail=1; }
 # The ask and reply checkpoints of the rules registry run with the brief gate (same CI step).
 "$(dirname "$0")/test-rules-checkpoints.sh" || fail=$((fail+1))
 [ $fail = 0 ] && echo "brief-gate: all ok"; exit $fail

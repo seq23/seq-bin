@@ -937,6 +937,51 @@ check "…and extracts the clean 1-line notice" grep -qF "You've hit your weekly
 out="$(bash -c "$CLAUDE_LIMIT_FN; claude_limit" <<<"$STREAM_OK")"; rc=$?
 check "stream-json normal answer (is_error:false) mentioning limits is NOT a limit (rc=$rc)" [ "$rc" -ne 0 ]
 
+echo "=== deliverable runs (Simone's and Noelle's work: the POV gates of pov-gates.mjs, then the customer read) ==="
+printf '%s' '{"businesses":[{"key":"spry","units":[{"key":"wkys","label":"We Keep You Spry","aliases":["WKYS"],"offers":[{"name":"SPRY AI Blueprint","price":"$1,500","repos":["seq23/WKYS"]}]}]}]}' > "$TMP/qg-map.json"
+export QG_MAP="$TMP/qg-map.json" QG_READ_LOG="$TMP/customer-read.jsonl"
+LINES='EXPERT POV: Senior lifecycle-email copywriter for wedding planners
+CUSTOMER POV: a bride 6 months out, on her phone at 11pm, comparing free checklists
+ENTAILS: the subject line; the first paragraph; one link'
+printf '%s\n' 'echo "{\"worth_it\":\"yes\",\"gap\":\"none\",\"quote\":\"BRAIN-DONE\",\"where\":\"body\",\"fix\":\"none\"}"' > "$TMP/reader-yes.sh"
+printf '%s\n' 'echo "{\"worth_it\":\"no\",\"gap\":\"no price shown\",\"quote\":\"BRAIN-DONE\",\"where\":\"body\",\"fix\":\"add the price\"}"' > "$TMP/reader-no.sh"
+reset
+out="$(run "$AI" --role brain --deliverable page -- "write the welcome email")"; rc=$?
+check "a deliverable with no POV lines stops 65 (rc=$rc)" [ "$rc" -eq 65 ]
+check "…named DELIVERABLE_UNBRIEFED, naming the missing EXPERT POV" grep -q 'NAMED STOP \[DELIVERABLE_UNBRIEFED\].*EXPERT POV' <<<"$out"
+check "…and no model ran" [ "$(claude_calls)" -eq 0 ]
+reset
+out="$(AI_RUN_DELIVERABLE=page run "$AI" --role brain -- "write the welcome email")"; rc=$?
+check "AI_RUN_DELIVERABLE (env) gates the same (rc=$rc)" [ "$rc" -eq 65 ]
+reset
+out="$(run "$AI" --role brain --deliverable internal -- "$LINES
+write the welcome email")"; rc=$?
+check "a deliverable with its lines, internal stakes, runs and is handed on (rc=$rc)" [ "$rc" -eq 0 ] && grep -q BRAIN-DONE <<<"$out"
+check "…internal work gets no customer read (no reader logged)" [ ! -s "$TMP/customer-read.jsonl" ]
+reset
+out="$(run "$AI" --role brain --deliverable page -- "$LINES
+fix the WKYS footer
+BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit — make first")"; rc=$?
+check "a sold product with no WILL PAY stops 65 before any model (rc=$rc)" [ "$rc" -eq 65 ] && grep -q 'WILL PAY' <<<"$out" && [ "$(claude_calls)" -eq 0 ]
+reset
+out="$(QG_MODEL_CMD="sh $TMP/reader-yes.sh" run "$AI" --role brain --deliverable page -- "$LINES
+write the welcome email")"; rc=$?
+check "a page all 3 readers call worth it is handed on (rc=$rc)" [ "$rc" -eq 0 ] && grep -q BRAIN-DONE <<<"$out"
+check "…3 readers for a page, logged PASS" grep -q '"readers":3,"verdict":"PASS"' "$TMP/customer-read.jsonl"
+reset
+out="$(QG_MODEL_CMD="sh $TMP/reader-no.sh" run "$AI" --role brain --deliverable copy --out "$TMP/deliv.txt" -- "$LINES
+write the welcome email")"; rc=$?
+check "a deliverable a reader says is not worth it is HELD, 65 (rc=$rc)" [ "$rc" -eq 65 ] && grep -q 'NAMED STOP \[CUSTOMER_READ_HELD\]' <<<"$out$(cat "$TMP/deliv.txt")"
+check "…kept at <out>.held, and <out> carries no answer" grep -q BRAIN-DONE "$TMP/deliv.txt.held" && ! grep -q BRAIN-DONE "$TMP/deliv.txt"
+reset
+out="$(QG_MODEL_CMD='exit 1' run "$AI" --role brain --deliverable copy -- "$LINES
+write the welcome email")"; rc=$?
+check "a reader that cannot answer is unknown, so held, never passed (rc=$rc)" [ "$rc" -eq 65 ] && ! grep -q BRAIN-DONE <<<"$out"
+reset
+out="$(run "$AI" --role brain --deliverable maybe -- "$LINES x")"; rc=$?
+check "a stakes word that is no stakes stops 64 (rc=$rc)" [ "$rc" -eq 64 ] && [ "$(claude_calls)" -eq 0 ]
+unset QG_MAP QG_READ_LOG
+
 echo
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [ZERO_ASSERTIONS] nothing was checked."; exit 3; }
 echo "$((asserts - failed))/$asserts passed"

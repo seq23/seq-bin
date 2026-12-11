@@ -79,16 +79,16 @@ while :; do
   [[ "$last" == RESULT:* ]] && break
   # Browser not reachable or Facebook wants her sign-in: tell her at once, then try again up to 3 more
   # times today, never "tomorrow" (her words 11 Dec 2026: "she should alert me to open a browser and try
-  # again 2 -3 more times today").
+  # again 2 -3 more times today"; spaced 3 hours apart so she can get home: "over like 9 hrs or something").
   if echo "$last" | grep -qiE "$BROWSER_RE"; then
     [ $browser_round -ge ${LISTINGS_BROWSER_TRIES:-3} ] && break
-    [ "$(date +%H)" -ge 21 ] && break
+    [ "$(date +%H)" -ge 23 ] && break
     browser_round=$((browser_round + 1))
-    at=$(date -v+${LISTINGS_BROWSER_WAIT_MIN:-45}M +%-I:%M%p)
+    at=$(date -v+${LISTINGS_BROWSER_WAIT_MIN:-180}M +%-I:%M%p)
     (cd ~/GitHub/boss-os && npm run -s notify -- --from Camille --subject "Marketplace listings: please open Chrome and sign in to Facebook" \
       --body "I could not get into the browser for the Marketplace listings (${last}). Please open Chrome on your Mac and make sure Facebook is signed in. I will try again by myself at ${at} (retry ${browser_round} of ${LISTINGS_BROWSER_TRIES:-3} today)." >> "$LOG" 2>&1)
     echo "$(date) browser not reachable; told her, retry $browser_round at $at" >> "$LOG"
-    sleep $(( ${LISTINGS_BROWSER_WAIT_MIN:-45} * 60 )); open -ga "Google Chrome"; sleep 20; model=opus; continue
+    sleep $(( ${LISTINGS_BROWSER_WAIT_MIN:-180} * 60 )); open -ga "Google Chrome"; sleep 20; model=opus; continue
   fi
   if [ -z "$last" ] && printf "%s\n" "$new" | tail -n 20 | grep -qiE "$LIMIT_RE"; then
     if [ $model = opus ]; then model=sonnet; echo "$(date) usage limit on the first model; trying the next model now" >> "$LOG"; continue; fi

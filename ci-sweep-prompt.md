@@ -1,4 +1,4 @@
-The nightly CI sweep — run by `whats-broken night` (launchd com.seq.whats-broken-night, every night at 22:00 CT),
+The CI repair sweep — run by `whats-broken night` (launchd com.seq.whats-broken-night, Tuesday and Saturday at 22:00 CT),
 convergence budget 3h30. Goal: every repo's `main` green, and every stuck PR landed or closed. Find every red GitHub
 Actions run across Sequoia's repos and FIX them at the root. She should not be getting daily failure notifications.
 

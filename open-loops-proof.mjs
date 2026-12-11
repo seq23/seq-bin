@@ -63,7 +63,7 @@ export const REPO_BRAIN = Object.freeze({
 });
 // land's line: - OUTCOME-CHECK DUE <owner/repo#n> <sha> — task:<slug> by:<day> expect:>=N|infer — outcome: <o> — check: <c>
 // (the same shape post-land-check's outcome_lines reads; the outcome may itself hold " — ", the last " — check: " ends it).
-const DUE_LINE = /^- OUTCOME-CHECK DUE ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9]\d{0,6}) (\S+) — task:(\S*) by:(\d{4}-\d{2}-\d{2}) expect:(>=\d+|infer) — outcome: (.*) — check: (.*?)\s*$/;
+const DUE_LINE = /^- OUTCOME-CHECK DUE ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9]\d{0,6}) (\S+) — task:(\S*) by:(\d{4}-\d{2}-\d{2}) expect:((?:count:)?>=\d+|infer) — outcome: (.*) — check: (.*?)\s*$/;
 const KIND_LINE = /^- OUTCOME-CHECK (\S+) /;
 // land's line for `Outcome: none` (note_outcome_check, `expect:none`, `check: none`): no live outcome to prove, and
 // post-land-check posts its COULDN'T CHECK verdict the same day, so it owes no row. Until 10 Dec 2026 it was read as

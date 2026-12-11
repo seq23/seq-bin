@@ -1886,7 +1886,7 @@ for l in text.replace("\r", "").splitlines():
     m = re.match(r"^[\s>]*(?:[-*]\s+)?(?:\*\*)?Outcome:(?:\*\*)?\s*(.*)$", l, re.I)
     if m and not placeholder(m.group(1)): lines.append(m.group(1).strip())
 SEP = r"\s+(?:—|–|--)\s*"
-full = re.compile(r"^(?P<out>.+?)" + SEP + r"check:\s*(?P<cmd>.+?)" + SEP + r"expect:\s*(?:>=|≥)\s*(?P<n>\d+)(?:" + SEP + r"by:\s*(?P<by>.+?))?\s*$", re.I)
+full = re.compile(r"^(?P<out>.+?)" + SEP + r"check:\s*(?P<cmd>.+?)" + SEP + r"expect:\s*(?:>=|≥)\s*(?P<n>\d+)(?:" + SEP + r"proof:\s*(?P<proof>count))?(?:" + SEP + r"by:\s*(?P<by>.+?))?\s*$", re.I)
 # "none" is for a docs-only or test-only PR, said as the first words of its reason (lessons-adopt, 5 Dec 2026): any
 # other none line is a "none" line all the same (it never reads as a real outcome), and is refused below.
 none = re.compile(r"^(?:none|no)\b(?!.*check:)", re.I)
@@ -1920,7 +1920,7 @@ if good:
               "`curl -fsS[L] <https url>`, `curl -s -o /dev/null -w '%{http_code}' <https url>`, or cat/grep/wc/head/tail/ls on a file under "
               "~/Work/tasks, ~/Library/Logs, ~/bin or ~/HANDOFF.md; then, after each |, grep, jq, wc, head, tail, sort, uniq, cut or tr. "
               "Nothing behind a sign-in (a D1 query, an admin page, a script). Fix the check: command."); sys.exit(3)
-    print("\t".join([d.isoformat(), m.group("n"), m.group("out").strip(), m.group("cmd").strip()])); sys.exit(0)
+    print("\t".join([d.isoformat(), ("count:" if m.group("proof") else "") + m.group("n"), m.group("out").strip(), m.group("cmd").strip()])); sys.exit(0)
 for l, _ in found:
     if re.search(r"(?i)check:", l) and not re.search(r"(?i)check:\s*(?!(?:—|–|--)(?:\s|$))\S", l):
         print(f"PR #{pr}'s Outcome names no check command: {add}."); sys.exit(1)
@@ -2177,7 +2177,7 @@ note_outcome_check() { # $1 "<by>\t<N|infer>\t<outcome>\t<check|infer>" (outcome
   IFS=$'\t' read -r by n out cmd <<<"$1"
   slug="$(printf '%s' "$REMOTE_URL" | sed -nE 's#\.git$##; s#.*github\.com[:/]([^/]+/[^/]+)$#\1#p')"; slug="${slug:-seq23/$NAME}"
   sha="${MERGESHA:-$(gh pr view "$PR" --json mergeCommit -q '.mergeCommit.oid // empty' 2>/dev/null)}"
-  case "$n" in infer|none) ;; *) n=">=$n" ;; esac
+  case "$n" in infer|none) ;; count:*) n="count:>=${n#count:}" ;; *) n=">=$n" ;; esac
   line="OUTCOME-CHECK DUE $slug#$PR ${sha:-merge-sha-unread} — task:${LAND_TASK:--} by:$by expect:$n — outcome: $(printf %s "$out" | tr '\n' ' ') — check: $(printf %s "$cmd" | tr '\n' ' ')"
   LAND_ENG_LINE="$line" note_eng_check line || return 1
   if [ -n "$NOTED_BEFORE" ]; then # a re-run: the line an earlier land wrote is the one that counts, said in the same words

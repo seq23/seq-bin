@@ -9,6 +9,16 @@ instead.
 Version controlled from 2026-09-08. Before that there was no history, and a bad
 edit was recoverable only if someone had thought to copy the file first.
 
+## The POV gates: one module, three hard stops (her words 11 Dec 2026: "what can we do to make sure u do the POVs and 5 lines and entails with and buyeer customer will pay for it")
+
+`pov-gates.mjs` is the ONE place the POV rules live; three places call it, and none keeps a copy:
+- **At launch** — `brief-gate.mjs` (PreToolUse Agent): a builder brief carries EXPERT POV, CUSTOMER POV, ENTAILS, a `CARD:` naming an expert-pov card that exists (the refusal lists the valid names), and for a sold product (a BUYER BAR with a $ price) `WILL PAY:` and `SAMPLE:` (a cheap read of a vague WILL PAY only warns). The hook reads its `transcript_path`: the five lines must be in the chat she saw (this turn or the one before), matching the brief by meaning (stemmed word overlap, 75%), or `FIVE_LINES_NOT_SHOWN` — "show her the five lines in chat first". An unread transcript is refused.
+- **At land** — `land <pr> --reads="expert: … | buyer: … | lawyer: …"` (lawyer may be `n/a — <why>`), and `land-after` passes it through; no reads is `NAMED STOP [READS_MISSING]`; every LANDED line is followed by the reads. A buyer read may cite `customer-read:<id>`, which must be in `~/Library/Logs/customer-read.jsonl` and have passed.
+- **At an agent's run** — `ai-run --deliverable internal|copy|page|paid|launch` (or `AI_RUN_DELIVERABLE`): before any lane runs, the prompt needs the same lines (`NAMED STOP [DELIVERABLE_UNBRIEFED]`, exit 65); after, the **customer read** panel reads the answer and anything it does not pass is held at `<out>.held` (`NAMED STOP [CUSTOMER_READ_HELD]`, exit 65).
+- **The customer read** (`pov-gates.mjs customer-read`): fresh readers by stakes (1 small copy, 3 a page, 5 paid or launched, 0 internal): skimming owner, skeptic, ChatGPT comparer, non-technical, refund asker; each gives worth it yes/no, the gap, a quoted line (checked to be in the work) and the fix. A reader that cannot answer is UNKNOWN, never a pass. Every run logs whether readers 2-5 added a gap reader 1 missed. Reads go only through ai-run bare with the credit off (the paid Claude route); children's (Time-2-Read), LP, deal and WKYS client text is refused anywhere else.
+- **Agent test sets** — `agent-score noelle|simone` scores `agent-tests/<agent>.json` (5 deliverable runs each, from the expert panels in the brains) against the gate.
+- **Buyer reads** — `buyer-reads` (dry run: fetches the six apps' live main pages from `buyer-reads.json` and prints the estimated cost; `--go` runs 5 readers per app, each page's first 16,000 characters, and writes a fix list grouped by repo to `~/Work/tasks/buyer-reads-<date>.md`).
+
 ## Who does the work: `ai-run` (owner ruling, 3 Nov 2026)
 
 > "after today we need to default OpenAI and Claude just be the brains"

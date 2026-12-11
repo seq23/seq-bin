@@ -1,0 +1,59 @@
+{
+  "agent": "noelle",
+  "about": "Noelle (Growth Director) deliverable runs, scored by the expert panel the business brains name (growth card, pricing, customer, copy). Each case is a run she would hand to ai-run --deliverable; expect says whether the shared gate (pov-gates.mjs) must let it run. Run: agent-score noelle A refuse case scores only when the gate refuses it for its \"because\" reason.",
+  "offers": [
+    {
+      "name": "KeepMyProof Plus",
+      "price": "$39.99 lifetime",
+      "aliases": [
+        "KeepMyProof",
+        "KMP"
+      ],
+      "buyers": []
+    },
+    {
+      "name": "Wedding Checklist PDF",
+      "price": "$9",
+      "aliases": [
+        "Dream Wedding",
+        "Wedding Checklist PDF"
+      ],
+      "buyers": []
+    }
+  ],
+  "cases": [
+    {
+      "name": "Pinterest pin copy with every line",
+      "panel": "growth (Pinterest card)",
+      "expect": "run",
+      "prompt": "EXPERT POV: Senior Pinterest marketer for printable wedding planners\nCUSTOMER POV: a bride 6 months out, on her phone at 11pm, comparing free checklists\nENTAILS: the pin title; the description with one keyword; the board choice\nBUYER BAR: n/a — a free pin, nothing is sold in it\nWrite three pin titles for the budget tracker page."
+    },
+    {
+      "name": "Store listing for a sold product with WILL PAY and SAMPLE",
+      "panel": "pricing (KMP brain: pay-once vaults sell at $0.99-$9.99)",
+      "expect": "run",
+      "prompt": "EXPERT POV: Senior App Store marketer for pay-once utility apps\nCUSTOMER POV: a renter photographing a move-out apartment, worried about the deposit\nENTAILS: the subtitle; the first screenshot caption; the price line\nBUYER BAR: $39.99 — a renter at move-out — free camera roll, a $4.99 vault app — make first\nWILL PAY: dated, tamper-evident proof a landlord cannot argue with, which the camera roll does not give\nSAMPLE: make first\nRewrite the KeepMyProof listing subtitle."
+    },
+    {
+      "name": "Sold product with no WILL PAY",
+      "panel": "customer (KMP brain: lead with dated proof for life moments)",
+      "expect": "refuse",
+      "prompt": "EXPERT POV: Senior App Store marketer for pay-once utility apps\nCUSTOMER POV: a renter photographing a move-out apartment, worried about the deposit\nENTAILS: the subtitle; the first screenshot caption\nBUYER BAR: $39.99 — a renter at move-out — free camera roll, a $4.99 vault app — make first\nRewrite the KeepMyProof listing subtitle.",
+      "because": "WILL PAY"
+    },
+    {
+      "name": "Outreach email with a generic customer",
+      "panel": "copy (copy-outreach card)",
+      "expect": "refuse",
+      "prompt": "EXPERT POV: Senior B2B cold-email copywriter for wedding venues\nCUSTOMER POV: the user\nENTAILS: the subject line; the first sentence; one ask\nDraft the venue partnership email.",
+      "because": "CUSTOMER POV (is generic|has [0-9] word)"
+    },
+    {
+      "name": "A one-part ENTAILS",
+      "panel": "growth (growth card: the whole ask)",
+      "expect": "refuse",
+      "prompt": "EXPERT POV: Senior YouTube Shorts producer for faith apps\nCUSTOMER POV: a mother of two scrolling at 5am before the house wakes\nENTAILS: a script\nWrite a 30-second Short script for Morning Word.",
+      "because": "ENTAILS lists 1"
+    }
+  ]
+}

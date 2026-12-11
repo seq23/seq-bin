@@ -115,7 +115,9 @@ if [ -z "${LAND_RUNNING_FROM_COPY:-}" ]; then
   LAND_DIR="$(cd "$(dirname "$0")" && pwd)" LAND_RUNNING_FROM_COPY=1 exec bash "$_copy" "$@"
 fi
 
-say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+say() { printf '\n\033[1m%s\033[0m\n' "$*"
+  # Every LANDED line carries the reads it was landed on (her words 11 Dec 2026, item 9).
+  case "$*" in *"LANDED — "*) [ -z "${READS:-}" ] || printf 'READS — %s\n' "$READS" ;; esac; }
 # EVERY STOP SAYS THREE THINGS (her yes 25 Nov 2026, the 5 lines; built 27 Nov 2026): what was expected, what
 # happened, and where to look; it tells a test that failed apart from a check that never ran; and when the same PR
 # stopped before, it says what was tried then, so a second attempt does not repeat the first. Each stage of land
@@ -152,18 +154,26 @@ die() {
   exit 1
 }
 
-MODE="land"; PR=""; TARGET=""; RUN_E2E=""; OWNER_WORDS=""
+MODE="land"; PR=""; TARGET=""; RUN_E2E=""; OWNER_WORDS=""; READS=""
 for a in "$@"; do
   case "$a" in
+    --reads=*) READS="${a#--reads=}" ;;
     --promote) MODE="promote" ;;
     --check) MODE="check" ;;
     --run-e2e) RUN_E2E=1 ;;
     --owner=*) OWNER_WORDS="${a#--owner=}" ;;
     -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    --*) die "unknown flag $a (land [<pr>] [--owner="<her words>"] | land --check [<pr>] | land --promote [<repo>] [--run-e2e])" ;;
+    --*) die "unknown flag $a (land [<pr>] --reads="expert: … | buyer: … | lawyer: …" [--owner="<her words>"] | land --check [<pr>] | land --promote [<repo>] [--run-e2e])" ;;
     *) if [ "$MODE" = promote ]; then TARGET="$a"; else PR="$a"; fi ;;
   esac
 done
+# THE READS (her words 11 Dec 2026: "what can we do to make sure u do the POVs and 5 lines and entails with and buyeer
+# customer will pay for it"): no land without the expert's, the buyer's and the lawyer's read, written out on the command
+# (lawyer may be "n/a — <why>"); the buyer's may cite a customer-read panel run (customer-read:<id>), which must have
+# passed. Checked by pov-gates.mjs, the one module brief-gate and ai-run use. Not a PR-body gate.
+if [ "$MODE" = land ]; then
+  RP="$(node "${LAND_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/pov-gates.mjs" reads "$READS" 2>&1)" || die "NAMED STOP [READS_MISSING] ${RP#READS_MISSING: } (land <pr> --reads=\"expert: … | buyer: … | lawyer: …\")"
+fi
 [ "$MODE" != check ] || { [ -z "$OWNER_WORDS" ] && [ -z "$RUN_E2E" ]; } || die "land --check only reads: it takes a PR number and nothing else (--owner writes her bypass onto the PR; give it to land itself)"
 if [ -n "$TARGET" ]; then
   case "$TARGET" in */*|.*) : ;; *) [ -d "$TARGET" ] || TARGET="$HOME/GitHub/$TARGET" ;; esac

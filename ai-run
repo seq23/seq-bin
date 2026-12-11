@@ -3,6 +3,7 @@
 #
 #   ai-run --role worker|brain [--cwd DIR] [--network] [--out FILE] -- "<prompt>"
 #   ai-run --role worker|brain [--cwd DIR] [--network] [--out FILE] < prompt.txt
+#   ... --deliverable internal|copy|page|paid|launch   an agent's deliverable: gated before, customer-read after (below)
 #
 # OWNER RULING (Sequoia, 3 Nov 2026): "after today we need to default OpenAI and Claude just be the
 # brains". From 4 Nov:
@@ -261,7 +262,7 @@ usage() {
 }
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"   # absolute: vault:run starts it from boss-os
-ROLE="" KIND="" CWD="" NETWORK=0 OUT="" PROMPT="" HAVE_PROMPT=0 ROUTINE=0 PRINT_CHAIN=0
+ROLE="" KIND="" CWD="" NETWORK=0 OUT="" PROMPT="" HAVE_PROMPT=0 ROUTINE=0 PRINT_CHAIN=0 DELIVERABLE="${AI_RUN_DELIVERABLE:-}"
 [ "${AI_RUN_ROUTINE:-}" = 1 ] && ROUTINE=1   # the same as --routine, for a caller that can only set its environment
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -276,6 +277,8 @@ while [ $# -gt 0 ]; do
     --network) NETWORK=1; shift ;;
     --routine) ROUTINE=1; shift ;;
     --print-chain) PRINT_CHAIN=1; shift ;;
+    --deliverable) [ $# -ge 2 ] || usage; DELIVERABLE="$2"; shift 2 ;;
+    --deliverable=*) DELIVERABLE="${1#*=}"; shift ;;
     --)        shift; if [ $# -gt 0 ]; then PROMPT="$*"; HAVE_PROMPT=1; fi; break ;;
     -h|--help) usage 0 ;;
     *)         echo "ai-run: unknown argument: $1" >&2; usage ;;
@@ -339,6 +342,31 @@ stop() { # stop <code> <NAME> <text>
   [ -n "$OUT" ] && echo "$line" >> "$OUT"
   log_line "$1" "$2"
   exit "$1"
+}
+
+# A DELIVERABLE RUN (--deliverable <stakes>, or AI_RUN_DELIVERABLE; her words 11 Dec 2026: "what can we do to make sure u
+# do the POVs and 5 lines and entails with and buyeer customer will pay for it"): Simone's and Noelle's work for her or a
+# customer passes the same gates as a builder launch, from the ONE module (pov-gates.mjs), before ANY engine runs, so no
+# lane (agy, codex, bare) can skip them: the prompt carries EXPERT POV, CUSTOMER POV and ENTAILS (+ BUYER BAR, WILL PAY
+# and SAMPLE for a sold product), or exit 65 NAMED STOP [DELIVERABLE_UNBRIEFED] and no model runs. Stakes: internal |
+# copy | page | paid | launch; after the run, the CUSTOMER READ panel reads the output (0 readers for internal) and an
+# output it does not pass is HELD (exit 65 NAMED STOP [CUSTOMER_READ_HELD], kept at <out>.held), never handed on.
+POV_GATES="$(dirname "$SELF")/pov-gates.mjs"
+if [ -n "$DELIVERABLE" ]; then
+  case "$DELIVERABLE" in internal|copy|page|paid|launch) ;; *) stop 64 DELIVERABLE_STAKES "--deliverable must be internal, copy, page, paid or launch (got '$DELIVERABLE'); no model ran." ;; esac
+  GATE_OUT="$(printf '%s' "$PROMPT" | node "$POV_GATES" deliverable 2>&1)" || stop 65 DELIVERABLE_UNBRIEFED "${GATE_OUT#DELIVERABLE_UNBRIEFED: } — no model ran."
+  [ -z "$GATE_OUT" ] || echo "ai-run: $GATE_OUT" >&2
+fi
+# customer_read_or_hold: the panel on the answer; PASS (or internal: skipped) goes on, anything else is held.
+customer_read_or_hold() {
+  [ -n "$DELIVERABLE" ] || return 0
+  local res rc held
+  res="$(node "$POV_GATES" customer-read --file "$DEST" --stakes "$DELIVERABLE" --label "${AI_RUN_DELIVERABLE_LABEL:-$CALLER}" 2>&1)"; rc=$?
+  printf '%s\n' "$res" >&2
+  [ "$rc" -eq 0 ] && return 0
+  held="${OUT:-$HOME/Library/Logs/ai-run-held/$(date +%Y%m%d-%H%M%S)-$$.txt}.held"
+  mkdir -p "$(dirname "$held")" && cp "$DEST" "$held" && { [ -z "$OUT" ] || : > "$OUT"; }
+  stop 65 CUSTOMER_READ_HELD "the customer read did not pass ($(printf '%s' "$res" | tail -1 | cut -c1-200)); the output is held at $held, not handed on."
 }
 
 [ "$PLAN_RC" -eq 0 ] || stop 78 CHAINS_UNREADABLE "the model plan $CHAINS_MJS (boss-os chains.json) could not be read for kind $KIND (exit $PLAN_RC) — no model ran."
@@ -981,6 +1009,7 @@ while [ "$i" -lt "${#LANES[@]}" ]; do
   i=$((i + 1))
 done
 if [ "$LANE_RESULT" = answered ]; then
+  customer_read_or_hold
   [ -n "$OUT" ] || cat "$DEST"
   log_line "$RC"
   exit "$RC"

@@ -1,0 +1,3 @@
+#!/bin/bash
+# buyer-reads — see buyer-reads.mjs (dry run by default; --go reads and writes the fix list).
+exec node "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/buyer-reads.mjs" "$@"

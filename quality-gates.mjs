@@ -16,7 +16,7 @@
 // Usage: quality-gates.mjs pr --body-file F --repo owner/name --created ISO [--owner-words TEXT] [--today YYYY-MM-DD]
 //        → "CODE<TAB>why" per problem and "NOTE<TAB>…" lines on stdout; exit 0 clear, 1 problems, 75 could not read.
 //        quality-gates.mjs --self-test
-import { readFileSync, readdirSync, statSync, mkdirSync, openSync, readSync, closeSync, writeFileSync, chmodSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, mkdirSync, openSync, readSync, closeSync, writeFileSync, chmodSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -102,6 +102,12 @@ export const herWordsText = ({ dir = TRANSCRIPTS(), days = 30, cache = CACHE() }
   let kept = ''; try { kept = readFileSync(wordsF, 'utf8'); } catch {}
   const keptLines = kept.split('\n').filter(Boolean);
   if (keptLines.some((l) => !/^\d{4}-\d{2}-\d{2}\t/.test(l))) { idx = {}; keptLines.length = 0; } // an old unstamped cache: rebuild it
+  // A cache whose words file holds fewer lines than its offsets say were kept lost them (10 Dec 2026: a run read words.txt
+  // while another was rewriting it, kept only that day's 10 lines, and every older quote of hers stopped matching, so land
+  // refused true quotes as ASKED_FOR_NOT_HER_WORDS). Read again from the start rather than trust offsets past lost words;
+  // an index from before the count was kept is read again too, once.
+  if (keptLines.length !== idx['#lines']) { idx = {}; keptLines.length = 0; }
+  delete idx['#lines'];
   const add = [];
   for (const [fp, size] of files) {
     let off = idx[fp] || 0; if (off > size) off = 0; if (off === size) continue;
@@ -122,8 +128,11 @@ export const herWordsText = ({ dir = TRANSCRIPTS(), days = 30, cache = CACHE() }
     idx[fp] = last;
   }
   const live = keptLines.concat(add).filter((l) => l.slice(0, 10) >= cutDay);
-  writeFileSync(wordsF, live.length ? live.join('\n') + '\n' : '', { mode: 0o600 }); chmodSync(wordsF, 0o600);
-  writeFileSync(idxF, JSON.stringify(idx), { mode: 0o600 }); chmodSync(idxF, 0o600);
+  // Each file is written whole to a temporary name and renamed over the old one, so a concurrent run never reads a half
+  // written words file; the line count in the index lets the next run see a words file that does not match it.
+  const put = (f, body) => { const tmp = `${f}.${process.pid}.tmp`; writeFileSync(tmp, body, { mode: 0o600 }); chmodSync(tmp, 0o600); renameSync(tmp, f); };
+  put(wordsF, live.length ? live.join('\n') + '\n' : '');
+  put(idxF, JSON.stringify({ ...idx, '#lines': live.length }));
   return live.map((l) => l.slice(11)).join('\n') + (live.length ? '\n' : '');
 };
 // true / false, or null when no transcript could be read (never a pass on nothing read).

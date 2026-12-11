@@ -27,4 +27,10 @@ QG_TRANSCRIPTS="$T/none" HER_WORDS_CACHE="$T/c2" q 1 "$good" "no transcripts sto
 printf '2020-01-01\tan ancient ruling nobody said lately\n' >> "$T/c/words.txt"
 node -e "import('$PWD/quality-gates.mjs').then(m=>process.exit(m.inHerWords('an ancient ruling nobody said lately')===false?0:1))" || { echo "FAIL a quote older than 30 days still matches"; fail=1; }
 ! grep -q 'ancient ruling' "$T/c/words.txt" || { echo "FAIL the expired line was not pruned"; fail=1; }
+# 10 Dec 2026: a run read words.txt mid-rewrite and kept only that day's lines, while the offsets said everything older
+# had been read, so her true quotes stopped matching. A words file that lost lines is read again from the transcripts.
+: > "$T/c/words.txt"
+node -e "import('$PWD/quality-gates.mjs').then(m=>process.exit(m.inHerWords('yes do it all now - you yourself no subagents')===true?0:1))" || { echo "FAIL a words file that lost its lines is trusted: her real quote no longer matches"; fail=1; }
+grep -q 'yes do it all now' "$T/c/words.txt" || { echo "FAIL the lost lines were not read back into the cache"; fail=1; }
+! ls "$T/c"/*.tmp >/dev/null 2>&1 || { echo "FAIL a temporary file was left in the cache"; fail=1; }
 [ $fail = 0 ] && echo "quality-gates: all ok"; exit $fail

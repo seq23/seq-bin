@@ -21,7 +21,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"; LAND="${LAND_UNDER_TEST:-$HERE/land}"
 export LAND_SURFACES="$HERE/land-surfaces.json"
 BLOCK="$(sed -n '/^# --- gates begin/,/^# --- gates end/p' "$LAND")"
 [ -n "$BLOCK" ] || { echo "FAIL: no gates block in $LAND"; exit 1; }
-grep -q '^body_gates "$PR" "$HEAD" "$PRMETA" "${OWNER_WORDS:+1}"; BODY_RC=$?$' "$LAND" && grep -q 'out="$(gate_pr "$1" "$2" "$3")"; rc=$?' "$LAND" \
+grep -q '^body_gates "$PR" "$HEAD" "$PRMETA" "${OWNER_WORDS:+1}"; BODY_RC=$?$' "$LAND" && grep -q 'out="$(gate_pr "$1" "$2" "$3" "$bypass")"; rc=$?' "$LAND" \
   || { echo "FAIL: land no longer runs gate_pr (through body_gates) before merging"; exit 1; }
 grep -q 'BASELINE_RED="$(baseline_red "$CHECKS")" && die' "$LAND" || { echo "FAIL: land no longer reads the ship-ready-baseline check"; exit 1; }
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
@@ -392,18 +392,24 @@ gate "$(at_comment "$(meta 'Tweaks the page.' "$SITE")" 2026-01-03T00:00:00Z)"
 check "control: a normal PR's sha-less owner PASS posted after its head arrived counts (rc 0)" [ "$RC" -eq 0 ]
 gate "$(at_comment "$(meta 'Tweaks the page.' "$SITE" | noelle)" 2026-01-03T00:00:00Z)"
 check "a protected PR's sha-less PASS -> refused STALE_PASS (it must name the head)" eval '[ "$RC" -eq 1 ] && code_is STALE_PASS && grep -q "no commit on this PR" <<<"$MSG"'
-echo "=== protected: --owner (body_gates' 4th argument) never clears it, and its forms/outcome leniency is off ==="
+echo "=== --owner (body_gates' 4th argument) clears the review on every PR, protected too (her ruling 10 Dec 2026), never the Outcome ==="
 # shellcheck disable=SC2034 # BP and BRC are read by the eval'd check lines below
 bg() { # PR-view JSON, owner flag -> BRC, BP: body_gates' problems
   BP="$(cd "$W/r" && PATH="$W/bin:$PATH" bash -c "$BLOCK"$'\n''body_gates 9 "$1" "$2" "$3"; rc=$?; printf "%s\n%s" "$BODY_PROBLEMS" "$BODY_WARNINGS"; exit "$rc"' _ "$PR_HEAD" "${1//@HEAD@/$(sha_name "$PR_HEAD")}" "$2")"; BRC=$?
 }
 repo; pr_head 2 '  return x + 2;'
-bg "$(FAST=1 NOREVIEW=1 meta 'Bumps CI.' "$WF" | jq -c '.body += "\nOutcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n## Not built\nNothing cut."')" 1
-check "a .github/ change under --owner: REVIEW_REQUIRED stands (rc 1)" eval '[ "$BRC" -eq 1 ] && grep -q "^REVIEW_REQUIRED" <<<"$BP"'
+bg "$(FAST=1 NOREVIEW=1 meta 'Bumps CI.' "$WF" | jq -c '.body += "\nOutcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n## Not built\nNothing cut.\n\n## Self-review\n- the fixture answers: `grep -c ok x.log` → 1"')" 1
+check "a .github/ change under --owner: the coordinator's hand review stands, no REVIEW_REQUIRED (rc 0)" eval '[ "$BRC" -eq 0 ] && ! grep -q "^REVIEW_REQUIRED" <<<"$BP"'
+bg "$(FAST=1 NOREVIEW=1 meta 'Bumps CI.' "$WF" | jq -c '.body += "\nOutcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n## Not built\nNothing cut."')" ""
+check "…the same .github/ change WITHOUT --owner: REVIEW_REQUIRED stands (rc 1)" eval '[ "$BRC" -eq 1 ] && grep -q "^REVIEW_REQUIRED" <<<"$BP"'
 bg "$(FAST=1 NOREVIEW=1 meta 'Bumps CI.' "$WF" | owner_says "$GOOD")" 1
-check "…with no Outcome or Not built line, --owner does not record them UNDECLARED: Outcome stops, Not built is warned" eval '[ "$BRC" -eq 1 ] && grep -q "^OUTCOME_UNDECLARED" <<<"$BP" && grep -q "^NOT_BUILT_UNDECLARED" <<<"$BP" && ! grep -q "^REVIEW_REQUIRED" <<<"$BP"'
-bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE" | jq -c '.body += "\nOutcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day"')" 1
+check "…with no Outcome line, --owner does not record it UNDECLARED: OUTCOME_UNDECLARED stops it" eval '[ "$BRC" -eq 1 ] && grep -q "^OUTCOME_UNDECLARED" <<<"$BP" && ! grep -q "^REVIEW_REQUIRED" <<<"$BP"'
+bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE" | jq -c '.body += "\nOutcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n## Self-review\n- the fixture answers: `grep -c ok x.log` → 1"')" 1
 check "control: a normal PR under --owner: no problems (rc 0)" [ "$BRC" -eq 0 ]
+bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE")" 1
+check "a normal PR under --owner with no Outcome: OUTCOME_UNDECLARED stops it (her bypass keeps the Outcome check, 10 Dec 2026)" eval '[ "$BRC" -eq 1 ] && grep -q "^OUTCOME_UNDECLARED" <<<"$BP"'
+bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE" | jq -c '.body += "\nOutcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day"')" 1
+check "a live change under --owner with no ## Self-review: SELF_REVIEW_MISSING stops it (her bypass keeps the Self-review check, 10 Dec 2026)" eval '[ "$BRC" -eq 1 ] && grep -q "^SELF_REVIEW_MISSING" <<<"$BP"'
 echo "=== protected: the exact git diff of the head (verified_workflow_paths), deletes and renames included ==="
 # shellcheck disable=SC2034 # VW and VRC are read by the eval'd check lines below
 vwp() { # head -> VRC, VW (from_git_github, or empty)
@@ -452,7 +458,11 @@ neg "her bypass applied to a protected PR" '/^pr_owner_override()/,/^}/s/^  trus
 neg "a protected PASS that need not name the current head" 's/if \[ "\$sha" != "\$3" \] \&\& trusted_review_required/if false \&\& trusted_review_required/'
 neg "an exact diff that git could not read counted as no .github change" '/^verified_workflow_paths()/,/^}/s/have_head "\$1" "\$2" >\/dev\/null || return 75/have_head "$1" "$2" >\/dev\/null || { jq -c ".from_git_github = false" <<<"$meta"; return 0; }/'
 neg "a deleted .github file missed by the exact diff" 's/git diff --name-only --no-renames "\$base" "\$2" -- .github/git diff --name-only --no-renames --diff-filter=AM "$base" "$2" -- .github/'
-neg "--owner clearing protection inside body_gates" 's/^  if ! trusted_review_required <<<"\$3"; then { \[ -n "\${4:-}" \] || pr_owner_override <<<"\$3"; } \&\& bypass=1; fi$/  { [ -n "${4:-}" ] || pr_owner_override <<<"$3"; } \&\& bypass=1/'
+neg "--owner not clearing a protected PR (the rule before her ruling of 10 Dec 2026)" 's/^  { \[ -n "\${4:-}" \] || pr_owner_override <<<"\$3"; } \&\& bypass=1$/  if ! trusted_review_required <<<"$3"; then { [ -n "${4:-}" ] || pr_owner_override <<<"$3"; } \&\& bypass=1; fi/'
+neg "gate_pr not told of this run's --owner" 's/out="\$(gate_pr "\$1" "\$2" "\$3" "\$bypass")"/out="$(gate_pr "$1" "$2" "$3")"/'
+neg "her bypass letting a missing Outcome through" '/^  elif \[ "\$rc" -eq 3 \]; then body_add OUTCOME_CHECK_NOT_READ_ONLY/i\
+  elif [ -n "$bypass" ]; then :'
+neg "her bypass letting a missing Self-review through" 's/^      body_add SELF_REVIEW_MISSING "\$out"   # under her bypass too.*$/      [ -n "$bypass" ] || body_add SELF_REVIEW_MISSING "$out"/'
 neg "a signoff that never asks who signed" '/^is_builder()/a\
   return 1'
 neg "a patch check that never reads history" '/^patch_fixes()/a\

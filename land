@@ -31,8 +31,9 @@
 # runnable with no shell and no logins (`outcome-read --explain` says why) → NAMED STOP [OUTCOME_CHECK_NOT_READ_ONLY]. land prints Not built
 # word for word, and on a green land with a real Outcome writes `OUTCOME-CHECK DUE <repo>#<pr> <sha> — task:<slug>
 # by:<day> …` into ~/Work/tasks/post-land-checks.md; post-land-check runs that check after its by-day and only its PASS makes the
-# work "working" (land-after's sheet says LANDED-UNCHECKED until then, DONE after). Her bypass is never blocked: it
-# records `Outcome: UNDECLARED (owner bypass)` and writes a DUE line whose check the fresh Claude infers.
+# work "working" (land-after's sheet says LANDED-UNCHECKED until then, DONE after). Her bypass is held to the Outcome
+# and Self-review lines too (her ruling 10 Dec 2026: every PR lands on her bypass after the coordinator's hand review, so
+# a bypass that skipped them would skip them for every PR).
 #
 # MERGE QUEUE (15 Nov 2026): before merging, a post-merge e2e or deploy run still going on main is
 # waited for (bounded), never merged over and cancelled; another PR landed on the repo in the last 30
@@ -1223,9 +1224,10 @@ pass_line() { # $1 Ship-ready|Launch-ready; stdin: PR body -> its last PASS line
 # A NOELLE PR, OR ANY CHANGE UNDER .github/, LANDS ONLY ON A SEPARATE REVIEWER'S PASS FOR ITS CURRENT HEAD (her yes
 # 27 Nov 2026, "A: Noelle review rule", seq-bin #175). Workflow files run with the repo's secrets, and a Noelle branch
 # is written by an agent that also writes its own PR text, so for these PRs (protected) nothing the PR says counts:
-# the body is never read as a review (review_entries), her bypass never applies (pr_owner_override: neither an Owner
-# override line nor --owner), and the PASS must be an owner-account comment naming the head itself (fresh_pass:
-# STALE_PASS). Facts only, never the PR's words: its branch name, GitHub's file list, and the exact git diff of the
+# the body is never read as a review (review_entries), an Owner override line in it is no bypass (pr_owner_override),
+# and without --owner the PASS must be an owner-account comment naming the head itself (fresh_pass: STALE_PASS). Since
+# her ruling of 10 Dec 2026 (no reviewer agents; the coordinator hand-reviews every PR) a run of land --owner on her
+# words lands one too, with the merge pinned to the head that run verified. Facts only, never the PR's words: its branch name, GitHub's file list, and the exact git diff of the
 # pinned head (verified_workflow_paths), which also sees a .github file deleted or renamed out. A PR whose exact diff
 # was never read (no boolean .from_git_github) counts as protected; so does JSON that cannot be read.
 trusted_review_required() { # stdin: PR view JSON (headRefName, files, from_git_github) -> rc 0 protected | 1 not
@@ -1573,7 +1575,7 @@ ship_pass() { # $1 PR  $2 PR view JSON  $3 head  $4 what the PR does  $5 what th
   body="$(review_text <<<"$2")"; ids="$(builders <<<"$2")"
   reviewer="$(signoff Ship-ready <<<"$body")" \
     || { why="$(voided_pass Ship-ready <<<"$2")" && { echo "PR #$1 $4, but $why, naming head $(sha_name "$3")"; return 1; }
-         echo "PR #$1 $4, and no fresh reviewer's Ship-ready PASS line stands for it: a fresh reviewer looks at $5 at head $(sha_name "$3") and posts the line as a PR comment by the repo's owner account (a later VERDICT: fail voids a PASS in the body)"; return 1; }
+         echo "PR #$1 $4, and no fresh reviewer's Ship-ready PASS line stands for it: a fresh reviewer looks at $5 at head $(sha_name "$3") and posts the line as a PR comment by the repo's owner account (a later VERDICT: fail voids a PASS in the body); or the coordinator hand-reviews it and lands it with land $1 --owner=\"<her words>\" (her ruling 10 Dec 2026)"; return 1; }
   is_builder "$reviewer" "$ids" \
     && { echo "PR #$1's Ship-ready PASS is signed by the builder ($reviewer): a fresh reviewer must look at the real output and sign its own line"; return 1; }
   pass_line Ship-ready <<<"$body" | covers_engineering \
@@ -1631,7 +1633,7 @@ gate_quality() { # $1 PR  $2 PR view JSON (files, body, comments, labels, url, a
   if [ -n "$files" ]; then what="needs a review ($cls) and changes what people see ($(head -3 <<<"$files" | paste -sd' ' -))"; look="the real output: page at 390 px, rendered email, frames"
   elif [ -n "$code" ]; then what="needs a review ($cls) and changes code ($(head -3 <<<"$code" | paste -sd' ' -))"; look="the diff, its tests and their mutation proof"
   else what="needs a review ($cls) and changes $(jq -r '.files[]?.path' <<<"$2" | head -3 | paste -sd' ' -)"; look="the diff"; fi
-  local need=REVIEW_PASS_MISSING; trusted_review_required <<<"$2" && need=REVIEW_REQUIRED   # protected: no bypass clears it
+  local need=REVIEW_PASS_MISSING; trusted_review_required <<<"$2" && need=REVIEW_REQUIRED   # protected: only a run of land --owner clears it
   msg="$(ship_pass "$1" "$2" "$3" "$what" "$look")"; case $? in 0) : ;; 75) echo "$msg"; return 75 ;; *) out="$(pass_problem "$need" "$msg")" ;; esac
   if [ -n "$launch" ]; then
     msg="$(launch_pass "$1" "$2" "$3" "$(head -2 <<<"$launch" | paste -sd' ' -)")"
@@ -1696,8 +1698,9 @@ gate_patch() { # $1 PR  $2 base  $3 head  $4 PR body + owner comments -> rc 1 wi
 owner_override() { # stdin: PR body -> 0 when it carries a real Owner override line
   grep -iE '^[[:space:]>*-]*Owner override:' | sed -E 's/^[[:space:]>*-]*Owner override://I' | grep -v '<' | awk 'NF >= 3 { ok = 1 } END { exit !ok }'
 }
-pr_owner_override() { # stdin: PR view JSON -> 0 when her bypass stands for this PR: an Owner override line in its body,
-  # and the PR is not protected (trusted_review_required: a noelle/ branch or a .github/ change never takes the bypass).
+pr_owner_override() { # stdin: PR view JSON -> 0 when an Owner override line in its body stands as her bypass: never on a
+  # protected PR (trusted_review_required: a noelle/ branch or a .github/ change), whose body an agent wrote; that one
+  # takes the bypass only from this run's --owner (body_gates).
   # The one test of "her bypass applies" for every gate below and for the land flow, never the body alone.
   local json
   json="$(cat)"
@@ -1749,11 +1752,11 @@ gate_proof() { # $1 PR  $2 PR view JSON  $3 PR body + owner comments -> rc 1 wit
   echo "PR #$1 changes code ($(head -3 <<<"$code" | paste -sd' ' -)) and lists no mutation proof: undo each fix, see its test go red, and list one row per fix (a table under a header row, or a bullet), each saying the mutation and the test that went red in 4 or more words, with no unticked [ ] box; or say none with why there is no behaviour to break, in 6 or more words."
   return 1
 }
-gate_pr() { # $1 PR  $2 head sha  $3 PR view JSON -> stdout one problem line ("CODE<TAB>reason") per thing wrong, ALL of
+gate_pr() { # $1 PR  $2 head sha  $3 PR view JSON  [$4 "1" when her bypass stands (body_gates)] -> stdout one problem line ("CODE<TAB>reason") per thing wrong, ALL of
   # them in one run (review class, reviewer PASS, mutation proof, patch or rebuild); rc 0 none | 1 problems | 75 could
-  # not read (one plain line). Her bypass (an Owner override line in the body) skips these sign-offs.
+  # not read (one plain line). Her bypass (this run's --owner, or an Owner override line) skips these sign-offs.
   local base body msg out=""
-  pr_owner_override <<<"$3" && return 0
+  { [ -n "${4:-}" ] || pr_owner_override <<<"$3"; } && return 0
   git fetch -q origin main 2>/dev/null || git fetch -q origin main 2>/dev/null || { echo "origin/main could not be fetched"; return 75; }
   msg="$(gate_quality "$1" "$3" "$2")"; case $? in 0) : ;; 75) echo "$msg"; return 75 ;; *) out="$msg" ;; esac
   body="$(owner_text <<<"$3")"
@@ -2003,8 +2006,8 @@ post_land_dues() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "" | why undeclared
       body_note "forms: undeclared ($4); the diff touches $formfiles, so the form is proven on production right after the deploy"
     else body_add FORMS_UNDECLARED "the diff touches a form ($formfiles). $out"; fi
   fi
-  # Outcome and Not built (outcome_parse, gate_not_built): safety checks, read under her bypass too, which is never
-  # blocked by them: it records UNDECLARED, and a job PR still gets its next-day check (the checker infers it).
+  # Outcome and Not built (outcome_parse, gate_not_built): safety checks, read under her bypass too, which is held to
+  # the Outcome (10 Dec 2026). Only a merged PR's re-run records UNDECLARED, and a job PR still gets its next-day check.
   jobs="$(jq -r '.files[]?.path' <<<"$3" | job_files "$2" "$base")"
   [ "$(jq -r '(.files | length) < (.changedFiles // 0)' <<<"$3")" = true ] && jobs="${jobs:+$jobs
 }(GitHub cut the file list short: unread files count as a job)"
@@ -2016,7 +2019,7 @@ post_land_dues() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "" | why undeclared
   elif [ "$rc" -eq 0 ]; then
     # EVERY LAND ENDS IN ONE POSTED VERDICT (4 Dec 2026): "none" too, as COULDN'T CHECK naming why, posted right after the land.
     OUTCOME_DUE="$today	none	$(cut -f2- <<<"$out")	none"; body_note "outcome: none (a docs-only or test-only diff); her Notices line gets COULDN'T CHECK with the reason once it lands"
-  elif [ -n "$4" ]; then
+  elif [ -n "$4" ] && [ "$4" != "owner bypass" ]; then   # a merged PR's re-run; her bypass is held to the Outcome (10 Dec 2026)
     [ "$rc" -eq 3 ] && body_note "outcome check refused, never run: $out"
     body_note "Outcome: UNDECLARED ($4)"
     OUTCOME_DUE="$(python3 -c 'import datetime,sys; print(datetime.date.fromisoformat(sys.argv[1]) + datetime.timedelta(days=1))' "$today")	infer	UNDECLARED ($4)	infer"
@@ -2028,10 +2031,12 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
   # (why it could not read), FORMS_DUE, OUTCOME_DUE and NOT_BUILT. rc 0 nothing to fix | 1 problems | 75 could not read.
   local out rc text base bypass="" ui live
   BODY_PROBLEMS=""; BODY_WARNINGS=""; BODY_NOTES=""; BODY_UNREAD=""; FORMS_DUE=""; OUTCOME_DUE=""; NOT_BUILT=""
-  # Her bypass (this run's --owner, or the Owner override line) never applies to a protected PR (pr_owner_override).
-  if ! trusted_review_required <<<"$3"; then { [ -n "${4:-}" ] || pr_owner_override <<<"$3"; } && bypass=1; fi
+  # Her bypass: this run's --owner, on every PR (her ruling 10 Dec 2026, protected PRs included: the coordinator hand-
+  # reviews the diff and lands on her words), or an Owner override line already in the body, which a protected PR's
+  # own words never are (pr_owner_override): a noelle/ or .github/ PR takes the bypass only from a run of land --owner.
+  { [ -n "${4:-}" ] || pr_owner_override <<<"$3"; } && bypass=1
   # Review class, the reviewer's PASS, mutation proof, patch or rebuild.
-  out="$(gate_pr "$1" "$2" "$3")"; rc=$?
+  out="$(gate_pr "$1" "$2" "$3" "$bypass")"; rc=$?
   [ "$rc" -eq 75 ] && { BODY_UNREAD="$out"; [ -n "$out" ] || BODY_UNREAD="the commits of PR #$1 could not be read"; return 75; }
   [ "$rc" -eq 0 ] || BODY_PROBLEMS="$out"
   text="$(owner_text <<<"$3")"
@@ -2060,7 +2065,7 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
   if [ -n "$live" ]; then
     out="$(gate_self_review "$1" "$text" "$live")"; rc=$?
     if [ "$rc" -ne 0 ]; then
-      if [ -n "$bypass" ]; then body_note "Self-review: UNDECLARED (owner bypass)"; else body_add SELF_REVIEW_MISSING "$out"; fi
+      body_add SELF_REVIEW_MISSING "$out"   # under her bypass too (her ruling 10 Dec 2026)
     fi
   fi
   # CHANGED SCREENS ARE CLICKED THROUGH BEFORE THEY LAND (owner, 6 Nov 2026; loop olp_m6qyb1m4wke6h9dx).
@@ -2068,9 +2073,9 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
   # every section, and only a click would have caught it. So a PR that changes a screen people operate
   # (operated_ui_files) lands only with a "Clicked through:" line in its body or a comment, or (Fast PRs item 4,
   # 23 Nov 2026) a fresh reviewer's Ship-ready PASS for this head whose own line says `rendered: <screens>`
-  # (clicked_or_rendered). Her bypass (the Owner override line) skips it.
+  # (clicked_or_rendered). Her bypass skips it: the coordinator's hand review stands in for the click (10 Dec 2026).
   ui="$(jq -r '.files[]?.path' <<<"$3" | operated_ui_files)"
-  if [ -n "$ui" ] && ! pr_owner_override <<<"$3"; then
+  if [ -n "$ui" ] && [ -z "$bypass" ]; then
     out="$(clicked_or_rendered "$1" "$3" "$2")"; rc=$?
     case "$rc" in
       0) body_note "$out" ;;
@@ -2353,12 +2358,10 @@ NOTGREEN="$(not_green "$CHECKS")"
 # to clear. Only with --owner, only checks named chief-signoff, and only when EVERY failed chief-signoff run's own log
 # says PROTECTED_PATH. A log that cannot be read clears nothing (outage = not cleared). The log is read into a
 # variable before grep: under pipefail, `gh … | grep -q` can kill gh with SIGPIPE and read a real match as none.
-SIGNOFF_OWNER_CLEARED=""; SIGNOFF_LOOK=""
 if [ -n "$NOTGREEN" ] && [ -n "$OWNER_WORDS" ] && grep -qx 'chief-signoff: fail' <<<"$NOTGREEN"; then
   SIGNOFF_OK=1
   SIGNOFF_LINKS="$(jq -r '.[] | select(.name == "chief-signoff" and .bucket == "fail") | (.link // "")' <<<"$CHECKS")"
   while IFS= read -r SIGNOFF_LINK; do
-    SIGNOFF_LOOK="${SIGNOFF_LOOK:-$SIGNOFF_LINK}"
     SIGNOFF_RUN="$(sed -nE 's#.*/actions/runs/([0-9]+)/.*#\1#p' <<<"$SIGNOFF_LINK")"
     [ -n "$SIGNOFF_RUN" ] || { SIGNOFF_OK=""; break; }
     SIGNOFF_LOG="$(gh run view "$SIGNOFF_RUN" --log-failed 2>/dev/null)" || { SIGNOFF_OK=""; break; }
@@ -2367,7 +2370,6 @@ if [ -n "$NOTGREEN" ] && [ -n "$OWNER_WORDS" ] && grep -qx 'chief-signoff: fail'
   if [ -n "$SIGNOFF_OK" ] && [ -n "$SIGNOFF_LINKS" ]; then
     echo "     chief-signoff is red only for PROTECTED_PATH (owner-only path): cleared by her --owner words"
     NOTGREEN="$(grep -vx 'chief-signoff: fail' <<<"$NOTGREEN" || true)"
-    SIGNOFF_OWNER_CLEARED=1
   fi
 fi
 if [ -n "$NOTGREEN" ]; then
@@ -2390,25 +2392,21 @@ HEAD="$(gh_read '^[0-9a-f]{40}$' pr view "$PR" --json headRefOid -q .headRefOid)
 PRMETA="$(verified_workflow_paths "$PR" "$HEAD" <<<"$PRMETA")" \
   || unverified network "PR #$PR's exact diff could not be read from git, so whether it changes .github/ is unknown"
 # --owner: write her words into the PR body once, so the bypass is on the record (owner_override reads it).
-# A protected PR takes no bypass (pr_owner_override): her words are not written onto it, and it is gated as without --owner.
+# A protected PR takes her bypass from this run's --owner only (her ruling 10 Dec 2026: "all of the things here need to
+# land on my bypass orders - no separate reviewers needed going forward, just hand review them yourself and land fast"):
+# the line written below is the record, and its own body's words still never count as a review or a bypass.
 if [ -n "$OWNER_WORDS" ] && trusted_review_required <<<"$PRMETA"; then
-  say "    owner override: does not apply to PR #$PR (a noelle/ branch or a change under .github/): it lands only on a separate reviewer's PASS comment naming its head $(sha_name "$HEAD"); every gate runs as without --owner"
-  OWNER_WORDS=""
+  say "    owner override on a protected PR (a noelle/ branch or a change under .github/): lands on her words and the coordinator's hand review of head $(sha_name "$HEAD")"
 fi
 if [ -n "$OWNER_WORDS" ]; then
   [ "$(wc -w <<<"$OWNER_WORDS" | tr -d ' ')" -ge 3 ] || die "--owner needs her own words (3+), e.g. --owner=\"land it deploy it finish it\""
   OBODY="$(gh pr view "$PR" --json body -q .body 2>/dev/null)" || die "PR #$PR's body could not be read to record the owner override"
   if ! owner_override <<<"$OBODY"; then
-    printf '%s\n\nOwner override: "%s" (%s)\n' "$OBODY" "$OWNER_WORDS" "$(TZ=America/Chicago date '+%d %b %Y %H:%M CT')" \
+    printf '%s\n\nOwner override: "%s" (%s; the coordinator hand-reviewed head %s)\n' "$OBODY" "$OWNER_WORDS" "$(TZ=America/Chicago date '+%d %b %Y %H:%M CT')" "$(sha_name "$HEAD")" \
       | gh pr edit "$PR" --body-file - >/dev/null || die "the owner override could not be written to PR #$PR"
     PRMETA="$(jq -c --arg w "$OWNER_WORDS" '.body = ((.body // "") + "\n\nOwner override: \"" + $w + "\"")' <<<"$PRMETA")"
   fi
   say "    owner override: \"$OWNER_WORDS\" (review, click-through and patch sign-offs skipped; CI, safety checks, deploy and smoke still run; ENG-CHECK DUE goes into ~/Work/tasks/post-land-checks.md for a same-day engineering check)"
-fi
-# The chief-signoff red above was cleared on her --owner alone; a protected PR takes no bypass, so it stays red.
-if [ -n "$SIGNOFF_OWNER_CLEARED" ] && [ -z "$OWNER_WORDS" ]; then
-  EXPECT="every check on PR #$PR to run on its head and pass"; LOOK="$SIGNOFF_LOOK"
-  die "PR #$PR is not green — chief-signoff: fail (a test failed); her --owner clears PROTECTED_PATH only where the bypass applies, and this PR is protected"
 fi
 # The stale-checks test reads an Actions run's sha. Only an Actions run link carries a run id —
 # a Cloudflare Pages link ends in a uuid whose trailing digits are not one.

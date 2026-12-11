@@ -1,41 +1,19 @@
 // Agent launch gate (her rulings 21-22 Nov 2026; weekend post-mortem 22 Nov: 59% of Fri-Sun spend was general-purpose
 // agents, which skipped this gate and the builder/reviewer 200K compaction cap and ran to 417K context).
-//  1. Work agents must be `builder`, `reviewer`, `helper`, `claude` or `general-purpose` (all carry autoCompactWindow 200K in ~/.claude/agents since 25 Nov 2026; helper added that day for any one-off job). Read-only helpers pass.
+//  1. Work agents must be `builder`, `helper`, `claude` or `general-purpose` (all carry autoCompactWindow 200K in ~/.claude/agents since 25 Nov 2026; helper added that day for any one-off job). Read-only helpers pass.
+//     No `reviewer` agent is launched (her ruling 10 Dec 2026: "no separate reviewers needed going forward, just hand
+//     review them yourself and land fast"): the coordinator reads each PR's diff by hand and lands it with land --owner.
+//     The reviewer-brief checks (POVs, RECHECK OF, review rounds, proven Self-review claims) went with it; land itself
+//     still refuses a live change whose `## Self-review` is missing (gate_self_review).
 //  2. A builder brief needs only four things (her yes to the redo plan, 4 Dec 2026, plus EXPERT POV and CUSTOMER POV, her asks that day): ASKED FOR: "<her words>", a
 //     SCOPE: (or Build:) list, and its REVIEW CLASS line (`REVIEW CLASS: none — <why>` or one of land's classes — <why>;
 //     the words are land's ONE list, REVIEW_CLASSES, read from the land beside this file), which the builder copies into
-//     the PR body as `Review class: ...`. Plus ASK-FIRST (askFirst below): a new agent, seat, persona name or business,
-//     or a build after a "discuss" or a diagnosis, needs HER YES: "<her words>" naming it. build-phases runs the same.
-//  3. A review of a PR whose task sheet says FAIL is a re-check: the brief must carry "RECHECK OF:" (the failed items
-//     only, her ruling 21 Nov 2026), never a fresh full review (42% of the weekend went on reviews and redos). Since
-//     4 Dec 2026 a PR gets one full round and one recheck, then the coordinator decides (REVIEW_ROUNDS_SPENT).
-//  4. CLAIMS PROVEN (her order 24 Nov 2026, "do this now", after both builder fails that day were PR-body claims nobody
-//     had run: "writes are refused" when they ran, "runner on @main" with the old pin still in the file): a reviewer is
-//     not launched on a PR whose `## Self-review` has an unproven line. Every bullet or table row there must carry the
-//     command that proves it in backticks and what it printed after a `→` (or `->`), or be `n/a — <why, 4+ words>`.
-//     Structure only: whether the proof is honest is the reviewer's call (it re-runs the commands). A PR body that
-//     cannot be read refuses the launch (Rule 0: never a pass on nothing read).
+//     the PR body as `Review class: ...` (the class says what the coordinator's hand review checks). Plus ASK-FIRST
+//     (askFirst below): a new agent, seat, persona name or business, or a build after a "discuss" or a diagnosis, needs
+//     HER YES: "<her words>" naming it. build-phases runs the same.
 // No limit on how many agents run (her words 22 Nov 2026: "i dont want to cap the agents. i just want to make them work efficiently").
-import { appendFileSync, readdirSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { buyerBarProblem, BUYER_BAR_FIX, MUST_FIND_FIX } from './quality-gates.mjs';
-// The PR body: from BRIEF_GATE_PR_BODIES/<owner>_<repo>_<n>.md in tests, else `gh pr view`; null when unreadable.
-const prBody=(ref)=>{const[r,n]=ref.split('#');const d=process.env.BRIEF_GATE_PR_BODIES;
-  try{if(d)return readFileSync(join(d,r.replace('/','_')+'_'+n+'.md'),'utf8');
-    return execFileSync('gh',['pr','view',n,'--repo',r,'--json','body','-q','.body'],{encoding:'utf8',timeout:7000,stdio:['ignore','pipe','ignore']});}
-  catch{return null}};
-// Each line of `## Self-review` that is not proven -> [lines]; null when the section is missing or holds no rows.
-export const unproven=(body)=>{const L=String(body).split('\n');const i=L.findIndex(l=>/^#{1,4}\s*self-review\b/i.test(l.trim()));
-  if(i<0)return null;const bad=[];let rows=0,table=false;
-  for(const raw of L.slice(i+1)){const l=raw.trim();if(/^#{1,4}\s/.test(l))break;
-    if(/^\|/.test(l)){if(/^\|[\s|:-]+\|?$/.test(l))continue;if(!table){table=true;continue}}else table=false; // a table's first row is its header
-    if(!/^(\||[-*+]\s|\d+[.)]\s)/.test(l))continue;rows++;
-    const na=/\bn\/a\b\s*(—|–|--|-|:)\s*(\S+\s+){3}\S/i.test(l);
-    const proof=/`[^`]{3,}`[^`]*?(→|->)\s*\S/.test(l);
-    if(!na&&!proof)bad.push(l.slice(0,90));}
-  return rows?bad:null};
 // ASK-FIRST IN CODE (her yes to the redo plan, 4 Dec 2026, item 8; review 3 failures 5 and 6: five seats with names,
 // portraits and mail landed from "i like all of this" on a diagnosis, and "discuss" became a builder). A builder brief
 // that CREATES a new agent, seat, persona name or business, or builds on a discussion or diagnosis, must quote her yes
@@ -79,31 +57,11 @@ export const askFirst=(txt,{talk=true}={})=>{
     const fresh=yes.filter(q=>!asked.some(a=>a.toLowerCase()===q));
     if(!fresh.length)out.push('her words ask to discuss, research or diagnose, and a build needs her separate yes to build it ("i like this" on a diagnosis is a yes to the diagnosis): no HER YES: "<her words>" beyond the ASKED FOR quote');}
   return out};
-// The PR(s) a reviewer brief reviews: each owner/repo#N that a "review"/"recheck" word leads to on its own line (no other
-// PR between), else the first PR named. Asides ("same as x/y#12") are not the PR under review.
-// One spelling for a PR, so a brief that writes "owner/repo PR #N" or the PR's URL counts the same as owner/repo#N (the
-// #245 reviewer's note, 4 Dec 2026: the cap counted only owner/repo#N, so a URL brief was a free round).
-export const prRefsText=(prompt)=>String(prompt)
-  .replace(/https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)[^\s)\]>"'`]*/gi,'$1#$2')
-  .replace(/\b([\w.-]+\/[\w.-]+)\s+(?:PR|pull request|pull)\s*#\s*(\d+)/gi,'$1#$2');
-export const prRefs=(prompt)=>new Set([...prRefsText(prompt).matchAll(/([\w.-]+\/[\w.-]+)#(\d+)/g)].map(m=>(m[1]+'#'+m[2]).toLowerCase()));
-export const underReview=(prompt)=>{const out=new Set();const text=prRefsText(prompt);
-  for(const m of text.matchAll(/\b(?:re-?view(?:s|ing|ed)?|re-?check(?:s|ing|ed)?)\b[^\n#]{0,60}?([\w.-]+\/[\w.-]+)#(\d+)/gi))out.add((m[1]+'#'+m[2]).toLowerCase());
-  if(!out.size){const f=text.match(/([\w.-]+\/[\w.-]+)#(\d+)/);if(f)out.add((f[1]+'#'+f[2]).toLowerCase())}
-  return out};
-// true only when the launch's transcript holds its own tool result marked as an error (it never started).
-const seen=new Map();
-const refusedLaunch=(id,transcript)=>{if(!id||!transcript)return false;
-  if(!seen.has(transcript)){let t=null;try{t=readFileSync(transcript,'utf8')}catch{}seen.set(transcript,t)}
-  const t=seen.get(transcript);if(!t)return false;
-  for(const line of t.split('\n')){if(!line.includes(id)||!line.includes('tool_result'))continue;
-    try{const c=JSON.parse(line)?.message?.content;if(Array.isArray(c)&&c.some(x=>x?.type==='tool_result'&&x.tool_use_id===id&&x.is_error===true))return true}catch{}}
-  return false};
 // The Codex launcher (build-phases) runs the same screen on its brief file: `node brief-gate.mjs --ask-first <file>`
 // prints each hit and exits 2, or exits 0; an unreadable file exits 2 (never a pass on nothing read).
 // EXPERT POV (her ask 4 Dec 2026: "we need to make sure we have a system for instilling POVs when u do work to make sure it
 // is good the first time"; 29 Nov: "u r supposed to enact the correct POV everytime u do a job"). #245 dropped it as a stop
-// after 35 refusals; it is back for builder AND reviewer briefs, lenient on form: one line of 4+ words (the brief asked 6; 6 refused real ones like "Senior GitHub Actions security engineer") that names a role
+// after 35 refusals; it is back for builder briefs, lenient on form: one line of 4+ words (the brief asked 6; 6 refused real ones like "Senior GitHub Actions security engineer") that names a role
 // and at least one word saying the field (a word that is not a role or filler). Refused: missing, one word, or generic ("a senior expert with years of experience").
 const POV_ROLE=/\b(senior|lead|principal|head|chief|staff|veteran|expert|specialist|engineer|developer|architect|designer|lawyer|attorney|counsel|paralegal|marketer|copywriter|writer|editor|producer|director|manager|strategist|analyst|reviewer|auditor|researcher|scientist|consultant|operator|accountant|cpa|planner|officer|founder|investor|broker|banker|recruiter|teacher|educator|coach|photographer|illustrator|animator|tester|sre|cfo|cto|cmo|ceo|coo|partner|owner|stylist|chef|nurse|doctor|clinician|therapist|pastor|librarian|journalist|publisher|agent)s?\b/i;
 const POV_ROLE_WORD=new RegExp('^'+POV_ROLE.source.replace(/^\\b|\\b$/g,'')+'$','i');
@@ -119,20 +77,8 @@ const povLine=(raw)=>{
   const specific=words.map(w=>w.toLowerCase().replace(/[^\p{L}\p{N}'-]/gu,'').replace(/'s$/,'')).filter(w=>w&&!POV_GENERIC.has(w)&&!POV_ROLE_WORD.test(w));
   if(specific.length<1)return `EXPERT POV is generic: it names no field ("${line}"); say which veteran, e.g. "Senior lifecycle-email copywriter for Etsy sellers"`;
   return null;};
-// LAWYER POV (her rule 5 Dec 2026: "the reviewer needs to pull in multiple roles and be able to put on the lawyer hat
-// when needed always ---maybe a lawyer is a rquire role for each reviewer"; the dailystory school-page promise was judged by a
-// privacy engineer alone). Every reviewer brief names its lawyer: the EXPERT POV test (4+ words, a field) plus a lawyer or
-// counsel role. Never "none": when the work has no legal surface, the lawyer pass says so in the report, with why.
-const LAWYER_ROLE=/\b(lawyer|attorney|counsel|solicitor|barrister)s?\b/i;
-export const lawyerPovProblem=(txt)=>{const m=String(txt).match(/(?<![`"“'])LAWYER POV\s*:[ \t]*([^\n]*)/i);
-  if(!m)return 'no LAWYER POV: line';
-  const line=m[1].split(/\s(?=[A-Z][A-Z ]{2,}[A-Z]\s*:)/)[0].trim();
-  if(/^(none|n\/a)\b/i.test(line))return `LAWYER POV cannot be none ("${line}"); name the lawyer anyway, and the lawyer pass reports "no legal surface" with why`;
-  if(!LAWYER_ROLE.test(line))return `LAWYER POV names no lawyer or counsel role ("${line}")`;
-  const p=povLine(line);return p&&p.replace(/EXPERT POV/g,'LAWYER POV');};
-const LPOV_FIX='Add one line, LAWYER POV: <the lawyer for this work, 4+ words, with its field>, e.g. "LAWYER POV: children\'s-privacy lawyer (COPPA, FERPA)" or "LAWYER POV: advertising lawyer (FTC endorsements)". Never none (her rule 5 Dec 2026: a lawyer on every review).';
 // CUSTOMER POV (her ask 4 Dec 2026: "what if the POV i want is that of a consumer or someone who consumes the things i
-// sell?"; her yes: "YES: add the customer POV"): beside EXPERT POV, builder AND reviewer briefs name the buyer who meets the
+// sell?"; her yes: "YES: add the customer POV"): beside EXPERT POV, builder briefs name the buyer who meets the
 // work. Two forms: a real buyer in a real moment (4+ words, 2+ of them saying who and when once generic persona words and
 // filler are set aside), or `none — <why, 4+ words>` for work no customer sees. No list of allowed customers (any noun is a
 // customer: a luthier, a bride); only a stoplist of words that name nobody ("the user", "customers", "our target audience").
@@ -176,8 +122,12 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     process.exit(0);}
   const READ_ONLY=['Explore','Plan','web-fetch','claude-code-guide','statusline-setup','fork'];
   if(READ_ONLY.includes(t))process.exit(0);
-  if(t!=='builder'&&t!=='reviewer'){
-    console.error(`AGENT_TYPE_REFUSED: "${t}" has no 200K compaction cap and skips the brief gate. Use "helper" (any other job, same tools, 200K cap), "builder" (code build/fix/land) or "reviewer" (any review).`);
+  if(t==='reviewer'){
+    console.error('AGENT_TYPE_REFUSED: no reviewer agents are launched (her ruling 10 Dec 2026: "no separate reviewers needed going forward, just hand review them yourself and land fast"). Read the PR\'s diff by hand (the review class says what to check, with the expert, customer and lawyer reads) and land it with land <pr> --owner="<her words>".');
+    process.exit(2);
+  }
+  if(t!=='builder'){
+    console.error(`AGENT_TYPE_REFUSED: "${t}" has no 200K compaction cap and skips the brief gate. Use "helper" (any other job, same tools, 200K cap) or "builder" (code build/fix/land).`);
     process.exit(2);
   }
   const p=(i.prompt||'').toUpperCase();
@@ -202,53 +152,6 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV, entails); the agent-brief skill has the rest as advice.');process.exit(2);}
     const ask=askFirst(i.prompt||'');
     if(ask.length){console.error(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business, and any build that follows a "discuss" or a diagnosis, is HER call (CLAUDE.md ask-first list, her yes to the redo plan 4 Dec 2026, after the 5 seats nobody asked for). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation (a negation the gate misread), reword it.`);process.exit(2);}
-  }
-  const prs=prRefs(i.prompt||'');
-  if(t==='reviewer'){const pov=povProblem(i.prompt||'');
-    if(pov){console.error(`EXPERT_POV_MISSING: ${pov}. A reviewer judges as the field's veteran too. ${POV_FIX}`);process.exit(2);}
-    const cpov=customerPovProblem(i.prompt||'');
-    if(cpov){console.error(`CUSTOMER_POV_MISSING: ${cpov}. A reviewer reads the work as its buyer too, and a failed customer read fails the work. ${CPOV_FIX}`);process.exit(2);}
-    const lpov=lawyerPovProblem(i.prompt||'');
-    if(lpov){console.error(`LAWYER_POV_MISSING: ${lpov}. Every review carries a lawyer pass beside the expert and customer reads. ${LPOV_FIX}`);process.exit(2);}
-    const out=[];
-    for(const ref of prs){const b=prBody(ref);
-      if(b===null){out.push(`${ref}: its PR body could not be read (retry; never a review on nothing read)`);continue}
-      const u=unproven(b);
-      if(u===null)out.push(`${ref}: no \`## Self-review\` section with rows`);
-      else if(u.length)out.push(`${ref}: ${u.length} unproven line(s), first: "${u[0]}"`);}
-    if(out.length){console.error(`CLAIMS_UNPROVEN: ${out.join('; ')}. Each line under ## Self-review must carry the command run, in backticks, and what it printed after → (e.g. - runner pinned to main: \`grep -n runner_ref .github/workflows/*.yml\` → no match), or be "n/a — <why, 4+ words>". Send the PR back to its builder to prove or delete each claim (builder.md check 5, her order 24 Nov 2026); never review it as is.`);process.exit(2);}
-  }
-  if(t==='reviewer'&&!p.includes('RECHECK OF:')){
-    let failed=[];
-    try{
-      const dir=process.env.TASK_SHEETS_DIR||join(homedir(),'Work','tasks');
-      for(const f of readdirSync(dir)){
-        if(!f.endsWith('.md'))continue;
-        const m=readFileSync(join(dir,f),'utf8').split('\n')[0].match(/^STATUS:\s*FAIL\s+(\S+#\d+)/i);
-        if(m&&prs.has(m[1].toLowerCase()))failed.push(m[1]+' ('+f+')');
-      }
-    }catch{}
-    if(failed.length){
-      console.error(`RECHECK_ONLY: ${failed.join(', ')} already failed review. A re-check covers only the failed items and the diff since, in 15 minutes or less (her ruling 21 Nov 2026). Put "RECHECK OF: <the failed items>" in the brief. A fresh full review is right only when new code went in beyond the fixes: then say so in the RECHECK OF: line.`);
-      process.exit(2);
-    }
-  }
-  // ONE FULL ROUND, ONE RECHECK, THEN THE COORDINATOR (her yes to the redo plan, 4 Dec 2026, item 9; west-peek-os#657 had
-  // 4 private-data rounds and 5 fix builders). Each reviewer launch on a PR is one line in the rounds log; a third is
-  // refused, and the second must be a RECHECK OF: the first round's fails.
-  // Only the PR under review counts (review of #245: an aside "same as x/y#12" spent a round of #12), and only a launch
-  // that started: a row whose own tool result in its transcript is an error (refused by a later hook or by her) is no
-  // round. A row that cannot be checked counts (never a free round on nothing read).
-  const target=underReview(i.prompt||'');
-  if(t==='reviewer'&&target.size){
-    const log=process.env.BRIEF_GATE_REVIEW_LOG||join(homedir(),'.claude','review-rounds.tsv');
-    let past=[];try{past=readFileSync(log,'utf8').split('\n').map(l=>l.split('\t')).filter(r=>r[1]&&!refusedLaunch(r[3],r[4])).map(r=>r[1])}catch{}
-    const prs=target;
-    const spent=[...prs].filter(r=>past.filter(x=>x===r).length>=2);
-    if(spent.length){console.error(`REVIEW_ROUNDS_SPENT: ${spent.join(', ')} already had a full review and a recheck. A third round is not launched: the coordinator decides now (fix the named items and land on green if they are what the recheck listed, or take it to her). Her yes to the redo plan, 4 Dec 2026.`);process.exit(2);}
-    const second=[...prs].filter(r=>past.includes(r));
-    if(second.length&&!p.includes('RECHECK OF:')){console.error(`RECHECK_ONLY: ${second.join(', ')} had its full review. The second and last round is a recheck: put "RECHECK OF: <the failed items>" in the brief.`);process.exit(2);}
-    try{appendFileSync(log,[...prs].map(r=>`${new Date().toISOString()}\t${r}\t${p.includes('RECHECK OF:')?'recheck':'full'}\t${j.tool_use_id||''}\t${j.transcript_path||''}\n`).join(''))}catch{console.error('REVIEW_LOG_UNWRITABLE: '+log+' could not be written, so this round would go uncounted');process.exit(2);}
   }
   process.exit(0);
 });

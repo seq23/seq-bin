@@ -39,7 +39,7 @@ async function main() {
   const reply = await request("tasks", {
     title, lane: "ops", employee_id: "emp_repo", intake_kind: "repository",
     input: {
-      origin: "repair", repair_kind: "red_check",
+      origin: "repair", repair_kind: "red_check", repair_source: "live_outcome",
       prompt: `Repair the live outcome from https://github.com/seq23/${pr[1]} after merge ${sha}. The public verdict is ${evidence}. Recheck the current live state and the proof command first. Fix the underlying defect if confirmed, or correct a bad proof with fresh independent evidence. Reuse any open fix; keep the normal review, data, payment and deployment gates. Report the new live proof or the specific blocker.`,
     },
   });

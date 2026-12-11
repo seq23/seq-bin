@@ -231,7 +231,7 @@ check "a nightly run with nothing due (exit 0) calls lessons-pass once" eval '[ 
 check "lessons-pass failing (exit 3) leaves post-land-check at 0, named in its log and a banner" \
   eval '[ "$(FAKE_LESSONS_RC=3 plc)" = 0 ] && [ "$(lcalls)" = 2 ] && grep -q "NAMED STOP \[LESSONS_NOT_WRITTEN\]" "$W/plc/log" && grep -q "^Lessons pass did not finish" "$W/plc/banners"'
 check "the stop is one Notices line on her morning email, with the exit code, once that day" \
-  eval 'grep -qx "lessons-not-written-2026-12-04 | The nightly lessons pass for 2026-12-04 did not finish (exit 3): no check lines were drafted from that day.s failures yet. The 05:00 lessons-adopt run tries the day again; see ~/Work/tasks/lessons/2026-12-04.md." "$W/plc/notices" && [ "$(FAKE_LESSONS_RC=3 plc)" = 0 ] && [ "$(wc -l < "$W/plc/notices" | tr -d " ")" = 1 ] && grep -q "did not finish (exit 3)" "$W/plc/log"'
+  eval 'grep -qE "^outcome:seq23/seq-bin#[0-9]+:not-checked:2026-12-04 \| .*2026-12-04: NOT CHECKED — .*exit 3.*lessons/2026-12-04\.md" "$W/plc/notices" && [ "$(FAKE_LESSONS_RC=3 plc)" = 0 ] && [ "$(wc -l < "$W/plc/notices" | tr -d " ")" = 1 ] && grep -q "did not finish (exit 3)" "$W/plc/log"'
 check "a lessons-pass that finishes writes no Notices line" eval 'rm -rf "$W/plc/locks"; [ "$(plc)" = 0 ] && [ "$(wc -l < "$W/plc/notices" | tr -d " ")" = 1 ]'
 check "--dry-run never calls it" eval '[ "$(plc --dry-run)" = 0 ] && [ "$(lcalls)" = 4 ]'
 check "--now (land's single form proof) never calls it" eval 'plc --now o/x#1 >/dev/null; [ "$(lcalls)" = 4 ]'

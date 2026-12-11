@@ -297,7 +297,10 @@ lessons_on_exit() {
   [ "$rc" -eq 0 ] && return 0
   say "NAMED STOP [LESSONS_NOT_WRITTEN] lessons-pass did not finish (exit $rc); see ~/Work/tasks/lessons"
   notify "Lessons pass did not finish (exit $rc): see ~/Work/tasks/lessons"
-  notice "lessons-not-written-$day" "The nightly lessons pass for $day did not finish (exit $rc): no check lines were drafted from that day's failures yet. The 05:00 lessons-adopt run tries the day again; see ~/Work/tasks/lessons/$day.md." || true
+  # outcome-notice.mjs takes only an outcome key (outcome:<owner/repo>#<pr>:<verdict>), so the old key
+  # "lessons-not-written-<day>" was refused every night (NOTICE_UNWRITTEN, 10 Dec 2026) and she was never told. The
+  # line rides on the outcome of the PR that built the nightly lessons loop: seq-bin #237, NOT CHECKED for that day.
+  notice "outcome:seq23/seq-bin#${LESSONS_PR:-237}:not-checked:$day" "seq-bin #${LESSONS_PR:-237} nightly lessons pass for $day: NOT CHECKED — it did not finish (exit $rc), so that day's failures and her corrections have no drafted check lines yet; the 05:00 lessons-adopt run tries the day again; look: ~/Work/tasks/lessons/$day.md" || true
 }
 # The daytime repo-change schedule ends before post-land verification. Reuse
 # its existing worker after the nightly check, scoped to live-proof repairs.

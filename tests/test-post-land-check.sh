@@ -171,7 +171,8 @@ check "--dry-run runs no model" [ ! -f "$W/store/ai-calls" ]
 echo "=== OUTCOME-CHECK (rebuilt 27 Nov 2026): no shell, no logins; code reads, a model with NO tools judges, code posts ==="
 export POST_LAND_NOTICE="$W/bin/notice" POST_LAND_TODAY=2026-11-25
 # The stand-in keeps outcome-notice.mjs's own rule: --text is ONE line of 1 to 300 characters, else it refuses.
-printf '#!/bin/bash\n[ -z "${NOTICE_FAIL:-}" ] || exit 1\ncase "$1" in *:working) w=": working — ";; *:not-working) w=": NOT WORKING — ";; *) w=": NOT CHECKED — ";; esac\ncase "$2" in *"$w"*) ;; *) echo "outcome-notice: --text must say $w"; exit 2;; esac\nn="$(printf "%%s" "$2" | python3 -c "import sys; t=sys.stdin.read(); print(len(t) if 0 < len(t) <= 300 and chr(10) not in t else 0)")"\n[ "$n" -gt 0 ] || { echo "outcome-notice: --text is one line of 1 to 300 characters"; exit 2; }\nprintf "%%s\\t%%s\\n" "$1" "$2" >> "%s/store/notices"\n' "$W" > "$W/bin/notice"; chmod +x "$W/bin/notice"
+# …and its key rule (KEY_RE in outcome-notice.mjs): an outcome key only, else it refuses (exit 2).
+printf '#!/bin/bash\n[ -z "${NOTICE_FAIL:-}" ] || exit 1\nprintf "%%s" "$1" | grep -qE "^outcome:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+:(working|not-working|not-checked:[0-9]{4}-[0-9]{2}-[0-9]{2})\$" || { echo "outcome-notice: --key must read outcome:<owner/repo>#<pr>:..."; exit 2; }\ncase "$1" in *:working) w=": working — ";; *:not-working) w=": NOT WORKING — ";; *) w=": NOT CHECKED — ";; esac\ncase "$2" in *"$w"*) ;; *) echo "outcome-notice: --text must say $w"; exit 2;; esac\nn="$(printf "%%s" "$2" | python3 -c "import sys; t=sys.stdin.read(); print(len(t) if 0 < len(t) <= 300 and chr(10) not in t else 0)")"\n[ "$n" -gt 0 ] || { echo "outcome-notice: --text is one line of 1 to 300 characters"; exit 2; }\nprintf "%%s\\t%%s\\n" "$1" "$2" >> "%s/store/notices"\n' "$W" > "$W/bin/notice"; chmod +x "$W/bin/notice"
 cat > "$W/bin/ai-run-down" <<'AI'
 #!/bin/bash
 echo x >> "$PLC_STORE/ai-calls"; echo "Claude usage limit reached" >&2; exit 1
@@ -446,6 +447,16 @@ printf '#!/bin/bash\nsleep 5; echo 4\n' > "$W/slow-reader"; chmod +x "$W/slow-re
 reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): PASS — saw 4"
 check "a check past its time limit (1s injected, stands in for 300s): exit 1, no model, NOT CHECKED in plain words" eval '[ "$(POST_LAND_CHECK_SECS=1 POST_LAND_OUTCOME_READ="$W/slow-reader" orun)" = 1 ] && [ "$(calls)" = 0 ] && grep -q "^- OUTCOME-CHECK COULDNT o/app#5 " "$W/post-land-checks.md" && grep -q "NOT CHECKED — COULDN.T CHECK — the check took longer than 5 minutes and was stopped" "$W/store/notices"'
 rm -f "$W/skip"
+echo "=== a lessons-pass that does not finish is named on her morning Notices, with a key outcome-notice accepts ==="
+reset; due_list ""; printf '#!/bin/bash\nexit 3\n' > "$W/bin/lessons"
+"$PLC" </dev/null >"$W/out" 2>&1
+check "the stop is named in the log (exit 3)" grep -q 'NAMED STOP \[LESSONS_NOT_WRITTEN\] lessons-pass did not finish (exit 3)' "$W/out"
+check "…the Notices line was written (never NOTICE_UNWRITTEN)" eval '! grep -q NOTICE_UNWRITTEN "$W/out" && grep -q "nightly lessons pass for 2026-11-25: NOT CHECKED" "$W/store/notices"'
+check "…under an outcome key for that day" grep -qE '^outcome:seq23/seq-bin#[0-9]+:not-checked:2026-11-25'$'\t' "$W/store/notices"
+printf '#!/bin/bash\nexit 0\n' > "$W/bin/lessons"
+reset; due_list ""; "$PLC" </dev/null >"$W/out" 2>&1
+check "a lessons-pass that finishes writes no lessons line" eval '! grep -q "lessons pass" "$W/store/notices" 2>/dev/null && ! grep -q LESSONS_NOT_WRITTEN "$W/out"'
+
 unset POST_LAND_TASKS POST_LAND_NOTICE POST_LAND_TODAY
 
 echo "post-land-check: $passes ok, $fails failed"

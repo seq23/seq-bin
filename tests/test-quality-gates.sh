@@ -22,6 +22,10 @@ q 0 "$good
 Buyer read: no — 2026-12-05 — one workflow, spreadsheet formulas sold as AI" "a dated buyer read passes" seq23/WKYS
 grep -q 'yes do it all now' "$T/c/words.txt" && ! grep -q 'perfect today' "$T/c/words.txt" || { echo "FAIL the cache holds her words and nothing else"; fail=1; }
 QG_TRANSCRIPTS="$T/none" HER_WORDS_CACHE="$T/c2" q 1 "$good" "no transcripts stops"; [ "$got" = 1 ] && grep -q ASKED_FOR_UNREAD <<<"$out" || { echo "FAIL no transcripts stops as UNREAD ($got $out)"; fail=1; }
+# 10 Dec 2026: her sessions run under two profiles (~/.claude and ~/.claude-wp); a quote from the second is hers too.
+mkdir -p "$T/p2/proj"; printf '%s\n' '{"type":"user","message":{"role":"user","content":"LAND #293 now please"}}' > "$T/p2/proj/s.jsonl"
+QG_TRANSCRIPTS="$T/p:$T/p2" HER_WORDS_CACHE="$T/c3" q 0 '## Asked for → done
+| "LAND #293 now please" | ✅ |' "a quote from the second profile is hers"
 # engfix #268: her words are hers alone (0600) and a quote older than the window never matches.
 [ "$(stat -f %Lp "$T/c/words.txt")" = 600 ] && [ "$(stat -f %Lp "$T/c")" = 700 ] || { echo "FAIL her words cache is not private"; fail=1; }
 printf '2020-01-01\tan ancient ruling nobody said lately\n' >> "$T/c/words.txt"

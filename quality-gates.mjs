@@ -22,7 +22,9 @@ import { join } from 'node:path';
 
 export const QUALITY_GATES_FROM = process.env.QUALITY_GATES_FROM || '2026-12-06T13:00:00Z';
 const MAP = () => process.env.QG_MAP || join(homedir(), 'GitHub', 'boss-os', 'src', 'shared', 'boss', 'business-map.json');
-const TRANSCRIPTS = () => process.env.QG_TRANSCRIPTS || join(homedir(), '.claude', 'projects');
+// Every Claude Code profile's transcripts (her sessions run under ~/.claude and ~/.claude-wp; 10 Dec 2026 a quote from a
+// ~/.claude-wp session was refused as not hers). QG_TRANSCRIPTS may list several, ':'-separated.
+const TRANSCRIPTS = () => process.env.QG_TRANSCRIPTS || [join(homedir(), '.claude', 'projects'), join(homedir(), '.claude-wp', 'projects')].join(':');
 const DASH = /\s*(?:—|–|--)\s*/;
 
 export const norm = (s) => String(s).toLowerCase().replace(/[’‘]/g, "'").replace(/[^a-z0-9$']+/g, ' ').trim();
@@ -87,10 +89,15 @@ export const herWordsText = ({ dir = TRANSCRIPTS(), days = 30, cache = CACHE() }
   let files = [];
   try {
     const cut = Date.now() - days * 864e5;
-    for (const p of readdirSync(dir)) {
-      let sub; try { sub = readdirSync(join(dir, p)); } catch { continue; }
-      for (const f of sub) if (f.endsWith('.jsonl')) { const fp = join(dir, p, f); try { const st = statSync(fp); if (st.mtimeMs >= cut) files.push([fp, st.size]); } catch {} }
+    let read = 0;
+    for (const d of String(dir).split(':').filter(Boolean)) {
+      let top; try { top = readdirSync(d); read++; } catch { continue; }
+      for (const p of top) {
+        let sub; try { sub = readdirSync(join(d, p)); } catch { continue; }
+        for (const f of sub) if (f.endsWith('.jsonl')) { const fp = join(d, p, f); try { const st = statSync(fp); if (st.mtimeMs >= cut) files.push([fp, st.size]); } catch {} }
+      }
     }
+    if (!read) return null;
   } catch { return null; }
   if (!files.length) return null;
   // Her words are private: the cache is hers alone (0700/0600), and each line carries its day so a quote

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<!-- skills-quarterly = `claude-scout --quarterly` (task 31, her go 12 Dec 2026): 01:00 Central on 1 Jan, 1 Apr, 1 Jul and
+<!-- skills-quarterly = claude-scout in its quarterly mode (task 31, her go 12 Dec 2026): 01:00 Central on 1 Jan, 1 Apr, 1 Jul and
      1 Oct, proposes keep or replace for every skill in ~/.claude/skills and any skill to add (from skill loads, the weekly
      skill-check result, Anthropic's official skills and the quarter's scout cards), for her monthly review that day.
      Writes ~/Work/tasks/logs/skills-quarterly/<Central date>.md and files one seq-bin issue. It never edits a skill.

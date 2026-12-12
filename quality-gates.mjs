@@ -27,6 +27,9 @@ const MAP = () => process.env.QG_MAP || join(homedir(), 'GitHub', 'boss-os', 'sr
 const TRANSCRIPTS = () => process.env.QG_TRANSCRIPTS || [join(homedir(), '.claude', 'projects'), join(homedir(), '.claude-wp', 'projects')].join(':');
 const DASH = /\s*(?:—|–|--)\s*/;
 
+// Worktree folder names (.wt-<job>, with or without a path) are not product or business names: a brief saying
+// "touch no .wt-wkys-* worktree" named no sold product (12 Dec 2026, the offices brief read as the WKYS Blueprint).
+export const dropWorktreeNames = (t) => String(t).replace(/(?:[~\w.\/-]*\/)?\.wt-[\w*.-]+/g, ' ');
 export const norm = (s) => String(s).toLowerCase().replace(/[’‘]/g, "'").replace(/[^a-z0-9$']+/g, ' ').trim();
 
 // Sold offers from the business map: [{name, price, repos, aliases, unit}], or null when the map cannot be read.
@@ -45,7 +48,7 @@ export const offers = (path = MAP()) => {
 export const buyerBarProblem = (txt, list = offers()) => {
   // An unreadable or empty business map is unknown, never a silent pass (engfix #268 item 3).
   if (!list || !list.length) return `BUYER BAR unknown: the business map (${MAP()}) could not be read or lists no offers, so whether this brief names a sold product is unknown; fix the map`;
-  const T = String(txt);
+  const T = dropWorktreeNames(txt);
   const hit = list.find((o) => o.aliases.some((a) => a.length >= 3 && new RegExp(`(^|[^A-Za-z0-9])${a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^A-Za-z0-9])`, 'i').test(T)));
   if (!hit) return null;
   const m = T.match(/(?<![`"“'])BUYER BAR\s*:[ \t]*([^\n]*)/i);

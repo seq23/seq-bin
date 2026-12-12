@@ -38,4 +38,6 @@ node -e "import('$PWD/quality-gates.mjs').then(m=>process.exit(m.inHerWords('an 
 node -e "import('$PWD/quality-gates.mjs').then(m=>process.exit(m.inHerWords('yes do it all now - you yourself no subagents')===true?0:1))" || { echo "FAIL a words file that lost its lines is trusted: her real quote no longer matches"; fail=1; }
 grep -q 'yes do it all now' "$T/c/words.txt" || { echo "FAIL the lost lines were not read back into the cache"; fail=1; }
 ! ls "$T/c"/*.tmp >/dev/null 2>&1 || { echo "FAIL a temporary file was left in the cache"; fail=1; }
+# 12 Dec 2026: a worktree folder name is not a product name ("touch no .wt-wkys-* worktree" read as the WKYS Blueprint).
+node -e "import('$PWD/quality-gates.mjs').then(m=>{const L=[{name:'X Blueprint',price:'\$1,500',repos:[],aliases:['WKYS']}];process.exit(m.buyerBarProblem('BUYER BAR: n/a — internal page only. Do not touch .wt-wkys-* or ~/GitHub/.wt-wkys-intake.',L)===null&&m.buyerBarProblem('Fix the seq23/WKYS intake page',L)?0:1)})" || { echo "FAIL a worktree folder name counts as a product name, or a real repo name stopped counting"; fail=1; }
 [ $fail = 0 ] && echo "quality-gates: all ok"; exit $fail

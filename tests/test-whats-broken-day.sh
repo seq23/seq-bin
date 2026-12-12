@@ -1,5 +1,5 @@
 #!/bin/bash
-# pr-watch, driven for real against a fake gh, a fake land-after, a fake banner and a HANDOFF fixture, with the
+# whats-broken day (the day watch, pr-watch until task 12, 11 Dec 2026), driven for real against a fake gh, a fake land-after, a fake banner and a HANDOFF fixture, with the
 # real mac-window deciding the window (23 Nov 2026 brief, "how it breaks"; each case goes red when its guard
 # is undone, see the PR's Mutation proof):
 #   outage     the PR list down or rate-limited -> "couldn't check", exit 3, never "none stuck"; one PR unreadable
@@ -12,16 +12,16 @@
 #   window     07:00-09:59 and 22:00 CT read nothing at all
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-PW="${PR_WATCH_UNDER_TEST:-$HERE/../pr-watch}"
-[ -x "$PW" ] || { echo "FAIL: no pr-watch at $PW"; exit 1; }
+WB="$HERE/../whats-broken"
+[ -x "$WB" ] || { echo "FAIL: no whats-broken at $WB"; exit 1; }
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 export HOME="$W/home"; mkdir -p "$HOME/Work/tasks"
 F="$W/fake"; BIN="$W/bin"; mkdir -p "$F" "$BIN"
 export FAKE_DIR="$F" PATH="$BIN:$PATH" TMPDIR="$W"
-export PR_WATCH_LAND_AFTER="$W/fake-land-after" PR_WATCH_NOTIFY="$W/fake-notify" PR_WATCH_MAC_WINDOW="$HERE/../mac-window"
-export PR_WATCH_STATE="$W/state" PR_WATCH_HANDOFF="$W/HANDOFF.md"
+export WHATS_BROKEN_LAND_AFTER="$W/fake-land-after" WHATS_BROKEN_NOTIFY="$W/fake-notify" WHATS_BROKEN_MAC_WINDOW="$HERE/../mac-window"
+export WHATS_BROKEN_STATE="$W/state" WHATS_BROKEN_HANDOFF="$W/HANDOFF.md" WHATS_BROKEN_DIR="$W/logs"
 NOW=1795456800   # 2026-11-23 12:00 CT (18:00Z), inside the LIGHT window
-export PR_WATCH_NOW_EPOCH=$NOW MAC_WINDOW_NOW=12:00
+export WHATS_BROKEN_NOW_EPOCH=$NOW MAC_WINDOW_NOW=12:00
 pass=0; failn=0
 check() { local d="$1"; shift; if "$@"; then pass=$((pass + 1)); echo "  ok  $d"; else failn=$((failn + 1)); echo "  FAIL $d"; fi; }
 
@@ -44,7 +44,7 @@ case "$1 $2" in
       *) cat "$F/checks-$k" ;;
     esac ;;
   "run view") cat "$F/joblog" 2>/dev/null ;;
-  *) echo "fake gh: a call pr-watch must never make: $*" >&2; echo "FORBIDDEN $*" >> "$F/forbidden"; exit 1 ;;
+  *) echo "fake gh: a call the day watch must never make: $*" >&2; echo "FORBIDDEN $*" >> "$F/forbidden"; exit 1 ;;
 esac
 SH
 cat > "$W/fake-land-after" <<'SH'
@@ -71,7 +71,7 @@ chmod +x "$BIN/gh" "$W/fake-land-after" "$W/fake-notify"
 iso() { jq -rn --argjson t $((NOW - $1 * 60)) '$t | todate'; }   # $1 minutes ago, as GitHub writes it
 reset() {
   rm -rf "${F:?}"/* "${W:?}/state" "${HOME:?}/Work/tasks"/*; echo '[]' > "$F/list"
-  printf '# HANDOFF\n\nstart-here text\n\n## Today\n<!-- TODAY:START -->\n<!-- day:2026-11-23 -->\n_Monday 23 November 2026_\n\n<!-- JOBS:START -->\n### Jobs\n- none open\n<!-- JOBS:END -->\n\n- ENG-CHECK DUE seq23/x#1 abc — a line land wrote\n\n### Session note — 11:00\nnotes\n<!-- TODAY:END -->\n\n## Later\nkept\n' > "$PR_WATCH_HANDOFF"
+  printf '# HANDOFF\n\nstart-here text\n\n## Today\n<!-- TODAY:START -->\n<!-- day:2026-11-23 -->\n_Monday 23 November 2026_\n\n<!-- JOBS:START -->\n### Jobs\n- none open\n<!-- JOBS:END -->\n\n- ENG-CHECK DUE seq23/x#1 abc — a line land wrote\n\n### Session note — 11:00\nnotes\n<!-- TODAY:END -->\n\n## Later\nkept\n' > "$WHATS_BROKEN_HANDOFF"
 }
 # pr <owner/repo> <n> <author> <draft> <commit min ago> <checks: pass|fail|pending|none|down|json> [check min ago] [labels csv]
 pr() {
@@ -89,10 +89,10 @@ pr() {
     *) printf '%s' "$ck" ;;
   esac > "$F/checks-$k"
 }
-run() { (cd "$W" && "$PW" "$@") > "$W/out" 2>&1; RC=$?; }
+run() { (cd "$W" && "$WB" day "$@") > "$W/out" 2>&1; RC=$?; }
 has() { grep -qF -- "$1" "$W/out"; }
-hf() { grep -qF -- "$1" "$PR_WATCH_HANDOFF"; }
-block() { sed -n '/<!-- STUCK-PRS:START -->/,/<!-- STUCK-PRS:END -->/p' "$PR_WATCH_HANDOFF"; }
+hf() { grep -qF -- "$1" "$WHATS_BROKEN_HANDOFF"; }
+block() { sed -n '/<!-- STUCK-PRS:START -->/,/<!-- STUCK-PRS:END -->/p' "$WHATS_BROKEN_HANDOFF"; }
 la_started() { grep -q "^$1 --repo $2\( \|$\)" "$F/la-log" 2>/dev/null && ! grep "^$1 --repo $2" "$F/la-log" | grep -q -- --dry-run; }
 reads_only() { [ ! -s "$F/forbidden" ] && ! grep -vE '^(search prs|pr view|pr checks|run view) ' "$F/gh-log" | grep -q .; }
 
@@ -102,7 +102,7 @@ for m in down ratelimit junk; do
   run
   check "list $m: exit 3, NAMED STOP [PR_LIST_FAILED]" eval '[ "$RC" -eq 3 ] && has "NAMED STOP [PR_LIST_FAILED]"'
   check "…HANDOFF says couldn't check, never none stuck" eval 'block | grep -q "couldn.t check" && ! block | grep -q "none stuck"'
-  check "…the OUTPUT line says couldn't check" has "OUTPUT pr-watch: couldn't check"
+  check "…the OUTPUT line says couldn't check" has "OUTPUT whats-broken day: couldn't check"
   [ "$m" = ratelimit ] && check "rate limit: the reason names it" eval 'block | grep -q "rate limit"'
 done
 run
@@ -112,15 +112,15 @@ echo "=== green, the owner's own, quiet 45 min: land started; and the doubles ==
 reset; pr seq23/dailystory 184 seq23 false 45 pass 40
 run
 check "rc 0, land-after started for it" eval '[ "$RC" -eq 0 ] && la_started 184 seq23/dailystory'
-check "…HANDOFF line says land started, in ONE block right under the Jobs list" eval 'hf "seq23/dailystory#184 green** 40 min: land started" && [ "$(grep -c "STUCK-PRS:START" "$PR_WATCH_HANDOFF")" -eq 1 ] && grep -A2 "JOBS:END" "$PR_WATCH_HANDOFF" | grep -q "STUCK-PRS:START"'
+check "…HANDOFF line says land started, in ONE block right under the Jobs list" eval 'hf "seq23/dailystory#184 green** 40 min: land started" && [ "$(grep -c "STUCK-PRS:START" "$WHATS_BROKEN_HANDOFF")" -eq 1 ] && grep -A2 "JOBS:END" "$WHATS_BROKEN_HANDOFF" | grep -q "STUCK-PRS:START"'
 check "…one banner naming it" eval '[ "$(wc -l < "$F/banners")" -eq 1 ] && grep -q "dailystory#184" "$F/banners"'
-check "…the census line" has "OUTPUT pr-watch: 1 open checked, 1 stuck, 1 lands started, 0 couldn't check"
-cp "$PR_WATCH_HANDOFF" "$W/h1"
+check "…the census line" has "OUTPUT whats-broken day: 1 open checked, 1 stuck, 1 lands started, 0 couldn't check"
+cp "$WHATS_BROKEN_HANDOFF" "$W/h1"
 : > "$F/held-seq23_dailystory-184"; : > "$F/la-log"; : > "$F/gh-log"
 run
 check "held by a live land: never started again, not even read" eval '[ ! -s "$F/la-log" ] && ! grep -q "^pr view 184" "$F/gh-log"'
 check "…and no second banner that day" eval '[ "$(wc -l < "$F/banners")" -eq 1 ]'
-check "…the block was replaced, not stacked; everything else byte for byte" eval '[ "$(grep -c "STUCK-PRS:START" "$PR_WATCH_HANDOFF")" -eq 1 ] && diff <(sed "/STUCK-PRS:START/,/STUCK-PRS:END/d" "$W/h1") <(sed "/STUCK-PRS:START/,/STUCK-PRS:END/d" "$PR_WATCH_HANDOFF") >/dev/null && hf "ENG-CHECK DUE seq23/x#1" && hf "### Session note — 11:00" && hf "## Later"'
+check "…the block was replaced, not stacked; everything else byte for byte" eval '[ "$(grep -c "STUCK-PRS:START" "$WHATS_BROKEN_HANDOFF")" -eq 1 ] && diff <(sed "/STUCK-PRS:START/,/STUCK-PRS:END/d" "$W/h1") <(sed "/STUCK-PRS:START/,/STUCK-PRS:END/d" "$WHATS_BROKEN_HANDOFF") >/dev/null && hf "ENG-CHECK DUE seq23/x#1" && hf "### Session note — 11:00" && hf "## Later"'
 rm -f "$F/held-seq23_dailystory-184"; pr seq23/aplayer-mode 101 seq23 false 60 pass 60; echo review > "$F/la-seq23_aplayer-mode-101"
 run
 check "a later run: a banner names only the PR new today" eval '[ "$(wc -l < "$F/banners")" -eq 2 ] && tail -1 "$F/banners" | grep -q "aplayer-mode#101" && ! tail -1 "$F/banners" | grep -q "dailystory#184"'
@@ -148,7 +148,7 @@ pr seq23/g 7 seq23 false 90 pass 90 hold      # a hold label
 pr seq23/h 8 seq23 false 90 none              # no checks at all
 run
 check "rc 0" [ "$RC" -eq 0 ]
-check "a draft is ignored: never read, never counted" eval '! grep -q "^pr view 1 -R seq23/a" "$F/gh-log" && ! hf "seq23/a#1" && has "OUTPUT pr-watch: 7 open checked"'
+check "a draft is ignored: never read, never counted" eval '! grep -q "^pr view 1 -R seq23/a" "$F/gh-log" && ! hf "seq23/a#1" && has "OUTPUT whats-broken day: 7 open checked"'
 check "pending under 30 min: not stuck" eval '! hf "seq23/b#2"'
 check "pending 45 min: reported, nothing started" eval 'hf "seq23/c#3 checks pending** 45 min: e2e" && ! grep -q "^3 " "$F/la-log" 2>/dev/null'
 check "green with a commit 10 min ago: not stuck" eval '! hf "seq23/d#4"'
@@ -163,7 +163,7 @@ reset; pr seq23/boss-os 552 seq23 false 200 fail 190
 printf 'Unit\tRun tests\t2026-11-23T15:00:00.1Z \033[31m×\033[0m phase 3: nothing new goes public without a PASS > every sender carries a PASS 7ms\nUnit\tRun tests\t2026-11-23T15:00:00.2Z ##[error]Process completed with exit code 1.\n' > "$F/joblog"
 run
 check "red: one line with the check name, the first failing line and the link" eval 'hf "seq23/boss-os#552 red** 3 h: \`Unit and integration tests (shard 4/4)\` — × phase 3: nothing new goes public" && hf "/job/137799094125"'
-check "…ANSI codes and timestamps stripped" eval '! grep -q $'"'"'\033'"'"' "$PR_WATCH_HANDOFF" && ! hf "2026-11-23T15:00"'
+check "…ANSI codes and timestamps stripped" eval '! grep -q $'"'"'\033'"'"' "$WHATS_BROKEN_HANDOFF" && ! hf "2026-11-23T15:00"'
 check "…never landed" eval '[ ! -s "$F/la-log" ]'
 : > "$F/gh-log"; run
 check "…the failing line is read once per head (cached)" eval '! grep -q "^run view" "$F/gh-log" && hf "× phase 3"'
@@ -180,31 +180,31 @@ reset; pr seq23/ok 1 seq23 false 45 pass 40; rm -f "$F/view-seq23_ok-1"
 run
 check "a PR whose head cannot be read: exit 2, couldn't check" eval '[ "$RC" -eq 2 ] && hf "couldn'"'"'t check** seq23/ok#1 — its head could not be read"'
 reset; for i in 1 2 3; do pr seq23/m "$i" seq23 false 50 pass 50; done
-PR_WATCH_LIMIT=3 run
+WHATS_BROKEN_LIMIT=3 run
 check "a list cut at its limit: exit 2, never a full answer" eval '[ "$RC" -eq 2 ] && hf "the list stopped at 3 PRs"'
 
 echo "=== the window: 07:00-09:59 and 22:00 CT read nothing ==="
 for t in 07:00 08:00 09:59 22:00; do
-  reset; pr seq23/dailystory 184 seq23 false 45 pass 40; cp "$PR_WATCH_HANDOFF" "$W/h0"
+  reset; pr seq23/dailystory 184 seq23 false 45 pass 40; cp "$WHATS_BROKEN_HANDOFF" "$W/h0"
   MAC_WINDOW_NOW=$t run
-  check "$t: exit 0, OUTSIDE_WINDOW, no gh call, no land, HANDOFF untouched, no banner" eval '[ "$RC" -eq 0 ] && has "OUTSIDE_WINDOW" && [ ! -s "$F/gh-log" ] && [ ! -s "$F/la-log" ] && cmp -s "$W/h0" "$PR_WATCH_HANDOFF" && [ ! -s "$F/banners" ]'
+  check "$t: exit 0, OUTSIDE_WINDOW, no gh call, no land, HANDOFF untouched, no banner" eval '[ "$RC" -eq 0 ] && has "OUTSIDE_WINDOW" && [ ! -s "$F/gh-log" ] && [ ! -s "$F/la-log" ] && cmp -s "$W/h0" "$WHATS_BROKEN_HANDOFF" && [ ! -s "$F/banners" ]'
 done
-reset; PR_WATCH_MAC_WINDOW=/nonexistent run
+reset; WHATS_BROKEN_MAC_WINDOW=/nonexistent run
 check "a window that cannot be read: NAMED STOP, exit 3, nothing read" eval '[ "$RC" -eq 3 ] && has "MAC_WINDOW_UNREAD" && [ ! -s "$F/gh-log" ]'
 
 echo "=== --dry-run: reads and classifies, starts and writes nothing ==="
-reset; pr seq23/dailystory 184 seq23 false 45 pass 40; cp "$PR_WATCH_HANDOFF" "$W/h0"
+reset; pr seq23/dailystory 184 seq23 false 45 pass 40; cp "$WHATS_BROKEN_HANDOFF" "$W/h0"
 MAC_WINDOW_NOW=08:00 run --dry-run
 check "dry run (even at 08:00): land-after only with --dry-run, would land printed" eval '[ "$RC" -eq 0 ] && grep -q "^184 --repo seq23/dailystory --dry-run" "$F/la-log" && has "would start land-after (dry run)"'
-check "…HANDOFF untouched, no banner, no state written" eval 'cmp -s "$W/h0" "$PR_WATCH_HANDOFF" && [ ! -s "$F/banners" ] && [ ! -e "$W/state" ]'
+check "…HANDOFF untouched, no banner, no state written" eval 'cmp -s "$W/h0" "$WHATS_BROKEN_HANDOFF" && [ ! -s "$F/banners" ] && [ ! -e "$W/state" ]'
 
 echo "=== none stuck, and a HANDOFF with no Today ==="
 reset; pr seq23/d 4 seq23 false 10 pass 5
 run
 check "nothing stuck: 'none stuck (1 open PRs checked)'" eval '[ "$RC" -eq 0 ] && block | grep -q "none stuck (1 open PRs checked)"'
-printf '# HANDOFF\nonly a pinned block\n' > "$PR_WATCH_HANDOFF"; run
+printf '# HANDOFF\nonly a pinned block\n' > "$WHATS_BROKEN_HANDOFF"; run
 check "a HANDOFF with no Today gets one, the pinned text kept" eval 'hf "<!-- TODAY:START -->" && hf "only a pinned block" && block | grep -q "none stuck"'
-mkdir -p "$W/ro"; chmod 500 "$W/ro"; PR_WATCH_HANDOFF="$W/ro/HANDOFF.md" run; chmod 700 "$W/ro"
+mkdir -p "$W/ro"; chmod 500 "$W/ro"; WHATS_BROKEN_HANDOFF="$W/ro/HANDOFF.md" run; chmod 700 "$W/ro"
 check "an unwritable HANDOFF: NAMED STOP [HANDOFF_NOT_WRITTEN], exit 4, never a silent 0" eval '[ "$RC" -eq 4 ] && has "HANDOFF_NOT_WRITTEN"'
 
 echo "=== the banner sender (ci-sweep-notify.sh --banner) ==="
@@ -217,6 +217,6 @@ o="$(CI_SWEEP_NOTIFY_DRY=1 "$NB" --banner "Stuck PRs" "" "")"; r=$?; ok=0
 check "--banner with no body: exit 2, NO_BANNER_TEXT" [ "$ok" -eq 1 ]
 
 echo
-echo "pr-watch: $pass passed, $failn failed"
+echo "whats-broken day: $pass passed, $failn failed"
 [ "$pass" -gt 0 ] || { echo "FAIL: zero checks ran"; exit 1; }
 [ "$failn" -eq 0 ]

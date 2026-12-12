@@ -4,7 +4,7 @@
 set -u; cd "$(dirname "$0")/.." || exit 1; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; fail=0
 mkdir -p "$T/tasks" "$T/s/subagents"
 # A fixed business map (quality-gates.mjs reads offers from it), so the BUYER BAR cases do not depend on the live map.
-printf '%s' '{"businesses":[{"key":"spry","units":[{"key":"wkys","label":"We Keep You Spry","aliases":["WKYS"],"offers":[{"name":"SPRY AI Blueprint","price":"$1,500","repos":["seq23/WKYS"]}]}]}]}' > "$T/map.json"; export QG_MAP="$T/map.json"
+printf '%s' '{"businesses":[{"key":"spry","units":[{"key":"wkys","label":"We Keep You Spry","aliases":["WKYS"],"offers":[{"name":"SPRY AI Blueprint","price":"$1,500","repos":["seq23/WKYS"]}]},{"key":"how-we-know","label":"How We Know","aliases":["How We Know"],"status":"paused","trigger":"until she says"}]}]}' > "$T/map.json"; export QG_MAP="$T/map.json"
 printf 'STATUS: FAIL seq23/boss-os#539 abc 2026-11-22\n' > "$T/tasks/job.md"
 printf 'STATUS: PASS seq23/boss-os#540 abc 2026-11-22\n' > "$T/tasks/ok.md"
 # The expert-pov cards (CARD:, item 7) and the chat (item 6) are fixtures too: every case's brief is first shown in a
@@ -178,6 +178,12 @@ tp "$T/old.jsonl"; [ $? = 2 ] || { echo "FAIL lines shown two turns back pass"; 
 # A tool result is not her message: the window does not close on it.
 { usr 'plan it'; asst "$fivetxt"; usr 'go'; node -e 'console.log(JSON.stringify({type:"user",message:{content:[{type:"tool_result",content:"ok"}]}}))'; asst 'launching'; } > "$T/tool.jsonl"
 tp "$T/tool.jsonl" || { echo "FAIL a tool result closed the chat window"; fail=1; }
+# PARKED STAYS PARKED (her words 11 Dec 2026): a brief that builds for a paused business is refused; her quoted go passes;
+# a paused name only in the context lines (not ASKED FOR, SCOPE or ENTAILS) passes.
+run 2 "$(b "${min/SCOPE: 1. the business map/SCOPE: 1. how-we-know repo Shorts}")" "a brief whose SCOPE names a paused business is refused"
+run 0 "$(b "${min/SCOPE: 1. the business map/SCOPE: 1. how-we-know repo Shorts} HER GO: “turn How We Know back on”")" "her quoted go for the paused business passes"
+run 0 "$(b "$min NOTE: How We Know stays paused")" "a paused name outside ASKED FOR, SCOPE and ENTAILS passes"
+node -e 'import("./brief-gate.mjs").then(m=>process.exit(/could not be read/.test(m.parkedProblem("SCOPE: x","/nope.json")||"")?0:1))' </dev/null || { echo "FAIL an unreadable map is not reported"; fail=1; }
 node pov-gates.mjs --self-test >/dev/null || { echo "FAIL pov-gates self-test"; fail=1; }
 # The ask and reply checkpoints of the rules registry run with the brief gate (same CI step).
 "$(dirname "$0")/test-rules-checkpoints.sh" || fail=$((fail+1))

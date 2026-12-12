@@ -37,6 +37,7 @@ check()  { local w="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$w"; else bad 
 absent() { local w="$1"; shift; if "$@" >/dev/null 2>&1; then bad "$w"; else ok "$w"; fi; }
 
 BIN="$TMP/bin"; mkdir -p "$BIN"
+GATES="$(node "$ROOT/ai-run-gates.mjs" claude-settings)"   # the gates every Claude run gets (THE GATES in ai-run)
 cat > "$BIN/codex" <<'SH'
 #!/bin/bash
 if [ "$1 $2" = "login status" ]; then
@@ -47,6 +48,7 @@ if [ "$1 $2" = "login status" ]; then
   esac
 fi
 printf '%s\n' "$*" >> "$FAKE/codex-args.log"; echo codex >> "$FAKE/order.log"
+echo "REPLY_CHECK_HARD_ONLY=${REPLY_CHECK_HARD_ONLY:-unset}" >> "$FAKE/codex-env.log"
 stdin="$(cat)"; printf '%s' "$stdin" > "$FAKE/codex-stdin"
 pwd > "$FAKE/codex-pwd"
 # The brain role's Codex lane asks for its last message with -o FILE. Its mode is $FAKE/codex-brain-mode, and by default
@@ -75,6 +77,8 @@ SH
 cat > "$BIN/claude" <<'SH'
 #!/bin/bash
 printf '%s\n' "$*" >> "$FAKE/claude-args.log"
+n=0; v=""; prev=""; for a in "$@"; do [ "$prev" = --settings ] && { n=$((n + 1)); v="$a"; }; prev="$a"; done
+printf '%s\t%s\n' "$n" "$v" >> "$FAKE/claude-settings.log"   # how many --settings this call had, and the last one's value
 if [ -n "${ANTHROPIC_API_KEY:-}" ]; then echo credit >> "$FAKE/order.log"; else echo claude >> "$FAKE/order.log"; fi
 cat > "$FAKE/claude-stdin"; pwd > "$FAKE/claude-pwd"
 cat "$FAKE/claude-stdin" >> "$FAKE/claude-stdins.log"; echo >> "$FAKE/claude-stdins.log"
@@ -137,6 +141,8 @@ if [ "$1" = usage ]; then
   exit 0
 fi
 printf '%s\n' "$*" >> "$FAKE/agy-args.log"
+echo "${REPLY_CHECK_HARD_ONLY:-unset}" >> "$FAKE/agy-hardonly.log"
+prev=""; for a in "$@"; do [ "$prev" = --add-dir ] && [ -f "$a/.agents/hooks.json" ] && { cp "$a/.agents/hooks.json" "$FAKE/agy-hooks.json"; echo "$a" > "$FAKE/agy-gate-dir"; }; prev="$a"; done
 m=""; prev=""; for a in "$@"; do [ "$prev" = --model ] && m="$a"; prev="$a"; done; echo "agy:$m" >> "$FAKE/order.log"
 stdin="$(cat)"; printf '%s' "$stdin" > "$FAKE/agy-stdin"; pwd > "$FAKE/agy-pwd"
 case "$(cat "$FAKE/agy-mode" 2>/dev/null)" in
@@ -299,14 +305,14 @@ reset
 out="$(run "$AI" --role brain --cwd "$REPO" -- "summarise the week")"; rc=$?
 check "exit 0 (rc=$rc)" [ "$rc" -eq 0 ]
 check "claude was called once" [ "$(claude_calls)" -eq 1 ]
-check "…as -p --model opus --dangerously-skip-permissions" grep -qx -- '-p --model opus --dangerously-skip-permissions' "$TMP/claude-args.log"
+check "…as -p --model opus --dangerously-skip-permissions, with the gates" grep -qxF -- "-p --model opus --dangerously-skip-permissions --settings $GATES" "$TMP/claude-args.log"
 check "…with the prompt on its stdin" grep -qx 'summarise the week' "$TMP/claude-stdin"
 check "…in --cwd" grep -qx "$(cd "$REPO" && pwd)" "$TMP/claude-pwd"
 check "codex was never called" [ "$(codex_calls)" -eq 0 ]
 check "the output came back" grep -q BRAIN-DONE <<<"$out"
 reset
 run env AI_RUN_CLAUDE_ARGS='--chrome --allowedTools=mcp__claude-in-chrome__*' "$AI" --role brain -- "list" >/dev/null
-check "AI_RUN_CLAUDE_ARGS replaces the permission flag, unglobbed" grep -qx -- '-p --model opus --chrome --allowedTools=mcp__claude-in-chrome__\*' "$TMP/claude-args.log"
+check "AI_RUN_CLAUDE_ARGS replaces the permission flag, unglobbed (the gates still added)" grep -qxF -- "-p --model opus --chrome --allowedTools=mcp__claude-in-chrome__* --settings $GATES" "$TMP/claude-args.log"
 
 echo "=== 6. a kill reaches the engine; --out keeps what it printed ==="
 reset; echo slow > "$TMP/codex-mode"
@@ -445,7 +451,7 @@ check "an unknown AI_RUN_MCP value is refused, never guessed (rc=$rc)" eval '[ "
 echo "=== AI_RUN_BARE=1: a judge with no tools, no connectors and none of her settings (post-land-check, 27 Nov 2026) ==="
 reset
 AI_RUN_BARE=1 AI_RUN_CLAUDE_ARGS="--dangerously-skip-permissions --chrome" run "$AI" --role brain -- "judge this output" >/dev/null
-check "claude is started with no tools, no settings and no connectors" grep -qxE -- '-p --model opus --tools +--setting-sources +--strict-mcp-config --mcp-config \{"mcpServers":\{\}\}' "$TMP/claude-args.log"
+check "claude is started with no tools, none of her settings and no connectors, but with the gates" grep -qxF -- "-p --model opus --tools  --setting-sources  --settings $GATES --strict-mcp-config --mcp-config {\"mcpServers\":{}}" "$TMP/claude-args.log"
 absent "…and never with skipped permissions or Chrome, even if a caller asked (AI_RUN_CLAUDE_ARGS is ignored)" grep -qE -- '--dangerously-skip-permissions|--chrome' "$TMP/claude-args.log"
 reset
 out="$(AI_RUN_BARE=yes run "$AI" --role brain -- "x" 2>&1)"; rc=$?
@@ -517,7 +523,7 @@ absent "…and no limit notice or stop is left in it" grep -qE 'weekly limit|NAM
 reset; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"
 out="$(run env AI_RUN_CLAUDE_ARGS='--max-turns 3 --output-format json' "$AI" --role brain -- "x")"; rc=$?
 check "a job with its own --output-format gets Claude's own output back, no second format added (rc=$rc)" \
-  [ "$rc|$(sed -n 2p "$TMP/claude-args.log")" = "0|-p --model $(plan_model 1 claude_api) --max-turns 3 --output-format json" ]
+  [ "$rc|$(sed -n 2p "$TMP/claude-args.log")" = "0|-p --model $(plan_model 1 claude_api) --max-turns 3 --output-format json --settings $GATES" ]
 check "…the answer is the raw result event" grep -q '^{"type":"result".*"result":"CREDIT-DONE' <<<"$out"
 check "…and its cost is still recorded" grep -q $'\tcost_usd=0\\.003200\t' <<<"$(last_log)"
 
@@ -992,6 +998,72 @@ reset
 out="$(run "$AI" --role brain --deliverable maybe -- "$LINES x")"; rc=$?
 check "a stakes word that is no stakes stops 64 (rc=$rc)" [ "$rc" -eq 64 ] && [ "$(claude_calls)" -eq 0 ]
 unset QG_MAP QG_READ_LOG
+
+echo "=== THE GATES: every lane loads command-guard, brief-gate and reply-check (task 20/22, 11 Dec 2026) ==="
+# One gate check: the --settings value claude call N had holds all three, each on its own event.
+gated() { sed -n "${1}p" "$TMP/claude-settings.log" | cut -f2- | node -e '
+  const s = JSON.parse(require("fs").readFileSync(0, "utf8")), h = s.hooks || {};
+  const on = (ev, m, f) => (h[ev] || []).some((g) => (m === null || g.matcher === m) && (g.hooks || []).some((x) => x.command.endsWith(f)));
+  process.exit(on("PreToolUse", "Bash", "/command-guard.mjs") && on("PreToolUse", "Agent", "/brief-gate.mjs") && on("Stop", null, "/reply-check.mjs") ? 0 : 1);'; }
+one_settings() { [ "$(sed -n "${1}p" "$TMP/claude-settings.log" | cut -f1)" = 1 ]; }
+reset; run "$AI" --role brain -- "x" >/dev/null
+check "a plain brain run: Claude has the three gates, in one --settings" eval 'gated 1 && one_settings 1'
+reset; AI_RUN_BARE=1 run "$AI" --role brain -- "judge this" >/dev/null
+check "(b) AI_RUN_BARE: no tools and none of her settings, but the gates load (reply-check on its answer)" eval 'gated 1 && grep -q -- "--setting-sources  --settings" "$TMP/claude-args.log"'
+printf '%s' '{"permissions":{"deny":["WebFetch"]},"disableAllHooks":true,"hooks":{"PreToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"own-hook"}]}]}}' > "$TMP/own-settings.json"
+reset; AI_RUN_CLAUDE_ARGS="--permission-mode dontAsk --setting-sources= --settings $TMP/own-settings.json --max-turns 3" run "$AI" --role brain -- "x" >/dev/null
+OWN="$(sed -n 1p "$TMP/claude-settings.log" | cut -f2-)"
+check "(c) a caller's --setting-sources= --settings <file> (simone.mjs, ai-visibility.sh, ahrefs-audit-fix.sh): the gates load" eval 'gated 1 && one_settings 1'
+check "…its own settings are kept (its deny list, its own hook) and its own flags pass through" eval 'grep -q "\"deny\":\[\"WebFetch\"\]" <<<"$OWN" && grep -q own-hook <<<"$OWN" && grep -q -- "--permission-mode dontAsk --setting-sources= --max-turns 3 --settings" "$TMP/claude-args.log"'
+absent "…and its disableAllHooks cannot switch the gates off" grep -q disableAllHooks <<<"$OWN"
+reset; AI_RUN_CLAUDE_ARGS="--settings=$TMP/own-settings.json" run "$AI" --role brain -- "x" >/dev/null
+check "…the --settings=<file> form is merged the same way" eval 'gated 1 && one_settings 1 && sed -n 1p "$TMP/claude-settings.log" | grep -q own-hook'
+reset; out="$(AI_RUN_CLAUDE_ARGS="--settings $TMP/no-such-settings.json" run "$AI" --role brain -- "x" 2>&1)"; rc=$?
+check "…a caller's settings that cannot be read: NAMED STOP [GATES_UNREADABLE], no Claude ran ungated (rc=$rc)" eval '[ "$rc" -eq 78 ] && no_claude && grep -q "NAMED STOP \[GATES_UNREADABLE\]" <<<"$out"'
+reset; out="$(AI_RUN_CLAUDE_ARGS="--max-turns 3 --settings" run "$AI" --role brain -- "x" 2>&1)"; rc=$?
+check "…a --settings with no value: GATES_UNREADABLE, no Claude (rc=$rc)" eval '[ "$rc" -eq 78 ] && no_claude'
+mkdir -p "$TMP/wp-config"
+reset; CLAUDE_CONFIG_DIR="$TMP/wp-config" run "$AI" --role brain -- "x" >/dev/null
+check "(d) CLAUDE_CONFIG_DIR=~/.claude-wp style: the gates come from ai-run, whatever that folder holds" gated 1
+reset; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"
+run "$AI" --role brain -- "x" >/dev/null 2>&1
+check "(f) the API credit lane: its Claude has the gates too ($(order))" eval '[ "$(tail -1 "$TMP/order.log")" = credit ] && gated "$(claude_calls)"'
+reset; echo limit > "$TMP/codex-mode"; echo 0.5 > "$TMP/agy-usage-gemini"
+out="$(run "$AI" --role worker --cwd "$REPO" -- "fix the build")"; rc=$?
+GD="$(cat "$TMP/agy-gate-dir" 2>/dev/null)"
+check "(a) the agy lane answered (rc=$rc) with a private gate workspace on --add-dir" eval '[ "$rc" -eq 0 ] && grep -q AGY-DONE <<<"$out" && [ -n "$GD" ] && grep -q -- "--add-dir $GD" "$TMP/agy-args.log"'
+check "…whose hooks.json sends every tool and the answer to the bridge" node -e '
+  const h = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))["ai-run-gates"];
+  process.exit(h.PreToolUse[0].matcher === "*" && /ai-run-gates\.mjs agy-hook$/.test(h.PreToolUse[0].hooks[0].command) && /agy-hook$/.test(h.Stop[0].command) ? 0 : 1);' "$TMP/agy-hooks.json"
+HOOK_CMD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))["ai-run-gates"].PreToolUse[0].hooks[0].command)' "$TMP/agy-hooks.json")"
+DENY="$(printf '%s' '{"hookEventName":"PreToolUse","toolCall":{"name":"run_command","args":{"CommandLine":"git push --force origin main"}},"cwd":"/tmp"}' | sh -c "$HOOK_CMD")"
+check "…and that very hook command refuses a force push to main the way agy reads a refusal ($DENY)" grep -q '"decision":"deny"' <<<"$DENY"
+ASK="$(printf '%s' '{"hookEventName":"PreToolUse","toolCall":{"name":"invoke_subagent","args":{"TypeName":"DeepCoder","Prompt":"Create a new agent called Nova with her own seat"}},"cwd":"/tmp"}' | sh -c "$HOOK_CMD")"
+check "…and refuses an agy subagent that would create a new agent (brief-gate ASK_FIRST) ($(cut -c1-80 <<<"$ASK"))" grep -q '"decision":"deny".*ASK_FIRST' <<<"$ASK"
+PASSED="$(printf '%s' '{"hookEventName":"PreToolUse","toolCall":{"name":"run_command","args":{"CommandLine":"ls -la"}},"cwd":"/tmp"}' | sh -c "$HOOK_CMD")"
+check "…a harmless command gets {} (never allow, so agy's own permissions still decide)" [ "$PASSED" = "{}" ]
+absent "…the gate workspace is removed when the run ends" test -e "$GD"
+mkdir -p "$TMP/nogates"; cp "$AI" "$TMP/nogates/ai-run"
+reset; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"
+out="$(run "$TMP/nogates/ai-run" --role brain -- "x" 2>&1)"; rc=$?
+check "a gate file missing beside ai-run: no Claude and no agy runs ungated, NAMED STOP [GATES_UNREADABLE] (rc=$rc)" eval '[ "$rc" -eq 78 ] && no_claude && [ "$(calls agy)" -eq 0 ] && grep -q "GATES_UNREADABLE" <<<"$out"'
+CODEX_STOP="$(printf '%s' '{"hook_event_name":"Stop","last_assistant_message":"Fixed the footer.","stop_hook_active":false,"cwd":"/tmp"}' | node "$ROOT/reply-check.mjs")"
+check "(e) Codex: reply-check reads Codex's own Stop payload (last_assistant_message) and sends a bad ending back" grep -q '"decision":"block".*LAST_LINE' <<<"$CODEX_STOP"
+# Soft reply checks never re-open a job's parsed answer (coordinator's review of #310): every engine has the flag.
+reset; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"; run "$AI" --role brain -- "x" >/dev/null 2>&1
+check "REPLY_CHECK_HARD_ONLY=1 reaches Claude on her plan and on the API credit" eval '[ "$(claude_calls)" -ge 2 ] && names_of 1 | grep -qx REPLY_CHECK_HARD_ONLY && names_of "$(claude_calls)" | grep -qx REPLY_CHECK_HARD_ONLY'
+reset; echo limit > "$TMP/codex-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; run "$AI" --role worker --cwd "$REPO" -- "x" >/dev/null 2>&1
+check "…and agy (its hooks inherit it)" grep -qx 1 "$TMP/agy-hardonly.log"
+check "…and Codex" grep -q REPLY_CHECK_HARD_ONLY=1 "$TMP/codex-env.log"
+reset; run "$AI" --role brain -- "x" >/dev/null 2>&1
+STOP_CMD="$(sed -n 1p "$TMP/claude-settings.log" | cut -f2- | node -e 'const s=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(s.hooks.Stop.at(-1).hooks[0].command)')"
+JSON_ANSWER='{"verdict":"PASS","agent":"a91840c52a5ea738d"}'
+SOFT="$(printf '%s' "{\"hook_event_name\":\"Stop\",\"last_assistant_message\":$(node -e 'console.log(JSON.stringify(process.argv[1]))' "$JSON_ANSWER"),\"stop_hook_active\":false,\"cwd\":\"/tmp\"}" | REPLY_CHECK_HARD_ONLY=1 sh -c "$STOP_CMD")"
+check "the gates' own Stop hook, with ai-run's flag, leaves a JSON answer with soft-only problems untouched (no send-back: byte-identical)" [ -z "$SOFT" ]
+LOUD="$(printf '%s' '{"hook_event_name":"Stop","last_assistant_message":"Fixed it.","stop_hook_active":false,"cwd":"/tmp"}' | env -u REPLY_CHECK_HARD_ONLY sh -c "$STOP_CMD")"
+check "…and without the flag (her own sessions) the soft check still sends it back" grep -q '"decision":"block".*LAST_LINE' <<<"$LOUD"
+reset; out="$(run "$AI" --kind wpos_lp -- "lp" 2>&1)"; rc=$?
+check "private data: --kind wpos_lp is still refused before any lane, gates or not (rc=$rc)" [ "$rc|$(codex_calls)$(claude_calls)$(calls agy)" = "64|000" ]
 
 echo
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [ZERO_ASSERTIONS] nothing was checked."; exit 3; }

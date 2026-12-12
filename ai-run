@@ -73,6 +73,22 @@
 # The usage log line carries seat=<which> (and signin=<why> when there was no token). The token is in no argument, file
 # or log, and is in no environment but that one claude's (the model can still read its own environment, as in any run).
 #
+# THE GATES (task 20/22, 11 Dec 2026): every model ai-run starts loads the three gates her own Claude sessions load from
+# her Claude settings file in ~/.claude: command-guard before each shell command, brief-gate before each agent launch, reply-check on the
+# answer. Before, a run that skipped her settings (AI_RUN_BARE, a caller's --setting-sources= --settings <file> such as
+# simone.mjs, ai-visibility.sh, ahrefs-audit-fix.sh) or ran on agy had none or some of them. Now, from ai-run-gates.mjs:
+#   · every Claude run (the seat, the credit, bare, any CLAUDE_CONFIG_DIR) gets `--settings <the gates>`, merged into the
+#     caller's own --settings when it passed one (its keys kept, disableAllHooks dropped); Claude loads --settings even
+#     with --setting-sources "" and runs an identical hook once (measured 11 Dec 2026);
+#   · every agy run gets a private workspace (--add-dir) holding only .agents/hooks.json, whose hooks reach the gates
+#     through the bridge in ai-run-gates.mjs (agy's own tool names and JSON);
+#   · every engine ai-run starts has REPLY_CHECK_HARD_ONLY=1, so reply-check only refuses its hard check (a false "live"
+#     claim): its soft checks on how a reply to her reads would make a model re-answer a job's parsed output;
+#   · gates that cannot be added (a gate file missing, the caller's settings unreadable) are the lane's fall
+#     GATES_UNREADABLE (exit 78 when no lane follows): no model runs ungated.
+# Codex keeps ~/.codex/hooks.json (command-guard): codex runs a hook it has not trusted in its own review, never one
+# passed per run.
+#
 # THE INTERFACE IS SHARED. boss-os and west-peek-os call this file with exactly the flags above;
 # change them only together. Optional knobs, all additive (none changes the interface):
 #   AI_RUN_WORKER=claude   HER manual override only: the worker role runs on Claude. No job sets it
@@ -168,6 +184,11 @@ plan_read() { # plan_read <kind>: prints "<kind id> <lane>..." (claude/<model>, 
 # Antigravity at 0% would otherwise spend her Google AI credits ("useG1Credits": true in her agy settings; measured
 # 4 Dec 2026: a run at 0% answered, the same run with this setting was refused "Individual quota reached"). Never saved.
 AGY_SETTINGS='{"useG1Credits":false}'
+GATES_MJS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ai-run-gates.mjs"   # THE GATES (header)
+GATES_NODE="$(command -v node || echo /opt/homebrew/bin/node)"
+# A job's answer is read by its caller (JSON, an email body), never by her: reply-check, wherever it runs under ai-run
+# (her settings, the gates below, agy's bridge, Codex's hooks), keeps only its hard check (coordinator, #310 review).
+export REPLY_CHECK_HARD_ONLY=1
 
 # --- the credit child: the ONE process that holds the key (started by vault:run, see credit_run) ----
 # vault:run puts EVERY vault secret in its child's environment. This drops each name the caller did not
@@ -439,9 +460,11 @@ else
   DEST="$(mktemp "${TMPDIR:-/tmp}/ai-run.XXXXXX")"
 fi
 CREDIT_DIR=""   # the credit run's private directory (credit_run); only the files this script put there are removed
+AGY_GATE_DIR="" # agy's private gate workspace (agy_cmd); likewise
 # shellcheck disable=SC2329  # invoked by the trap below
 cleanup() {
   [ -n "$OUT" ] || rm -f "$DEST"
+  if [ -n "$AGY_GATE_DIR" ]; then rm -f "$AGY_GATE_DIR/.agents/hooks.json"; rmdir "$AGY_GATE_DIR/.agents" "$AGY_GATE_DIR" 2>/dev/null; fi
   [ -n "$CREDIT_DIR" ] || return 0
   (cd "$CREDIT_DIR" 2>/dev/null && rm -f state pid rc raw err answer meta vault.out)
   rmdir "$CREDIT_DIR" 2>/dev/null
@@ -515,7 +538,19 @@ claude_cmd() {
     1) EXTRA=(--tools "" --setting-sources ""); AI_RUN_MCP=none ;;
     *) echo "ai-run: AI_RUN_BARE must be unset or 1 (got '$AI_RUN_BARE')" >&2; exit 64 ;;
   esac
-  CMD=("$claude" -p --model "$CLAUDE_MODEL" ${EXTRA[@]+"${EXTRA[@]}"})
+  # THE GATES (header): the caller's own --settings, if any, comes out of EXTRA and goes back in with the gates added.
+  local own="" gates a prev="" kept=()
+  for a in ${EXTRA[@]+"${EXTRA[@]}"}; do
+    if [ "$prev" = --settings ]; then own="$a"; prev=""; continue; fi
+    case "$a" in --settings) prev=--settings; continue ;; --settings=*) own="${a#--settings=}"; continue ;; esac
+    kept+=("$a")
+  done
+  if [ "$prev" = --settings ] || ! gates="$("$GATES_NODE" "$GATES_MJS" claude-settings "$own" 2>/dev/null)"; then
+    a="a --settings with no value"; [ "$prev" = --settings ] || a="$("$GATES_NODE" "$GATES_MJS" claude-settings "$own" 2>&1 >/dev/null | head -1 | cut -c1-200)"
+    lane_fall 78 GATES_UNREADABLE "the gates (command-guard, brief-gate, reply-check) could not be added to this Claude run (${a:-no reason given}); no model ran ungated."
+    return 1
+  fi
+  CMD=("$claude" -p --model "$CLAUDE_MODEL" ${kept[@]+"${kept[@]}"} --settings "$gates")
   case "${AI_RUN_MCP:-}" in
     "") ;;
     none) CMD+=(--strict-mcp-config --mcp-config '{"mcpServers":{}}') ;;
@@ -531,6 +566,12 @@ agy_cmd() { # agy_cmd <agy> <model>
   # a few seconds first and exited 1 ("error: interrupted", "root agent idle; waiting … for 1 background task(s)"), so an
   # hour of real work at the cap was logged AGY_ERROR, never AGY_TIMEOUT (ai-run.log 6, 7 and 9 Dec, secs=3593-3594).
   CMD=("$1" --model "$2" --dangerously-skip-permissions --settings "$AGY_SETTINGS" --print-timeout "$((AGY_SECS + 120))s")
+  # THE GATES (header): a private workspace holding only .agents/hooks.json, which agy loads from every workspace it is given.
+  [ -s "$AGY_GATE_DIR/.agents/hooks.json" ] || { [ -n "$AGY_GATE_DIR" ] || AGY_GATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ai-run-agy.XXXXXX")"; } &&
+    mkdir -p "$AGY_GATE_DIR/.agents" && "$GATES_NODE" "$GATES_MJS" agy-hooks > "$AGY_GATE_DIR/.agents/hooks.json" 2>/dev/null &&
+    [ -s "$AGY_GATE_DIR/.agents/hooks.json" ] ||
+    { lane_fall 78 GATES_UNREADABLE "the gates (command-guard, brief-gate, reply-check) could not be written for agy ($AGY_GATE_DIR); no model ran ungated."; return 1; }
+  CMD+=(--add-dir "$AGY_GATE_DIR")
   while IFS= read -r d; do [ -n "$d" ] && CMD+=(--add-dir "$d"); done < <(writable_roots | awk '!seen[$0]++')
   CMD+=("--print=$PROMPT")   # attached with =: a prompt that starts with "-" is never read as a flag
 }
@@ -816,7 +857,7 @@ lane_agy() { # lane_agy <model>
     ok) ;;
     *) LOG_EXTRA="usage=${q#unknown }" ;;
   esac
-  agy_cmd "$agy" "$model"
+  agy_cmd "$agy" "$model" || return 0
   start_engine null
   [ -z "$CAPPED" ] || { lane_fall 124 AGY_TIMEOUT "agy was still running at its $AGY_SECS-second cap and was stopped"; return 0; }
   if [ "$RC" -ne 0 ]; then

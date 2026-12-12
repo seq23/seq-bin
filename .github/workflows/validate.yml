@@ -243,6 +243,9 @@ jobs:
       # 10 Dec 2026 (P&P #267 sat green for hours unseen): every message she sends carries pr-watch's Stuck PRs list.
       - name: ask-hook puts the Stuck PRs list in front of the coordinator, and adds nothing when there is none
         run: node ask-hook.mjs --self-test
+      # 11 Dec 2026 (task 20/22): every ai-run lane loads command-guard, brief-gate and reply-check; agy through a bridge.
+      - name: ai-run-gates builds the gates for Claude and agy, and the agy bridge refuses what the gates refuse
+        run: node ai-run-gates.mjs --self-test
       # 23 Nov 2026 (her question, boss-os #552 red 3 h: "how do we catch and stop this issue?"): the day watch
       # (pr-watch, folded into `whats-broken day` by task 12, 11 Dec 2026) lands a quiet green PR through land-after
       # or names it in HANDOFF; an unreadable list is couldn't check, never "none stuck"; a held PR is never started

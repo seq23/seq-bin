@@ -815,7 +815,11 @@ deploy_at() { # $1 sha  $2 command -> its exit code; on failure DEPLOY_WHY says 
   rm -f "$wout"; DEPLOY_STEP_FILE=""
   rc=0; inst=""
   if [ -f "$wt/package-lock.json" ]; then
-    if [ -d "$REPO_DIR/node_modules" ] && cmp -s "$wt/package-lock.json" "$REPO_DIR/package-lock.json"; then
+    # Never link node_modules in an npm workspaces repo: its node_modules/<pkg> links point into
+    # REPO_DIR's own packages/, so the deploy would build and test another checkout's code (11 Dec
+    # 2026, aplayer-mode #173: device-gate-paths saw ../.wt-apm-coach/packages/... and the deploy stopped).
+    if [ -d "$REPO_DIR/node_modules" ] && cmp -s "$wt/package-lock.json" "$REPO_DIR/package-lock.json" \
+       && ! grep -q '"workspaces"' "$wt/package.json" 2>/dev/null; then
       ln -s "$(cd "$REPO_DIR/node_modules" && pwd -P)" "$wt/node_modules"
     else inst=ci; fi
   elif [ -f "$wt/package.json" ]; then inst=install; fi

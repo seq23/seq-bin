@@ -27,6 +27,7 @@ import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { dropWorktreeNames } from './quality-gates.mjs';
 import { fileURLToPath } from 'node:url';
 import { buyerBarProblem, BUYER_BAR_FIX, MUST_FIND_FIX, norm, offers } from './quality-gates.mjs';
 
@@ -161,7 +162,7 @@ const industriesOf = (o) => {
 };
 const panelBuyerTypes = (txt, list) => {
   if (!list) return null;
-  const T = String(txt), esc = (a) => a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const T = dropWorktreeNames(txt), esc = (a) => a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const named = (a) => a.length >= 3 && new RegExp(`(^|[^A-Za-z0-9])${esc(a)}($|[^A-Za-z0-9])`, 'i').test(T);
   const hits = list.filter((o) => o.aliases.some(named));
   const hit = hits.find((o) => o.name && named(o.name)) || hits[0];

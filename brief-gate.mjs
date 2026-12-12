@@ -16,7 +16,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { buyerBarProblem, BUYER_BAR_FIX, MUST_FIND_FIX } from './quality-gates.mjs';
+import { buyerBarProblem, BUYER_BAR_FIX, MUST_FIND_FIX, dropWorktreeNames } from './quality-gates.mjs';
 import { povProblem, POV_FIX, customerPovProblem, CPOV_FIX, entailsProblem, ENTAILS_FIX, cardProblem, willPayProblems, WILL_PAY_FIX, willPayVague, chatText, chatProblem, CHAT_FIX, panelProblem, PANEL_FIX } from './pov-gates.mjs';
 export { povProblem, customerPovProblem, entailsProblem };
 
@@ -31,7 +31,7 @@ export function parkedProblem(txt, mapPath = process.env.QG_MAP || join(homedir(
   const units = []; const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (typeof o.key === 'string' && /^(paused|parked)$/.test(o.status || '')) units.push(o); Object.values(o).forEach(walk); } };
   walk(map);
   // Each header's own text runs to the next CAPS header (briefs are often one line).
-  const lines = p.split(/(?=(?:^|\s)[A-Z][A-Z /]{2,}:)/).filter((s) => /^\s*(?:ASKED FOR|SCOPE|ENTAILS|BUILD)\s*:/.test(s)).join('\n');
+  const lines = p.split(/(?=(?:^|\s)[A-Z][A-Z /]{2,}:)/).filter((s) => /^\s*(?:ASKED FOR|SCOPE|ENTAILS|BUILD)\s*:/.test(s)).map(dropWorktreeNames).join('\n');
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   for (const u of units) {
     const names = [u.key, u.label, ...(u.aliases || [])].filter((n) => typeof n === 'string' && n.length >= 3);

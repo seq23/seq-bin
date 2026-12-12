@@ -13,9 +13,32 @@
 //     HER YES: "<her words>" naming it. build-phases runs the same.
 // No limit on how many agents run (her words 22 Nov 2026: "i dont want to cap the agents. i just want to make them work efficiently").
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { buyerBarProblem, BUYER_BAR_FIX, MUST_FIND_FIX } from './quality-gates.mjs';
 import { povProblem, POV_FIX, customerPovProblem, CPOV_FIX, entailsProblem, ENTAILS_FIX, cardProblem, willPayProblems, WILL_PAY_FIX, willPayVague, chatText, chatProblem, CHAT_FIX } from './pov-gates.mjs';
 export { povProblem, customerPovProblem, entailsProblem };
+
+// PARKED STAYS PARKED (her words 11 Dec 2026: "i told u that my YT channels were getting an overhaul and those are all
+// parked"): a builder brief whose ASKED FOR, SCOPE or ENTAILS names a business the map marks paused or parked is refused
+// unless it quotes her go for it (HER GO: "<her words>"). Names come from the map (key, label, aliases), whole words.
+// The map unread is reported, never a silent pass.
+export function parkedProblem(txt, mapPath = process.env.QG_MAP || join(homedir(), 'GitHub', 'boss-os', 'src', 'shared', 'boss', 'business-map.json')) {
+  const p = String(txt || '');
+  if (/HER GO:\s*["“][^"”]{3,}["”]/.test(p)) return null;
+  let map; try { map = JSON.parse(readFileSync(mapPath, 'utf8')); } catch { return `PARKED unknown: the business map (${mapPath}) could not be read, so whether this brief builds for a paused or parked business is unknown; fix the map`; }
+  const units = []; const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (typeof o.key === 'string' && /^(paused|parked)$/.test(o.status || '')) units.push(o); Object.values(o).forEach(walk); } };
+  walk(map);
+  // Each header's own text runs to the next CAPS header (briefs are often one line).
+  const lines = p.split(/(?=(?:^|\s)[A-Z][A-Z /]{2,}:)/).filter((s) => /^\s*(?:ASKED FOR|SCOPE|ENTAILS|BUILD)\s*:/.test(s)).join('\n');
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const u of units) {
+    const names = [u.key, u.label, ...(u.aliases || [])].filter((n) => typeof n === 'string' && n.length >= 3);
+    const hit = names.find((n) => new RegExp(`(^|[^A-Za-z0-9])${esc(n)}($|[^A-Za-z0-9])`, 'i').test(lines));
+    if (hit) return `PARKED: "${hit}" is ${u.status} on the business map (${u.trigger || 'until she says'}${u.ruling?.words ? `; her words: "${u.ruling.words}"` : ''}), so it is not built. Drop it from the plan, or quote her go: HER GO: "<her words>" naming it`;
+  }
+  return null;
+}
 // ASK-FIRST IN CODE (her yes to the redo plan, 4 Dec 2026, item 8; review 3 failures 5 and 6: five seats with names,
 // portraits and mail landed from "i like all of this" on a diagnosis, and "discuss" became a builder). A builder brief
 // that CREATES a new agent, seat, persona name or business, or builds on a discussion or diagnosis, must quote her yes
@@ -109,6 +132,7 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     // WILL PAY + SAMPLE (item 8): a sold product (BUYER BAR with a $ price) carries the buyer's own reason to pay.
     const wp=willPayProblems(i.prompt||'');if(wp.length)need.push(wp.join('; ')+'. '+WILL_PAY_FIX);
     if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV, entails, card); the agent-brief skill has the rest as advice.');process.exit(2);}
+    const parked=parkedProblem(i.prompt||'');if(parked){console.error(parked);process.exit(2);}
     // SHOWN IN CHAT FIRST (item 6): the five lines were in the chat she saw before this launch, matching the brief by
     // meaning. The transcript unread is unknown, so refused (never a pass on nothing read).
     const chat=chatProblem(i.prompt||'',j.transcript_path?chatText(j.transcript_path):null);

@@ -243,16 +243,18 @@ jobs:
       # 10 Dec 2026 (P&P #267 sat green for hours unseen): every message she sends carries pr-watch's Stuck PRs list.
       - name: ask-hook puts the Stuck PRs list in front of the coordinator, and adds nothing when there is none
         run: node ask-hook.mjs --self-test
-      # 23 Nov 2026 (her question, boss-os #552 red 3 h: "how do we catch and stop this issue?"): pr-watch lands a
-      # quiet green PR through land-after or names it in HANDOFF; an unreadable list is couldn't check, never
-      # "none stuck"; a held PR is never started twice; one banner per PR per day; only read verbs reach gh;
-      # 07:00-09:59 CT it reads nothing.
-      - name: pr-watch picks up every PR quiet 30+ min, never none-stuck on an outage, read-only on GitHub
-        run: ./tests/test-pr-watch.sh
+      # 23 Nov 2026 (her question, boss-os #552 red 3 h: "how do we catch and stop this issue?"): the day watch
+      # (pr-watch, folded into `whats-broken day` by task 12, 11 Dec 2026) lands a quiet green PR through land-after
+      # or names it in HANDOFF; an unreadable list is couldn't check, never "none stuck"; a held PR is never started
+      # twice; one banner per PR per day; only read verbs reach gh; 07:00-09:59 CT it reads nothing.
+      - name: whats-broken day picks up every PR quiet 30+ min, never none-stuck on an outage, read-only on GitHub
+        run: ./tests/test-whats-broken-day.sh
 
       # 4 Dec 2026 (her words: "whatever in its place should also deal with stuck PRs at end of each day"): the nightly
       # what's-broken pass and its 06:25 list replace the Tue/Sat CI sweep and its retry and resume jobs.
-      - name: whats-broken lands what is landable, hands red PRs to the workers, never lands a reviewer's PR, and its list never says green unread
+      # Task 12 (11 Dec 2026): day and night share one record, so a head is never landed twice and a PR the 06:25 list
+      # named is never bannered again by the day watch that day.
+      - name: whats-broken lands what is landable, hands red PRs to the workers, never lands a reviewer's PR, never lands one head twice, and its list never says green unread
         run: ./tests/test-whats-broken.sh
 
       # 28 Nov 2026 token cuts: one-line answers for agents. A red names its check and first failing line; a gh

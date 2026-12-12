@@ -1,5 +1,5 @@
 #!/bin/bash
-# whats-broken, driven for real (the real pr-watch, the real mac-window, the real ci-sweep.sh for the pause case)
+# whats-broken, driven for real (its own scan, the real mac-window, the real ci-sweep.sh for the pause case)
 # against a fake gh, a fake land-after, a fake land case list, a fake sweep and a HANDOFF fixture (4 Dec 2026 brief,
 # "how it breaks"; each case goes red when its guard is undone, see the PR's Mutation proof):
 #   night    green and complete -> land-after started; needs a reviewer -> listed, never started; red, or a description
@@ -10,6 +10,9 @@
 #            -> "NOT READ", exit 3, never "all green"; a landing GitHub won't answer for -> couldn't check, exit 2
 #   clock    22:00 CT writes that Central day's records (04:00 UTC is already tomorrow); 07:30 CT reads nothing
 #   dry run  land-after --dry-run only, no sweep, nothing written
+#   shared   (task 12, pr-watch folded in as `whats-broken day`, 11 Dec 2026) a PR the day watch started a land for is
+#            never started again by the night at the same head, nor the reverse, until 24 h or a new head; a PR the
+#            06:25 list named is never bannered again by the day watch that day; the pr-watch name runs the day watch
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WB="$HERE/../whats-broken"
@@ -18,7 +21,7 @@ W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 export HOME="$W/home"; mkdir -p "$HOME/Work/tasks"
 F="$W/fake"; BIN="$W/bin"; mkdir -p "$F" "$BIN"
 export FAKE_DIR="$F" PATH="$BIN:$PATH" TMPDIR="$W"
-export PR_WATCH_LAND_AFTER="$W/fake-land-after" PR_WATCH_NOTIFY="$W/fake-notify" PR_WATCH_STATE="$W/pw-state" PR_WATCH_HANDOFF="$W/pw-HANDOFF.md"
+export WHATS_BROKEN_LAND_AFTER="$W/fake-land-after"
 export WHATS_BROKEN_DIR="$W/logs" WHATS_BROKEN_SWEEP="$W/fake-sweep" WHATS_BROKEN_LAND="$W/fake-land" WHATS_BROKEN_NOTIFY="$W/fake-notify"
 export WHATS_BROKEN_HANDOFF="$W/HANDOFF.md" WHATS_BROKEN_GITHUB_DIR="$W/github" WHATS_BROKEN_GRID_INBOX="$W/grid-inbox.tsv"
 NIGHT=1796788800   # 2026-12-08 22:00 CT (2026-12-09 04:00Z)
@@ -87,7 +90,7 @@ chmod +x "$BIN/gh" "$W/fake-land-after" "$W/fake-notify" "$W/fake-land" "$W/fake
 
 iso() { jq -rn --argjson t $((NIGHT - $1 * 60)) '$t | todate'; }
 reset() {
-  rm -rf "${F:?}"/* "$W/logs" "$W/pw-state" "$W/grid-inbox.tsv" "$HOME/Library"; echo '[]' > "$F/list"
+  rm -rf "${F:?}"/* "$W/logs" "$W/grid-inbox.tsv" "$HOME/Library"; echo '[]' > "$F/list"
   printf '# HANDOFF\n\n## Today\n<!-- TODAY:START -->\n<!-- JOBS:START -->\n### Jobs\n<!-- JOBS:END -->\n\nnotes kept\n<!-- TODAY:END -->\n' > "$WHATS_BROKEN_HANDOFF"
   printf 'GREEN\tboss-os\tci\tsig\t\nRED\taplayer-mode\tCI\tsig\tfailed\nRED\tapprovalprep\tDeploy\tsig\tfailed\nRED\tauthority-backlink-network\tbuild\tsig\tx\nRED\tcreator-studios\tCI\tsig\tx\nRED\tcreator-studios\tLint\tsig\tx\nQUIET\tdailystory\tnightly\tsig\t\n' > "$F/probe"
 }
@@ -98,7 +101,7 @@ pr() { # repo n author minutes-quiet pass|fail
   jq -n --arg s "$(iso "$4")" --arg b "$b" '[{name: "ci", bucket: $b, startedAt: $s, completedAt: $s, link: "https://github.com/x/actions/runs/1/job/2"}]' > "$F/checks-$k"
 }
 # shellcheck disable=SC2034  # RC and LRC are read inside the eval strings of check
-night() { (cd "$W" && PR_WATCH_NOW_EPOCH="${AT:-$NIGHT}" WHATS_BROKEN_NOW_EPOCH="${AT:-$NIGHT}" MAC_WINDOW_NOW="${CLOCK:-22:00}" "$WB" night "$@") > "$W/out" 2>&1; RC=$?; }
+night() { (cd "$W" && WHATS_BROKEN_NOW_EPOCH="${AT:-$NIGHT}" MAC_WINDOW_NOW="${CLOCK:-22:00}" "$WB" night "$@") > "$W/out" 2>&1; RC=$?; }
 # shellcheck disable=SC2034
 list() { (cd "$W" && WHATS_BROKEN_NOW_EPOCH="${AT:-$MORNING}" "$WB" list) > "$W/lout" 2>&1; LRC=$?; }
 has() { grep -qF -- "$1" "$W/out"; }
@@ -128,7 +131,7 @@ check "the grid inbox is merged in, one line per PR" eval 'grep -q "dailystory/p
 check "the sweep ran in its OWN state folder" grep -qx "LOG_DIR=$W/logs/sweep" "$F/sweep-env"
 check "the night record says COMPLETE with the sweep's verdict" eval 'grep -q "^status=COMPLETE" "$W/logs/last-night/night.txt" && grep -q "^sweep=CI-SWEEP-COMPLETE: MAIN-RED-UNFINISHED" "$W/logs/last-night/night.txt"'
 check "clock: 22:00 CT is that Central day (04:00 UTC is already the 9th)" eval '[ -d "$W/logs/night/2026-12-08" ] && [ ! -d "$W/logs/night/2026-12-09" ]'
-check "the night writes no HANDOFF block and no banner (the 06:25 list owns them)" eval '! grep -q "STUCK-PRS\|WHATS-BROKEN" "$WHATS_BROKEN_HANDOFF" && ! grep -qs "STUCK-PRS" "$PR_WATCH_HANDOFF" && [ ! -s "$F/banners" ]'
+check "the night writes no HANDOFF block and no banner (the 06:25 list owns them)" eval '! grep -q "STUCK-PRS\|WHATS-BROKEN" "$WHATS_BROKEN_HANDOFF" && [ ! -s "$F/banners" ]'
 check "only read verbs reached gh" eval '[ ! -s "$F/forbidden" ]'
 
 echo "=== the 06:25 list from that night ==="
@@ -179,7 +182,7 @@ echo "=== outage: GitHub down or rate limited mid-run ==="
 for m in down ratelimit; do
   reset; fleet; echo "$m" > "$F/list-mode"; night
   check "list $m: night NOT READ, exit 3, no sweep, nothing landed" eval '[ "$RC" -eq 3 ] && has "NOT READ" && [ ! -e "$F/sweep-env" ] && [ ! -e "$F/started" ]'
-  check "…and pr-watch wrote no day-time HANDOFF block or banner at night" eval '! grep -qs "STUCK-PRS" "$PR_WATCH_HANDOFF" && [ ! -s "$F/banners" ]'
+  check "…and the scan wrote no day-time HANDOFF block or banner at night" eval '! grep -qs "STUCK-PRS" "$WHATS_BROKEN_HANDOFF" && [ ! -s "$F/banners" ]'
   list
   check "…and the 06:25 list says NOT READ, exit 3, never all green" eval '[ "$LRC" -eq 3 ] && lhas "NOT READ" && lhas "could not read GitHub" && ! lhas "all green:" && ! lhas "none:"'
 done
@@ -208,6 +211,61 @@ reset; fleet; CLOCK=07:30 night
 check "07:30 CT: outside the window, nothing read, no sweep" eval '[ "$RC" -eq 0 ] && has "OUTSIDE_WINDOW" && [ ! -s "$F/gh-log" ] && [ ! -e "$F/sweep-env" ]'
 reset; fleet; CLOCK=08:00 night --dry-run
 check "dry run (even at 08:00): would land, would hand, nothing started or written, no sweep" eval '[ "$RC" -eq 0 ] && has "would-land" && has "dry run, 1 would land, 1 need a reviewer, 2 to the workers" && [ ! -e "$F/started" ] && [ ! -e "$F/sweep-env" ] && [ ! -e "$W/logs" ]'
+
+# shellcheck disable=SC2034  # DRC is read inside the eval strings of check
+dayrun() { # epoch clock [command, run with no arguments; default: whats-broken day]
+  if [ -n "${3:-}" ]; then set -- "$1" "$2" "$3"; else set -- "$1" "$2" "$WB" day; fi
+  (cd "$W" && WHATS_BROKEN_NOW_EPOCH="$1" MAC_WINDOW_NOW="$2" "${@:3}") > "$W/dout" 2>&1; DRC=$?
+}
+starts() { grep -c "^$1$" "$F/started" 2>/dev/null; }
+
+echo "=== shared record: a land the day watch started is never started again by the night at that head ==="
+reset; pr seq23/dailystory 184 seq23 120 pass
+dayrun $((NIGHT - 1800)) 21:30
+check "day 21:30: land started, recorded at this head by the day watch" eval '[ "$DRC" -eq 0 ] && [ "$(starts seq23/dailystory#184)" -eq 1 ] && grep -q "^seq23/dailystory#184	a*	[0-9]*	day$" "$W/logs/state/landed.tsv"'
+night   # 22:00: that land has finished (nothing holds the PR) and the PR is still open at the same head
+check "night 22:00: the same head is not started again, and the record says who started it" eval '[ "$(starts seq23/dailystory#184)" -eq 1 ] && row landed-earlier "seq23/dailystory#184" && grep -q "21:30 CT by whats-broken day" "$W/logs/night/2026-12-08/prs.tsv" && has "0 lands started"'
+echo OPEN > "$F/state-seq23_dailystory-184"; list
+check "…and the 06:25 list names it once: land started, still open" eval '[ "$LRC" -eq 0 ] && [ "$(grep -c "dailystory#184" "$W/lout")" -eq 1 ] && lhas "seq23/dailystory#184 land started, still open"'
+
+echo "=== …and a land the night started is not started again by the next day's watch ==="
+reset; pr seq23/dailystory 184 seq23 120 pass; night
+check "night: land started" eval '[ "$(starts seq23/dailystory#184)" -eq 1 ]'
+dayrun $((NIGHT + 12 * 3600)) 10:00
+check "day 10:00, same head: not started again; the Stuck PRs line says the night started it" eval '[ "$DRC" -eq 0 ] && [ "$(starts seq23/dailystory#184)" -eq 1 ] && grep -q "dailystory#184 green.*already started at this head (22:00 CT by whats-broken night)" "$WHATS_BROKEN_HANDOFF"'
+WHATS_BROKEN_LAND_ONCE_HOURS=12 dayrun $((NIGHT + 12 * 3600)) 10:00
+check "edge: exactly the hold (12 h) after the night's land: still not started" eval '[ "$(starts seq23/dailystory#184)" -eq 1 ]'
+WHATS_BROKEN_LAND_ONCE_HOURS=12 dayrun $((NIGHT + 12 * 3600 + 60)) 10:01
+check "edge: one minute past it: started again" eval '[ "$(starts seq23/dailystory#184)" -eq 2 ]'
+reset; pr seq23/dailystory 184 seq23 120 pass; night
+dayrun $((NIGHT + 36 * 3600)) 10:00
+check "the day after next (36 h, past the 24 h hold): started again" eval '[ "$(starts seq23/dailystory#184)" -eq 2 ]'
+reset; pr seq23/dailystory 184 seq23 120 pass; night
+jq '.headRefOid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' "$F/view-seq23_dailystory-184" > "$F/v" && mv "$F/v" "$F/view-seq23_dailystory-184"
+dayrun $((NIGHT + 12 * 3600)) 10:00
+check "a new head (a push) inside the hold: it may land" eval '[ "$(starts seq23/dailystory#184)" -eq 2 ]'
+
+reset; pr seq23/dailystory 184 seq23 120 pass; night
+chmod 000 "$W/logs/state/landed.tsv"
+dayrun $((NIGHT + 12 * 3600)) 10:00
+chmod 600 "$W/logs/state/landed.tsv"
+check "the land record unreadable: couldn't check, exit 2, never a second land" eval '[ "$DRC" -eq 2 ] && [ "$(starts seq23/dailystory#184)" -eq 1 ] && grep -q "couldn.t check\*\* seq23/dailystory#184 — the shared land record" "$WHATS_BROKEN_HANDOFF"'
+
+echo "=== shared record: a PR the 06:25 list named is not bannered again by the day watch that day ==="
+reset; fleet; night
+echo MERGED > "$F/state-seq23_dailystory-184"; echo OPEN > "$F/state-seq23_boss-os-701"; echo MERGED > "$F/state-seq23_dailystory-185"
+list; : > "$F/banners"
+pr seq23/dailystory 186 seq23 120 fail   # stuck since the night: the list never named it
+dayrun $((MORNING + 3 * 3600 + 35 * 60)) 10:00
+check "day 10:00: one banner, naming only the PR the list did not name" eval '[ "$(grep -c . "$F/banners")" -eq 1 ] && grep -q "dailystory#186" "$F/banners" && ! grep -q "boss-os#70[01]\|creator-studios#9\|dailystory#185" "$F/banners"'
+check "…the Stuck PRs block still names every stuck PR for the coordinator" eval 'grep -q "seq23/boss-os#701 red" "$WHATS_BROKEN_HANDOFF" && grep -q "seq23/dailystory#186 red" "$WHATS_BROKEN_HANDOFF"'
+dayrun $((MORNING + 4 * 3600 + 5 * 60)) 10:30
+check "day 10:30, the same red PRs: no second banner" eval '[ "$DRC" -eq 0 ] && [ "$(grep -c . "$F/banners")" -eq 1 ]'
+
+echo "=== the pr-watch name runs the day watch (a launchd copy that still says pr-watch) ==="
+reset; pr seq23/dailystory 184 seq23 120 pass
+dayrun $((NIGHT - 1800)) 21:30 "$HERE/../pr-watch"
+check "pr-watch: the day watch ran, landed it, and said so" eval '[ "$DRC" -eq 0 ] && grep -q "^OUTPUT whats-broken day: 1 open checked, 1 stuck, 1 lands started" "$W/dout" && [ "$(starts seq23/dailystory#184)" -eq 1 ]'
 
 echo
 echo "whats-broken: $pass passed, $failn failed"

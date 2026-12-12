@@ -86,7 +86,7 @@ grep -q "removed old snapshot mac-snapshot-2001-02-01.dmg early" "$T/logs/$D.log
 # 4c. Not even room beside the newest copy: a named stop, the newest copy untouched.
 rm -f "$IMG"; : > "$T/stdout"; MAC_SNAPSHOT_TEST_CAP=$(( SZ * 3 / 2 )) run; rc=$?
 [ $rc -ne 0 ] || bad "full Drive passed"
-grep -q SNAPSHOT_DRIVE_FULL "$T/stdout" || bad "no SNAPSHOT_DRIVE_FULL stop"
+grep -q SNAPSHOT_DRIVE_FULL "$T/stdout" || bad "no SNAPSHOT_DRIVE_FULL stop (exit $rc; got: $(grep -o 'NAMED STOP.*' "$T/stdout" | head -1); drive held: $(ls -l "$T/drive/Mac-Snapshots" | tail -n +2 | awk '{print $5, $9}' | tr '\n' ' '); first image $SZ bytes)"
 [ -e "$T/drive/Mac-Snapshots/mac-snapshot-2001-03-01.dmg" ] || bad "the only copy was deleted on a full Drive"
 : > "$T/stdout"; run || bad "rerun after 4c failed"
 # 5. Without the passphrase the image does not open.

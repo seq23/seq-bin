@@ -511,10 +511,10 @@ reset; echo open > "$TMP/vault-mode"; echo partial > "$TMP/claude-mode"
 out="$(run "$AI" --role brain -- "three steps")"; rc=$?
 check "a limit after partial output: the answer is the credit run's, from the start (rc=$rc)" [ "$rc $out" = "0 $(printf 'CREDIT-DONE line one\nline two')" ]
 check "…and the record says the prompt restarted" grep -qE $'\tprompt=restarted\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log)"
-reset; echo open > "$TMP/vault-mode"; echo weekly1 > "$TMP/claude-mode"
+reset; echo open > "$TMP/vault-mode"; echo weekly1 > "$TMP/claude-mode"; echo limit > "$TMP/codex-mode"
 out="$(run env AI_RUN_WORKER=claude "$AI" --role worker -- "by hand")"; rc=$?
-check "the worker role on Claude takes the same one credit run (rc=$rc)" [ "$rc|$(claude_calls)$(npm_calls)" = "0|21" ]
-check "…its plan line keeps engine=claude-override and exit 1" grep -qE $'\trole=worker\tengine=claude-override\tcaller=[^\t]+\texit=1\tstop=CLAUDE_LIMIT_TO_CREDIT\tseat=caller-token\tlane=claude\tnext=credit\twhy=[^\t]+\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' <<<"$(last_log 2)"
+check "the worker role on Claude, with Antigravity and Codex out too, takes the same one credit run (rc=$rc)" [ "$rc|$(claude_calls)$(npm_calls)" = "0|21" ]
+check "…its plan line keeps engine=claude-override and exit 1, and hands on to Antigravity Claude, never straight to the credit" grep -qE $'\trole=worker\tengine=claude-override\tcaller=[^\t]+\texit=1\tstop=CLAUDE_LIMIT_TO_AGY\tseat=caller-token\tlane=claude\tnext=agy:claude-[^\t]+\twhy=[^\t]+\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' "$AI_RUN_LOG"
 reset; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo weekly1 > "$TMP/claude-mode"
 out="$(run "$AI" --role worker -- "fix")"; rc=$?
 check "Codex out, then Claude's plan out: still ONE credit run, and it answers (rc=$rc)" [ "$rc|$(codex_calls)$(claude_calls)$(npm_calls)" = "0|121" ]
@@ -825,7 +825,39 @@ out="$(run "$AI" --role brain -- "plan")"; rc=$?
 check "a brain Codex run that answers nothing is not an answer: it falls to the credit by name (rc=$rc)" [ "$rc" -eq 76 ] && grep -q $'\tstop=CODEX_EMPTY_TO_CREDIT\t' "$AI_RUN_LOG"
 reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"; echo 1 > "$TMP/agy-usage-claude"
 out="$(run env AI_RUN_CLAUDE_ARGS='--max-turns 3' "$AI" --role brain -- "x")"; rc=$?
-check "a brain run with Claude-only flags stays on Claude: plan, then the credit; never Antigravity or Codex ($(order))" [ "$rc|$(order)" = "0|claude credit" ]
+check "a brain run with Claude-only flags, Claude's plan out: Antigravity Claude answers, never the credit ($(order))" [ "$rc|$out|$(order)|$(npm_calls)" = "0|AGY-DONE|claude agy:claude-opus-5-5-high|0" ]
+
+echo "=== 18b. the credit is the last resort for Claude-only runs (her words 11 Dec 2026: \"claude api credit should be a last resort when everything is out nothing should run on it\") ==="
+# THE RULE UNDER TEST: no Claude-only run reaches the credit while a cheaper plan lane is untried. Each run below has
+# every lane out, so it may reach the credit, but only after Claude's plan, Antigravity Claude and Codex, in that order.
+allout() { reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"; echo 0.5 > "$TMP/agy-usage-gemini"
+  echo 0.5 > "$TMP/agy-usage-claude"; echo limit > "$TMP/agy-mode"; echo limit > "$TMP/codex-mode"; echo limit > "$TMP/codex-brain-mode"; }
+for cfg in "AI_RUN_BARE=1|brain|agy:claude-opus-5-5-high" "AI_RUN_CLAUDE_ARGS=--max-turns 3|brain|agy:claude-opus-5-5-high" \
+           "AI_RUN_WORKER=claude|worker|agy:claude-sonnet-5-5-high"; do
+  IFS='|' read -r setting role agyc <<<"$cfg"; allout
+  out="$(run env "$setting" "$AI" --role "$role" -- "x")"; rc=$?
+  check "$setting ($role): the credit is reached only after Claude's plan, Antigravity Claude and Codex ($(order))" \
+    [ "$rc|$(order)" = "0|claude $agyc codex credit" ]
+  check "…every plan lane fell by name before the credit ($(falls))" \
+    [ "$(falls)" = "CLAUDE_LIMIT_TO_AGY claude>$agyc,AGY_LIMIT_TO_CODEX $agyc>codex,CODEX_LIMIT_TO_CREDIT codex>credit" ]
+  absent "…and Antigravity Gemini is never one of its lanes (a Claude-only run stays on the private-safe lanes)" grep -q gemini "$TMP/order.log"
+done
+allout; echo ok > "$TMP/codex-brain-mode"
+out="$(run env AI_RUN_BARE=1 "$AI" --role brain --cwd "$REPO" -- "judge this")"; rc=$?
+check "a bare judge with Claude and Antigravity out: Codex answers, the credit never asked (rc=$rc)" [ "$rc|$out|$(order)|$(npm_calls)" = "0|CODEX-BRAIN-DONE|claude agy:claude-opus-5-5-high codex|0" ]
+C1="$(sed -n 1p "$TMP/codex-args.log")"
+check "…in Codex's read-only sandbox: no writable roots, no network ($C1)" eval 'grep -q -- "^exec -s read-only " <<<"$C1" && ! grep -qE -- "workspace-write|writable_roots|network_access" <<<"$C1"'
+check "…and Antigravity got no writable folder beyond its gate workspace" [ "$(grep -o -- '--add-dir ' "$TMP/agy-args.log" | grep -c .)" -eq 1 ]
+allout; echo ok > "$TMP/codex-mode"
+out="$(run env AI_RUN_WORKER=claude "$AI" --role worker -- "by hand")"; rc=$?
+check "the partner tail (AI_RUN_WORKER=claude) with Claude out: Codex does the work, the credit never asked (rc=$rc)" [ "$rc|$(order)|$(npm_calls)" = "0|claude agy:claude-sonnet-5-5-high codex|0" ]
+check "…with its usual writable sandbox (not bare)" grep -q -- '^exec -s workspace-write ' "$TMP/codex-args.log"
+allout
+out="$(run env AI_RUN_BARE=1 AI_RUN_NO_CREDIT=1 "$AI" --role brain -- "x")"; rc=$?
+check "a bare run that may not use the credit (pov-gates) stays on Claude alone: the old named stop (rc=$rc, $(order))" [ "$rc|$(order)|$(npm_calls)" = "76|claude|0" ]
+allout
+out="$(run env AI_RUN_SEAT=login AI_RUN_CLAUDE_ARGS='--max-turns 3' "$AI" --role brain -- "x")"; rc=$?
+check "a sign-in job (AI_RUN_SEAT=login) stays on Claude alone: no other lane can read her connectors (rc=$rc, $(order))" [ "$rc|$(order)|$(npm_calls)" = "76|claude|0" ]
 
 echo "=== 19. outages: every external call fails into the next lane by name, never a hang ==="
 reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"

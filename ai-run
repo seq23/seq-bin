@@ -30,8 +30,13 @@
 # credits switched off for the run, bounded by AI_RUN_AGY_MAX_SECS (default AI_RUN_MAX_SECS). Its `agy usage` read is
 # bounded by AI_RUN_AGY_USAGE_SECS (default 20); a read that fails is "unknown" and the lane runs.
 # Kept as before: AI_RUN_NO_CLAUDE_FALLBACK=1 keeps a worker on Codex alone (a limit is exit 75 NAMED STOP [CODEX_LIMIT]);
-# a brain run with Claude-only settings (AI_RUN_CLAUDE_ARGS, AI_RUN_BARE, AI_RUN_NO_CREDIT) stays on Claude (then the
-# credit unless AI_RUN_NO_CREDIT), since Antigravity and Codex cannot honour them.
+# a brain run with Claude-only settings (AI_RUN_CLAUDE_ARGS, AI_RUN_BARE) and her AI_RUN_WORKER=claude override start
+# on Claude. THE CREDIT IS THE LAST RESORT (her words 11 Dec 2026: "claude api credit should be a last resort when
+# everything is out nothing should run on it"): when Claude's plan is out, such a run goes on to the plan's Antigravity
+# Claude lane(s), then Codex, and only then the credit (the privateLanes order of chains.json: claude_seat, agy_claude,
+# codex_seat). Those lanes cannot honour Claude's own flags; a bare run there gets the least they offer: Codex in its
+# read-only sandbox (no writes, no network), Antigravity with no extra writable folders. A run that may not use the
+# credit (AI_RUN_NO_CREDIT, AI_RUN_SEAT=login, --chrome: it needs her claude.ai sign-in) stays on Claude alone.
 # HER ASKS vs ROUTINE (--routine, or AI_RUN_ROUTINE=1; scheduled callers): a routine worker run that finds Codex out on
 # usage and both Antigravity lanes spent, with Codex back within 24 hours, ends exit 75 NAMED STOP [WAIT_FOR_CODEX_RESET]
 # instead of using Claude. A reset Codex did not give counts as within 24 hours once; the caller's next run uses Claude.
@@ -120,6 +125,7 @@
 #   AI_RUN_BARE=1          Claude answers from its prompt alone: NO tools (no shell, no file reads), no connectors
 #                          and none of her settings, hooks or rules files. For a judge that is handed everything it
 #                          needs in the prompt (post-land-check's outcome check). AI_RUN_CLAUDE_ARGS is ignored.
+#                          Past Claude's plan (header: the credit is the last resort) it runs on Codex read-only.
 #   AI_RUN_MAX_SECS        Claude runs only: wall-clock cap in seconds (default 3600; 0 = none). At the cap the run is
 #                          stopped: exit 124 and NAMED STOP [TIME_CAP]. Codex runs have no cap here (her ChatGPT plan).
 #   AI_RUN_MAX_RUNS        Claude runs only: most runs one caller may make in a day (default 100; 0 = none), counted
@@ -517,11 +523,17 @@ codex_cmd() { # codex_cmd [answer-file]: with a file, Codex's last message is wr
   # Her ChatGPT plan only. An API-key login bills per token, which is money (owner ruling 3 Nov 2026).
   printf '%s' "$status" | grep -qi 'chatgpt' ||
     { lane_fall 69 CODEX_UNAVAILABLE "codex is logged in without ChatGPT ($(printf '%s' "$status" | head -1)); an API key bills per token — run: codex logout && codex login"; return 1; }
-  CMD=("$codex" exec -s workspace-write --skip-git-repo-check --color never)
-  [ -n "$CWD" ] && CMD+=(-C "$CWD")
-  [ "$NETWORK" -eq 1 ] && CMD+=(-c sandbox_workspace_write.network_access=true)
-  roots="$(writable_roots)"
-  [ -n "$roots" ] && CMD+=(-c "sandbox_workspace_write.writable_roots=$(printf '%s\n' "$roots" | toml_list)")
+  # A bare run (AI_RUN_BARE: a judge with no tools on Claude) gets Codex's read-only sandbox: no writes, no network.
+  if [ "${AI_RUN_BARE:-}" = 1 ]; then
+    CMD=("$codex" exec -s read-only --skip-git-repo-check --color never)
+    [ -n "$CWD" ] && CMD+=(-C "$CWD")
+  else
+    CMD=("$codex" exec -s workspace-write --skip-git-repo-check --color never)
+    [ -n "$CWD" ] && CMD+=(-C "$CWD")
+    [ "$NETWORK" -eq 1 ] && CMD+=(-c sandbox_workspace_write.network_access=true)
+    roots="$(writable_roots)"
+    [ -n "$roots" ] && CMD+=(-c "sandbox_workspace_write.writable_roots=$(printf '%s\n' "$roots" | toml_list)")
+  fi
   [ -n "${1:-}" ] && CMD+=(-o "$1")
   CMD+=("$PROMPT")
 }
@@ -572,7 +584,9 @@ agy_cmd() { # agy_cmd <agy> <model>
     [ -s "$AGY_GATE_DIR/.agents/hooks.json" ] ||
     { lane_fall 78 GATES_UNREADABLE "the gates (command-guard, brief-gate, reply-check) could not be written for agy ($AGY_GATE_DIR); no model ran ungated."; return 1; }
   CMD+=(--add-dir "$AGY_GATE_DIR")
-  while IFS= read -r d; do [ -n "$d" ] && CMD+=(--add-dir "$d"); done < <(writable_roots | awk '!seen[$0]++')
+  # A bare run gets no extra writable folders (Antigravity has no no-tools mode; its gates still load).
+  [ "${AI_RUN_BARE:-}" = 1 ] ||
+    while IFS= read -r d; do [ -n "$d" ] && CMD+=(--add-dir "$d"); done < <(writable_roots | awk '!seen[$0]++')
   CMD+=("--print=$PROMPT")   # attached with =: a prompt that starts with "-" is never read as a flag
 }
 # agy usage: "ok", "out <group> <window> 0%, resets <time>", or "unknown <why>". Bounded by AGY_USAGE_SECS; a read
@@ -1009,12 +1023,20 @@ routine_wait() { # called just before the worker's Claude lane
 }
 
 # --- the chain ---------------------------------------------------------------------------------------
-# A brain run with Claude-only settings (its own flags, no tools, or her claude.ai sign-in) stays on Claude: Antigravity
-# and Codex cannot honour them. AI_RUN_NO_CLAUDE_FALLBACK=1 keeps a worker on Codex alone; AI_RUN_NO_CREDIT=1 drops the credit.
+# A Claude-only run (her AI_RUN_WORKER=claude override; a brain run with its own flags, no tools, or her claude.ai
+# sign-in) starts on Claude's plan. The credit is never reached past an untried plan lane (header): after Claude come
+# the plan's Antigravity Claude lane(s) and Codex, then the credit. A run with no credit (it needs her sign-in) stays on
+# Claude alone. AI_RUN_NO_CLAUDE_FALLBACK=1 keeps a worker on Codex alone; AI_RUN_NO_CREDIT=1 drops the credit.
+claude_only_chain() {
+  local t c="claude"
+  [ -z "${AI_RUN_NO_CREDIT:-}" ] || { echo claude; return; }
+  for t in $PLAN_LANES; do case "$t" in agy:gemini-*) ;; agy:*) c="$c $t" ;; esac; done   # lane_agy's own Claude test
+  echo "$c codex credit"
+}
 if [ "$CREDIT_NOW" -eq 1 ] || [ "$TEST_LIMITED" -eq 1 ]; then CHAIN="credit"
-elif [ "$ROLE" = worker ] && [ "${AI_RUN_WORKER:-}" = claude ]; then CHAIN="claude credit"
+elif [ "$ROLE" = worker ] && [ "${AI_RUN_WORKER:-}" = claude ]; then CHAIN="$(claude_only_chain)"
 elif [ "$ROLE" = worker ] && [ -n "${AI_RUN_NO_CLAUDE_FALLBACK:-}" ]; then CHAIN="codex"
-elif [ "$ROLE" = brain ] && [ -n "${AI_RUN_CLAUDE_ARGS+set}${AI_RUN_BARE:-}${AI_RUN_NO_CREDIT:-}" ]; then CHAIN="claude credit"
+elif [ "$ROLE" = brain ] && [ -n "${AI_RUN_CLAUDE_ARGS+set}${AI_RUN_BARE:-}${AI_RUN_NO_CREDIT:-}" ]; then CHAIN="$(claude_only_chain)"
 else CHAIN="$(printf '%s' "$PLAN_LANES" | sed -E 's#(^| )(claude|credit)/[^ ]+#\1\2#g')"; fi
 [ -z "${AI_RUN_NO_CREDIT:-}" ] || CHAIN="${CHAIN% credit}"
 [ "$CHAIN" = credit ] && [ -n "${AI_RUN_NO_CREDIT:-}" ] && { ENGINE=claude; stop 76 CLAUDE_LIMIT "resets unknown (test-only switch: the plan was not asked) — the work waits for the reset; no Codex or free fallback."; }

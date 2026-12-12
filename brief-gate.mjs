@@ -3,6 +3,7 @@
 //  1. Work agents must be `builder`, `helper`, `claude` or `general-purpose` (all carry autoCompactWindow 200K in ~/.claude/agents since 25 Nov 2026; helper added that day for any one-off job). Read-only helpers pass.
 //     No `reviewer` agent is launched (her ruling 10 Dec 2026: "no separate reviewers needed going forward, just hand
 //     review them yourself and land fast"): the coordinator reads each PR's diff by hand and lands it with land --owner.
+//     A pre-build expert panel is not a PR review: a reviewer brief starting "PANEL REVIEW:" that names no PR runs (11 Dec 2026).
 //     The reviewer-brief checks (POVs, RECHECK OF, review rounds, proven Self-review claims) went with it; land itself
 //     still refuses a live change whose `## Self-review` is missing (gate_self_review).
 //  2. A builder brief needs only four things (her yes to the redo plan, 4 Dec 2026, plus EXPERT POV and CUSTOMER POV, her asks that day): ASKED FOR: "<her words>", a
@@ -16,7 +17,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { buyerBarProblem, BUYER_BAR_FIX, MUST_FIND_FIX } from './quality-gates.mjs';
-import { povProblem, POV_FIX, customerPovProblem, CPOV_FIX, entailsProblem, ENTAILS_FIX, cardProblem, willPayProblems, WILL_PAY_FIX, willPayVague, chatText, chatProblem, CHAT_FIX } from './pov-gates.mjs';
+import { povProblem, POV_FIX, customerPovProblem, CPOV_FIX, entailsProblem, ENTAILS_FIX, cardProblem, willPayProblems, WILL_PAY_FIX, willPayVague, chatText, chatProblem, CHAT_FIX, panelProblem, PANEL_FIX } from './pov-gates.mjs';
 export { povProblem, customerPovProblem, entailsProblem };
 
 // PARKED STAYS PARKED (her words 11 Dec 2026: "i told u that my YT channels were getting an overhaul and those are all
@@ -93,15 +94,21 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
   let j;try{j=JSON.parse(s)}catch{process.exit(0)}
   if(j.tool_name!=='Agent')process.exit(0);
   const i=j.tool_input||{};const t=i.subagent_type||'general-purpose';
+  // A PRE-BUILD PANEL is not a PR review (her words 11 Dec 2026: "i really dont want to give my opiion i want an expert POV
+  // for all constitutents to tell me"): a reviewer brief that starts "PANEL REVIEW:" and names no pull request runs; the
+  // 10 Dec ban on PR reviewers stays (claude and general-purpose run a panel too). It gets the same
+  // creation screen as helper (a panel recommends; it never creates a seat or business).
+  const PR_REF=/(?:[\w.-]+\/[\w.-]+#\d+|\/pull\/\d+|\bPRs?\s*#?\d+)/i;
+  const panelRev=t==='reviewer'&&/^\s*PANEL REVIEW:/.test(i.prompt||'')&&!PR_REF.test(i.prompt||'');
   // helper, claude and general-purpose carry every tool, so a brief there could build a seat too: the creation screen
   // runs on them (review of #245); the rest of the builder checks do not (they are not code builds).
-  if(['helper','claude','general-purpose'].includes(t)){const ask=askFirst(i.prompt||'',{talk:false});
+  if(['helper','claude','general-purpose'].includes(t)||panelRev){const ask=askFirst(i.prompt||'',{talk:false});
     if(ask.length){console.error(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business is HER call, whichever agent type builds it (her yes to the redo plan 4 Dec 2026). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation, reword it.`);process.exit(2);}
     process.exit(0);}
   const READ_ONLY=['Explore','Plan','web-fetch','claude-code-guide','statusline-setup','fork'];
   if(READ_ONLY.includes(t))process.exit(0);
   if(t==='reviewer'){
-    console.error('AGENT_TYPE_REFUSED: no reviewer agents are launched (her ruling 10 Dec 2026: "no separate reviewers needed going forward, just hand review them yourself and land fast"). Read the PR\'s diff by hand (the review class says what to check, with the expert, customer and lawyer reads) and land it with land <pr> --owner="<her words>".');
+    console.error('AGENT_TYPE_REFUSED: no reviewer agents are launched for PRs (her ruling 10 Dec 2026: "no separate reviewers needed going forward, just hand review them yourself and land fast"). Read the PR\'s diff by hand (the review class says what to check, with the expert, customer and lawyer reads) and land it with land <pr> --owner="<her words>". A pre-build expert panel is not a PR review: start its brief with "PANEL REVIEW:" and name no PR.');
     process.exit(2);
   }
   if(t!=='builder'){
@@ -132,6 +139,8 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     // WILL PAY + SAMPLE (item 8): a sold product (BUYER BAR with a $ price) carries the buyer's own reason to pay.
     const wp=willPayProblems(i.prompt||'');if(wp.length)need.push(wp.join('; ')+'. '+WILL_PAY_FIX);
     if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV, entails, card); the agent-brief skill has the rest as advice.');process.exit(2);}
+    // PANEL (her words 11 Dec 2026): a brief for something NEW names an independent panel's file, and the file is read.
+    const panel=panelProblem(i.prompt||'');if(panel){console.error(`${panel.stop}: ${panel.why}. ${PANEL_FIX}`);process.exit(2);}
     const parked=parkedProblem(i.prompt||'');if(parked){console.error(parked);process.exit(2);}
     // SHOWN IN CHAT FIRST (item 6): the five lines were in the chat she saw before this launch, matching the brief by
     // meaning. The transcript unread is unknown, so refused (never a pass on nothing read).

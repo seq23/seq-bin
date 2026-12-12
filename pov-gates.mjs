@@ -28,7 +28,7 @@ import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { buyerBarProblem, BUYER_BAR_FIX, MUST_FIND_FIX, norm } from './quality-gates.mjs';
+import { buyerBarProblem, BUYER_BAR_FIX, MUST_FIND_FIX, norm, offers } from './quality-gates.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const MATCH_MIN = 0.75; // ~25% margin (CLAUDE.md margin rule): 3 of 4 of a line's words seen in chat is a match
@@ -116,6 +116,109 @@ export const willPayProblems = (txt) => {
   return out;
 };
 export const WILL_PAY_FIX = 'Add WILL PAY: <the buyer\'s own reason, in their words, to pay $X over the free option (ChatGPT, a free template, doing nothing)> and SAMPLE: <path to the hand-made sample, or "make first"> (her words 11 Dec 2026: "buyeer customer will pay for it").';
+
+// ---- PANEL: an independent expert panel before any new thing is built (her words 11 Dec 2026: "i really dont want to
+// give my opiion i want an expert POV for all constitutents to tell me"; the WKYS Blueprint intake was designed with
+// only self-graded one-line POVs). A builder brief for something NEW names the panel's file, written by a panel agent
+// that is never the designer or the coordinator, and the file is read: a section per constituent, every buyer type the
+// map lists for the offer, real competitor links, personal counsel, and the decisions. "New" is what the brief declares,
+// never guessed from its prose: a NEW: line (not "no"), a PANEL: line, or land's launch class (a first public launch).
+// Headings are matched by meaning (several words per constituent), never one exact phrase.
+const MAP_PATH = () => process.env.QG_MAP || join(homedir(), 'GitHub', 'boss-os', 'src', 'shared', 'boss', 'business-map.json');
+const PANEL_PARTS = [
+  ['domain expert', /\b(domain|subject[- ]matter|veteran|experts?)\b/i],
+  ['buyers', /\b(buyers?|customers?|clients?)\b/i],
+  ['competitor benchmark', /\b(competitors?|competition|benchmarks?)\b/i],
+  ['designer/UX', /\b(design|designer|ux|user experience|usability)\b/i],
+  ['operator', /\b(operator|founder|owner|cockpit)\b/i],
+  ['legal/privacy with personal counsel', /\b(legal|privacy|counsel|lawyer|compliance)\b/i],
+  ['decisions', /\b(decisions?|verdicts?)\b/i],
+  // The live system first (the coordinator's catch, 11 Dec 2026: the intake panel said "no retention period" and proposed
+  // 24 months while intake answers were already auto-deleted at 90 days): what code, rulings and pages it read.
+  ['checked against the live system', /\b(live system|live|existing|checked against|already built)\b/i],
+];
+const capsField = (txt, label) => { const m = String(txt).match(new RegExp(`(?<![\`"“'\\w])${label}:(?!\\w)[ \\t]*([^\\n]*)`)); return m ? m[1].split(/\s(?=[A-Z][A-Z ]{2,}[A-Z]\s*:)/)[0].trim() : undefined; };
+const NOT_GIVEN = /^(no|none|n\/?a)\b/i;
+// Why the brief needs a panel ('' when it does not).
+export const panelNeed = (txt) => {
+  const nw = capsField(txt, 'NEW'), pn = capsField(txt, 'PANEL');
+  if (pn !== undefined && !NOT_GIVEN.test(pn)) return 'it names a PANEL: file';
+  if (nw !== undefined && !NOT_GIVEN.test(nw)) return `NEW: ${nw.slice(0, 60)}`;
+  if (/(?<![`"“'])REVIEW CLASS:\s*launch\b/i.test(String(txt))) return 'REVIEW CLASS: launch (a first public launch)';
+  return '';
+};
+// The offer the brief names, its map buyer types and target industries: {offer:'', types:[]} when it names none, null when
+// the map cannot be read. Industries (the owner, 11 Dec 2026: "hostile reviews from each of these 11 + how ever many
+// industries we are going after") come from the map (offers[].industries) or else a "Target industries:" line in the
+// unit's brain; neither is null (the panel is refused, saying to add the list), and an explicit [] on the map is none.
+const BRAINS = () => process.env.QG_BRAINS_DIR || join(homedir(), 'Brains');
+const industriesOf = (o) => {
+  if (Array.isArray(o.industries)) return { list: o.industries.map((x) => (typeof x === 'string' ? x : x && (x.name || x.industry))).filter(Boolean), from: 'the map' };
+  let b; try { b = readFileSync(join(BRAINS(), `${o.brain || o.unit}.md`), 'utf8'); } catch { return null; }
+  const m = b.match(/target industries\**\s*[:—–-]\**[ \t]*([^\n]*)((?:\n[ \t]*[-*][^\n]*)*)/i); if (!m) return null;
+  const list = (m[1].trim() ? m[1].split(/[,;]/) : m[2].split('\n').map((l) => l.replace(/^[ \t]*[-*][ \t]*/, ''))).map((x) => x.replace(/[*_.]+$|^[*_]+/g, '').trim()).filter(Boolean);
+  return list.length ? { list, from: `~/Brains/${o.brain || o.unit}.md` } : null;
+};
+const panelBuyerTypes = (txt, list) => {
+  if (!list) return null;
+  const T = String(txt), esc = (a) => a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const named = (a) => a.length >= 3 && new RegExp(`(^|[^A-Za-z0-9])${esc(a)}($|[^A-Za-z0-9])`, 'i').test(T);
+  const hits = list.filter((o) => o.aliases.some(named));
+  const hit = hits.find((o) => o.name && named(o.name)) || hits[0];
+  return { offer: hit ? hit.name : '', types: hit ? (hit.buyers || []).map((b) => b.type).filter(Boolean) : [], industries: hit && hit.price ? industriesOf(hit) : { list: [] }, brain: hit && (hit.brain || hit.unit) };
+};
+// The entries of a section, one per reviewed buyer or industry: its sub-headings, its table rows' first cells and its
+// bullets' lead words. A type or industry counts only as an entry of its own, never as a word in passing; it matches by
+// meaning: more than half its words ("technology leader" is not "AI leader"), or its first word as a short form
+// ("Combined" for "combined business and personal").
+const entries = (secs) => secs.flatMap((s) => s.body.split('\n').map((l) => (l.match(/^#{3,6}\s+(.*)/) || l.match(/^\|\s*([^|]*?[A-Za-z][^|]*?)\s*\|/) || l.match(/^\s*[-*]\s+\**([^:—–*\n]+)/) || [])[1]).filter(Boolean));
+const hasEntry = (name, labels) => { const n = toks(name); return labels.some((l) => { const lt = toks(l); return overlap(name, new Set(lt)) > 0.5 || (n[0] && lt[0] === n[0]); }); };
+// Sections of a markdown file: [{head, body}], the body running to the next heading of the same or a higher level (so
+// a ### per buyer type sits inside ## Buyers). The H1 title is never a section (a title "Expert panel" is no expert).
+const sections = (md) => {
+  const lines = md.split('\n'), out = [];
+  lines.forEach((l, i) => {
+    const h = l.match(/^(#{2,6})\s+(.*)/); if (!h) return;
+    let j = i + 1; while (j < lines.length && !(/^#{1,6}\s/.test(lines[j]) && lines[j].match(/^#+/)[0].length <= h[1].length)) j++;
+    out.push({ head: h[2], body: lines.slice(i + 1, j).join('\n') });
+  });
+  return out;
+};
+const PANEL_HEADINGS = '## Checked against the live system (the code, the brain\'s Settled decisions and the live pages read; never a change to a settled ruling), ## Domain expert, ## Buyers (a hostile review ### per map buyer type), ## Industry hostile reviews (a sold product: a ### per target industry, each by an expert from that industry), ## Competitor benchmark (real links), ## Designer/UX, ## Operator, ## Legal/privacy (personal counsel last), ## Decisions';
+export const PANEL_FIX = `Launch a panel agent first (subagent_type "claude" or "general-purpose", its brief starting "PANEL REVIEW:"; never the designer, never you) to judge it from every constituent and hand back decisions, not options. It writes one markdown file with ${PANEL_HEADINGS}. Then add PANEL: <absolute path of that file> to this brief. Template and how to brief the panel: ~/.claude/skills/agent-brief/panel.md. A small fix or repair to something that exists needs no panel: say NEW: no — <why>. (Her words 11 Dec 2026: "i really dont want to give my opiion i want an expert POV for all constitutents to tell me".)`;
+// → null (no panel needed, or a complete one), or {stop: 'PANEL_MISSING'|'PANEL_INCOMPLETE', why}.
+export const panelProblem = (txt, list = offers()) => {
+  const need = panelNeed(txt); if (!need) return null;
+  const pn = capsField(txt, 'PANEL');
+  if (pn === undefined || NOT_GIVEN.test(pn)) return { stop: 'PANEL_MISSING', why: `this brief builds something new (${need}) and names no panel file (PANEL: <absolute path>)` };
+  const p = pn.split(/\s/)[0].replace(/^~(?=\/)/, homedir());
+  if (!p.startsWith('/')) return { stop: 'PANEL_MISSING', why: `PANEL: ${p} is not an absolute path` };
+  let md; try { md = readFileSync(p, 'utf8'); } catch { return { stop: 'PANEL_MISSING', why: `the panel file ${p} does not exist or cannot be read` }; }
+  const secs = sections(md), missing = [];
+  const part = (re) => secs.filter((s) => re.test(s.head) && s.body.trim());
+  for (const [name, re] of PANEL_PARTS) if (!part(re).length) missing.push(`a "${name}" section with content`);
+  const comp = part(PANEL_PARTS[2][1]);
+  if (comp.length && !comp.some((s) => /https?:\/\/\S+/.test(s.body))) missing.push('a real link (https://...) in the competitor benchmark');
+  const legal = part(PANEL_PARTS[5][1]);
+  if (legal.length && !legal.some((s) => /personal counsel/i.test(s.head + '\n' + s.body))) missing.push('personal counsel (last) in the legal/privacy section');
+  const live = part(PANEL_PARTS[7][1]);
+  if (live.length && !live.some((s) => /https?:\/\/\S+|(?:^|[\s`(])(?:~|\.{0,2})\/?[\w.-]+\/[\w./-]+/.test(s.body))) missing.push('a path or link the panel read, in "checked against the live system"');
+  if (live.length && !live.some((s) => /\b(settled|rulings?|brain)\b/i.test(s.body))) missing.push('the rulings read (the brain\'s Settled decisions), in "checked against the live system"');
+  const bt = panelBuyerTypes(txt, list);
+  if (bt === null) missing.push(`the buyer types (unknown: the business map ${MAP_PATH()} could not be read)`);
+  else {
+    const buyers = entries(part(PANEL_PARTS[1][1]));
+    const gone = bt.types.filter((t) => !hasEntry(t, buyers));
+    if (gone.length) missing.push(`a hostile review entry for buyer type(s) ${gone.join(', ')} in the buyers section (a ### or table row each; the map lists for ${bt.offer}: ${bt.types.join(', ')})`);
+    if (bt.offer && !bt.industries) missing.push(`the target industries ${bt.offer} sells into: none listed. Add them to the business map (business-map.json offers[].industries: ["<industry>", ...]; [] only if it sells into no industry), or a "Target industries: a, b" line in ~/Brains/${bt.brain}.md`);
+    else if (bt.offer && bt.industries.list.length) {
+      const ind = entries(secs.filter((s) => /\bindustr/i.test(s.head) && s.body.trim()));
+      const goneI = bt.industries.list.filter((x) => !hasEntry(x, ind));
+      if (goneI.length) missing.push(`a hostile review by an expert from each target industry, missing: ${goneI.join(', ')} (an "## Industry hostile reviews" section with a ### per industry; ${bt.industries.from} lists: ${bt.industries.list.join(', ')})`);
+    }
+  }
+  return missing.length ? { stop: 'PANEL_INCOMPLETE', why: `the panel file ${p} is missing: ${missing.join('; ')}` } : null;
+};
 
 // ---- the chat check: the five lines were shown to her BEFORE the launch (item 6) ----
 const STOP = new Set('a an the and or of in on at for to with who which that this it its is are be by as from any some into than then so not no yes do does did done her his our your my their them they we us i you me he she was were will would can could should may might must have has had just also only every each all one two'.split(' '));

@@ -34,7 +34,7 @@ export const offers = (path = MAP()) => {
   let m; try { m = JSON.parse(readFileSync(path, 'utf8')); } catch { return null; }
   const out = [];
   const walk = (u) => {
-    for (const o of u.offers || []) out.push({ ...o, aliases: [...(u.aliases || []), u.label, o.name].filter(Boolean), unit: u.key });
+    for (const o of u.offers || []) out.push({ ...o, aliases: [...(u.aliases || []), u.label, o.name].filter(Boolean), unit: u.key, brain: u.brain });
     for (const c of u.units || []) walk(c);
   };
   for (const b of m.businesses || []) walk(b);

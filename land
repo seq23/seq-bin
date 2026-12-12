@@ -2978,6 +2978,11 @@ pages_kick() { # -> 0 at least one build triggered | 1 none (named on stdout)
 # --- launchd begin (tests/test-land-launchd-copy.sh) ---
 if [ -z "$DEPLOY" ] && { [ "$NAME" = bin ] || [ "$NAME" = seq-bin ]; }; then
   LIVE_DIR="$(git rev-parse --path-format=absolute --git-common-dir | sed 's#/\.git$##')"
+  # ~/bin is a separate clone of the same repo and is what launchd and the Claude hooks run (11 Dec 2026: #309 landed
+  # from a ~/GitHub/seq-bin worktree, the hooks in ~/bin stayed one PR behind). Same remote: ~/bin is the live copy.
+  if [ -d "$HOME/bin/.git" ] && [ "$(git -C "$HOME/bin" remote get-url origin 2>/dev/null)" = "$(git remote get-url origin 2>/dev/null)" ]; then
+    LIVE_DIR="$HOME/bin"; git -C "$LIVE_DIR" fetch -q origin main || true
+  fi
   say "5/5  $NAME $SELF"
   if [ "$(git -C "$LIVE_DIR" rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
     say "LANDED — #$PR is merged, $GREEN, and $LIVE_DIR is already at $(git -C "$LIVE_DIR" log --oneline -1)."

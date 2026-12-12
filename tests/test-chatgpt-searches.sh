@@ -199,5 +199,13 @@ node -e '
 const c=require(process.argv[1]); const t=c.tidyCited(["apps.apple.com/us/app/x/id1","apps.apple.com/fj/app/x/id1","media.gettyimages.com/id/2/photo/a.jpg","cdn.site.com/p.png","site.com/a"]);
 process.exit(JSON.stringify(t)===JSON.stringify(["apps.apple.com/us/app/x/id1","site.com/a"])?0:1);' "$CSQ" || bad "cited: App Store duplicates or pictures kept"
 
+# Shared config (W50): seeds in other open seed PRs take room first, so two sites on one config never reach 26.
+node -e '
+const c=require(process.argv[1]); const ex=Array.from({length:22},(_,i)=>"seed "+i); const fresh=[{query:"a"},{query:"b"},{query:"c"}];
+const alone=c.seedRoom({existing:ex,fresh}); const shared=c.seedRoom({existing:ex,fresh,pending:2});
+const full=c.seedRoom({existing:ex,fresh,pending:3});
+const ok=alone.add.length===3 && shared.add.length===1 && shared.waiting.length===2 && ex.length+2+shared.add.length===25 && full.add.length===0;
+process.exit(ok?0:1);' "$CSQ" || bad "shared config: pending seed PRs not counted against the 25"
+
 [ $fail -eq 0 ] && echo "chatgpt-searches: ok"
 exit $fail

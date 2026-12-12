@@ -234,6 +234,10 @@ async function selfTest() {
   const given = (text, active) => execFileSync(process.execPath, [fileURLToPath(import.meta.url)], { input: JSON.stringify({ last_assistant_message: text, stop_hook_active: active, transcript_path: join(dir, 'none.jsonl') }), encoding: 'utf8', env: { ...process.env, QG_MAP: join(dir, 'map.json'), REPLY_CHECK_PROOFS: join(dir, 'proofs.json'), REPLY_CHECK_ANY_MODEL: join(dir, 'model.mjs') } });
   ok(/"decision":"block".*LIVE_CLAIM/.test(given('WKYS is live and taking payments.\n✅ nothing needed from you', true)), 'an answer handed as last_assistant_message (Codex, agy) is read: a live claim is refused');
   ok(/"decision":"block".*LAST_LINE/.test(given('Fixed the footer.', false)), '…and a soft problem sends it back once');
+  const hardOnly = (text) => execFileSync(process.execPath, [fileURLToPath(import.meta.url)], { input: JSON.stringify({ last_assistant_message: text, stop_hook_active: false }), encoding: 'utf8', env: { ...process.env, REPLY_CHECK_HARD_ONLY: '1', QG_MAP: join(dir, 'map.json'), REPLY_CHECK_PROOFS: join(dir, 'proofs.json'), REPLY_CHECK_ANY_MODEL: join(dir, 'model.mjs') } });
+  ok(hardOnly('{"verdict":"PASS","agent":"a91840c52a5ea738d"}') === '', 'REPLY_CHECK_HARD_ONLY=1: a soft-only problem (no last line, an id) is let through untouched, first pass');
+  ok(/"decision":"block".*LIVE_CLAIM/.test(hardOnly('WKYS is live and taking payments.')), 'REPLY_CHECK_HARD_ONLY=1: a live claim is still refused');
+  ok(/"decision":"block".*LAST_LINE/.test(given('{"verdict":"PASS"}', false)), 'without the flag the same soft problem still sends it back');
   const imported = execFileSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(import.meta.url)}); console.log('imported')`], { input: '', encoding: 'utf8' });
   ok(imported.includes('imported'), 'importing the module never runs the hook');
   const cfg = readProofConfig(join(HERE, 'real-sale-proof.json'));
@@ -253,7 +257,11 @@ else {
   if (reply === null) { let tr = ''; try { tr = readFileSync(input.transcript_path, 'utf8'); } catch { process.exit(0); } reply = lastReply(tr); }
   const live = await liveClaimProblems(reply);
   // soft: one send-back, then through (stop_hook_active). LIVE_CLAIM is hard: refused every time until fixed.
-  const soft = input.stop_hook_active ? [] : [...problems(reply), ...(claimsDone(reply) ? doneProblems(reply, readState(input.cwd)) : []), ...live.soft];
+  // REPLY_CHECK_HARD_ONLY=1 (ai-run sets it on every model it starts): a job's answer is parsed by its caller (JSON, an
+  // email body), so the soft checks on how a reply to HER reads (last line, ids, done-while-unsaved) never send it back;
+  // the hard check (LIVE_CLAIM) still refuses (coordinator's review of seq-bin #310, 11 Dec 2026).
+  const hardOnly = process.env.REPLY_CHECK_HARD_ONLY === '1';
+  const soft = input.stop_hook_active || hardOnly ? [] : [...problems(reply), ...(claimsDone(reply) ? doneProblems(reply, readState(input.cwd)) : []), ...live.soft];
   const p = [...live.hard, ...soft];
   if (p.length) process.stdout.write(JSON.stringify({ decision: 'block', reason: `reply-check (rules registry${live.hard.length ? ', LIVE_CLAIM is hard' : ', soft'}): ${p.join(' ')} Fix the reply and send it again.` }));
   process.exit(0);

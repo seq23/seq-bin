@@ -48,6 +48,7 @@ if [ "$1 $2" = "login status" ]; then
   esac
 fi
 printf '%s\n' "$*" >> "$FAKE/codex-args.log"; echo codex >> "$FAKE/order.log"
+echo "REPLY_CHECK_HARD_ONLY=${REPLY_CHECK_HARD_ONLY:-unset}" >> "$FAKE/codex-env.log"
 stdin="$(cat)"; printf '%s' "$stdin" > "$FAKE/codex-stdin"
 pwd > "$FAKE/codex-pwd"
 # The brain role's Codex lane asks for its last message with -o FILE. Its mode is $FAKE/codex-brain-mode, and by default
@@ -140,6 +141,7 @@ if [ "$1" = usage ]; then
   exit 0
 fi
 printf '%s\n' "$*" >> "$FAKE/agy-args.log"
+echo "${REPLY_CHECK_HARD_ONLY:-unset}" >> "$FAKE/agy-hardonly.log"
 prev=""; for a in "$@"; do [ "$prev" = --add-dir ] && [ -f "$a/.agents/hooks.json" ] && { cp "$a/.agents/hooks.json" "$FAKE/agy-hooks.json"; echo "$a" > "$FAKE/agy-gate-dir"; }; prev="$a"; done
 m=""; prev=""; for a in "$@"; do [ "$prev" = --model ] && m="$a"; prev="$a"; done; echo "agy:$m" >> "$FAKE/order.log"
 stdin="$(cat)"; printf '%s' "$stdin" > "$FAKE/agy-stdin"; pwd > "$FAKE/agy-pwd"
@@ -1047,6 +1049,19 @@ out="$(run "$TMP/nogates/ai-run" --role brain -- "x" 2>&1)"; rc=$?
 check "a gate file missing beside ai-run: no Claude and no agy runs ungated, NAMED STOP [GATES_UNREADABLE] (rc=$rc)" eval '[ "$rc" -eq 78 ] && no_claude && [ "$(calls agy)" -eq 0 ] && grep -q "GATES_UNREADABLE" <<<"$out"'
 CODEX_STOP="$(printf '%s' '{"hook_event_name":"Stop","last_assistant_message":"Fixed the footer.","stop_hook_active":false,"cwd":"/tmp"}' | node "$ROOT/reply-check.mjs")"
 check "(e) Codex: reply-check reads Codex's own Stop payload (last_assistant_message) and sends a bad ending back" grep -q '"decision":"block".*LAST_LINE' <<<"$CODEX_STOP"
+# Soft reply checks never re-open a job's parsed answer (coordinator's review of #310): every engine has the flag.
+reset; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"; run "$AI" --role brain -- "x" >/dev/null 2>&1
+check "REPLY_CHECK_HARD_ONLY=1 reaches Claude on her plan and on the API credit" eval '[ "$(claude_calls)" -ge 2 ] && names_of 1 | grep -qx REPLY_CHECK_HARD_ONLY && names_of "$(claude_calls)" | grep -qx REPLY_CHECK_HARD_ONLY'
+reset; echo limit > "$TMP/codex-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; run "$AI" --role worker --cwd "$REPO" -- "x" >/dev/null 2>&1
+check "…and agy (its hooks inherit it)" grep -qx 1 "$TMP/agy-hardonly.log"
+check "…and Codex" grep -q REPLY_CHECK_HARD_ONLY=1 "$TMP/codex-env.log"
+reset; run "$AI" --role brain -- "x" >/dev/null 2>&1
+STOP_CMD="$(sed -n 1p "$TMP/claude-settings.log" | cut -f2- | node -e 'const s=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(s.hooks.Stop.at(-1).hooks[0].command)')"
+JSON_ANSWER='{"verdict":"PASS","agent":"a91840c52a5ea738d"}'
+SOFT="$(printf '%s' "{\"hook_event_name\":\"Stop\",\"last_assistant_message\":$(node -e 'console.log(JSON.stringify(process.argv[1]))' "$JSON_ANSWER"),\"stop_hook_active\":false,\"cwd\":\"/tmp\"}" | REPLY_CHECK_HARD_ONLY=1 sh -c "$STOP_CMD")"
+check "the gates' own Stop hook, with ai-run's flag, leaves a JSON answer with soft-only problems untouched (no send-back: byte-identical)" [ -z "$SOFT" ]
+LOUD="$(printf '%s' '{"hook_event_name":"Stop","last_assistant_message":"Fixed it.","stop_hook_active":false,"cwd":"/tmp"}' | env -u REPLY_CHECK_HARD_ONLY sh -c "$STOP_CMD")"
+check "…and without the flag (her own sessions) the soft check still sends it back" grep -q '"decision":"block".*LAST_LINE' <<<"$LOUD"
 reset; out="$(run "$AI" --kind wpos_lp -- "lp" 2>&1)"; rc=$?
 check "private data: --kind wpos_lp is still refused before any lane, gates or not (rc=$rc)" [ "$rc|$(codex_calls)$(claude_calls)$(calls agy)" = "64|000" ]
 

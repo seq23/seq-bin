@@ -5,6 +5,7 @@
 //   command-guard.mjs  before every shell command        (Claude: PreToolUse Bash;  agy: PreToolUse run_command)
 //   brief-gate.mjs     before every agent launch         (Claude: PreToolUse Agent; agy: PreToolUse invoke_subagent)
 //   reply-check.mjs    when the model ends its answer    (Claude: Stop;             agy: Stop)
+//                      hard check only under ai-run (REPLY_CHECK_HARD_ONLY=1, which every engine and hook inherits)
 // A run that skips her settings (AI_RUN_BARE, a caller's own --setting-sources= --settings <file>, another
 // CLAUDE_CONFIG_DIR, the API credit) or runs on another engine (agy) loaded none, some or all of them by luck. ai-run now
 // hands them to every Claude and agy run itself, from this one file:

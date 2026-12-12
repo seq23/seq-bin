@@ -82,6 +82,8 @@
 #     with --setting-sources "" and runs an identical hook once (measured 11 Dec 2026);
 #   · every agy run gets a private workspace (--add-dir) holding only .agents/hooks.json, whose hooks reach the gates
 #     through the bridge in ai-run-gates.mjs (agy's own tool names and JSON);
+#   · every engine ai-run starts has REPLY_CHECK_HARD_ONLY=1, so reply-check only refuses its hard check (a false "live"
+#     claim): its soft checks on how a reply to her reads would make a model re-answer a job's parsed output;
 #   · gates that cannot be added (a gate file missing, the caller's settings unreadable) are the lane's fall
 #     GATES_UNREADABLE (exit 78 when no lane follows): no model runs ungated.
 # Codex keeps ~/.codex/hooks.json (command-guard): codex runs a hook it has not trusted in its own review, never one
@@ -184,6 +186,9 @@ plan_read() { # plan_read <kind>: prints "<kind id> <lane>..." (claude/<model>, 
 AGY_SETTINGS='{"useG1Credits":false}'
 GATES_MJS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ai-run-gates.mjs"   # THE GATES (header)
 GATES_NODE="$(command -v node || echo /opt/homebrew/bin/node)"
+# A job's answer is read by its caller (JSON, an email body), never by her: reply-check, wherever it runs under ai-run
+# (her settings, the gates below, agy's bridge, Codex's hooks), keeps only its hard check (coordinator, #310 review).
+export REPLY_CHECK_HARD_ONLY=1
 
 # --- the credit child: the ONE process that holds the key (started by vault:run, see credit_run) ----
 # vault:run puts EVERY vault secret in its child's environment. This drops each name the caller did not

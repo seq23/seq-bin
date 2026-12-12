@@ -233,6 +233,7 @@ fixture() {
   mkdir -p "$W/pusher/artifacts"; echo '{"v":1}' > "$W/pusher/artifacts/a.json"; echo one > "$W/pusher/other.txt"
   mkdir -p "$W/pusher/site"; echo '<h1>live</h1>' > "$W/pusher/site/index.html"   # a live page: a screen PR is not the repo's first surface (Launch-ready)
   echo '{"lockfileVersion":3}' > "$W/pusher/package-lock.json"   # identical lockfile: deploy_at shares her node_modules
+  [ -n "${FIXTURE_WORKSPACES:-}" ] && echo '{"name":"ws","workspaces":["packages/*"]}' > "$W/pusher/package.json"   # an npm workspaces repo
   if [ -n "${2:-}" ]; then mkdir -p "$W/pusher/.github/workflows"; echo "name: $2" > "$W/pusher/.github/workflows/$2.yml"; fi
   git -C "$W/pusher" add -A; git -C "$W/pusher" commit -qm base; git -C "$W/pusher" push -q origin HEAD:main
   git clone -q "$W/origin.git" "$W/$name"
@@ -482,6 +483,14 @@ check "…at origin/main" grep -qx "head=$ORIGIN_MAIN" "$FAKE/npm-ran"
 check "…with her node_modules linked in" grep -qx "node_modules=linked" "$FAKE/npm-ran"
 check "the deploy worktree was removed afterwards" [ "$(git -C "$W/creator-network" worktree list | grep -c .)" -eq 1 ]
 check "her dirty file is untouched" [ "$(cat "$W/creator-network/artifacts/a.json")" = '{"v":"hers"}' ]
+
+echo "=== 4b. a workspaces repo never links her node_modules (its package links point into her checkout) ==="
+FIXTURE_WORKSPACES=1 fixture creator-network
+mkdir "$W/creator-network/node_modules"
+run_land creator-network
+check "rc 0" [ "$RC" -eq 0 ] || echo "$OUT" | tail -5
+check "the deploy ran" [ -f "$FAKE/npm-ran" ]
+check "…with its own install, not her node_modules linked" eval '! grep -qx "node_modules=linked" "$FAKE/npm-ran" && grep -q "^ci" "$FAKE/npm-log"'
 
 echo "=== 5. ~/bin (launchd runs its working copy): fast-forwarded around her unrelated edits ==="
 fixture seq-bin

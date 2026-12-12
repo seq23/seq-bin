@@ -86,6 +86,24 @@ export const entailsProblem = (txt) => {
 };
 export const ENTAILS_FIX = 'Add one line, ENTAILS: <every part her ask really includes, as the expert sees it, 2+ parts split by ; >, e.g. "ENTAILS: a real browser that renders JS; signed-in posting on her accounts; email from her own sender" (CLAUDE.md expert first, the whole ask; her ask 5 Dec 2026).';
 
+// ---- DOCS (task 30, her go 12 Dec 2026: "ok go ahead do whats next in order"): code written against a library comes
+// from that library's CURRENT docs, never from memory. Every builder brief says which docs were read, as something a
+// reader can open (a URL or a file path), or says n/a with a 4+ word reason. The brief's author (a model) decides
+// whether library work is in it; this code only checks the line's shape, so no keyword guesses what the brief means.
+const DOC_REF = /(https?:\/\/\S+\.\S+|(?:^|\s)(?:~|\.{1,2})?\/\S+|\S+\/\S+\.(?:md|mdx|txt|html?|rst|d\.ts|json)\b|\bllms(?:-full)?\.txt\b|\S+ --help\b|\bman \S+)/i;
+const docsLine = (line) => {
+  const none = line.match(/^(?:n\/a|none|not applicable)\b\s*(?:—|–|--|-|:|,)?\s*(.*)$/i);
+  if (none) { const why = words(none[1]); return why.length < 4 ? `DOCS says n/a with ${why.length ? 'a reason of ' + why.length + ' word(s)' : 'no reason'}; say why no library code is written, 4+ words ("${line}")` : null; }
+  if (!line) return 'DOCS is empty';
+  return DOC_REF.test(line) ? null : `DOCS names no doc a reader can open, so nobody can check it was read ("${line}"); give the URL or file path of each library's current docs`;
+};
+export const docsProblem = (txt) => {
+  const ls = field(txt, 'DOCS');
+  if (!ls.length) return 'no DOCS: line';
+  const probs = ls.map(docsLine); return probs.includes(null) ? null : probs[0];
+};
+export const DOCS_FIX = 'Add one line, DOCS: <the current docs read for each library the build writes code against, as URLs or file paths>, e.g. "DOCS: https://docs.github.com/en/rest/search/search (repo search, rate limits); claude --help (--tools, --output-format)", or "DOCS: n/a — <why no library code is written, 4+ words>" (task 30, docs-first: agents write code from current docs, never memory).';
+
 // ---- CARD: the expert-pov card the brief was judged by (item 7) ----
 const CARDS = () => process.env.QG_CARDS_DIR || join(homedir(), '.claude', 'skills', 'expert-pov', 'cards');
 export const cardNames = (dir = CARDS()) => { try { return readdirSync(dir).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)).sort(); } catch { return null; } };
@@ -373,6 +391,12 @@ const selfTest = () => {
   ok(readsProblem('') !== null, 'no reads refused');
   ok(readerCount('internal') === 0 && readerCount('page') === 3 && readerCount('paid') === 5 && readerCount('copy') === 1, 'readers by stakes');
   ok(customerRead({ text: 'x', stakes: 'internal' }).verdict === 'SKIPPED', 'internal work is skipped');
+  ok(docsProblem('DOCS: https://docs.github.com/en/rest/search/search') === null, 'DOCS with a URL passes');
+  ok(docsProblem('DOCS: ~/GitHub/boss-os/node_modules/hono/README.md') === null, 'DOCS with a file path passes');
+  ok(docsProblem('DOCS: n/a — shell wording only, no library calls') === null, 'DOCS n/a with a reason passes');
+  ok(docsProblem('SCOPE: x') !== null, 'no DOCS line refused');
+  ok(docsProblem('DOCS: n/a') !== null, 'DOCS n/a with no reason refused');
+  ok(docsProblem('DOCS: the Stripe docs') !== null, 'DOCS naming no openable doc refused');
   console.log(bad ? `pov-gates self-test: ${bad} failed` : 'pov-gates self-test: all ok'); process.exit(bad ? 1 : 0);
 };
 

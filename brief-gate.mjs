@@ -12,12 +12,14 @@
 //     the PR body as `Review class: ...` (the class says what the coordinator's hand review checks). Plus ASK-FIRST
 //     (askFirst below): a new agent, seat, persona name or business, or a build after a "discuss" or a diagnosis, needs
 //     HER YES: "<her words>" naming it. build-phases runs the same.
+//  3. DOCS (task 30, her go 12 Dec 2026): a builder brief names the current docs it read for each library the build codes
+//     against (a URL, a file path or `<cli> --help`), or says `DOCS: n/a — <why, 4+ words>` (pov-gates.mjs docsProblem).
 // No limit on how many agents run (her words 22 Nov 2026: "i dont want to cap the agents. i just want to make them work efficiently").
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { buyerBarProblem, BUYER_BAR_FIX, MUST_FIND_FIX, dropWorktreeNames } from './quality-gates.mjs';
-import { povProblem, POV_FIX, customerPovProblem, CPOV_FIX, entailsProblem, ENTAILS_FIX, cardProblem, willPayProblems, WILL_PAY_FIX, willPayVague, chatText, chatProblem, CHAT_FIX, panelProblem, PANEL_FIX } from './pov-gates.mjs';
+import { povProblem, POV_FIX, customerPovProblem, CPOV_FIX, entailsProblem, ENTAILS_FIX, cardProblem, willPayProblems, WILL_PAY_FIX, willPayVague, chatText, chatProblem, CHAT_FIX, panelProblem, PANEL_FIX, docsProblem, DOCS_FIX } from './pov-gates.mjs';
 export { povProblem, customerPovProblem, entailsProblem };
 
 // PARKED STAYS PARKED (her words 11 Dec 2026: "i told u that my YT channels were getting an overhaul and those are all
@@ -132,13 +134,15 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     const pov=povProblem(i.prompt||'');if(pov)need.push(pov+'. '+POV_FIX);
     const cpov=customerPovProblem(i.prompt||'');if(cpov)need.push(cpov+'. '+CPOV_FIX);
     const ent=entailsProblem(i.prompt||'');if(ent)need.push(ent+'. '+ENTAILS_FIX);
+    // DOCS (task 30, her go 12 Dec 2026): the current docs read for each library the build codes against, or n/a with why.
+    const docs=docsProblem(i.prompt||'');if(docs)need.push(docs+'. '+DOCS_FIX);
     // BUYER BAR (her yes 6 Dec 2026: a buyer's read from the beginning, after 5 of 5 readers said WKYS was not worth $1,500).
     const bb=buyerBarProblem(i.prompt||'');if(bb)need.push(bb+'. '+(/^MUST FIND/.test(bb)?MUST_FIND_FIX:BUYER_BAR_FIX));
     // CARD (item 7, 11 Dec 2026): the expert-pov card the work is judged by, and it must exist.
     const card=cardProblem(i.prompt||'');if(card)need.push(card);
     // WILL PAY + SAMPLE (item 8): a sold product (BUYER BAR with a $ price) carries the buyer's own reason to pay.
     const wp=willPayProblems(i.prompt||'');if(wp.length)need.push(wp.join('; ')+'. '+WILL_PAY_FIX);
-    if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV, entails, card); the agent-brief skill has the rest as advice.');process.exit(2);}
+    if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV, entails, docs, card); the agent-brief skill has the rest as advice.');process.exit(2);}
     // PANEL (her words 11 Dec 2026): a brief for something NEW names an independent panel's file, and the file is read.
     const panel=panelProblem(i.prompt||'');if(panel){console.error(`${panel.stop}: ${panel.why}. ${PANEL_FIX}`);process.exit(2);}
     const parked=parkedProblem(i.prompt||'');if(parked){console.error(parked);process.exit(2);}

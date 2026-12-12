@@ -14,6 +14,7 @@ mkdir -p "$T/cards"; : > "$T/cards/sre-jobs.md"; : > "$T/cards/backend.md"; expo
 withchat(){ T="$T" node -e '
 const fs=require("fs");let j;try{j=JSON.parse(fs.readFileSync(0,"utf8"))}catch{process.stdout.write("not json");process.exit(0)}
 const i=j.tool_input||{};if(typeof i.prompt==="string"&&!process.env.NOCARD&&!/CARD:/.test(i.prompt))i.prompt+=" CARD: sre-jobs";
+if(typeof i.prompt==="string"&&!process.env.NODOCS&&!/DOCS:/.test(i.prompt))i.prompt+=" DOCS: none — gate fixtures call no library.";
 if(!process.env.NOCHAT&&!j.transcript_path){const f=process.env.T+"/chat-"+process.pid+".jsonl";
 fs.writeFileSync(f,[{type:"user",message:{content:"build it"}},{type:"assistant",message:{content:[{type:"text",text:process.env.CHAT??(i.prompt||"")}]}}].map(JSON.stringify).join("\n")+"\n");j.transcript_path=f}
 process.stdout.write(JSON.stringify(j))'; }
@@ -277,6 +278,18 @@ ag general-purpose 'PANEL REVIEW: judge the Panel Fixture Plan intake design fro
 ag reviewer 'PANEL REVIEW: review seq23/boss-os#540 before land'; [ $? = 2 ] || { echo "FAIL a PR review dressed as a panel passes"; fail=1; }
 ag reviewer 'review seq23/boss-os#540'; [ $? = 2 ] || { echo "FAIL a PR reviewer passes"; fail=1; }
 ag reviewer 'judge this design, PANEL REVIEW: later'; [ $? = 2 ] || { echo "FAIL a reviewer brief not starting PANEL REVIEW: passes"; fail=1; }
+# DOCS (task 30, her go 12 Dec 2026): every builder brief names the current docs it read (a URL or a file path), or says
+# n/a with a 4+ word reason. These cases run without the fixture's DOCS line (NODOCS).
+NODOCS=1 run 2 "$(b "$min")" "a builder brief with no DOCS line is refused"
+NODOCS=1 run 0 "$(b "$min DOCS: https://docs.github.com/en/rest/search/search (repo search)")" "DOCS with a docs URL passes"
+NODOCS=1 run 0 "$(b "$min DOCS: ~/GitHub/boss-os/node_modules/hono/README.md")" "DOCS with a file path passes"
+NODOCS=1 run 0 "$(b "$min DOCS: claude --help (the --tools flag)")" "DOCS naming a CLI's own help passes"
+NODOCS=1 run 0 "$(b "$min DOCS: n/a — shell wording only, no library calls")" "DOCS n/a with a 4+ word reason passes"
+NODOCS=1 run 2 "$(b "$min DOCS: n/a")" "DOCS n/a with no reason is refused"
+NODOCS=1 run 2 "$(b "$min DOCS: the Stripe docs from memory")" "DOCS naming no doc a reader can open is refused"
+NODOCS=1 run 0 "$(b "DOCS: https://hono.dev/docs/api/routing $min")" "DOCS ends at the next label, then the brief passes"
+dm="$(NODOCS=1 rmsg "$(b "$min")")"; case "$dm" in *"DOCS:"*"URL"*) ;; *) echo "FAIL the DOCS refusal does not say the fix ($dm)"; fail=1;; esac
+NODOCS=1 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"helper","prompt":"look up a thing"}}' "a helper brief needs no DOCS line"
 node pov-gates.mjs --self-test >/dev/null || { echo "FAIL pov-gates self-test"; fail=1; }
 # The ask and reply checkpoints of the rules registry run with the brief gate (same CI step).
 "$(dirname "$0")/test-rules-checkpoints.sh" || fail=$((fail+1))

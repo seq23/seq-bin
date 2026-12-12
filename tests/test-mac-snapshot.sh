@@ -25,6 +25,9 @@ echo '<plist/>' > "$F"/Library/LaunchAgents/com.other.plist; echo doc > "$F/Note
 echo 'model = "x"' > "$F"/.codex/config.toml; echo sess > "$F"/.codex/sessions/s.jsonl
 echo model > "$F"/Work/claude-work/tts/kokoro-v1.0.onnx; echo voices > "$F"/Work/claude-work/tts/voices-v1.0.bin; echo py > "$F"/Work/claude-work/tts/render.py; echo dep > "$F"/Work/Misc/node_modules/m/i.js
 mkdir -p "$F"/claude-work; echo stale > "$F"/claude-work/left-behind.txt   # an old top-level copy is not a source
+mkdir -p "$F"/Work/yt/chrome-profile/Default "$F"/Work/pbs-story-shorts/batch-01 "$F"/Work/pbs-story-shorts/flow-batch/clips
+echo cookie > "$F"/Work/yt/chrome-profile/Default/Cookies; echo render > "$F"/Work/pbs-story-shorts/batch-01/s.mp4
+echo clip > "$F"/Work/pbs-story-shorts/flow-batch/clips/c.mp4
 echo h > "$F"/HANDOFF.md; echo w > "$F"/Work/kit/notes.md; touch "$F"/Work/kit/.venv/x.so "$F"/Work/kit/env/pyvenv.cfg "$F"/Work/kit/env/y.so
 # The stub Keychain. The secrets live in files, never in its arguments.
 printf '%s\n' "$PASS" > "$T/pass"; printf '%s\n' "$KEY" > "$T/key"
@@ -71,6 +74,21 @@ grep -q "^.* VERIFIED " "$T/logs/$D.log" || bad "verify step did not run"
 [ -e "$T/drive/Mac-Snapshots/mac-snapshot-2001-01-01.dmg" ] && bad "third-newest snapshot kept"
 [ -e "$T/drive/Mac-Snapshots/mac-snapshot-2001-02-01.dmg" ] || bad "second-newest snapshot deleted"
 grep -q 'NOTIFY .*Mac snapshot done: .* GB, kept 2' "$T/stdout" || bad "no success line for her"
+# 4b. Drive too small for two kept copies plus the new one: the oldest goes first, never the newest one there.
+SZ=$(stat -f %z "$IMG"); mv "$IMG" "$T/drive/Mac-Snapshots/mac-snapshot-2001-03-01.dmg"
+cp "$T/drive/Mac-Snapshots/mac-snapshot-2001-03-01.dmg" "$T/drive/Mac-Snapshots/mac-snapshot-2001-02-01.dmg"
+: > "$T/stdout"; MAC_SNAPSHOT_TEST_CAP=$(( SZ * 5 / 2 )) run; rc=$?
+[ $rc -eq 0 ] || bad "room run exit $rc: $(grep -o 'NAMED STOP.*' "$T/stdout" | head -1)"
+[ -e "$T/drive/Mac-Snapshots/mac-snapshot-2001-02-01.dmg" ] && bad "oldest copy not removed to make room"
+[ -e "$T/drive/Mac-Snapshots/mac-snapshot-2001-03-01.dmg" ] || bad "the newest copy already there was removed"
+[ -s "$IMG" ] || bad "room run did not upload"
+grep -q "removed old snapshot mac-snapshot-2001-02-01.dmg early" "$T/logs/$D.log" || bad "no early-removal log line"
+# 4c. Not even room beside the newest copy: a named stop, the newest copy untouched.
+rm -f "$IMG"; : > "$T/stdout"; MAC_SNAPSHOT_TEST_CAP=$(( SZ * 3 / 2 )) run; rc=$?
+[ $rc -ne 0 ] || bad "full Drive passed"
+grep -q SNAPSHOT_DRIVE_FULL "$T/stdout" || bad "no SNAPSHOT_DRIVE_FULL stop"
+[ -e "$T/drive/Mac-Snapshots/mac-snapshot-2001-03-01.dmg" ] || bad "the only copy was deleted on a full Drive"
+: > "$T/stdout"; run || bad "rerun after 4c failed"
 # 5. Without the passphrase the image does not open.
 mkdir -p "$T/m1" "$T/m2"
 if printf '%s' "wrong-$PASS" | hdiutil attach -stdinpass -readonly -nobrowse -mountpoint "$T/m1" "$IMG" >/dev/null 2>&1; then
@@ -81,11 +99,11 @@ if printf '%s' "$PASS" | hdiutil attach -stdinpass -readonly -nobrowse -mountpoi
   MNT=$T/m2; R=$T/m2
   for f in .west-peek-os/vault/OPENAI.enc .claude/CLAUDE.md .claude/projects/p/memory/m.md .claude/skills/s/SKILL.md .boss-os/deck/d.md \
            .boss-os/trailers/x/music/score.mp3 .boss-os/asmr-voice/whisper-sample.m4a bin/job.sh Library/LaunchAgents/com.seq.job.plist \
-           "Notes/My Folder/a b.txt" .codex/config.toml Work/claude-work/tts/render.py HANDOFF.md Work/kit/notes.md; do
+           "Notes/My Folder/a b.txt" .codex/config.toml Work/claude-work/tts/render.py HANDOFF.md Work/kit/notes.md Work/pbs-story-shorts/flow-batch/clips/c.mp4; do
     cmp -s "$F/$f" "$R/$f" || bad "not restored byte-identical: $f"
   done
   for f in .claude/projects/p/chat.jsonl .boss-os/trailers/x/out.mp4 .boss-os/asmr-voice/venv/lib.so .boss-os/runtime/x.ts \
-           Library/LaunchAgents/com.other.plist .codex/sessions/s.jsonl Work/claude-work/tts/kokoro-v1.0.onnx Work/claude-work/tts/voices-v1.0.bin Work/Misc/node_modules/m/i.js Work/kit/.venv/x.so Work/kit/env/y.so; do
+           Library/LaunchAgents/com.other.plist .codex/sessions/s.jsonl Work/claude-work/tts/kokoro-v1.0.onnx Work/claude-work/tts/voices-v1.0.bin Work/Misc/node_modules/m/i.js Work/kit/.venv/x.so Work/kit/env/y.so Work/yt/chrome-profile/Default/Cookies Work/pbs-story-shorts/batch-01/s.mp4; do
     [ -e "$R/$f" ] && bad "should not be in the snapshot: $f"
   done
   # Work is copied once: the moved folders never also appear at the top of the image.

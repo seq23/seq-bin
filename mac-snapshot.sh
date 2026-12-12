@@ -102,7 +102,10 @@ SOURCES=(
   ".claude|*.jsonl;/sessions/;/file-history/;/paste-cache/;/cache/;/shell-snapshots/;/session-env/;/telemetry/;/chrome/;/statsig/;/todos/;/plugins/cache/"
   ".boss-os|/runtime/;/browser/;/kdp-profile/;/repo-change/;/trailers/**.mp4;/trailers/**.MP4"
   # Work holds 8raise-tools, Misc, claude-work and codex-briefs (moved there 8 Nov 2026): listed once.
-  "Work|/claude-work/tts/*.onnx;/claude-work/tts/voices-*.bin"
+  # Left out (11 Dec 2026, the 15 Dec image had grown to 7.3 GB on a 15 GB Drive): browser profiles
+  # (a sign-in redone, never a source; yt-comparison's was 2 GB), and rendered Shorts batches (her
+  # media rule: never rendered videos; the flow clips they are cut from stay in).
+  "Work|/claude-work/tts/*.onnx;/claude-work/tts/voices-*.bin;**/chrome-profile/;/pbs-story-shorts/batch-*/**.mp4"
   "Brains|"   # hourly copy of the Boss OS brains (the live ones are in its database)
   "Notes|"
   "bin|"
@@ -270,12 +273,30 @@ verify || stop SNAPSHOT_VERIFY_FAILED "the image did not open, or did not match 
 SIZE=$(stat -f %z "$IMG"); IGB=$(awk -v b="$SIZE" 'BEGIN{printf "%.1f", b/1e9}')
 
 # ─── Room on Drive, before anything is deleted ────────────────────────────────────────────────────────
-free=$(rclone about "$REMOTE:" --json 2>>"$LOG" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log(j.free??"")}catch{console.log("")}})')
+# MAC_SNAPSHOT_TEST_CAP (test only): Drive holds that many bytes, so free = cap minus what is there.
+drive_free() {
+  if [ -n "${MAC_SNAPSHOT_TEST_CAP:-}" ]; then
+    rclone size "$REMOTE:" --json 2>>"$LOG" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(Number(process.argv[1])-JSON.parse(s).bytes)}catch{console.log("")}})' "$MAC_SNAPSHOT_TEST_CAP"
+  else
+    rclone about "$REMOTE:" --json 2>>"$LOG" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log(j.free??"")}catch{console.log("")}})'
+  fi
+}
+free=$(drive_free)
 [ -n "$free" ] || stop SNAPSHOT_DRIVE_UNREADABLE "could not read the free space on sequoialtaylor's Drive" "If the log says token or invalid_grant, reconnect once: rclone config reconnect gdrive-sl:" sequoia
 # The same day's earlier copy is replaced, so its bytes count as free.
 same=$(rclone lsjson "$DEST/$NAME" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s)[0]?.Size??0)}catch{console.log(0)}})')
+# Short of room: the oldest copies go first, one at a time, but never the newest one already there,
+# so a verified snapshot is on Drive at every moment (11 Dec 2026: two kept + the new one outgrew 15 GB).
+while [ $(( free + same )) -le "$SIZE" ]; do
+  olds=$(rclone lsf --files-only --include 'mac-snapshot-????-??-??.dmg' "$DEST" 2>>"$LOG" | grep -vx "$NAME" | sort)
+  [ "$(printf '%s\n' "$olds" | grep -c .)" -ge 2 ] || break
+  oldest=$(printf '%s\n' "$olds" | head -1)
+  rclone deletefile "$DEST/$oldest" --drive-use-trash=false --log-file "$LOG" || break
+  log "removed old snapshot $oldest early, to make room"
+  free=$(drive_free); [ -n "$free" ] || free=0
+done
 [ $(( free + same )) -gt "$SIZE" ] ||
-  stop SNAPSHOT_DRIVE_FULL "sequoialtaylor's Drive has $(awk -v b="$free" 'BEGIN{printf "%.1f", b/1e9}') GB free, the new image is $IGB GB" "Nothing was deleted. Free space in sequoialtaylor's Drive (Gmail or Drive files, then empty its trash), then run ~/bin/mac-snapshot.sh --now." sequoia
+  stop SNAPSHOT_DRIVE_FULL "sequoialtaylor's Drive has $(awk -v b="$free" 'BEGIN{printf "%.1f", b/1e9}') GB free, the new image is $IGB GB" "Only copies older than the newest were removed. Free space in sequoialtaylor's Drive (Gmail or Drive files, then empty its trash), then run ~/bin/mac-snapshot.sh --now." sequoia
 
 # ─── Upload and confirm ───────────────────────────────────────────────────────────────────────────────
 bounded rclone copyto "$IMG" "$DEST/$NAME" --log-file "$LOG" --log-level NOTICE ||

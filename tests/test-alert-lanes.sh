@@ -38,6 +38,7 @@ case "$path" in
   */secret-scanning/alerts*) mode="${FAKE_SECRET:-clean}" ;;
   */dependabot/alerts*)      mode="${FAKE_DEPS:-clean}" ;;
   */rules/branches/*)        mode="${FAKE_RULES:-ok}" ;;
+  user/repos*)               mode="${FAKE_FLEET:-ok}" ;;
   repos/*)                   mode="${FAKE_REPO:-ok}" ;;
   *) echo "fake gh: unexpected $path" >&2; exit 1 ;;
 esac
@@ -74,7 +75,8 @@ case "$path" in
       partial) body='[{"type":"deletion","ruleset_id":1}]' ;;
       none) body='[]' ;;
     esac ;;
-  repos/*) body='{"default_branch":"main"}' ;;
+  user/repos*) body='[{"full_name":"seq23/alpha","private":false,"archived":false},{"full_name":"seq23/lovable","private":false,"archived":false},{"full_name":"seq23/hidden","private":true,"archived":false},{"full_name":"seq23/old","private":false,"archived":true}]' ;;
+  repos/*) body="{\"default_branch\":\"main\",\"security_and_analysis\":{\"secret_scanning_push_protection\":{\"status\":\"${FAKE_PP:-enabled}\"}}}" ;;
 esac
 if [ "$slurp" = 1 ]; then printf '[%s]\n' "$body"; else printf '%s\n' "$body"; fi
 S
@@ -104,7 +106,7 @@ has "the ruleset is GREEN when both rules are live" "^GREEN${T}alpha${T}security
 hasnt "a leaked secret's value never reaches a lane or the log" "$SECRET_VALUE"
 hasnt "no lane says 'run #' (FIXED-UNVERIFIED would try to dispatch it)" 'run #'
 hasnt "a protect=false repo gets no ruleset lane" "^[A-Z]+${T}lovable${T}security: ruleset"
-n=$((n+1)); if [ "$(grep -c . "$TMP/out")" = 7 ]; then echo "  ok   exactly 7 lanes (4 + 3)"; else echo "  FAIL $(grep -c . "$TMP/out") lanes, want 7"; fails=$((fails+1)); fi
+n=$((n+1)); if [ "$(grep -c . "$TMP/out")" = 8 ]; then echo "  ok   exactly 8 lanes (4 + 3 + the push-protection fleet lane)"; else echo "  FAIL $(grep -c . "$TMP/out") lanes, want 8"; fails=$((fails+1)); fi
 
 echo "=== a fix changes the lane's signature (that is the sweep's progress) ==="
 cp "$TMP/out" "$TMP/before"
@@ -151,13 +153,27 @@ has "rules unreadable (403) → RED, not GREEN" "^RED${T}alpha${T}security: rule
 FAKE_REPO=502 run
 has "default branch unreadable → PENDING, not GREEN" "^PENDING${T}alpha${T}security: ruleset${T}alpha\|security\|ruleset\|ALERTS_UNREADABLE"
 
+echo "=== push protection on every public repo ==="
+run
+has "all on → one GREEN fleet lane counting the 2 public, live repos" "^GREEN${T}fleet${T}security: push-protection${T}fleet\|security\|push-protection\|OK${T}2 public repos"
+FAKE_PP=disabled run
+has "off → RED PUSH_PROTECTION_OFF for alpha with the fix" "^RED${T}alpha${T}security: push-protection${T}alpha\|security\|push-protection\|PUSH_PROTECTION_OFF${T}NAMED STOP .*gh api -X PATCH repos/seq23/alpha"
+has "off → RED for the Lovable repo too" "^RED${T}lovable${T}security: push-protection${T}"
+hasnt "a private or archived repo is never read" "${T}(hidden|old)${T}security: push-protection"
+hasnt "no GREEN fleet lane while one is off" "^GREEN${T}fleet${T}"
+FAKE_REPO=502 run
+has "a repo GitHub did not answer for → PENDING, not protected" "^PENDING${T}alpha${T}security: push-protection${T}alpha\|security\|push-protection\|UNREAD"
+FAKE_FLEET=502 run
+has "the repo list unreadable → PENDING fleet lane" "^PENDING${T}fleet${T}security: push-protection${T}fleet\|security\|push-protection\|UNREADABLE"
+hasnt "…and never GREEN" "^GREEN${T}fleet${T}"
+
 echo "=== every page is read ==="
 FAKE_DEPS=paged run
 has "two pages of Dependabot alerts count as 2" "^RED${T}alpha${T}security: dependabot${T}alpha\|security\|dependabot\|2\|"
 
 echo "=== scope and config ==="
 CI_SWEEP_ONLY_REPOS=lovable run
-n=$((n+1)); if [ "$(grep -c . "$TMP/out")" = 3 ] && ! grep -q "${T}alpha${T}" "$TMP/out"; then echo "  ok   CI_SWEEP_ONLY_REPOS reads only that repo"; else echo "  FAIL CI_SWEEP_ONLY_REPOS not honoured"; cat "$TMP/out"; fails=$((fails+1)); fi
+n=$((n+1)); if [ "$(grep -c . "$TMP/out")" = 4 ] && ! grep -q "${T}alpha${T}" "$TMP/out"; then echo "  ok   CI_SWEEP_ONLY_REPOS reads only that repo"; else echo "  FAIL CI_SWEEP_ONLY_REPOS not honoured"; cat "$TMP/out"; fails=$((fails+1)); fi
 CFG="$TMP/missing.json" run
 rc_is "a missing config is NAMED STOP exit 3" 3
 n=$((n+1)); if grep -q 'NO_SECURITY_CONFIG' "$TMP/err"; then echo "  ok   …named NO_SECURITY_CONFIG"; else echo "  FAIL no NO_SECURITY_CONFIG"; fails=$((fails+1)); fi

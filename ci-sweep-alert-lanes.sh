@@ -12,7 +12,8 @@
 # INPUT  $CI_SWEEP_SECURITY_CONFIG (default: ci-sweep-security.json beside this script)
 # OUTPUT the probe's lane format: STATE \t repo \t workflow \t signature \t detail
 #        per repo: "security: code-scanning", "security: secret-scanning", "security: dependabot",
-#        and, for protect=true, "security: ruleset".
+#        and, for protect=true, "security: ruleset"; plus "security: push-protection" for every
+#        public repo the owner has (RED per repo when off, one GREEN "fleet" lane when all are on).
 #        RED     open alerts; the scanner is off or refuses us (403/404); CodeQL has no completed
 #                analysis; the ruleset is missing a rule. Each names its stop in the signature.
 #        GREEN   zero open alerts READ from GitHub (and, for code scanning, at least one analysis).
@@ -151,4 +152,38 @@ while IFS=$'\t' read -r full protect; do
   fi
   br=""; rl=""
 done <<< "$repos"
+
+# --- push protection on every public repo (R-REPO-01, privacy/IP counsel, 12 Dec 2026) -----------
+# Every repo is public, and one key pushed to a public history is permanent. Push protection was
+# switched on for all of them on 12 Dec 2026; this names any public, non-archived repo where it has
+# drifted off (RED PUSH_PROTECTION_OFF), and never calls an unread repo protected (PENDING).
+# CI_SWEEP_PUSH_PROTECTION=0 skips it (the alert-lane fixtures only).
+if [ "${CI_SWEEP_PUSH_PROTECTION:-1}" = 1 ]; then
+  if fleet="$(read_api "user/repos?affiliation=owner&per_page=100" --paginate)"; then
+    checked=0; worry=0
+    while IFS= read -r full; do
+      [ -n "$full" ] || continue
+      bare="${full#*/}"
+      if [ -n "$ONLY_REPOS" ]; then case " $ONLY_REPOS " in *" $bare "*) ;; *) continue ;; esac; fi
+      checked=$((checked+1))
+      if st="$(read_api "repos/$full")"; then
+        s="$(printf '%s' "$st" | jq -r '.security_and_analysis.secret_scanning_push_protection.status // "unread"')"
+        if [ "$s" != enabled ]; then
+          worry=$((worry+1))
+          printf 'RED\t%s\tsecurity: push-protection\t%s|security|push-protection|PUSH_PROTECTION_OFF\tNAMED STOP [PUSH_PROTECTION_OFF] %s is public and its secret-scanning push protection reads "%s". Turn it back on: gh api -X PATCH repos/%s -f "security_and_analysis[secret_scanning][status]=enabled" -f "security_and_analysis[secret_scanning_push_protection][status]=enabled"\n' "$bare" "$bare" "$full" "$s" "$full"
+        fi
+      else
+        worry=$((worry+1))
+        printf 'PENDING\t%s\tsecurity: push-protection\t%s|security|push-protection|UNREAD\tNAMED STOP [PUSH_PROTECTION_UNREAD] GitHub did not answer for %s (%s); unknown, not protected.\n' "$bare" "$bare" "$full" "$st"
+      fi
+    done < <(printf '%s' "$fleet" | jq -r '.[] | select(.private == false and .archived == false) | .full_name')
+    if [ "$checked" -eq 0 ] && [ -z "$ONLY_REPOS" ]; then
+      printf 'PENDING\tfleet\tsecurity: push-protection\tfleet|security|push-protection|NO_PUBLIC_REPOS\tNAMED STOP [NO_PUBLIC_REPOS] the owner repo list held no public repo; zero read is not protected.\n'
+    elif [ "$checked" -gt 0 ] && [ "$worry" -eq 0 ]; then
+      printf 'GREEN\tfleet\tsecurity: push-protection\tfleet|security|push-protection|OK\t%s public repos read, push protection on in every one\n' "$checked"
+    fi
+  else
+    printf 'PENDING\tfleet\tsecurity: push-protection\tfleet|security|push-protection|%s\tNAMED STOP [PUSH_PROTECTION_UNREAD] the owner repo list could not be read (%s); unknown, not protected.\n' "$fleet" "$fleet"
+  fi
+fi
 exit 0

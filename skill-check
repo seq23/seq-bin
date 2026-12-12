@@ -55,12 +55,14 @@ const DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year
 class Stop extends Error { constructor(code, reason, msg) { super(`NAMED STOP [${reason}] ${msg}`); this.code = code; } }
 
 // ---------- usage ----------
-const argv = process.argv.slice(2);
+// Parsed only when run as a command: claude-scout --quarterly requires this file for installedSkills() and rank().
 let only = null, rankOnly = false;
-for (let i = 0; i < argv.length; i++) {
-  if (argv[i] === "--rank") rankOnly = true;
-  else if (argv[i] === "--only" && argv[i + 1]) only = new Set(argv[++i].split(",").map((s) => s.trim()).filter(Boolean));
-  else { console.error("usage: skill-check [--only skill,skill] | --rank"); process.exit(64); }
+function parseArgs(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--rank") rankOnly = true;
+    else if (argv[i] === "--only" && argv[i + 1]) only = new Set(argv[++i].split(",").map((s) => s.trim()).filter(Boolean));
+    else { console.error("usage: skill-check [--only skill,skill] | --rank"); process.exit(64); }
+  }
 }
 
 // ---------- ranking: Skill tool calls in the transcripts ----------
@@ -267,6 +269,8 @@ function writeReport(file, { fatal, results = [], ranked = {}, notCovered = [], 
   return { checked, right, wrong, unchecked, wrongSkills, census };
 }
 
+module.exports = { installedSkills, rank };
 if (require.main === module) {
+  parseArgs(process.argv.slice(2));
   main().then((c) => process.exit(c), (e) => { console.error(e.message); process.exit(e.code ?? 1); });
 }

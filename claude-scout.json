@@ -1,0 +1,13 @@
+{
+  "_what": "claude-scout's public sources (task 31, her go 12 Dec 2026). Weekly: Claude release notes, Anthropic's release and skills repos, new anthropics repos, and new community Claude skill and agent repos found by GitHub repository search. Every source is public and read-only; nothing here needs a key. Edit this file to add or drop a source; claude-scout reads it every run.",
+  "releaseNotes": [
+    { "id": "claude-platform", "label": "Claude Platform release notes", "url": "https://platform.claude.com/docs/en/release-notes/overview.md" }
+  ],
+  "releaseRepos": ["anthropics/claude-code", "anthropics/claude-agent-sdk-typescript", "anthropics/claude-agent-sdk-python"],
+  "skillRepos": ["anthropics/skills", "anthropics/claude-plugins-official", "anthropics/knowledge-work-plugins"],
+  "newRepoOrgs": ["anthropics"],
+  "searches": ["claude skills", "claude code agent", "topic:claude-skills", "topic:agent-skills", "topic:claude-code"],
+  "minStars": 25,
+  "maxCandidates": 30,
+  "lookbackDays": 8
+}

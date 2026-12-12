@@ -203,6 +203,9 @@ jobs:
       # 27 Nov 2026 (her item 3): the weekly skill check. A limit, sign-out or empty answer is never a pass; 0 asks is exit 2.
       - name: skill-check passes only a right load, and an outage or 0 asks is never a pass
         run: ./tests/test-skill-check.sh
+      # 12 Dec 2026 (task 31): the weekly Claude scout and the quarterly skills check.
+      - name: claude-scout cards only new finds, and an outage, a missing card or an unread source is never a pass
+        run: ./tests/test-claude-scout.sh && ./claude-scout --self-test
 
       - name: chatgpt-searches counts only a captured Temporary Chat; an outage or 0 questions is never a pass
         run: ./tests/test-chatgpt-searches.sh

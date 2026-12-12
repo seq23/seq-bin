@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- skills-quarterly = `claude-scout --quarterly` (task 31, her go 12 Dec 2026): 01:00 Central on 1 Jan, 1 Apr, 1 Jul and
+     1 Oct, proposes keep or replace for every skill in ~/.claude/skills and any skill to add (from skill loads, the weekly
+     skill-check result, Anthropic's official skills and the quarter's scout cards), for her monthly review that day.
+     Writes ~/Work/tasks/logs/skills-quarterly/<Central date>.md and files one seq-bin issue. It never edits a skill.
+     HEAVY class (inside the Mac's 22:00-07:00 window): install-launchd.sh moves the Hour to the Mac's zone and wraps it in
+     `mac-window run HEAVY` from the boss-os Schedule row com.seq.skills-quarterly. Versioned copy: ~/bin/launchd; install
+     with ~/bin/install-launchd.sh com.seq.skills-quarterly. -->
+<dict>
+	<key>Label</key>
+	<string>com.seq.skills-quarterly</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/zsh</string>
+		<string>-lc</string>
+		<string>/Users/sequoiataylor/bin/claude-scout --quarterly</string>
+	</array>
+	<key>StartCalendarInterval</key>
+	<array>
+		<dict><key>Month</key><integer>1</integer><key>Day</key><integer>1</integer><key>Hour</key><integer>1</integer><key>Minute</key><integer>0</integer></dict>
+		<dict><key>Month</key><integer>4</integer><key>Day</key><integer>1</integer><key>Hour</key><integer>1</integer><key>Minute</key><integer>0</integer></dict>
+		<dict><key>Month</key><integer>7</integer><key>Day</key><integer>1</integer><key>Hour</key><integer>1</integer><key>Minute</key><integer>0</integer></dict>
+		<dict><key>Month</key><integer>10</integer><key>Day</key><integer>1</integer><key>Hour</key><integer>1</integer><key>Minute</key><integer>0</integer></dict>
+	</array>
+	<key>StandardOutPath</key>
+	<string>/Users/sequoiataylor/Library/Logs/skills-quarterly.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/sequoiataylor/Library/Logs/skills-quarterly.log</string>
+</dict>
+</plist>

@@ -50,7 +50,12 @@ export function claimsDone(text) {
 export function doneProblems(text, state) {
   if (!claimsDone(text)) return [];
   const out = [];
-  if (state.unsaved?.length) out.push(`DONE_UNSAVED: you say done but ${state.unsaved.join(', ')} has unsaved changes (git status --short is not empty): save them in a PR or discard them on purpose, or say what is not done.`);
+  // A dirty checkout the reply names (its full path, or a .wt-* worktree folder name, e.g. another agent's worktree listed as
+  // still building) is accounted for, not hidden: only unnamed dirty checkouts stop the reply.
+  const body = String(text || '');
+  const base = (d) => String(d).split('/').filter(Boolean).pop() || '';
+  const unsaved = (state.unsaved || []).filter((d) => !body.includes(d) && !(/^\.wt-/.test(base(d)) && body.includes(base(d))));
+  if (unsaved.length) out.push(`DONE_UNSAVED: you say done but ${unsaved.join(', ')} has unsaved changes (git status --short is not empty): save them in a PR or discard them on purpose, or say what is not done.`);
   if (state.red?.length) out.push(`DONE_RED: you say done but main's latest CI run failed in ${state.red.join(', ')}: fix main first, or say it is red.`);
   return out;
 }
@@ -187,6 +192,9 @@ async function selfTest() {
   ok(doneProblems('- Site editor: not finished. Work in progress is in /x.\n✅ nothing needed from you', { unsaved: ['/x'], red: [] }).length === 0, 'a negated done word is not a done claim');
   ok(doneProblems('PR #9 landed. Other job: not finished.\n✅ nothing needed from you', { unsaved: ['/x'], red: [] })[0]?.startsWith('DONE_UNSAVED'), 'a real done claim beside a negated one is still caught');
   ok(doneProblems('Reading now.\n✅ nothing needed from you', { unsaved: ['/x'], red: [] }).length === 0, 'the last-line ✅ alone is not a done claim');
+  ok(doneProblems('PR #9 landed. Still building: .wt-noelle-launch (Noelle builder).\n✅ nothing needed from you', { unsaved: ['/Users/q/GitHub/.wt-noelle-launch'], red: [] }).length === 0, 'a dirty worktree the reply names is accounted for');
+  ok(doneProblems('boss-os #852 landed.\n✅ nothing needed from you', { unsaved: ['/Users/q/GitHub/boss-os'], red: [] })[0]?.startsWith('DONE_UNSAVED'), 'a repo name in passing does not excuse its dirty main checkout');
+  ok(doneProblems('PR #9 landed. Still building: .wt-noelle-launch.\n✅ nothing needed from you', { unsaved: ['/Users/q/GitHub/.wt-noelle-launch', '/Users/q/GitHub/.wt-other'], red: [] })[0]?.includes('.wt-other'), 'an unnamed dirty worktree still stops the reply');
   // LIVE_CLAIM (her words 10 Dec 2026). A fixed map, proof list, clock and judge: no network, no model, no ~/GitHub.
   const list = [{ name: 'SPRY AI Blueprint', unit: 'we-keep-you-spry', aliases: ['WKYS', 'We Keep You Spry', 'SPRY AI Blueprint'] }, { name: 'KeepMyProof Plus', unit: 'keepmyproof', aliases: ['KeepMyProof', 'KMP'] }];
   const proofs = { 'we-keep-you-spry': 'https://wkys.test/api/health/real-sale' };

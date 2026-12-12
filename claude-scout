@@ -39,7 +39,7 @@
 //
 // Exit: 0 done · 2 nothing to judge against (dedupe files, skills dir) or config unreadable · 9 the model run did not
 //   complete · 64 usage · 75 a source, the model or a find could not be checked (the next run retries).
-// Scheduled by launchd/com.seq.claude-scout.plist (Sunday 22:00 Central) and launchd/com.seq.skills-quarterly.plist
+// Scheduled by launchd/com.seq.claude-scout.plist (Sunday 22:10 Central) and launchd/com.seq.skills-quarterly.plist
 // (01:00 Central on 1 Jan, 1 Apr, 1 Jul, 1 Oct), both HEAVY (mac-window, from their boss-os Schedule rows).
 // Docs read for this file: https://docs.github.com/en/rest/search/search (repo search, 30/min authenticated),
 // https://docs.github.com/en/search-github/searching-on-github/searching-for-repositories (created:, stars:, topic:),

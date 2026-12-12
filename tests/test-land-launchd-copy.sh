@@ -32,4 +32,13 @@ out="$(run "$T/.wt-fix")"; grep -q "STOPPED: .*$T/bin is on side" <<<"$out" || {
 g -C "$T/bin" checkout -q main; echo hers > "$T/bin/land.sh"
 out="$(run "$T/.wt-fix")"; grep -q 'uncommitted local edits' <<<"$out" || { echo "FAIL: overlap not stopped: $out"; exit 1; }
 [ "$(cat "$T/bin/land.sh")" = hers ] || { echo "FAIL: her uncommitted edit was touched"; exit 1; }
-echo "test-land-launchd-copy: 4 cases passed — the launchd copy is the main checkout, wherever land runs"
+# 5. A second clone of the same repo (~/GitHub/seq-bin beside ~/bin): land run from its worktree fast-forwards ~/bin,
+#    which is what launchd and the hooks run (11 Dec 2026: #309 left ~/bin one PR behind).
+g -C "$T/bin" checkout -q -- land.sh; g -C "$T/bin" merge -q --ff-only origin/main
+git clone -q "$T/origin.git" "$T/other"; g -C "$T/other" worktree add -q "$T/.wt-other" -b other
+echo four > "$T/.wt-other/land.sh"; g -C "$T/.wt-other" commit -q -am four; g -C "$T/.wt-other" push -q origin other:main
+out="$( (cd "$T/.wt-other" && git fetch -q origin main && HOME="$T" NAME=seq-bin DEPLOY="" SELF="is the launchd copy" PR=8 \
+  bash -c 'say(){ echo "$*"; }; die(){ echo "STOPPED: $*"; exit 1; }; '"$BLOCK"' ; echo "FELL THROUGH"') 2>&1 || true)"
+grep -q "^LANDED.*$T/bin is at" <<<"$out" || { echo "FAIL: second clone: ~/bin not named as the live copy: $out"; exit 1; }
+[ "$(cat "$T/bin/land.sh")" = four ] || { echo "FAIL: second clone: ~/bin was not fast-forwarded"; exit 1; }
+echo "test-land-launchd-copy: 5 cases passed — the launchd copy (~/bin when it is a clone of the same repo, else the main checkout) is fast-forwarded, wherever land runs"

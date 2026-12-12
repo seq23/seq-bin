@@ -79,6 +79,9 @@ jobs:
       # 22 Nov 2026: two overlapping local deploys filled the disk and both STOPPED over no error.
       - name: land's local release step names its error, runs one at a time, never on a full disk
         run: ./tests/test-land-local-ship.sh
+      # 11 Dec 2026: the unknown-flag message's unescaped quotes ran `buyer:` and `her` as commands.
+      - name: land's unknown-flag stop runs nothing else
+        run: ./tests/test-land-unknown-flag.sh
       - name: pass-line posts only a sign-off land will read, through land's own parser
         run: ./tests/test-pass-line.sh
       - name: the Open Loops mirror hook rebuilds only after Open Loops changes and is never silent on an outage

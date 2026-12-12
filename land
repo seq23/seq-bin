@@ -163,7 +163,7 @@ for a in "$@"; do
     --run-e2e) RUN_E2E=1 ;;
     --owner=*) OWNER_WORDS="${a#--owner=}" ;;
     -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    --*) die "unknown flag $a (land [<pr>] --reads="expert: … | buyer: … | lawyer: …" [--owner="<her words>"] | land --check [<pr>] | land --promote [<repo>] [--run-e2e])" ;;
+    --*) die "unknown flag $a (land [<pr>] --reads=\"expert: … | buyer: … | lawyer: …\" [--owner=\"<her words>\"] | land --check [<pr>] | land --promote [<repo>] [--run-e2e])" ;;
     *) if [ "$MODE" = promote ]; then TARGET="$a"; else PR="$a"; fi ;;
   esac
 done

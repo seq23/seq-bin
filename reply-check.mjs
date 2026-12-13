@@ -15,7 +15,7 @@
 //                 reads the meaning only when a sold product without a PASS today is named. The proof URLs are in
 //                 real-sale-proof.json beside this file: GET <url> -> {"ok": true|false, "checked_at": "<ISO>"}.
 // Usage: hook (JSON on stdin) | reply-check.mjs --self-test | reply-check.mjs --judge (internal: one model read)
-import { mkdtempSync, readFileSync, realpathSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -111,7 +111,8 @@ async function judgeChild() {
   const { text, names } = JSON.parse(readFileSync(0, 'utf8'));
   const { readAnyModel } = await import(ANY_MODEL());
   // private: the reply may quote client or deal text, so no free lane ever reads it (fail closed in any-model).
-  const r = await readAnyModel({ worker: 'reply-check', kind: '3', private: true, instruction: JUDGE_INSTRUCTION(names), source: text, json: { schema: JUDGE_SCHEMA }, maxOutputTokens: 300 }, process.env);
+  // onlyLanes: keep this short Stop-hook judge on Claude Haiku (seat, then capped API) so it never burns Antigravity quota or floods its conversation list.
+  const r = await readAnyModel({ worker: 'reply-check', kind: '3', private: true, onlyLanes: ['claude_seat', 'claude_api'], instruction: JUDGE_INSTRUCTION(names), source: text, json: { schema: JUDGE_SCHEMA }, maxOutputTokens: 300 }, process.env);
   let open = null;
   if (r?.status === 'ok') { try { const a = JSON.parse(String(r.text).replace(/^[^{]*/, '').replace(/[^}]*$/, '')).open_for_sale; if (Array.isArray(a)) open = a.filter((n) => Number.isInteger(n) && n >= 1 && n <= names.length).map((n) => n - 1); } catch {} }
   process.stdout.write(JSON.stringify({ open }) + '\n');
@@ -246,6 +247,10 @@ async function selfTest() {
   ok(hardOnly('{"verdict":"PASS","agent":"a91840c52a5ea738d"}') === '', 'REPLY_CHECK_HARD_ONLY=1: a soft-only problem (no last line, an id) is let through untouched, first pass');
   ok(/"decision":"block".*LIVE_CLAIM/.test(hardOnly('WKYS is live and taking payments.')), 'REPLY_CHECK_HARD_ONLY=1: a live claim is still refused');
   ok(/"decision":"block".*LAST_LINE/.test(given('{"verdict":"PASS"}', false)), 'without the flag the same soft problem still sends it back');
+  const subDir = join(dir, 'subagents'); mkdirSync(subDir, { recursive: true });
+  writeFileSync(join(subDir, 'agent-1.jsonl'), JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'WKYS is live and taking payments.' }] } }));
+  const subOut = execFileSync(process.execPath, [fileURLToPath(import.meta.url)], { input: JSON.stringify({ transcript_path: join(subDir, 'agent-1.jsonl'), stop_hook_active: false }), encoding: 'utf8', env: { ...process.env, QG_MAP: join(dir, 'map.json'), REPLY_CHECK_PROOFS: join(dir, 'proofs.json'), REPLY_CHECK_ANY_MODEL: join(dir, 'model.mjs') } });
+  ok(subOut === '', 'subagent transcripts are skipped (internal turns never go directly to her)');
   const imported = execFileSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(import.meta.url)}); console.log('imported')`], { input: '', encoding: 'utf8' });
   ok(imported.includes('imported'), 'importing the module never runs the hook');
   const cfg = readProofConfig(join(HERE, 'real-sale-proof.json'));
@@ -260,6 +265,8 @@ else if (process.argv[2] === '--self-test') await selfTest();
 else if (process.argv[2] === '--judge') await judgeChild();
 else {
   let input = {}; try { input = JSON.parse(readFileSync(0, 'utf8') || '{}'); } catch { process.exit(0); }
+  // Subagent Stop hooks return to the parent coordinator, never directly to her: skip them so internal turns do not fire the judge.
+  if (input.agent_id || /(^|[\\/])subagents[\\/]/.test(String(input.transcript_path || ''))) process.exit(0);
   // Codex's Stop hook, and ai-run's agy bridge (ai-run-gates.mjs), hand the answer itself; Claude hands its transcript.
   let reply = typeof input.last_assistant_message === 'string' ? input.last_assistant_message : null;
   if (reply === null) { let tr = ''; try { tr = readFileSync(input.transcript_path, 'utf8'); } catch { process.exit(0); } reply = lastReply(tr); }

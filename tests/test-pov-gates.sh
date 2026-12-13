@@ -54,6 +54,48 @@ out="$(QG_MODEL_CMD="$YES" node pov-gates.mjs customer-read --file "$WORK" --sta
 out="$(QG_MODEL_CMD="$YES" node pov-gates.mjs customer-read --file "$T/none.txt" --stakes copy)"; want 75 $? "unreadable work is unknown"
 out="$(QG_MODEL_CMD="$YES" node pov-gates.mjs customer-read --file "$WORK" --stakes lots)"; want 75 $? "an unknown stakes word is unknown"
 
+# ---- the SEND GATES (rule auto-send-after-gates): expert, quality, buyer, legal on the exact post, in order ----
+mkdir -p "$T/cards"; for c in growth copy-outreach legal-counsel-panel; do echo "# the $c card" > "$T/cards/$c.md"; done
+export QG_CARDS_DIR="$T/cards" SG_SEEN="$T/sg-seen"; printf 'photo one' > "$T/p.jpg"; P="$T/post.json"
+post(){ node -e 'const [f,photo,extra]=process.argv.slice(1);require("fs").writeFileSync(f,JSON.stringify({channel:"Facebook group post",business:"Porch",dest:"https://www.facebook.com/groups/a/",rules:"be kind",text:"We set up this porch in Lakeland last week.",photo,facts:"- true",expert:"THE-EXPERT",expert_card:"growth",buyer:"THE-BUYER",...JSON.parse(extra||"{}")}))' "$P" "$T/p.jpg" "${1:-}"; }
+# the stand-in model names the gate it was asked to be, then answers what SG_<gate> says (default: a sound pass)
+cat > "$T/sg.sh" <<'M'
+p=$(cat); case "$p" in *THE-EXPERT*) g=expert;; *"copy chief"*) g=quality;; *THE-BUYER*) g=buyer;; *"general counsel on this card"*) g=legal;; *) g=other;; esac
+echo "$g" >> "$SG_SEEN"; case "$p" in *"against the playbook and rulings"*OUR-PLAYBOOK*|*OUR-PLAYBOOK*"against the playbook and rulings"*) echo "$g" >> "$SG_SEEN.book";; esac; eval "v=\${SG_$g:-pass}"
+q="We set up this porch in Lakeland"
+case "$v" in die) exit 1;; empty) exit 0;; junk) echo 'looks good to me, pass';; noquote) echo '{"verdict":"pass","why":"fine","quote":"words that are not there"}';; *) printf '{"verdict":"%s","why":"the %s reason","quote":"%s"}\n' "$v" "$g" "$q";; esac
+M
+sg(){ : > "$SG_SEEN"; out="$(QG_MODEL_CMD="sh $T/sg.sh" node pov-gates.mjs send-gates --file "$P" --out "$T/rec.json")"; rc=$?; seen="$(tr '\n' ' ' < "$SG_SEEN")"; }
+chk(){ out="$(node pov-gates.mjs send-gates-check --file "$P" --record "${1:-$T/rec.json}")"; rc=$?; }
+post '{"playbook":"OUR-PLAYBOOK"}'; rm -f "$SG_SEEN.book"; sg; want 0 $rc "a post with a playbook runs"; want expert "$(cat "$SG_SEEN.book" 2>/dev/null)" "the expert judges against the business's own playbook"
+post; sg; want 0 $rc "four passes is PASS"; want 'expert quality buyer legal ' "$seen" "the gates run in her order, each once"
+chk; want 0 $rc "the passed post may go out"
+for g in expert quality buyer legal; do
+  for v in hold:1 unsure:75 die:75 empty:75 junk:75 noquote:75; do
+    export "SG_$g=${v%:*}"; post; sg; want "${v#*:}" $rc "$g answering ${v%:*} is never a pass"; chk; want 1 $rc "a post $g answered ${v%:*} on may not go out"; unset "SG_$g"
+  done
+done
+export SG_expert=hold; sg; want 'expert ' "$seen" "a hold stops there: later gates never run, and the held gate is not asked again"; has 'HELD — expert: the expert reason' "$out" "the hold carries its reason"; unset SG_expert
+post; sg; post '{"text":"We set up this porch in Lakeland last week. Guaranteed!"}'; chk; want 1 $rc "text edited after passing is held"; has 'changed after the gates passed' "$out" "and says why"
+post '{"dest":"https://www.facebook.com/groups/b/"}'; chk; want 1 $rc "a pass for one group is not a pass for another"
+post; printf 'photo two' > "$T/p.jpg"; chk; want 1 $rc "a photo swapped after passing is held"; printf 'photo one' > "$T/p.jpg"; chk; want 0 $rc "(the same photo passes again)"
+chk "$T/no-record.json"; want 1 $rc "a post with no record is held"
+node -e 'const r=require(process.argv[1]);r.gates.pop();require("fs").writeFileSync(process.argv[2],JSON.stringify(r))' "$T/rec.json" "$T/short.json"; chk "$T/short.json"; want 1 $rc "a record with no legal read is held, whatever its verdict word says"; has 'legal' "$out" "and names the missing gate"
+rm "$T/cards/legal-counsel-panel.md"; sg; want 75 $rc "no counsel card: the legal read did not happen, so the post is held"; echo "# card" > "$T/cards/legal-counsel-panel.md"
+post '{"photo":"/nowhere/p.jpg"}'; sg; want 75 $rc "a photo that cannot be read holds the post"; want '' "$seen" "with no model asked"
+post '{"buyer":""}'; sg; want 75 $rc "a post that names no buyer is held"
+out="$(node pov-gates.mjs send-gates --file "$T/none.json")"; want 75 $? "an unreadable post file is held"
+# the real path: ai-run is asked for Claude on the plan only, and the photo run may open that one file and nothing else
+cat > "$T/airun" <<'M'
+#!/bin/sh
+cat > /dev/null; echo "bare=$AI_RUN_BARE credit=$AI_RUN_NO_CREDIT mcp=$AI_RUN_MCP args=$AI_RUN_CLAUDE_ARGS" >> "$SG_SEEN"
+echo '{"verdict":"pass","why":"ok","quote":"We set up this porch in Lakeland"}'
+M
+chmod +x "$T/airun"; post; : > "$SG_SEEN"; QG_AI_RUN="$T/airun" node pov-gates.mjs send-gates --file "$P" >/dev/null; want 0 $? "the ai-run path passes a sound post"
+want 4 "$(grep -c "bare= credit=1 mcp=none args=--tools Read --allowedTools=Read(/$T/p.jpg) --setting-sources=\$" "$SG_SEEN")" "each read with a photo has the Read tool for that file alone, credit off"
+post '{"photo":null}'; : > "$SG_SEEN"; QG_AI_RUN="$T/airun" node pov-gates.mjs send-gates --file "$P" >/dev/null; want 4 "$(grep -c '^bare=1 credit=1' "$SG_SEEN")" "with no photo each read is bare"
+unset QG_CARDS_DIR
+
 # ---- scored agent test sets (Noelle, Simone) ----
 for a in noelle simone; do out="$(./agent-score $a)"; want 0 $? "$a's test set scores 100%"; has "^$a: 5/5$" "$out" "$a prints her score"; done
 node -e 'const d=require("./agent-tests/noelle.json");d.cases[2].expect="run";console.log(JSON.stringify(d))' > "$T/broken.json"

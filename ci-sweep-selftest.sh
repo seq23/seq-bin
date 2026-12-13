@@ -262,7 +262,7 @@ else
   if out="$("$DAILY_SUITE" "$BIN" 2>&1)"; then
     n="$(printf '%s\n' "$out" | grep -oE '[0-9]+ assertion\(s\) executed' | grep -oE '^[0-9]+')"
     examined_fixtures=$((examined_fixtures + ${n:-0}))
-    ok "daily suite: ${n:-?} assertions — parks per repo, rounds while progress, merges only verified green"
+    ok "daily suite: ${n:-?} assertions — parks per repo, rounds while progress, lists only verified green for the hand read"
   else
     bad "daily suite failed:"; printf '%s\n' "$out" | grep -E '^  x|FAILED' | sed 's/^/      /'
   fi

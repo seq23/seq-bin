@@ -6,9 +6,10 @@
 #   · a PARKED repo does not end the run; the other red repos are still worked;
 #   · rounds continue while they make progress (past two), and the run is STUCK
 #     only after two CONSECUTIVE rounds without progress;
-#   · the sweep merges only PRs whose checks IT read green — `land` where land
-#     knows the repo, `gh pr merge --merge --delete-branch` otherwise — never a
-#     rejected, suspect, parked-repo or failing-check PR;
+#   · the sweep merges NOTHING and starts no land (13 Dec 2026, seq-bin 304: the real
+#     land refuses any land without a person's written reads). A PR whose checks IT read
+#     green is listed as waiting for the hand read, never a rejected, suspect,
+#     parked-repo or failing-check PR; one landed by hand meanwhile is read back;
 #   · every round is ONE `codex exec` through the real ~/bin/ai-run --role worker, and claude is
 #     never run (owner ruling 3 Nov 2026); a Codex usage limit ends the run UNFINISHED, no claude;
 #   · every run ends with one banner; issues only for parked/stuck repos and
@@ -23,7 +24,7 @@
 #
 # RULE 0: zero assertions executed is NOT a pass. One assertion is proven
 # negatively: with the checks gate neutralised, the failing-check PR must get
-# merged, or the assertion was never reading the gate.
+# listed, or the assertion was never reading the gate.
 
 set -uo pipefail
 # THE CLOCK IS PINNED TO MIDDAY (30 Oct 2026, seq-bin #43): scenario 8a's resume rebuilds a stop-by
@@ -158,10 +159,6 @@ case "$1 $2" in
       *mergeCommit*) [ -f "$FAKE_DIR/merged-$repo-$3" ] && echo "sha$3$repo" ;;
       *headRefOid*)  echo "head$3" ;;
     esac; exit 0 ;;
-  "pr merge")
-    [ -f "$FAKE_DIR/merge-refuse" ] && { echo "GraphQL: Pull request is not mergeable" >&2; exit 1; }
-    : > "$FAKE_DIR/merged-$repo-$3"
-    grep -vE "^$repo	$3	" "$FAKE_DIR/open-prs" > "$FAKE_DIR/open-prs.t"; mv "$FAKE_DIR/open-prs.t" "$FAKE_DIR/open-prs"; exit 0 ;;
   "run list") printf 'completed\tsuccess\n'; exit 0 ;;
   "workflow run")
     [ -f "$FAKE_DIR/no-dispatch" ] && { echo "HTTP 422: Workflow does not have 'workflow_dispatch' trigger" >&2; exit 1; }
@@ -177,21 +174,16 @@ case "$NAME" in
   *) echo "no route"; exit 1 ;;
 esac
 echo "$PWD land $*" >> "$FAKE_DIR/land-calls.log"
-[ -f "$FAKE_DIR/merge-refuse" ] && { echo "REFUSED: not mergeable"; exit 1; }
-# "could not verify" N times first (land's rc 75: GitHub did not answer, nothing merged)
-n="$(cat "$FAKE_DIR/land-unverified" 2>/dev/null || echo 0)"
-if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$FAKE_DIR/land-unverified"; echo "STOPPED: could not verify (network)"; exit 75; fi
-: > "$FAKE_DIR/merged-$NAME-$1"
-grep -vE "^$NAME	$1	" "$FAKE_DIR/open-prs" > "$FAKE_DIR/open-prs.t"; mv "$FAKE_DIR/open-prs.t" "$FAKE_DIR/open-prs"
-echo "LANDED — #$1"
+exec "$REAL_LAND" "$@"   # the real lander: with no reads it refuses, which is what every land of the sweep's met
 SH
+export REAL_LAND="$ROOT/land"
 printf '#!/bin/bash\nexit 0\n' > "$BIN/security"
 # The probe replays a sequence, one entry per call; the last entry repeats.
 cat > "$TMP/probe.sh" <<'SH'
 #!/bin/bash
 n="$(cat "$FAKE_DIR/probe-n" 2>/dev/null || echo 0)"
 if [ "${CI_SWEEP_PROBE_PURPOSE:-}" = worked ]; then
-  # A probe taken between a round and its merge pass reads main AS IT IS NOW: the
+  # A probe taken between a round and its PR pass reads main AS IT IS NOW: the
   # probe-now override when the scenario sets one, else the last state the sequence
   # reported. It never consumes a sequence entry.
   echo "${CI_SWEEP_ONLY_REPOS:-*}" >> "$FAKE_DIR/worked-probes.log"
@@ -201,6 +193,12 @@ if [ "${CI_SWEEP_PROBE_PURPOSE:-}" = worked ]; then
   CI_SWEEP_PROBE_PURPOSE="" FAKE_PROBE_MODE="$mode" "$0" | if [ -n "${CI_SWEEP_ONLY_REPOS:-}" ]; then
     awk -F'\t' -v only=" $CI_SWEEP_ONLY_REPOS " 'index(only, " " $2 " ")'; else cat; fi
   exit "${PIPESTATUS[0]}"
+fi
+# A person lands the PRs named in hand-land ("<repo> <num>" a line) between the first pass and the next probe.
+if [ -z "${FAKE_PROBE_MODE:-}" ] && [ "$n" -ge 1 ] && [ -f "$FAKE_DIR/hand-land" ]; then
+  while read -r repo num; do
+    : > "$FAKE_DIR/merged-$repo-$num"; grep -vE "^$repo	$num	" "$FAKE_DIR/open-prs" > "$FAKE_DIR/open-prs.t"; mv "$FAKE_DIR/open-prs.t" "$FAKE_DIR/open-prs"
+  done < "$FAKE_DIR/hand-land"; rm -f "$FAKE_DIR/hand-land"
 fi
 if [ -n "${FAKE_PROBE_MODE:-}" ]; then mode="$FAKE_PROBE_MODE"; else
 echo $((n + 1)) > "$FAKE_DIR/probe-n"
@@ -247,7 +245,7 @@ LOGS="$TMP/logs"; LEDGER="$LOGS/state/outcomes.tsv"; CARRY="$LOGS/state/carryove
 
 # setup <probe-seq...> — fresh fakes for one scenario
 setup() {
-  printf '%s\n' "$@" > "$TMP/probe-seq"; rm -f "$TMP/probe-n" "$TMP"/merged-* "$TMP"/checks-* "$TMP/audit-called" "$TMP/merge-refuse" "$TMP/no-dispatch" "$TMP/land-unverified" "$TMP/probe-now" "$TMP/audit-repos"
+  printf '%s\n' "$@" > "$TMP/probe-seq"; rm -f "$TMP/probe-n" "$TMP"/merged-* "$TMP"/checks-* "$TMP/audit-called" "$TMP/hand-land" "$TMP/no-dispatch" "$TMP/probe-now" "$TMP/audit-repos"
   : > "$TMP/open-prs"; : > "$TMP/worked-probes.log"; : > "$TMP/gh-calls.log"; : > "$TMP/codex-args.log"; : > "$TMP/claude-calls.log"; : > "$TMP/land-calls.log"; : > "$TMP/ai-run.log"; : > "$TMP/agy-calls.log"; : > "$TMP/round-engine-caps.log"; : > "$TMP/gh-share-env.log"
   echo clean > "$TMP/audit-mode"; echo fixed > "$TMP/codex-mode"; echo fail > "$TMP/claude-mode"; echo out > "$TMP/agy-mode"
 }
@@ -261,10 +259,12 @@ sweep() { # sweep <run-id> [ENV=VAL ...]
       CI_SWEEP_AI_RUN_BIN="$ROOT/ai-run" AI_RUN_LOG="$TMP/ai-run.log" AI_RUN_VAULT_REPO="$TMP/no-boss-os" \
       CLAUDE_CODE_OAUTH_TOKEN="sk-ant-oat01-FAKE-sweep-test-only-5c1e9b" \
       AI_RUN_AGY_BIN="$BIN/agy" AI_RUN_AGY_USAGE_SECS=5 \
-      CI_SWEEP_LAND_BIN="$TMP/land" CI_SWEEP_POLL_SECS=1 CI_SWEEP_LAND_AGAIN_SECS=0 \
+      CI_SWEEP_LAND_BIN="$TMP/land" CI_SWEEP_POLL_SECS=1 \
       CI_SWEEP_GITHUB_DIR="$TMP/github" CI_SWEEP_RUN_ID="$id" \
       "$@" "$SWEEP" >"$TMP/$id.out" 2>&1
 }
+waits() { grep -qE "^$2	$3	https://github.com/seq23/$2/pull/$3	" "$LOGS/$1.d/waiting-hand-read.tsv" 2>/dev/null; }   # run repo num: listed for the hand read
+no_merge() { [ ! -s "$TMP/land-calls.log" ] && ! grep -q '^pr merge' "$TMP/gh-calls.log"; }
 last_verdict() { awk -F'\t' 'END{print $3}' "$LEDGER" 2>/dev/null; }
 last_line() { tail -1 "$LOGS/$1.log"; }
 rounds() { grep -c . "$TMP/codex-args.log"; }
@@ -294,11 +294,12 @@ sweep run-seen-failure CI_SWEEP_NEW_FAILURES_ONLY=1
 check "unchanged failure stays visible without a Codex call" eval '[ "$(rounds)" -eq 0 ] && grep -q "Previously investigated failures" "$LOGS/run-seen-failure.log"'
 
 # =============================================================================
-echo "=== 2. a PARKED repo does not end the run; the others are fixed and merged ==="
+echo "=== 2. a PARKED repo does not end the run; the others are fixed and listed ==="
 setup red-ab red-a2b red-b
 echo park-beta > "$TMP/codex-mode"
 printf 'alpha\t7\tfix/a\tFix alpha\nalpha\t9\tfix/a2\tClaims green\nbeta\t8\tfix/b\tHalf of beta\n' > "$TMP/open-prs"
 echo pass > "$TMP/checks-alpha-7"; printf 'pass\nfail\n' > "$TMP/checks-alpha-9"; echo pass > "$TMP/checks-beta-8"
+echo "alpha 7" > "$TMP/hand-land"
 sweep run-park; rc=$?
 check "ends MAIN-RED-BLOCKED once only parked repos are red (rc=$rc)" [ "$(last_verdict)" = "MAIN-RED-BLOCKED" ]
 check "beta was parked with its reason" grep -q 'PARKED beta on her decision: rotate the BETA_API_KEY' "$LOGS/run-park.log"
@@ -308,12 +309,14 @@ check "round 2's brief lists beta as PARKED, not to be worked" grep -q 'PARKED �
 work_block() { awk '/^## Red lanes to work/{f=1; next} /^## /{f=0} f' "$LOGS/run-park.d/carryover-2.md"; }
 check "round 2's work list holds alpha" grep -qE $'^RED\talpha' <(work_block)
 absent "…and not beta's lanes" grep -qE $'^RED\tbeta' <(work_block)
-check "alpha#7 (checks green, read by the sweep) landed with land, never gh pr merge" eval 'grep -q "$TMP/github/alpha land 7" "$TMP/land-calls.log" && ! grep -q "^pr merge" "$TMP/gh-calls.log"'
+check "alpha#7 (checks green, read by the sweep) is listed as waiting for the hand read" grep -q 'alpha#7: checks green (gh pr checks) — waiting for the hand read' "$LOGS/run-park.log"
+check "…and the sweep starts no land and merges nothing" no_merge
 check "…after the sweep read its checks itself" grep -q '^pr checks 7 --repo seq23/alpha' "$TMP/gh-calls.log"
-absent "alpha#9 is NOT merged: the agent said green, gh pr checks says fail" grep -q 'alpha land 9' "$TMP/land-calls.log"
+absent "alpha#9 is NOT listed: the agent said green, gh pr checks says fail" grep -q 'alpha#9: checks green' "$LOGS/run-park.log"
 check "…and the log says why" grep -q 'alpha#9: checks are red (read with gh pr checks)' "$LOGS/run-park.log"
-absent "beta#8 is NOT merged: its repo is parked" grep -q '^pr merge 8' "$TMP/gh-calls.log"
-check "the land is read back as merged" grep -q 'alpha#7: LANDED as sha7alpha' "$LOGS/run-park.log"
+absent "beta#8 is NOT listed: its repo is parked" grep -q 'beta#8: checks green' "$LOGS/run-park.log"
+check "a land a person made meanwhile is read back from GitHub" grep -q 'alpha#7: landed by hand as sha7alpha' "$LOGS/run-park.log"
+absent "…and alpha#7 is no longer listed as waiting" waits run-park alpha 7
 check "summary: fixed alpha with its PR number" grep -q 'fixed this run: alpha (#7)' <<<"$(last_line run-park)"
 check "summary: parked beta with the decision needed" grep -q 'parked on her decision: beta — rotate the BETA_API_KEY' <<<"$(last_line run-park)"
 check "an issue is filed on beta naming the decision" grep -q 'notify:dry\] issue -> seq23/beta' "$LOGS/run-park.log"
@@ -342,7 +345,7 @@ rm -f "$TMP/codex-mode"; printf 'beta\t8\tfix/b\tFix beta\n' > "$TMP/open-prs"; 
 sweep run-noroute
 absent "beta#8 is never merged with gh pr merge (it would skip land's review gates)" grep -q '^pr merge' "$TMP/gh-calls.log"
 absent "…nor with land (no route)" grep -q 'beta land' "$TMP/land-calls.log"
-check "…the log says it was left open for her" grep -q 'beta#8: land has no route for beta — left open for her, NOT merged' "$LOGS/run-noroute.log"
+check "…the log says it was left open for her" grep -q 'beta#8: checks green, and land has no route for beta — left open for her, NOT merged' "$LOGS/run-noroute.log"
 check "…and it is listed for the morning list" grep -qE $'^beta\t8\thttps://github.com/seq23/beta/pull/8$' "$LOGS/run-noroute.d/left-no-land-route.tsv"
 
 # =============================================================================
@@ -368,41 +371,31 @@ check "…in 4 rounds" [ "$(rounds)" -eq 4 ]
 check "summary calls alpha fixed" grep -q 'fixed this run: alpha' <<<"$(last_line run-progress)"
 
 # =============================================================================
-echo "=== 5. land is the merge route where land knows the repo ==="
-setup red-g green-g
+echo "=== 5. a green fix PR WAITS for the hand read: no land is started, and every reader is told (seq-bin 304) ==="
+rm -f "$CARRY" "$LOGS/state/unfinished-prs.tsv"; setup red-g
 printf 'gamma\t5\tfix/g\tFix gamma\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-gamma-5"
+sweep run-wait; rc=$?
+check "the PR is in the list the 06:25 list reads" waits run-wait gamma 5
+check "…no land is started and nothing is merged" no_merge
+absent "…and no log line says it was landed or that land refused it" grep -qE 'LANDED|land refused|landing with' "$LOGS/run-wait.log"
+check "main is red until a person lands it: never green (rc=$rc, $(last_verdict))" eval '[ "$rc" -ne 0 ] && [ "$(last_verdict)" != MAIN-GREEN ]'
+check "the summary names it" grep -q 'green and waiting for the hand read: gamma#5' <<<"$(last_line run-wait)"
+check "round 2 is told to leave it alone" eval 'grep -A3 "WAITING for the hand read — do NOT re-work" "$LOGS/run-wait.d/carryover-2.md" | grep -q "gamma#5: Fix gamma"'
+check "it is carried to the next run" grep -q $'^gamma\t5\t' "$LOGS/state/unfinished-prs.tsv"
+rm -f "$CARRY" "$LOGS/state/unfinished-prs.tsv"; setup red-g green-g
+printf 'gamma\t5\tfix/g\tFix gamma\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-gamma-5"; echo "gamma 5" > "$TMP/hand-land"
 sweep run-land; rc=$?
-check "land 5 ran inside gamma's checkout" grep -q "$TMP/github/gamma land 5" "$TMP/land-calls.log"
-absent "…and gh pr merge was not used for it" grep -q '^pr merge 5' "$TMP/gh-calls.log"
-check "green after landing (rc=$rc)" [ "$(last_verdict)" = "MAIN-GREEN" ]
+check "landed by hand meanwhile and main green: MAIN-GREEN (rc=$rc)" [ "$(last_verdict)" = "MAIN-GREEN" ]
 check "summary: fixed gamma (#5)" grep -q 'fixed this run: gamma (#5)' <<<"$(last_line run-land)"
-
-# 26 Sep 2026, horse-legal-guide-velocity #35: a TLS timeout made land refuse a green PR and the
-# sweep left it unmerged. land's rc 75 means "GitHub did not answer, nothing merged" — land it again.
-echo "=== 5b. land that could not verify (rc 75) is landed once more, and only once ==="
-setup red-g green-g
-printf 'gamma\t5\tfix/g\tFix gamma\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-gamma-5"; echo 1 > "$TMP/land-unverified"
-sweep run-land-again; rc=$?
-check "land ran twice for gamma#5" [ "$(grep -c "$TMP/github/gamma land 5" "$TMP/land-calls.log")" -eq 2 ]
-check "the second land merged it: green (rc=$rc)" [ "$(last_verdict)" = "MAIN-GREEN" ]
-check "the log says it could not verify, not that land refused" grep -q 'land could not verify it (network/API, rc=75)' "$LOGS/run-land-again.log"
-setup red-g red-g
-printf 'gamma\t5\tfix/g\tFix gamma\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-gamma-5"; echo 99 > "$TMP/land-unverified"
-sweep run-land-unanswered
-passes="$(grep -c -- '--- merge pass after round' "$LOGS/run-land-unanswered.log")"
-finals="$(grep -c 'landing them before calling it done' "$LOGS/run-land-unanswered.log")"
-check "…a GitHub that never answers gets exactly one more land per merge pass ($passes round pass(es) + $finals final), not a loop" \
-  [ "$passes" -ge 1 ] && [ "$(grep -c "$TMP/github/gamma land 5" "$TMP/land-calls.log")" -eq $((2 * (passes + finals))) ]
-check "…reported as could-not-verify, NOT judged red" grep -q 'could not verify it twice (rc=75: GitHub did not answer)' "$LOGS/run-land-unanswered.log"
-absent "…and never as 'land refused'" grep -q 'gamma#5: land refused' "$LOGS/run-land-unanswered.log"
+check "…and nothing is left waiting" eval '[ -f "$LOGS/run-land.d/waiting-hand-read.tsv" ] && [ ! -s "$LOGS/run-land.d/waiting-hand-read.tsv" ]'
 
 # =============================================================================
-echo "=== 6. SUSPECT and failing checks are never merged ==="
+echo "=== 6. SUSPECT and failing checks are never listed ==="
 setup red-a1 green
 echo suspect > "$TMP/audit-mode"
 printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"
 sweep run-suspect
-absent "a PR the audit named SUSPECT is not merged" grep -q 'alpha land 7' "$TMP/land-calls.log"
+absent "a PR the audit named SUSPECT is not listed as waiting" waits run-suspect alpha 7
 check "…and the log says so" grep -q 'alpha#7: the audit named it SUSPECT' "$LOGS/run-suspect.log"
 
 # =============================================================================
@@ -433,7 +426,7 @@ sweep run-foreign
 check "the run is not ended on it: no MAIN-RED-TEMPFIX (got $(last_verdict))" [ "$(last_verdict)" != "MAIN-RED-TEMPFIX" ]
 check "…it says the run did not open alpha#8" grep -q 'not rejecting alpha#8: this run did not open it' "$LOGS/run-foreign.log"
 absent "…no REJECTED note on the day session's PR" grep -q '^pr comment 8' "$TMP/gh-calls.log"
-check "…this run's own green PR alpha#7 is still landed" grep -q 'land 7' "$TMP/land-calls.log"
+check "…this run's own green PR alpha#7 is still listed" waits run-foreign alpha 7
 check "…the next run gets it as a RED item" grep -q 'alpha#8: an exception handler' "$CARRY"
 check "…and an issue is filed on alpha naming it" grep -q 'notify:dry\] title: \[ci-sweep\] alpha: a pull request weakened a check' "$LOGS/run-foreign.log"
 
@@ -507,7 +500,7 @@ out="$(env PATH="$BIN:$PATH" CI_SWEEP_DRY_RUN=1 CI_SWEEP_LOG_DIR="$LOGS" CI_SWEE
 check "dry run exits 0 (rc=$rc)" [ "$rc" -eq 0 ]
 check "it names the schedule and the model" grep -q 'nightly 22:00 CT through whats-broken night.*never retries itself' <<<"$out"
 check "…the engine (her model plan, routine), its lanes read from chains.json" grep -qE 'engine: every round runs ai-run --role worker --routine, whose lanes come from boss-os chains.json: kind 2: codex agy:' <<<"$out"
-check "…and the repos round 1 would dispatch to, with their merge route" grep -q 'beta — build — merge route: gh' <<<"$out"
+check "…and the repos round 1 would dispatch to, and whether land can land them" grep -q 'beta — build — land route: none' <<<"$out"
 check "no round was run" [ "$(rounds)" -eq 0 ]
 check "no lock was taken" [ ! -d "$LOGS/.lock" ]
 
@@ -532,7 +525,7 @@ UNV="$LOGS/state/fixed-unverified.tsv"; UPR="$LOGS/state/unfinished-prs.tsv"
 rm -f "$UNV" "$UPR"
 echo "=== 15. a merged fix whose lane has not re-run is FIXED-UNVERIFIED: dispatched, then proven ==="
 setup ru-a100 ru-a100 green
-printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"
+printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"; echo "alpha 7" > "$TMP/hand-land"
 sweep run-unv-dispatch; rc=$?
 check "the lane was named FIXED-UNVERIFIED after the merge" grep -q 'lane(s) FIXED-UNVERIFIED' "$LOGS/run-unv-dispatch.log"
 check "…and dispatched on main with gh workflow run" grep -q '^workflow run build --repo seq23/alpha --ref main' "$TMP/gh-calls.log"
@@ -541,7 +534,7 @@ check "green only once the lane's new run is green (rc=$rc)" [ "$(last_verdict)"
 
 echo "=== 16. a FIXED-UNVERIFIED lane that cannot be dispatched ends MAIN-RED-UNFINISHED, never green ==="
 setup ru-a100
-printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"; : > "$TMP/no-dispatch"
+printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"; : > "$TMP/no-dispatch"; echo "alpha 7" > "$TMP/hand-land"
 sweep run-unv-stop; rc=$?
 check "verdict is MAIN-RED-UNFINISHED (rc=$rc)" [ "$(last_verdict)" = "MAIN-RED-UNFINISHED" ]
 check "…after one round: the fixed lane is not re-worked" [ "$(rounds)" -eq 1 ]
@@ -560,20 +553,21 @@ sweep run-unv-reran
 check "a lane that re-ran and failed (new run id) is plainly red and worked" [ "$(rounds)" -eq 1 ]
 check "…and the carried entry lapsed once it was green" [ ! -f "$UNV" ]
 
-echo "=== 17. a green fix PR the sweep could not merge is NOT done: MAIN-RED-UNFINISHED, resumed next run ==="
+echo "=== 17. a green fix PR nobody landed is NOT done: MAIN-RED-UNFINISHED, resumed next run ==="
 setup red-a1 green
-printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"; : > "$TMP/merge-refuse"
+printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"
 sweep run-open-pr; rc=$?
 check "every lane green + an open green fix PR is MAIN-RED-UNFINISHED, not MAIN-GREEN (rc=$rc)" [ "$(last_verdict)" = "MAIN-RED-UNFINISHED" ]
-check "it tried to land the PR twice more before calling it" [ "$(grep -c 'alpha land 7' "$TMP/land-calls.log")" -eq 3 ]
+check "…and the verdict says what it waits for" grep -q 'verdict: MAIN-RED-UNFINISHED.*a green one waits for the hand read' "$LOGS/run-open-pr.log"
+check "its checks were read once more before ending, no land started" eval 'waits run-open-pr alpha 7 && [ "$(grep -c "alpha#7: checks green" "$LOGS/run-open-pr.log")" -eq 2 ] && no_merge'
 check "the open PR is carried to the next run" grep -q $'^alpha\t7\t' "$UPR"
 check "…and named in the carryover" grep -q '  - alpha#7 (fix/a)' "$CARRY"
 setup green
-printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"
+printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"; echo "alpha 7" > "$TMP/hand-land"
 sweep run-open-pr-resume; rc=$?
 check "the next run resumes the carried PR" grep -q 'resuming 1 fix PR(s) the previous run left open: alpha#7' "$LOGS/run-open-pr-resume.log"
-check "…lands it" grep -q 'alpha land 7' "$TMP/land-calls.log"
-check "…and only then is green (rc=$rc)" [ "$(last_verdict)" = "MAIN-GREEN" ]
+check "…lists it again for the hand read" grep -q 'alpha#7: checks green (gh pr checks) — waiting for the hand read' "$LOGS/run-open-pr-resume.log"
+check "…and only once a person landed it is green (rc=$rc)" [ "$(last_verdict)" = "MAIN-GREEN" ]
 check "nothing is carried after a green run" [ ! -f "$UPR" ]
 
 echo "=== 18. a supervisor killed from outside still writes its ledger row and ends every child ==="
@@ -668,25 +662,25 @@ rm -f "$PAUSE" "$LEDGER"
 
 # 26 Oct 2026, run 2026-10-26-111708-38730: sprylabs-hpc-site was green at the probe before
 # round 1, turned red DURING it, and round 1 fixed it as #161 (checks green) — but scope came
-# only from the probe before the round, so the merge pass never considered #161. Here delta is
+# only from the probe before the round, so the PR pass never considered #161. Here delta is
 # that repo; peer is another session's repo with its own fresh PR, which must stay out.
 mid_round_setup() {
-  setup late-d green-d
+  setup late-d green-d; printf 'alpha 7\ndelta 161\n' > "$TMP/hand-land"
   echo now-d > "$TMP/probe-now"
   printf 'alpha\t7\tfix/a\tFix alpha\ndelta\t161\tfix/d\tFix delta (went red mid-round)\npeer\t158\tfeat/p\tA peer session feature\n' > "$TMP/open-prs"
   echo pass > "$TMP/checks-alpha-7"; echo pass > "$TMP/checks-delta-161"; echo pass > "$TMP/checks-peer-158"
 }
-echo "=== 20e. a repo that turned red MID-ROUND and was worked is in THAT round's merge pass ==="
+echo "=== 20e. a repo that turned red MID-ROUND and was worked is in THAT round's PR pass ==="
 mid_round_setup; echo worked-delta > "$TMP/codex-mode"
 sweep run-midred; rc=$?
-check "delta#161 is a merge candidate after round 1" grep -qE $'^delta\t161\t' "$LOGS/run-midred.d/merge-candidates-1.tsv"
-check "…and merged in round 1's merge pass, its checks read green by the sweep" grep -q 'delta land 161' "$TMP/land-calls.log"
+check "delta#161 is a candidate after round 1" grep -qE $'^delta\t161\t' "$LOGS/run-midred.d/pr-candidates-1.tsv"
+check "…and listed by round 1's pass, its checks read green by the sweep" grep -q 'delta#161: checks green' "$LOGS/run-midred.log"
 check "the log says why delta was admitted" grep -q 'ADMITTED delta to scope: round 1 worked it' "$LOGS/run-midred.log"
 check "only the claimed repos outside scope were probed (delta, peer — not the fleet)" [ "$(cat "$TMP/worked-probes.log")" = "delta peer" ]
 check "round 1's audit read delta too" grep -qw delta "$TMP/audit-repos"
-absent "peer (claimed, but its main is green) is NOT admitted" grep -qE $'^peer\t' "$LOGS/run-midred.d/merge-candidates-1.tsv"
+absent "peer (claimed, but its main is green) is NOT admitted" grep -qE $'^peer\t' "$LOGS/run-midred.d/pr-candidates-1.tsv"
 check "…and the log says so" grep -q 'not admitting peer: its main is not red now' "$LOGS/run-midred.log"
-absent "peer#158, another session's PR, is never merged" grep -q '^pr merge 158' "$TMP/gh-calls.log"
+absent "peer#158, another session's PR, is never listed" grep -q 'peer#158: checks green' "$LOGS/run-midred.log"
 check "green after one round (rc=$rc)" [ "$(last_verdict)" = "MAIN-GREEN" ] && check "…in 1 round" [ "$(rounds)" -eq 1 ]
 
 echo "=== 20f. a round that names NOTHING it worked is a NAMED STOP and a fleet re-probe, not silence ==="
@@ -694,19 +688,19 @@ mid_round_setup   # codex-mode "fixed": the default fake emits no CI-SWEEP-WORKE
 sweep run-unnamed
 check "the round is named SWEEP_ROUND_WORK_UNNAMED" grep -q 'NAMED STOP \[SWEEP_ROUND_WORK_UNNAMED\] round 1' "$LOGS/run-unnamed.log"
 check "…and the fallback probe read the whole fleet" grep -qx '\*' "$TMP/worked-probes.log"
-check "delta#161 still reaches round 1's merge pass through the fallback" grep -qE $'^delta\t161\t' "$LOGS/run-unnamed.d/merge-candidates-1.tsv"
-absent "peer#158 stays out (peer's main is green)" grep -qE $'^peer\t' "$LOGS/run-unnamed.d/merge-candidates-1.tsv"
+check "delta#161 still reaches round 1's PR pass through the fallback" grep -qE $'^delta\t161\t' "$LOGS/run-unnamed.d/pr-candidates-1.tsv"
+absent "peer#158 stays out (peer's main is green)" grep -qE $'^peer\t' "$LOGS/run-unnamed.d/pr-candidates-1.tsv"
 
-echo "=== negative proof: without admitting worked repos, delta#161 is left out of round 1's merge pass ==="
+echo "=== negative proof: without admitting worked repos, delta#161 is left out of round 1's PR pass ==="
 sed 's/^  admit_worked_repos "\$round" "\$ROUND_LOG"$/  : admission disabled/' "$SWEEP" > "$TMP/no-worked.sh"; chmod +x "$TMP/no-worked.sh"
 if cmp -s "$SWEEP" "$TMP/no-worked.sh"; then
   bad "SETUP BROKEN — could not disable admit_worked_repos, so the negative proof is void"
 else
   mid_round_setup; echo worked-delta > "$TMP/codex-mode"
   SWEEP_SAVE="$SWEEP"; SWEEP="$TMP/no-worked.sh"; sweep run-no-worked; SWEEP="$SWEEP_SAVE"
-  if ! grep -qE $'^delta\t161\t' "$LOGS/run-no-worked.d/merge-candidates-1.tsv" 2>/dev/null; then
+  if ! grep -qE $'^delta\t161\t' "$LOGS/run-no-worked.d/pr-candidates-1.tsv" 2>/dev/null; then
     ok "PROVEN   without it delta#161 is not a round-1 candidate (the 26 Oct defect), so section 20e reads it"
-  else bad "NO TEETH — delta#161 reached round 1's merge pass without admit_worked_repos"; fi
+  else bad "NO TEETH — delta#161 reached round 1's PR pass without admit_worked_repos"; fi
 fi
 
 echo "=== negative proof: without the pause check, a paused-today run dispatches a round ==="
@@ -725,7 +719,7 @@ else
 fi
 
 # =============================================================================
-echo "=== negative proof: with the checks gate neutralised, the failing-check PR MUST get merged ==="
+echo "=== negative proof: with the checks gate neutralised, the failing-check PR MUST get listed ==="
 sed 's/^pr_checks_state() {$/pr_checks_state() { echo green; return; }\npr_checks_state_disabled() {/' "$SWEEP" > "$TMP/crippled.sh"
 chmod +x "$TMP/crippled.sh"
 if ! grep -q 'pr_checks_state_disabled' "$TMP/crippled.sh"; then
@@ -734,10 +728,10 @@ else
   setup red-a1 green
   printf 'alpha\t9\tfix/a2\tClaims green\n' > "$TMP/open-prs"; printf 'pass\nfail\n' > "$TMP/checks-alpha-9"
   SWEEP_SAVE="$SWEEP"; SWEEP="$TMP/crippled.sh"; sweep run-crippled; SWEEP="$SWEEP_SAVE"
-  if grep -q 'alpha land 9' "$TMP/land-calls.log"; then
-    ok "PROVEN   without the gate the failing PR is merged, so section 2's 'not merged' reads the gate"
+  if waits run-crippled alpha 9; then
+    ok "PROVEN   without the gate the failing PR is listed, so section 2's 'not listed' reads the gate"
   else
-    bad "NO TEETH — the failing PR was not merged even with the gate removed"
+    bad "NO TEETH — the failing PR was not listed even with the gate removed"
   fi
 fi
 
@@ -807,7 +801,7 @@ if cmp -s "$SWEEP" "$TMP/no-done.sh"; then
   bad "SETUP BROKEN — could not remove the DONE check, so the negative proof is void"
 else
   rm -f "$UPR"; setup red-a1 green
-  printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"; : > "$TMP/merge-refuse"
+  printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"
   SWEEP_SAVE="$SWEEP"; SWEEP="$TMP/no-done.sh"; sweep run-no-done; SWEEP="$SWEEP_SAVE"
   if [ "$(last_verdict)" = "MAIN-GREEN" ]; then ok "PROVEN   without the DONE check the open PR is called green, so section 17 reads it"
   else bad "NO TEETH — section 17 passed for a reason other than the DONE check ($(last_verdict))"; fi
@@ -820,7 +814,7 @@ if cmp -s "$SWEEP" "$TMP/no-unv.sh"; then
   bad "SETUP BROKEN — could not disable unverified_lanes"
 else
   rm -f "$UNV"; setup ru-a100
-  printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"
+  printf 'alpha\t7\tfix/a\tFix alpha\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-alpha-7"; echo "alpha 7" > "$TMP/hand-land"
   SWEEP_SAVE="$SWEEP"; SWEEP="$TMP/no-unv.sh"; sweep run-no-unv; SWEEP="$SWEEP_SAVE"
   if [ "$(rounds)" -gt 1 ]; then ok "PROVEN   without it the fixed lane is sent back to a round ($(rounds) rounds), so section 16 reads it"
   else bad "NO TEETH — section 16's single round did not depend on unverified_lanes"; fi
@@ -865,5 +859,5 @@ if [ "$failed" -gt 0 ]; then
   for f in "$TMP"/*.out; do [ -s "$f" ] && { echo "--- $(basename "$f")"; tail -20 "$f"; }; done
   exit 1
 fi
-echo "ci-sweep.sh parks per repo, iterates while it makes progress, merges only what it read green, runs every round on Codex (Claude only when Codex is out), reports every morning, never retries or closes a PR, and a pause-until date stops it at zero cost until it resumes itself."
+echo "ci-sweep.sh parks per repo, iterates while it makes progress, merges nothing and lists what it read green for the hand read, runs every round on Codex (Claude only when Codex is out), reports every morning, never retries or closes a PR, and a pause-until date stops it at zero cost until it resumes itself."
 exit 0

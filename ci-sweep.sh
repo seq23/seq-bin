@@ -26,13 +26,14 @@
 #     new root cause surfaced). The run stops when the fleet is green, after
 #     NO_PROGRESS_LIMIT consecutive rounds that moved nothing (STUCK), or at the
 #     3h30 budget. Each round is a fresh Codex run, briefed by the carryover (the
-#     red lanes from GitHub, what merged, what is parked) — the brief is the memory.
-#   · THE SWEEP MERGES ITS OWN FIXES, after the audit, once `gh pr checks` — read
-#     here, never an agent's report — says every check passed: `land <pr>` where
-#     land knows the repo (it deploys too), then main is watched to a terminal
-#     state. A repo land has no route for is NEVER merged with `gh pr merge`
-#     (past the review gates): left open and listed for her. how-we-know
-#     included; its live loop state is never touched.
+#     red lanes from GitHub, what was landed by hand, what waits, what is parked) — the brief is the memory.
+#   · THE SWEEP MERGES NOTHING (13 Dec 2026, seq-bin 304). `land` needs the written
+#     reads of a person who read the diff (11 Dec 2026), so every land this script
+#     started since then was refused. After the audit, a PR whose checks `gh pr checks`
+#     — read here, never an agent's report — says all passed is LISTED as waiting for
+#     the hand read (<run>.d/waiting-hand-read.tsv, the summary, the 06:25 list). One
+#     landed by hand while the run is on is read back, and its lane proven on main.
+#     how-we-know included; its live loop state is never touched.
 #   · One morning summary per run — green / fixed (PR numbers) / parked (the
 #     decision needed) / stuck — as the log's last line and a macOS banner, always.
 #     A GitHub issue per parked or stuck repo; a green run files nothing.
@@ -77,9 +78,8 @@ ROUNDN_CAP_MIN="${CI_SWEEP_ROUNDN_CAP_MIN:-40}"
 
 # How long to wait, after a round, for in-flight runs on main to reach a terminal state.
 VERIFY_CAP_MIN="${CI_SWEEP_VERIFY_CAP_MIN:-8}"
-# Merge pass: how long to wait for a PR's pending checks, and for main after merging.
+# How long the pass over the run's PRs waits for pending checks.
 MERGE_CHECKS_CAP_MIN="${CI_SWEEP_MERGE_CHECKS_CAP_MIN:-15}"
-MAIN_WATCH_CAP_MIN="${CI_SWEEP_MAIN_WATCH_CAP_MIN:-25}"
 POLL_SECS="${CI_SWEEP_POLL_SECS:-30}"
 
 # Consecutive rounds with no progress before the run is STUCK. Two rounds that
@@ -149,8 +149,8 @@ GRID_INBOX="${CI_SWEEP_GRID_INBOX:-$STATE_DIR/grid-inbox.tsv}"
 #                      the moment the lane's latest run is a different one.
 FIXED_UNVERIFIED="$STATE_DIR/fixed-unverified.tsv"
 #   unfinished-prs.tsv repo \t num \t branch \t title — the sweep's own fix PRs still
-#                      open when a run ended. The next run resumes them: its merge pass
-#                      lands any that are green, and DONE requires none left open.
+#                      open when a run ended. The next run resumes them: its PR pass
+#                      lists the green ones for the hand read, and DONE requires none left open.
 UNFINISHED_PRS="$STATE_DIR/unfinished-prs.tsv"
 
 mkdir -p "$LOG_DIR" "$STATE_DIR"
@@ -242,9 +242,10 @@ if [ -f "$PAUSE_FILE" ] && [ -z "${CI_SWEEP_SUPERVISED:-}" ]; then
   fi
 fi
 
-# --- which merge route a repo takes ------------------------------------------
+# --- can `land` land this repo? -----------------------------------------------
 # `land` refuses a repo it has no deploy route for, so the sweep asks land's own
-# case list rather than keeping a second list that could disagree with it.
+# case list rather than keeping a second list that could disagree with it. Only for
+# the words in the list: the sweep itself lands nothing.
 land_supports() {
   local repo="$1"
   [ -x "$LAND" ] || return 1
@@ -252,13 +253,11 @@ land_supports() {
     | grep -E '^[[:space:]]+[A-Za-z0-9_.|-]+\)' | sed -E 's/^[[:space:]]+//; s/\).*//' \
     | tr '|' '\n' | grep -qxF "$repo"
 }
-merge_route() { # repo -> "land" or "gh"
-  if land_supports "$1" && [ -e "$GITHUB_DIR/$1/.git" ]; then echo land; else echo gh; fi
-}
+has_land_route() { land_supports "$1" && [ -e "$GITHUB_DIR/$1/.git" ]; }
 
 # --- PRs this run opened -------------------------------------------------------
 # Open PRs in the repos this run was dispatched to, created since it started. These
-# are the sweep's own fixes: the only PRs it may merge, and the ones it parks when a
+# are the sweep's own fixes: the only PRs it lists for the hand read, and the ones it parks when a
 # run is cut off.
 sweep_prs_opened_this_run() {
   local repo since
@@ -269,8 +268,8 @@ sweep_prs_opened_this_run() {
       --jq ".[] | select(.createdAt >= \"$since\" and (.isDraft|not)) | \"$repo\t\(.number)\t\(.headRefName)\t\(.title)\"" 2>/dev/null
   done
   # Boss OS grid tasks (7 Oct 2026): a stale PR from the grid inbox, in a repo this run
-  # worked, is this run's to land like its own — audited, checks read by the wrapper, merged
-  # with land. Its lane comes from ci-sweep-grid-lanes.sh via the probe.
+  # worked, is this run's like its own — audited, checks read by the wrapper, listed for the
+  # hand read. Its lane comes from ci-sweep-grid-lanes.sh via the probe.
   if [ -s "$GRID_INBOX" ]; then
     awk -F'\t' '$2=="pr_stale"{n=$3; sub(/.*\/pull\//,"",n); sub(/[^0-9].*/,"",n); r=$1; sub(/.*\//,"",r); if (n!="") print r "\t" n}' "$GRID_INBOX" | sort -u |
     while IFS=$'\t' read -r repo num; do
@@ -300,18 +299,18 @@ stale_grid_handoff() {
   [ "$rc" -eq 0 ] || say "NAMED STOP [GRID_HANDOFF_FAILED] stale-grid exited $rc; see the lines above (the next sweep run retries)"
   return 0
 }
-# --- repos a round worked, admitted to scope BEFORE that round's merge pass -----
+# --- repos a round worked, admitted to scope BEFORE that round's PR pass -----
 # 26 Oct 2026 (run 2026-10-26-111708-38730): sprylabs-hpc-site was green at the probe
 # before round 1, turned red DURING it, and round 1 fixed it as sprylabs-hpc-site#161
 # with every check green. Scope was built only from the probe BEFORE the round, so the
-# merge pass after round 1 never saw #161 and main stayed red a whole extra round.
+# pass after round 1 never saw #161 and main stayed red a whole extra round.
 #
 # The round names every repo it worked with `CI-SWEEP-WORKED: <repo>` on its own line
 # (ci-sweep-prompt.md). A claim is not taken on its word: a repo outside scope is
 # admitted only if a probe of THAT repo, run now, shows its main is not green — a fix
 # that is not merged cannot have made it green, and a repo whose main is green is not
-# the sweep's to merge into. That keeps peer sessions' PRs (boss-os#158, west-peek-os#293
-# that same morning) out of the merge pass. A round that worked something but named
+# the sweep's to work. That keeps peer sessions' PRs (boss-os#158, west-peek-os#293
+# that same morning) out of the pass. A round that worked something but named
 # nothing gets the fleet-wide probe instead, and a NAMED STOP line: silence is not "no
 # repo was added", it is a broken contract the log must show.
 # Writes the repos admitted to $WORK/worked-admitted-<round>; every decision is said in the log.
@@ -338,7 +337,7 @@ admit_worked_repos() {
     say "NAMED STOP [SWEEP_ROUND_WORK_UNNAMED] round $round ($n_lines CI-SWEEP-WORKED line(s) readable, sentinel: ${sentinel:-none}) named no repo it worked — re-probing the whole fleet so a repo that turned red during the round is not left out of this merge pass"
     probe_once "$out_file" CI_SWEEP_PROBE_PURPOSE=worked; rc=$?
     if [ "$rc" -eq 3 ]; then
-      say "  NAMED STOP [SWEEP_WORKED_PROBE_FAILED] the fallback probe could not run (rc=3) — this merge pass sees only the repos scoped before round $round"; return 0
+      say "  NAMED STOP [SWEEP_WORKED_PROBE_FAILED] the fallback probe could not run (rc=3) — this pass sees only the repos scoped before round $round"; return 0
     fi
     outside="$(awk -F'\t' '$1=="RED"||$1=="SILENT"||$1=="PENDING"{print $2}' "$out_file" | sort -u | while read -r r; do grep -qxF "$r" "$WORK/scope-repos" || echo "$r"; done | tr '\n' ' ')"
     [ -z "${outside// /}" ] && { say "  fallback probe: no repo outside scope is red — scope unchanged"; return 0; }
@@ -355,7 +354,7 @@ admit_worked_repos() {
       echo "$repo" >> "$WORK/scope-repos"; admitted="$admitted $repo"
       say "  ADMITTED $repo to scope: round $round worked it and its main is not green now (it was not red at the probe before the round)"
     else
-      say "  (not admitting $repo: its main is not red now, so a PR there is not this run's to merge)"
+      say "  (not admitting $repo: its main is not red now, so a PR there is not this run's to list)"
     fi
   done
   printf '%s\n' $admitted > "$WORK/worked-admitted-$round"
@@ -391,7 +390,7 @@ park_open_prs() {
     printf '%s#%s\t%s\t%s\n' "$repo" "$num" "$branch" "$title" >> "$WORK/parked-prs"
     say "  PARKED PR $repo#$num ($branch): $why"
     pr_note "$repo" "$num" "[ci-sweep] PARKED — not landed work" \
-      "The sweep run that opened this pull request ended without merging it: $why. The next night's pass (whats-broken night, 22:00 CT) resumes it: it re-reads the checks and lands it if green, and cannot end green while it is open. A person may close it or take it over. Run log: $RUN_LOG"
+      "The sweep run that opened this pull request ended with it still open: $why. The sweep never merges: once its checks are green it waits for the hand read, and the next night's pass (whats-broken night, 22:00 CT) lists it again while it is open. A person may land it, close it or take it over. Run log: $RUN_LOG"
   done < <(sweep_prs_opened_this_run | sort -u)
   [ "$n" -eq 0 ] && say "  (no open PR of this run's to park in [$(tr '\n' ' ' < "$WORK/scope-repos" 2>/dev/null)])"
   return 0
@@ -401,8 +400,8 @@ park_open_prs() {
 # ONLY A PR THIS RUN OPENED ENDS THE RUN (10 Dec 2026). The audit reads every PR updated in the round's window in
 # the repos it worked, so a day session's PR in the same repo is read too: on 9 Dec how-we-know#444, merged by a
 # day session, ended the run MAIN-RED-TEMPFIX and the verdict said round 1 weakened a check in all 16 red repos.
-# "This run's" = what the merge pass would land (sweep_prs_opened_this_run: opened since the start in a repo it
-# worked, a grid PR, a carried PR) plus what this run merged. Any other flagged PR is a WEAKENING: not this run's to
+# "This run's" = what the pass over its PRs reads (sweep_prs_opened_this_run: opened since the start in a repo it
+# worked, a grid PR, a carried PR) plus what was landed by hand during this run. Any other flagged PR is a WEAKENING: not this run's to
 # reject or to end on, but never dropped either: a red item in the carryover and a GitHub issue on its repo.
 # Sets REJECTED_OWN (how many of this run's own PRs were rejected).
 reject_audited_prs() {
@@ -434,12 +433,12 @@ reject_audited_prs() {
 }
 
 # =============================================================================
-# THE MERGE PASS — the sweep lands its own fixes, on evidence it reads itself
+# THE PR PASS — what is green, on evidence read here, waits for the hand read
 # =============================================================================
 # Checks as GitHub reports them for the PR's head, bucket by bucket (land's rule: a
 # cancelled or failing check is not green whatever the exit code says). Prints
 # green | pending | red | none. "none" — no checks at all — cannot be verified and
-# is never merged.
+# is never called green.
 pr_checks_state() {
   local repo="$1" num="$2" buckets try
   # A gh that fails (TLS handshake timeout, 5xx, rate limit) is asked again with
@@ -456,33 +455,25 @@ pr_checks_state() {
   if printf '%s\n' "$buckets" | grep -qvxE 'pass|skipping'; then echo red; return; fi
   echo green
 }
-# land's exit code for "GitHub did not answer, nothing merged" (land: LAND_RC_UNVERIFIED).
-# Folded in from seq-bin #14 (the land side lives there).
-LAND_RC_UNVERIFIED=75
-LAND_AGAIN_SECS="${CI_SWEEP_LAND_AGAIN_SECS:-60}"
-land_pr() { # repo num -> land's rc; its output goes to the run log with a [land] prefix
-  local repo="$1" num="$2" rc
-  ( cd "$GITHUB_DIR/$repo" && { timeout --signal=TERM --kill-after=30 "$(capped "$MAIN_WATCH_CAP_MIN")m" "$LAND" "$num" &
-      tpid=$!; echo "$tpid" >> "$WORK/child-pgids"; wait "$tpid"; rc=$?; forget_pgid "$tpid"; exit "$rc"; } ) \
-    > "$WORK/land-$repo-$num.log" 2>&1; rc=$?
-  sed 's/^/    [land] /' "$WORK/land-$repo-$num.log" >> "$RUN_LOG"
-  return "$rc"
-}
-merge_pass() {
-  local round="$1" repo num branch title ref st sha route rc until_ts cap
-  local cands="$WORK/merge-candidates-$round.tsv"
+# Reads every PR of this run's and lists the green ones: waiting-hand-read.tsv (repo, number, url, title) where land can
+# land it, left-no-land-route.tsv where it cannot. Both are rewritten whole each pass, so they say what was true last.
+WAITING="$WORK/waiting-hand-read.tsv"; NO_ROUTE="$WORK/left-no-land-route.tsv"
+pr_pass() {
+  local round="$1" repo num branch title ref st until_ts cap url
+  local cands="$WORK/pr-candidates-$round.tsv"
   sweep_prs_opened_this_run | sort -u > "$cands"
-  if [ ! -s "$cands" ]; then say "merge pass: no open PR of this run's to consider"; return 0; fi
+  : > "$WAITING.tmp"; : > "$NO_ROUTE.tmp"
+  [ -s "$cands" ] || say "PR pass: no open PR of this run's to consider"
   cap="$(capped "$MERGE_CHECKS_CAP_MIN")"; until_ts=$(( $(date +%s) + cap * 60 ))
   while IFS=$'\t' read -r repo num branch title; do
     [ -z "$num" ] && continue
-    ref="$repo#$num"
-    if grep -qE "^$ref	" "$WORK/rejected" 2>/dev/null; then say "  $ref: REJECTED by the audit — not merging"; continue; fi
+    ref="$repo#$num"; url="https://github.com/$GH_OWNER/$repo/pull/$num"
+    if grep -qE "^$ref	" "$WORK/rejected" 2>/dev/null; then say "  $ref: REJECTED by the audit — not for the hand read"; continue; fi
     if grep -qF "? SUSPECT $ref " "$WORK"/audit-*.txt 2>/dev/null; then
-      say "  $ref: the audit named it SUSPECT — left open for a person, not merged"; continue
+      say "  $ref: the audit named it SUSPECT — left open for a person"; continue
     fi
     if awk -F'\t' -v r="$repo" '$1==r{f=1} END{exit !f}' "$WORK/parked-repos.tsv" 2>/dev/null; then
-      say "  $ref: $repo is PARKED on her decision — left open, not merged"; continue
+      say "  $ref: $repo is PARKED on her decision — left open"; continue
     fi
     # Checks still running are waited for, inside one shared cap for the pass.
     while :; do
@@ -492,48 +483,42 @@ merge_pass() {
     done
     case "$st" in
       green) : ;;
-      pending) say "  $ref: checks still running at the ${cap}-min cap — left open; the next round's merge pass re-reads it"; continue ;;
-      none)    say "  $ref: GitHub reports no checks on it, so green cannot be verified — not merging"; continue ;;
-      *)       say "  $ref: checks are $st (read with gh pr checks) — not merging"; continue ;;
+      pending) say "  $ref: checks still running at the ${cap}-min cap — left open; the next round's pass re-reads it"; continue ;;
+      none)    say "  $ref: GitHub reports no checks on it, so green cannot be verified — left open"; continue ;;
+      *)       say "  $ref: checks are $st (read with gh pr checks) — left open"; continue ;;
     esac
-    route="$(merge_route "$repo")"
-    if [ "$route" = land ]; then
-      say "  $ref: checks green (gh pr checks) — landing with \`land $num\` (merges, watches main, deploys)"
-      land_pr "$repo" "$num"; rc=$?
-      sha="$(gh pr view "$num" --repo "$GH_OWNER/$repo" --json state,mergeCommit --jq 'select(.state=="MERGED") | .mergeCommit.oid' 2>/dev/null)"
-      # COULD NOT VERIFY IS NOT A REFUSAL. 26 Sep 2026, horse-legal-guide-velocity #35: one TLS
-      # handshake timeout and land refused a green PR, and the sweep left it unmerged for the day.
-      # land now retries its own reads and, when GitHub still does not answer, exits
-      # LAND_RC_UNVERIFIED (75) having merged nothing — so land it once more after a pause.
-      if [ -z "$sha" ] && [ "$rc" -eq "$LAND_RC_UNVERIFIED" ]; then
-        say "  $ref: land could not verify it (network/API, rc=$rc) and merged nothing — landing it once more in ${LAND_AGAIN_SECS}s"
-        sleep "$LAND_AGAIN_SECS"
-        land_pr "$repo" "$num"; rc=$?
-        sha="$(gh pr view "$num" --repo "$GH_OWNER/$repo" --json state,mergeCommit --jq 'select(.state=="MERGED") | .mergeCommit.oid' 2>/dev/null)"
-      fi
-      if [ -z "$sha" ] && [ "$rc" -eq "$LAND_RC_UNVERIFIED" ]; then
-        say "  $ref: land could not verify it twice (rc=$rc: GitHub did not answer) — not merged, NOT judged red; the next merge pass reads it again"
-      elif [ -z "$sha" ]; then
-        say "  $ref: land refused (rc=$rc) — not merged; see [land] lines above"
-      else
-        printf '%s\t%s\t%s\t%s\t%s\n' "$repo" "$num" "$sha" land "main:$([ "$rc" -eq 0 ] && echo success || echo "land-rc-$rc")" >> "$WORK/merged.tsv"
-        say "  $ref: LANDED as ${sha:0:9} (land rc=$rc)"
-      fi
+    if has_land_route "$repo"; then
+      printf '%s\t%s\t%s\t%s\n' "$repo" "$num" "$url" "$title" >> "$WAITING.tmp"
+      say "  $ref: checks green (gh pr checks) — waiting for the hand read; the sweep never merges"
     else
-      # No land route for this repo: never `gh pr merge` (it would merge past land's review and
-      # description gates, and the candidates are any author's PRs). Left open and listed for her.
-      printf '%s\t%s\t%s\n' "$repo" "$num" "https://github.com/$GH_OWNER/$repo/pull/$num" >> "$WORK/left-no-land-route.tsv"
-      say "  $ref: land has no route for $repo — left open for her, NOT merged (never gh pr merge)"
+      printf '%s\t%s\t%s\n' "$repo" "$num" "$url" >> "$NO_ROUTE.tmp"
+      say "  $ref: checks green, and land has no route for $repo — left open for her, NOT merged"
     fi
   done < "$cands"
+  mv "$WAITING.tmp" "$WAITING"; mv "$NO_ROUTE.tmp" "$NO_ROUTE"
   return 0
+}
+# A PR the last pass listed may have been read and landed by hand since. GitHub says so, never a guess: a PR it does not
+# answer for stays listed. Run right after a probe: the lane is then FIXED-UNVERIFIED if it has not run since the probe
+# taken before that pass (merge-rounds.tsv: see unverified_lanes).
+hand_landed() { # $1 the round whose pass listed it
+  local repo num url title sha
+  while IFS=$'\t' read -r repo num url title; do
+    [ -n "$num" ] || continue
+    sha="$(gh pr view "$num" --repo "$GH_OWNER/$repo" --json state,mergeCommit --jq 'select(.state=="MERGED") | .mergeCommit.oid' 2>/dev/null </dev/null)"
+    [ -n "$sha" ] || { printf '%s\t%s\t%s\t%s\n' "$repo" "$num" "$url" "$title" >> "$WAITING.tmp"; continue; }
+    printf '%s\t%s\t%s\n' "$repo" "$num" "$sha" >> "$WORK/merged.tsv"
+    printf '%s\t%s\t%s\n' "$repo" "$1" "$num" >> "$WORK/merge-rounds.tsv"
+    say "  $repo#$num: landed by hand as ${sha:0:9} since the last pass"
+  done < <(cat "$WAITING" 2>/dev/null)
+  if [ -f "$WAITING.tmp" ]; then mv "$WAITING.tmp" "$WAITING"; elif [ -f "$WAITING" ]; then : > "$WAITING"; fi
 }
 
 # =============================================================================
 # THE SUMMARY — one per run, green or not
 # =============================================================================
 # Classifies every repo the last probe saw: green (never red this run), fixed (red
-# at the start, green now; with the PRs the sweep merged), parked (red, waiting on
+# at the start, green now; with the PRs landed by hand), parked (red, waiting on
 # her decision), stuck (red, not parked), pending (in flight). Writes summary.txt,
 # issues.tsv (PARKED and STUCK lines for the notifier) and sets SUMMARY_LINE.
 SUMMARY_LINE=""
@@ -567,7 +552,7 @@ build_summary() {
           else         print "stuck\t" r "\t" lanes[r] ((r in prs) ? " (merged " prs[r] ", still red)" : "")
         } else if (r in ured) print "unverified\t" r "\t" ulanes[r] " — fix " ((r in prs) ? prs[r] : "merged earlier") " merged, lane not yet re-run on main"
         else if (r in pend) print "pending\t" r "\t" ((r in prs) ? prs[r] : "")
-        else if (r in startred) print "fixed\t" r "\t" ((r in prs) ? prs[r] : "no PR merged by the sweep")
+        else if (r in startred) print "fixed\t" r "\t" ((r in prs) ? prs[r] : "no PR of this run landed")
         else print "green\t" r "\t"
       }
     }' "$last" | sort > "$cls"
@@ -583,6 +568,7 @@ build_summary() {
     echo "fixed this run: ${f:-none}"
     echo "parked on her decision: ${p:-none}"
     echo "stuck: ${s:-none}"
+    [ -s "$WAITING" ] && echo "green and waiting for the hand read: $(awk -F'\t' '{printf "%s%s#%s", (n++?", ":""), $1, $2}' "$WAITING")"
     [ -n "$pe" ] && echo "in flight (unproven, not red): $pe"
     [ -n "$u" ] && echo "fixed-unverified (red on main until the lane re-runs): $u"
   } > "$WORK/summary.txt"
@@ -680,7 +666,7 @@ write_next_carryover() {
     grep -E '^(RED|SILENT)	' "$last_probe" 2>/dev/null | awk -F'\t' '{print "  - " $2 " / " $3 ": " $5}' || true
     echo "Fixed but not yet re-run on main (do not re-work; the next run re-checks them):"
     awk -F'\t' '{print "  - " $2 " / " $3 ": " $6}' "$WORK/unverified.tsv" 2>/dev/null || true
-    echo "The sweep's own fix PRs still open (the next run lands these if green):"
+    echo "The sweep's own fix PRs still open (green ones wait for the hand read; the next run lists them again):"
     if [ -n "${CI_SWEEP_EXCLUDED_REPOS+x}" ] && [ -s "$UNFINISHED_PRS" ]; then
       filter_repo_rows 0 "$UNFINISHED_PRS" | awk -F'\t' '{print "  - " $1 "#" $2 " (" $3 "): " $4}'
     fi
@@ -712,7 +698,7 @@ write_next_carryover() {
     if [ -s "$WORK/parked-prs" ]; then
       echo "## PARKED PRs — opened by the last run and NOT merged, NOT verified"
       echo "Read them before doing anything else in that repo: reuse what is sound, close"
-      echo "what is not. The sweep only merges PRs its own run opened, so reuse means a new PR."
+      echo "what is not. The sweep only lists PRs its own run opened, so reuse means a new PR."
       awk -F'\t' '{print "  - " $1 " (" $2 "): " $3}' "$WORK/parked-prs"
       echo
     fi
@@ -868,7 +854,7 @@ probe_main() {
 # =============================================================================
 # CI_SWEEP_DRY_RUN=1 ~/bin/ci-sweep.sh : reads the fleet through the real probe
 # (read-only), then prints the budget, the model, which repos round 1 would
-# dispatch to, which are parked from yesterday, and the merge route per repo. No
+# dispatch to, which are parked from yesterday, and whether land can land each repo. No
 # lock, no AI run, no PR, no merge, no notification.
 if [ -n "${CI_SWEEP_DRY_RUN:-}" ]; then
   load_business_scope || exit $?
@@ -887,7 +873,7 @@ if [ -n "${CI_SWEEP_DRY_RUN:-}" ]; then
   else
     echo "[dry-run] decision: round 1 would dispatch one opus agent per red repo:"
     for r in $DRY_RED; do
-      echo "[dry-run]   $r — $(grep -E "^(RED|SILENT)	$r	" "$DRY_OUT" | cut -f3 | tr '\n' ';' | sed 's/;$//') — merge route: $(merge_route "$r")"
+      echo "[dry-run]   $r — $(grep -E "^(RED|SILENT)	$r	" "$DRY_OUT" | cut -f3 | tr '\n' ';' | sed 's/;$//') — land route: $(has_land_route "$r" && echo yes || echo none)"
     done
   fi
   if [ -f "$NEXT_CARRY" ]; then
@@ -1127,9 +1113,9 @@ round=0
 no_progress=0
 prev_keys=""          # unparked red lanes (repo|workflow) at the previous probe
 prev_sigs=""          # their failure signatures
-: > "$WORK/parked-repos.tsv"; : > "$WORK/scope-repos"; : > "$WORK/merged.tsv"; : > "$WORK/merge-rounds.tsv"
+: > "$WORK/parked-repos.tsv"; : > "$WORK/scope-repos"; : > "$WORK/merged.tsv"; : > "$WORK/merge-rounds.tsv"; : > "$WAITING"; : > "$NO_ROUTE"
 : > "$WORK/dispatched.tsv"; : > "$WORK/carried-prs.tsv"
-final_passes=0        # merge passes run at the green point for fix PRs still open
+final_passes=0        # passes run at the green point over fix PRs still open
 skip_progress=0       # the last iteration only dispatched lanes; no round ran
 if [ -s "$UNFINISHED_PRS" ]; then
   filter_repo_rows 0 "$UNFINISHED_PRS" > "$WORK/carried-prs.tsv"
@@ -1138,14 +1124,14 @@ if [ -s "$WORK/carried-prs.tsv" ]; then
   cut -f1 "$WORK/carried-prs.tsv" >> "$WORK/scope-repos"
   say "resuming $(grep -c . "$WORK/carried-prs.tsv") fix PR(s) the previous run left open: $(awk -F'\t' '{printf "%s#%s ", $1, $2}' "$WORK/carried-prs.tsv")"
 fi
-# RESUME ON WAKE: what the interrupted attempt already did is this run's — its merges
+# RESUME ON WAKE: what the interrupted attempt already did is this run's — the PRs landed by hand
 # (reported as fixed) and the lanes it dispatched (not dispatched twice). Its open PRs
 # arrive above, through unfinished-prs.tsv; round 1 is briefed that it is a resume.
 if [ -n "$RESUME_FROM" ]; then
   PREV_WORK="$LOG_DIR/$RESUME_FROM.d"
   filter_repo_rows 0 "$PREV_WORK/merged.tsv" >> "$WORK/merged.tsv" 2>/dev/null
   filter_repo_rows 0 "$PREV_WORK/dispatched.tsv" >> "$WORK/dispatched.tsv" 2>/dev/null
-  say "resumed from $RESUME_FROM: $(grep -c . "$WORK/merged.tsv") merge(s) and $(grep -c . "$WORK/dispatched.tsv") dispatch(es) carried"
+  say "resumed from $RESUME_FROM: $(grep -c . "$WORK/merged.tsv") landed PR(s) and $(grep -c . "$WORK/dispatched.tsv") dispatch(es) carried"
 fi
 PROGRESS_LOG="$WORK/progress.tsv"; : > "$PROGRESS_LOG"
 # A STALE GRID PR OF DANIELLE'S LANE IS AN ACTION (9 Nov 2026). Seven danielle/site-audit-* PRs sat
@@ -1162,6 +1148,7 @@ while :; do
   if [ "$PRC" -eq 3 ]; then
     finish "MAIN-UNKNOWN" "the probe could not read the fleet (named stop above); main's state is UNVERIFIED — treat as red."
   fi
+  hand_landed "$round"
 
   if [ "${CI_SWEEP_NEW_FAILURES_ONLY:-0}" = 1 ]; then
     # A green result resets the history for that lane. Pending or unread lanes
@@ -1193,21 +1180,19 @@ while :; do
       finish "MAIN-PENDING" "nothing is red, but $(printf '%s\n' "$PENDING_LINES" | grep -c .) lane(s) had not reached a terminal state at the ${VERIFY_CAP_MIN}-minute cap: $(printf '%s\n' "$PENDING_LINES" | cut -f2,3 | tr '\t' '/' | tr '\n' ';'). Unproven, not red."
     fi
     # DONE is a checked condition, not a belief: every lane green on GitHub AND none
-    # of the sweep's own fix PRs still open. A green fix PR nobody merged is work left.
+    # of the sweep's own fix PRs still open. A green fix PR nobody landed is work left.
     OPEN_PRS="$(unfinished_prs)"
     if [ -n "$OPEN_PRS" ]; then
-      if [ "$final_passes" -lt 2 ] && [ "$(remaining_min)" -ge 5 ]; then
-        final_passes=$((final_passes + 1))
-        say "every lane is green, but $(printf '%s\n' "$OPEN_PRS" | grep -c .) fix PR(s) of the sweep's are still open — landing them before calling it done (pass $final_passes of 2):"
+      if [ "$final_passes" -lt 1 ] && [ "$(remaining_min)" -ge 5 ]; then
+        final_passes=1
+        say "every lane is green, but $(printf '%s\n' "$OPEN_PRS" | grep -c .) fix PR(s) of the sweep's are still open — reading their checks before ending:"
         printf '%s\n' "$OPEN_PRS" | awk -F'\t' '{print "    " $1 "#" $2 " (" $3 ")"}' | tee -a "$RUN_LOG"
-        merged_before="$(grep -c . "$WORK/merged.tsv")"
-        merge_pass "final-$final_passes"
-        tail -n +"$((merged_before + 1))" "$WORK/merged.tsv" | awk -F'\t' -v OFS='\t' -v r="$round" 'NF{print $1, r + 1, $2}' >> "$WORK/merge-rounds.tsv"
+        pr_pass "final"
         skip_progress=1
         continue
       fi
-      park_open_prs "every lane on main was green but the sweep could not land this PR"
-      finish "MAIN-RED-UNFINISHED" "every lane on main is green, but the sweep's own fix PR(s) are still open after $final_passes landing pass(es): $(printf '%s\n' "$OPEN_PRS" | awk -F'\t' '{printf "[%s] #%s (%s); ", $1, $2, $3}')the next run resumes them."
+      park_open_prs "every lane on main was green and this PR was still open"
+      finish "MAIN-RED-UNFINISHED" "every lane on main is green, but the sweep's own fix PR(s) are still open: $(printf '%s\n' "$OPEN_PRS" | awk -F'\t' '{printf "[%s] #%s (%s); ", $1, $2, $3}')the sweep merges nothing, so a green one waits for the hand read."
     fi
     finish "MAIN-GREEN" "all $(grep -cE '^GREEN	' "$PROBE_OUT") lane(s) green on main after $round fixing round(s), and no fix PR of the sweep's left open."
   fi
@@ -1226,7 +1211,7 @@ while :; do
     finish "MAIN-RED-UNFINISHED" "every lane still red has its fix merged but has not run on main since, and the sweep could not run it here — main is NOT verified green: $(awk -F'\t' '{printf "[%s] %s — %s; ", $2, $3, $6}' "$WORK/unverified.tsv")$( [ -s "$WORK/parked-repos.tsv" ] && printf 'parked: %s' "$(awk -F'\t' '{printf "[%s] %s; ", $1, $2}' "$WORK/parked-repos.tsv")")The next run re-checks each lane from GitHub."
   fi
   if [ -z "$RED_LINES" ]; then
-    park_open_prs "its repo is parked on her decision, so the sweep did not merge it"
+    park_open_prs "its repo is parked on her decision, so it was left open"
     finish "MAIN-RED-BLOCKED" "every repo still red is parked on her decision, after $round round(s): $(awk -F'\t' '{printf "[%s] %s; ", $1, $2}' "$WORK/parked-repos.tsv")"
   fi
 
@@ -1242,7 +1227,7 @@ while :; do
   RED_COUNT="$(printf '%s\n' "$RED_LINES" | grep -c . )"
   RED_REPOS="$(printf '%s\n' "$RED_LINES" | cut -f2 | sort -u | tr '\n' ' ')"
   # Scope: every repo this run dispatched to, across rounds — what the audit reads,
-  # what the merge pass may merge in, and what is parked if the run is cut off.
+  # what the PR pass reads, and what is parked if the run is cut off.
   { cat "$WORK/scope-repos"; printf '%s\n' "$RED_LINES" | cut -f2; } | grep . | sort -u > "$WORK/scope-repos.tmp"
   mv "$WORK/scope-repos.tmp" "$WORK/scope-repos"
   say "$RED_COUNT lane(s) NOT green, in: $RED_REPOS$( [ -s "$WORK/parked-repos.tsv" ] && printf '(parked, not worked: %s)' "$(cut -f1 "$WORK/parked-repos.tsv" | tr '\n' ' ')")"
@@ -1255,7 +1240,7 @@ while :; do
   cur_keys="$(printf '%s\n' "$RED_LINES" | awk -F'\t' 'NF{print $2 "|" $3}' | sort -u)"
   cur_sigs="$(printf '%s\n' "$RED_LINES" | cut -f4 | grep . | sort -u)"
   if [ "$round" -gt 0 ] && [ "$skip_progress" -eq 1 ]; then
-    : # the last iteration dispatched lanes or landed PRs; no round ran to judge
+    : # the last iteration dispatched lanes or re-read PRs; no round ran to judge
   elif [ "$round" -gt 0 ]; then
     gone="$(comm -23 <(printf '%s\n' "$prev_keys" | grep .) <(printf '%s\n' "$cur_keys" | grep .) | tr '\n' ' ')"
     newsig="$(comm -13 <(printf '%s\n' "$prev_sigs" | grep .) <(printf '%s\n' "$cur_sigs" | grep .) | tr '\n' ' ')"
@@ -1340,11 +1325,17 @@ while :; do
         echo "Full previous probe: $previous_probe"
       fi
       echo
-      echo "## What the wrapper merged after round $((round-1)) (and main's result)"
+      echo "## This run's PRs landed by hand so far (the wrapper merges nothing)"
       if grep -q . "$WORK/merged.tsv"; then
-        awk -F'\t' '{print "  - " $1 "#" $2 " as " substr($3,1,9) " via " $4 " — " $5}' "$WORK/merged.tsv"
+        awk -F'\t' '{print "  - " $1 "#" $2 " as " substr($3,1,9)}' "$WORK/merged.tsv"
       else
-        echo "  (nothing merged yet)"
+        echo "  (none yet)"
+      fi
+      if [ -s "$WAITING" ]; then
+        echo
+        echo "## Green and WAITING for the hand read — do NOT re-work these or open a second PR"
+        echo "A lane such a PR fixes stays red on main until a person has read and landed it."
+        awk -F'\t' '{print "  - " $1 "#" $2 ": " $4}' "$WAITING"
       fi
       echo
       echo "## The audit of round $((round-1))"
@@ -1461,7 +1452,7 @@ $ROUND_PROMPT"
   done < <(grep -E '^CI-SWEEP-PARKED:' "$ROUND_LOG" 2>/dev/null)   # line start: not the prompt's echoed template
 
   # --- repos this round worked that were not red before it -----------------------
-  # Admitted to scope now, so the audit reads them and the merge pass below sees their
+  # Admitted to scope now, so the audit reads them and the PR pass below sees their
   # PRs (see admit_worked_repos).
   admit_worked_repos "$round" "$ROUND_LOG"
   AUDIT_REPOS="$RED_REPOS$(grep . "$WORK/worked-admitted-$round" 2>/dev/null | tr '\n' ' ')"
@@ -1479,8 +1470,8 @@ $ROUND_PROMPT"
        grep -qE '^CI-SWEEP-COMPLETE: fixed' "$ROUND_LOG" && say "  ^ AND the round reported 'fixed'. It claims work that left no pull request behind." ;;
     3) # SUSPECT, not FATAL (2026-09-09: an `if: always()` on a reporting step aborted
        # a whole morning). An unproven finding costs the PR it names — which the
-       # merge pass leaves open for a person — not the run.
-       say "round $round audit: SUSPECT change(s) named above — NOT aborting; those PRs are not merged." ;;
+       # PR pass leaves open for a person — not the run.
+       say "round $round audit: SUSPECT change(s) named above — NOT aborting; those PRs are left open for a person." ;;
     *) # FATAL. Reaching green by weakening a check ends the run: the offending PR is
        # rejected on the PR itself, never merged or closed, and the next run is briefed.
        reject_audited_prs "$WORK/audit-$round.txt" "$round"
@@ -1493,11 +1484,7 @@ $ROUND_PROMPT"
        say "round $round audit: every weakening it found is in a PR this run did not open — named above, carried and filed; the run goes on" ;;
   esac
 
-  # --- the merge pass: land what is green, on evidence read here -----------------
-  say "--- merge pass after round $round ---"
-  merged_before="$(grep -c . "$WORK/merged.tsv")"
-  merge_pass "$round"
-  # Which round each repo's latest merge followed: unverified_lanes compares against
-  # the probe taken before it.
-  tail -n +"$((merged_before + 1))" "$WORK/merged.tsv" | awk -F'\t' -v OFS='\t' -v r="$round" 'NF{print $1, r, $2}' >> "$WORK/merge-rounds.tsv"
+  # --- the PR pass: what is green, on evidence read here, waits for the hand read ---
+  say "--- PR pass after round $round ---"
+  pr_pass "$round"
 done

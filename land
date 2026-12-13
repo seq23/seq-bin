@@ -876,6 +876,30 @@ MAIN_WAIT_SECS="${LAND_MAIN_WAIT_SECS:-2700}" # how long main's check run (or a 
 run_conclusion() { # $1 run id -> its conclusion, empty while it runs or when unreadable
   gh api "repos/{owner}/{repo}/actions/runs/$1" --jq '.conclusion // ""' 2>/dev/null
 }
+# A LONG RUN IS NOT AN UNANSWERED ONE (13 Dec 2026, aplayer-mode #179, dream-wedding-builder #334). Main's phone-simulator
+# gate takes 37-110 min. At 45 min land stopped with "could not read whether main is green (API error)", which was false:
+# GitHub was answering "in progress". The merged work was then left undeployed. Past MAIN_WAIT_SECS the run's own status
+# is asked: going = waited for on, up to MAIN_RUN_MAX_SECS; no answer = unreadable, as before.
+MAIN_RUN_MAX_SECS="${LAND_MAIN_RUN_MAX_SECS:-10800}"
+wait_main_run() { # $1 run id  $2 a conclusion to wait past (a re-run still shows its old one) -> CONC: the conclusion | still-running | "" unreadable
+  local rid="$1" past="${2:-}" start limit="$MAIN_WAIT_SECS" state
+  start="$(date +%s)"; CONC=""
+  while :; do
+    CONC="$(run_conclusion "$rid")"
+    [ -n "$CONC" ] && [ "$CONC" != "$past" ] && return 0
+    if [ $(( $(date +%s) - start )) -ge "$limit" ]; then
+      state="$(gh api "repos/{owner}/{repo}/actions/runs/$rid" --jq '.status // ""' 2>/dev/null)"
+      case "$state" in
+        queued|in_progress|waiting|requested|pending)
+          if [ "$limit" -ge "$MAIN_RUN_MAX_SECS" ]; then CONC=still-running; return 0; fi
+          echo "     run $rid is $state after $((limit / 60)) min: a long run, not a lost one — waiting on, up to $((MAIN_RUN_MAX_SECS / 60)) min"
+          limit="$MAIN_RUN_MAX_SECS" ;;
+        *) return 0 ;;
+      esac
+    fi
+    sleep "$POLL_SECS"
+  done
+}
 # queue_gh lives here, above the --promote path, because every wait on a run uses it (wait_run_bounded below,
 # the queue block further down). A REFUSED READ IS NOT "STILL RUNNING" (22 Nov 2026): a 403 (spent allowance) on `gh run view` gave an empty
 # conclusion, read as "still running", so land waited blind to the ceiling; on `gh run list` it read as "nothing in
@@ -2785,17 +2809,13 @@ fi
 # if they persist to the deadline.
 # (One read per poll, a minute apart: run_conclusion, above. The `gh run watch` that came first polled
 # every 3 s and was dropped, 22 Nov 2026.)
-CONC=""
-DEADLINE=$(( $(date +%s) + MAIN_WAIT_SECS ))   # 45 min: CI here runs ~14 min, twice over is ample
-while :; do
-  CONC="$(run_conclusion "$RID")"
-  [ -n "$CONC" ] && break
-  [ "$(date +%s)" -ge "$DEADLINE" ] && break
-  sleep "$POLL_SECS"
-done
-echo "     ${CONC:+completed }${CONC:-unreadable}"
+wait_main_run "$RID"
+case "$CONC" in ""|still-running) echo "     ${CONC:-unreadable}" ;; *) echo "     completed $CONC" ;; esac
 case "$CONC" in
   success) : ;;
+  still-running)
+    die "main's run $RID was still going after $((MAIN_RUN_MAX_SECS / 60)) min (left running, not cancelled). #$PR IS MERGED. Nothing was deployed — this is NOT a failing build. Re-run 'land $PR' when it finishes."
+    ;;
   "")
     die "could not read whether main is green (API error or rate limit). #$PR IS MERGED. Nothing was deployed — this is NOT a failing build, it is an unanswered question. Re-run 'land $PR' when the API answers."
     ;;
@@ -2814,16 +2834,11 @@ case "$CONC" in
       say "     cancelled with NO later commit on main — nothing superseded it. Re-running $RID."
       gh run rerun "$RID" >/dev/null 2>&1 || die "could not re-run $RID. #$PR IS MERGED and NOT deployed; main has no green run for $MSHA. Re-run it by hand: gh run rerun $RID"
       sleep 15
-      CONC=""; DEADLINE=$(( $(date +%s) + MAIN_WAIT_SECS ))
-      while :; do
-        CONC="$(run_conclusion "$RID")"
-        [ -n "$CONC" ] && [ "$CONC" != "cancelled" ] && break
-        [ "$(date +%s)" -ge "$DEADLINE" ] && break
-        sleep "$POLL_SECS"
-      done
+      wait_main_run "$RID" cancelled
       echo "     re-run: ${CONC:-unreadable}"
       case "$CONC" in
         success) ;;
+        still-running) die "the re-run $RID was still going after $((MAIN_RUN_MAX_SECS / 60)) min (left running). #$PR IS MERGED and NOT deployed. Re-run 'land $PR' when it finishes." ;;
         "") die "could not read the re-run's conclusion. #$PR IS MERGED and NOT deployed. Check: gh run view $RID" ;;
         *) die "main is $CONC on the re-run after merging #$PR ($(ran_kind "$CONC")). Not deploying. Fix main first." ;;
       esac

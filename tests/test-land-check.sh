@@ -61,6 +61,7 @@ mkrepo() { # $1 name  $2.. extra files on main
   mkdir -p "$W/$n/src/client" "$W/$n/src/emails"; echo "# $n" > "$W/$n/README.md"; printf 'function alpha() {\n  return 1;\n}\n' > "$W/$n/src/app.js"
   echo "export const Home = 1;" > "$W/$n/src/client/Home.tsx"; echo "<p>hello</p>" > "$W/$n/src/emails/hello.html"   # screens and an email already on main: nothing here is a first launch
   for f in "$@"; do mkdir -p "$W/$n/$(dirname "$f")"; echo "-- $f" > "$W/$n/$f"; done
+  printf "Serves https://example.com/\n" > "$W/$n/site-domain.txt"
   git -C "$W/$n" add -A && git -C "$W/$n" commit -q -m "init" && git -C "$W/$n" push -q origin main && git -C "$W/$n" fetch -q origin
   git -C "$W/$n" checkout -q -b work; echo "more" >> "$W/$n/README.md"; printf 'function alpha() {\n  return 2;\n}\n' > "$W/$n/src/app.js"
   git -C "$W/$n" commit -q -am "the PR's work" && git -C "$W/$n" push -q origin HEAD:refs/pull/7/head

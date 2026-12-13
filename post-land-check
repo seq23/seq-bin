@@ -102,7 +102,7 @@ fi
 # text never reaches a shell: `outcome-read` (beside this file) splits it into words itself and does each read with
 # a fixed tool that can only read (a public GET with no token, a file in the task/log folders, a text tool on stdin
 # in a no-network, no-write sandbox). Anything else is refused, never run. `land` asks the same file
-# (`outcome-read --explain`) when the PR is opened, so a check that cannot run is caught before it lands.
+# (`outcome-read --provenance`) when the PR is opened, so an unusable or foreign check is caught before it lands.
 OUTCOME_READ="${POST_LAND_OUTCOME_READ:-$(cd "$(dirname "$0")" && pwd)/outcome-read}"
 PROOF_JS="$(cd "$(dirname "$0")" && pwd)/open-loops-proof.mjs"   # Open Loops: the rows' birth (--sync) and their verdicts
 TASKS="${POST_LAND_TASKS:-$HOME/Work/tasks}"
@@ -120,6 +120,11 @@ while [ $# -gt 0 ]; do
 done
 mkdir -p "$(dirname "$LOG")" 2>/dev/null
 say() { printf '%s %s\n' "$(TZ=America/Chicago date '+%d %b %H:%M CT')" "$*" | tee -a "$LOG"; }
+provenance_read=0; provenance_foreign=0; provenance_unknown=0
+provenance_census() {
+  printf 'OUTPUT post-land-check provenance: %s checks read, %s foreign, %s unknown\n' \
+    "$provenance_read" "$provenance_foreign" "$provenance_unknown" >> "$LOG"
+}
 notify() {
   if [ -n "${POST_LAND_NOTIFY:-}" ]; then "$POST_LAND_NOTIFY" "$1"; return; fi
   # Her ruling 5 Dec 2026 ("this post land check bull shit keeps popping up!!!!"): never a desktop pop-up. Each alert
@@ -128,7 +133,7 @@ notify() {
 }
 
 [ -n "$PAUSED_UNTIL" ] && say "post-land-check: PAUSED by the owner until $PAUSED_UNTIL ($SKIP_FILE): no form proof or engineering check runs on her Claude usage (those lines stay DUE); outcome checks still run and post their verdicts"
-[ -f "$DUE_FILE" ] && [ -r "$DUE_FILE" ] || { say "NAMED STOP [DUE_FILE_UNREADABLE] $DUE_FILE is missing or cannot be read: no DUE line could be checked"; notify "Post-land check could not read its list, $DUE_FILE"; exit 2; }
+[ -f "$DUE_FILE" ] && [ -r "$DUE_FILE" ] || { provenance_census; say "NAMED STOP [DUE_FILE_UNREADABLE] $DUE_FILE is missing or cannot be read: no DUE line could be checked"; notify "Post-land check could not read its list, $DUE_FILE"; exit 2; }
 
 # An engineering FAIL's fix sheet. One per PR: an existing open or done sheet is never overwritten. Line 1
 # never names <owner/repo>#<n>: land-after reads that as the sheet's own PR and would refuse the FIX PR's land.
@@ -314,7 +319,7 @@ start_live_repairs() {
   "$HERE/mac-window" run HEAVY com.seq.live-outcome-repairs -- \
     bash "$runtime/repo-change.sh" --live-outcome-repairs </dev/null >>"$LOG" 2>&1
 }
-trap 'for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; lessons_on_exit; start_live_repairs' EXIT
+trap 'provenance_census; for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; lessons_on_exit; start_live_repairs' EXIT
 
 # The fixes earlier FAILs still owe, before any new check (and on nights with nothing due).
 if [ -z "$NOW_KEY$SAME_KEY" ] && [ -z "$DRY" ]; then
@@ -426,6 +431,22 @@ run_check() { # $1 check $2 floor $3 merge sha -> output; rc 3 refused · 4 unre
   # The PR's own repo is named, so a relative path in its check is read from that repo on GitHub (4 Dec 2026).
   OUTCOME_READ_REPO="${4:-}" timeout "${POST_LAND_CHECK_SECS:-300}" "$OUTCOME_READ" --floor "$2" "$3" "$1" </dev/null 2>&1
 }
+foreign_target() { # $1 repo $2 merge sha $3 check -> sets target only for confirmed foreign reads
+  local repo="$1" rc
+  target=""
+  provenance_read=$((provenance_read + 1))
+  target="$(OUTCOME_READ_REPO="$repo" timeout "${POST_LAND_CHECK_SECS:-300}" "$OUTCOME_READ" \
+    --provenance "$HOME/GitHub/${repo##*/}" "$2" "$3" </dev/null 2>&1)"; rc=$?
+  case "$rc" in
+    0|3) ;;
+    6) provenance_foreign=$((provenance_foreign + 1)); return 0 ;;
+    *) provenance_unknown=$((provenance_unknown + 1))
+       printf '=== outcome provenance %s at %s: %s\n' "$repo" "$2" "${target:-reader exit $rc}" >> "$LOG" ;;
+  esac
+  target=""
+  return 1
+}
+
 count_of() { # stdin output -> number<TAB>integer|lines, keeping a last-row number distinct from a scalar
   awk 'NF { n++; last=$0 } END {
     gsub(/^[ \t]+|[ \t]+$/, "", last)
@@ -576,7 +597,7 @@ cbody_of() { # $1 verdict  $2 seen  $3 why-or-empty -> the comment code posts (u
 }
 evaluate() { # one attempt at the line in key sha task by expect outc cmd -> sets verdict seen why judged n; never posts
   verdict=""; seen=""; why=""; judged=""; n=""; ranline=""
-  local outf crc count_kind lines_out prt ians icmd ifloor io ans arc v
+  local outf crc count_kind lines_out prt ians icmd ifloor io ans arc v target foreign=""
   if [ "$expect" = infer ]; then   # her bypass: no Outcome was declared, so a model with no tools writes the check; code runs it
     if ! prt="$(pr_text "$key" diff)"; then verdict=COULDNT; seen="the PR could not be read from GitHub"; return; fi
     ians="$(ask_model "$(infer_prompt "$key" "$sha")" "$(infer_source "$prt" "$sheet_text")" "Check:")"
@@ -589,6 +610,7 @@ evaluate() { # one attempt at the line in key sha task by expect outc cmd -> set
     cmd="$icmd"; expect=">=$ifloor"; ranline="Ran: \`$(printf '%s' "$cmd" | mask)\`"
     io="$(printf '%s\n' "$ians" | answer_line Outcome)" && outc="$io" && shortout="$(printf '%s' "$outc" | one_line | cut -c1-90)"
   fi
+  if foreign_target "${key%%#*}" "$sha" "$cmd"; then foreign="$target"; fi
   outf="$(mktemp)"
   run_check "$cmd" "${expect##*>=}" "$sha" "${key%%#*}" > "$outf"; crc=$?
   printf '=== outcome check %s: %s (exit %s)\n' "$key" "$cmd" "$crc" >> "$LOG"; head -200 "$outf" >> "$LOG"   # raw output: the local log only
@@ -605,7 +627,9 @@ evaluate() { # one attempt at the line in key sha task by expect outc cmd -> set
     [ "$crc" -eq 0 ] && seen="the check printed nothing"
     [ "$crc" -eq 4 ] && why="outcome-read: $(head -1 "$outf" | mask | cut -c1-200)"
   elif [ "$n" -lt "${expect##*>=}" ]; then
-    if [ "$count_kind" = integer ]; then verdict=FAIL; seen="saw $n, needed at least ${expect##*>=}"
+    if [ -n "$foreign" ]; then
+      verdict=COULDNT; seen="the declared check reads $foreign, which this repo does not serve or name, so it proves nothing about this merge"
+    elif [ "$count_kind" = integer ]; then verdict=FAIL; seen="saw $n, needed at least ${expect##*>=}"
     else verdict=COULDNT; seen="the output has $n lines without an explicit count of the promised result"; fi
   fi
   if [ -z "$verdict" ] && [[ "$expect" == count:* ]]; then
@@ -661,6 +685,9 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
     else
       if [ -n "$DRY" ] && [ "$expect" = infer ]; then say "[dry-run] would ask the model to write a check for $key, run it and post its final verdict"; continue; fi
       if [ -n "$DRY" ]; then   # read-only: the check runs (it can only read), no model, nothing posted
+        if foreign_target "${key%%#*}" "$sha" "$cmd"; then
+          say "[dry-run] a short count from $target would be inconclusive because this repo does not serve or name it"
+        fi
         outf="$(mktemp)"; run_check "$cmd" "${expect##*>=}" "$sha" "${key%%#*}" > "$outf"; crc=$?
         if [ "$crc" -eq 3 ]; then say "[dry-run] the check would not be run: $(head -1 "$outf")"
         elif [ "$crc" -eq 5 ]; then say "[dry-run] evidence is inconclusive: $(head -1 "$outf")"

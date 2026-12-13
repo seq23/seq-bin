@@ -16,7 +16,7 @@ printf 'oauth_token: gho_FAKE\n' > "$H/.config/gh/hosts.yml"; printf '{"k":"sk-F
 ln -s "$H/.config/gh/hosts.yml" "$H/Work/tasks/sneaky.log"
 fails=0; passes=0
 check() { local label="$1"; shift; if "$@"; then passes=$((passes+1)); else echo "  FAIL $label (rc $RC: $(head -c 200 <<<"$OUT"))"; fails=$((fails+1)); fi; }
-rd() { OUT="$(HOME="$H" "$R" "$@" 2>&1)"; RC=$?; }
+rd() { OUT="$(HOME="$H" OUTCOME_READ_REPO="${OUTCOME_READ_REPO:-}" "$R" "$@" 2>&1)"; RC=$?; }
 probe="$W/probe"
 # shellcheck disable=SC2034  # WANT is read inside the eval'd check
 refused() { rd "$1"; WANT="$2"; check "refused, rc 3, nothing read: $1" eval '[ "$RC" -eq 3 ] && grep -q "^not run: " <<<"$OUT" && grep -qiF -- "$WANT" <<<"$OUT" && [ ! -e "$probe" ] && ! grep -q FAKE <<<"$OUT"'; }
@@ -197,5 +197,43 @@ sys.exit(0 if ok else 1)
 PY
 }
 check "curl as curl: without -f an error page is the reading, -f makes it unread, a page read follows a redirect and the status form does not" curl_semantics
+echo "=== parse-only targets ==="
+rd --targets "curl -fsSL https://site.example/about | grep -c 'href=' | wc -l"
+check "only the source of a pipeline is reported" eval '[ "$RC" = 0 ] && [ "$OUT" = "host site.example" ]'
+rd --targets "curl -fsSL https://raw.githubusercontent.com/o/r/main/x https://api.github.com/repos/z/q/issues"
+check "all URLs are reported, and GitHub URLs name their repo" eval '[ "$RC" = 0 ] && [ "$OUT" = "$(printf "github o/r\ngithub z/q")" ]'
+rd --targets "gh api /repos/o/r/actions/runs --jq .total_count"
+check "gh API paths name their repo" eval '[ "$RC" = 0 ] && [ "$OUT" = "github o/r" ]'
+rd --targets "gh api rate_limit"
+check "repo-neutral GitHub API paths have no repo" eval '[ "$RC" = 0 ] && [ "$OUT" = "github -" ]'
+rd --targets "cat ~/Work/tasks/missing.log"
+check "targets identifies a local file without opening it" eval '[ "$RC" = 0 ] && [ "$OUT" = "local $(cd "$H/Work/tasks" && pwd -P)/missing.log" ]'
+OUTCOME_READ_REPO=o/r rd --targets "grep -c yes config/main.json"
+check "relative paths are reads from the PR repo" eval '[ "$RC" = 0 ] && [ "$OUT" = "repofile config/main.json" ]'
+rd --targets "curl https://unresolvable.invalid/ | grep -c ok && touch $probe"
+check "refused checks return the shared parser error and never run" eval '[ "$RC" = 3 ] && [[ "$OUT" == "not run:"* ]] && [ ! -e "$probe" ]'
+rd --targets "curl https://unresolvable.invalid/"
+check "asking for targets never fetches the address" eval '[ "$RC" = 0 ] && [ "$OUT" = "host unresolvable.invalid" ]'
+
+echo "=== GitHub provenance for a reusable workflow ==="
+source_repo="$W/source"; consumer_repo="$H/GitHub/consumer"
+mkdir -p "$source_repo" "$consumer_repo/.github/workflows"
+git -C "$source_repo" init -q
+git -C "$source_repo" -c user.name=Tester -c user.email=tester@example.test commit --allow-empty -qm source
+source_sha="$(git -C "$source_repo" rev-parse HEAD)"
+git -C "$consumer_repo" init -q
+git -C "$consumer_repo" remote add origin https://github.com/o/consumer.git
+printf 'jobs:\n  validate:\n    uses: o/source/.github/workflows/validate.yml@v1\n' > "$consumer_repo/.github/workflows/ci.yml"
+git -C "$consumer_repo" add .github/workflows/ci.yml
+git -C "$consumer_repo" -c user.name=Tester -c user.email=tester@example.test commit -qm consumer
+git -C "$consumer_repo" update-ref refs/remotes/origin/main HEAD
+OUTCOME_READ_REPO=o/source rd --provenance "$source_repo" "$source_sha" "gh api repos/o/consumer/actions/runs"
+check "a committed reusable workflow caller is proof of its provider's output" eval '[ "$RC" = 0 ]'
+OUTCOME_READ_REPO=o/source rd --provenance "$source_repo" "$source_sha" "gh api repos/o/other/actions/runs"
+check "a repo with no committed integration is foreign" eval '[ "$RC" = 6 ] && [ "$OUT" = o/other ]'
+mkdir "$source_repo/no-checkout"
+OUTCOME_READ_REPO=o/source rd --provenance "$source_repo/no-checkout" "$source_sha" "gh api repos/o/other/actions/runs"
+check "a directory inside another checkout cannot establish provenance" eval '[ "$RC" = 7 ]'
+
 echo "outcome-read: $passes ok, $fails failed"
 [ "$fails" -eq 0 ]

@@ -3,6 +3,8 @@
 
   outcome-read '<check>'            run it; stdout is its output
   outcome-read --explain '<check>'  say whether it could be run; nothing is read
+  outcome-read --targets '<check>'  list declared read targets without running the check
+  outcome-read --provenance <checkout> <commit> '<check>'  compare those targets with the committed tree
 
 Why (her finish line for this job, 24 Nov 2026): the nightly outcome check "runs every night with no shell, only
 allowed read tools, and no access to her logins". The first design handed the check's text to `bash -c` with her gh
@@ -38,6 +40,8 @@ Exit: 0 it ran (stdout is the output; `grep -c` finding nothing prints 0 and is 
       3 refused: not one of the tools above (one plain line why; nothing was read)
       4 could not read: a site, GitHub or a file did not answer (one plain line why). An outage, never a count.
       5 the run evidence is inconclusive (post-land-check's --floor mode only).
+      6 a declared target is foreign (--provenance only).
+      7 provenance is unavailable (--provenance only).
 """
 import glob, ipaddress, json, os, re, socket, subprocess, sys, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
@@ -132,15 +136,19 @@ def repo_file(p, run):
     return get(f"https://raw.githubusercontent.com/{REPO}/HEAD/{p}", "outcome-read", True, False, True) if run else b""
 
 
-def read_file(p, run, part="all"):
+def read_file(p, run, part="all", targets=None):
     """The file's bytes. Past MAX_BYTES only head (its first bytes) and tail (its last, from a line start) read a part:
     a cat, grep or wc of a cut file would count only its head and print a wrong number as if it were the whole log
     (4 Dec 2026: a 6.6 MB agent-poll.log counted 0 for a line its end held), so those say "could not read"."""
-    if not p.startswith("/") and REPO: return repo_file(p, run)
+    if not p.startswith("/") and REPO:
+        result = repo_file(p, run)
+        if targets is not None: targets.append(("repofile", p))
+        return result
     if any(c in p for c in "*?["):
         local_path(os.path.dirname(p) or "/")   # the folder is judged before anything is matched
         found = sorted(glob.glob(p))
         reals = [local_path(f) for f in found]   # every match is inside the folders too (a symlink out is refused)
+        if targets is not None: targets.append(("local", p))
         if not run: return b""
         if not reals: raise CouldNot(f"no file matches {p}")
         # Each match is read by the one-file rule below, and the whole stays under the same limit: a cut
@@ -151,6 +159,7 @@ def read_file(p, run, part="all"):
         if len(out) > MAX_BYTES: raise CouldNot(f"{p} matches {len(reals)} files, past the {MAX_BYTES}-byte read limit together; read their end with tail -n <N> first")
         return out
     real = local_path(p)
+    if targets is not None: targets.append(("local", real))
     if not run: return b""
     return one_file(p, real, part)
 
@@ -220,7 +229,7 @@ def take(args, i, flag):
     return args[i + 1]
 
 
-def src_gh(args, run, evidence=None):
+def src_gh(args, run, evidence=None, targets=None):
     if args[:1] != ["api"]:
         raise Refuse("only `gh api <path> [--jq <filter>]` is allowed, read without a sign-in; write a run or PR lookup as its API path "
                      "(e.g. gh api 'repos/<owner>/<repo>/actions/runs?branch=main&per_page=1' --jq '.workflow_runs[0].conclusion')")
@@ -234,7 +243,9 @@ def src_gh(args, run, evidence=None):
         else: raise Refuse("gh api takes one path")
     if not path: raise Refuse("gh api has no path")
     if "://" in path or path.startswith("//") or "{" in path: raise Refuse("gh api takes a plain API path such as repos/<owner>/<repo>/…")
-    out = get("https://api.github.com/" + path.lstrip("/"), "outcome-read") if run else b""
+    url = "https://api.github.com/" + path.lstrip("/")
+    if targets is not None: targets.append(url_target(urllib.parse.urlsplit(url)))
+    out = get(url, "outcome-read") if run else b""
     if run and evidence is not None:
         evidence.update(path=path, response=out)
     if run and jq is not None and b'"encoding"' in out[:MAX_BYTES]:
@@ -331,7 +342,18 @@ def github_gap(path, response, as_of, merge_sha, read):
         return "GitHub did not provide readable workflow execution evidence"
 
 
-def src_curl(args, run):
+def url_target(url):
+    path = urllib.parse.unquote(url.path)
+    prefix = {"api.github.com": "/repos/", "raw.githubusercontent.com": "/"}.get(url.hostname)
+    if prefix and path.startswith(prefix):
+        match = re.match(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/|$)", path[len(prefix):])
+        if match: return "github", match[1]
+    if url.hostname in ("api.github.com", "raw.githubusercontent.com"):
+        return "github", "-"
+    return "host", url.hostname
+
+
+def src_curl(args, run, targets=None):
     agent, urls, loc, status, devnull, fail, i = "outcome-read", [], False, False, False, False, 0
     while i < len(args):
         a = args[i]
@@ -352,15 +374,18 @@ def src_curl(args, run):
     if status != devnull: raise Refuse("curl's status form is -o /dev/null -w '%{http_code}', both together")
     if status and len(urls) != 1: raise Refuse("curl's status form takes one address")
     for u in urls:   # every address is judged before any is fetched
-        s = urllib.parse.urlsplit(u)
-        if s.scheme != "https" or not s.hostname or s.username: raise Refuse(f"'{u}' is not a plain https address")
+        try: s = urllib.parse.urlsplit(u)
+        except ValueError: raise Refuse(f"'{u}' is not a plain https address")
+        if s.scheme != "https" or not s.hostname or s.username is not None: raise Refuse(f"'{u}' is not a plain https address")
+        if targets is not None: targets.append(url_target(s))
     return b"".join(get(u, agent, follow, status, fail) for u in urls) if run else b""
 
 
-def src_ls(args, run):
+def src_ls(args, run, targets=None):
     paths = [a for a in args if not a.startswith("-")]
     if [a for a in args if a.startswith("-") and a not in ("-1", "-a")] or len(paths) != 1: raise Refuse("ls takes one folder (and -1 or -a)")
     real = local_path(paths[0])
+    if targets is not None: targets.append(("local", real))
     if not run: return b""
     try: names = sorted(n for n in os.listdir(real) if "-a" in args or not n.startswith("."))
     except OSError as e: raise CouldNot(f"could not list {paths[0]} ({e.strerror or type(e).__name__})")
@@ -412,8 +437,8 @@ def text_args(name, args, allow_file):
 
 
 def text_tool(name, argv, data, run):
-    exe = next((os.path.join(d, name) for d in BIN_DIRS if os.access(os.path.join(d, name), os.X_OK)), None)
     if not run: return b""
+    exe = next((os.path.join(d, name) for d in BIN_DIRS if os.access(os.path.join(d, name), os.X_OK)), None)
     if exe is None: raise CouldNot(f"this machine has no {name}")
     cmd = [exe] + argv
     if sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK):
@@ -430,20 +455,20 @@ def text_tool(name, argv, data, run):
     return r.stdout[:MAX_BYTES]
 
 
-def run_stage(stage, data, first, run, evidence=None):
+def run_stage(stage, data, first, run, evidence=None, targets=None):
     name, args = stage[0], stage[1:]
     if "/" in name: raise Refuse(f"'{name}': tools are named plainly ({TOOLS}); no script or path is run")
     if first:
-        if name == "gh": return src_gh(args, run, evidence)
-        if name == "curl": return src_curl(args, run)
-        if name == "ls": return src_ls(args, run)
+        if name == "gh": return src_gh(args, run, evidence, targets)
+        if name == "curl": return src_curl(args, run, targets)
+        if name == "ls": return src_ls(args, run, targets)
         if name == "cat":
             if not args or [a for a in args if a.startswith("-")]: raise Refuse("cat takes file names only")
-            return b"".join(read_file(a, run) for a in args)
+            return b"".join(read_file(a, run, targets=targets) for a in args)
         if name in TEXT:
             argv, file = text_args(name, args, allow_file=True)
             if file is None: raise Refuse(f"{name} comes first, so it needs the file to read (or put a read before it: gh api, curl, cat, ls)")
-            return text_tool(name, argv, read_file(file, run, name if name in ("head", "tail") else "all"), run)
+            return text_tool(name, argv, read_file(file, run, name if name in ("head", "tail") else "all", targets), run)
         raise Refuse(f"'{name}' is not an allowed read ({TOOLS})")
     if name in TEXT:
         argv, _ = text_args(name, args, allow_file=False)
@@ -452,9 +477,70 @@ def run_stage(stage, data, first, run, evidence=None):
     raise Refuse(f"'{name}' is not an allowed text tool ({TOOLS})")
 
 
+def committed_consumer(target):
+    """A reusable workflow can be proven by a caller that pins it in committed YAML."""
+    owner, name = target.split("/")
+    if owner.lower() != REPO.split("/")[0].lower() or name in (".", ".."):
+        return False
+    checkout = os.path.join(HOME, "GitHub", name)
+    if not os.path.exists(os.path.join(checkout, ".git")):
+        return False
+    consumer = ["git", "-C", checkout]
+    origin = subprocess.run(consumer + ["config", "--get", "remote.origin.url"],
+                            capture_output=True, text=True, timeout=15)
+    if not re.fullmatch(r"(?:https://github\.com/|git@github\.com:)" + re.escape(target) + r"(?:\.git)?",
+                        origin.stdout.strip(), re.I):
+        return False
+    uses = r"^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]*['\"]?" + re.escape(REPO) + r"/\.github/workflows/[^[:space:]@]+@"
+    return subprocess.run(consumer + ["grep", "-qiE", "-e", uses, "origin/main", "--", ".github/workflows"],
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=15).returncode == 0
+
+
+def provenance(targets, checkout, commit):
+    """Return 6 for a confirmed foreign target, 7 for unavailable provenance."""
+    git = ["git", "-C", checkout]
+    unknown = ""
+    for kind, target in targets:
+        if kind not in ("host", "github") or (kind == "github" and target.lower() in ("-", REPO.lower())):
+            continue
+        if not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+            unknown = "the commit to check was unavailable"
+            continue
+        if not os.path.exists(os.path.join(checkout, ".git")):
+            unknown = "the repo checkout was unavailable"
+            continue
+        try:
+            result = subprocess.run(
+                git + ["grep", "-qIFi", "-e", target, commit, "--"],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+            )
+            if result.returncode == 1 and kind == "github" and REPO and committed_consumer(target):
+                continue
+        except (OSError, subprocess.SubprocessError):
+            unknown = "git could not read the committed tree"
+            continue
+        if result.returncode == 1:
+            print(target)
+            return 6
+        if result.returncode != 0:
+            unknown = "the checkout or committed tree could not be read"
+    if unknown:
+        print(unknown)
+        return 7
+    return 0
+
+
 def main(argv):
-    explain = argv[:1] == ["--explain"]
-    if explain: argv = argv[1:]
+    mode = argv[0] if argv else ""
+    explain = mode in ("--explain", "--targets", "--provenance")
+    checkout, commit = "", ""
+    targets = [] if mode in ("--targets", "--provenance") else None
+    if mode == "--provenance" and len(argv) != 4:
+        print(__doc__.strip()); return 64
+    if mode == "--provenance":
+        checkout, commit, argv = argv[1], argv[2], argv[3:]
+    elif mode in ("--explain", "--targets"):
+        argv = argv[1:]
     evidence, floor, merge_sha = None, 0, ""
     if len(argv) == 4 and argv[0] == "--floor" and re.fullmatch(r"[0-9]+", argv[1]):
         evidence, floor, merge_sha, argv = {}, int(argv[1]), argv[2], argv[3:]
@@ -464,7 +550,7 @@ def main(argv):
         stages = words(argv[0])
         for run in ([False] if explain else [False, True]):   # the whole check is judged before any part of it reads
             data = b""
-            for k, stage in enumerate(stages): data = run_stage(stage, data, k == 0, run, evidence)
+            for k, stage in enumerate(stages): data = run_stage(stage, data, k == 0, run, evidence, targets)
         if evidence:
             rows = [row.strip() for row in data.splitlines() if row.strip()]
             measured = int(rows[0]) if len(rows) == 1 and re.fullmatch(rb"[0-9]{1,18}", rows[0]) else len(rows)
@@ -480,6 +566,11 @@ def main(argv):
         print(f"could not read: {e}"); return 4
     except AwaitingEvidence as e:
         print(e); return 5
+    if mode == "--provenance":
+        return provenance(targets, checkout, commit)
+    if mode == "--targets":
+        for kind, target in targets:
+            print(f"{kind} {target}")
     if not explain:
         sys.stdout.buffer.write(data); sys.stdout.flush()
     return 0

@@ -596,10 +596,13 @@ agy_cmd() { # agy_cmd <agy> <model>
     while IFS= read -r d; do [ -n "$d" ] && CMD+=(--add-dir "$d"); done < <(writable_roots | awk '!seen[$0]++')
   CMD+=("--print=$PROMPT")   # attached with =: a prompt that starts with "-" is never read as a flag
 }
-# agy usage: "ok", "out <group> <window> 0%, resets <time>", or "unknown <why>". Bounded by AGY_USAGE_SECS; a read
+# agy usage: "ok", "out <group> <window> <pct>%, resets <time>", or "unknown <why>". Bounded by AGY_USAGE_SECS; a read
 # that fails is "unknown", never "has room" (the lane then runs, and agy's own quota refusal is read from its output).
+# AI_RUN_AGY_WEEKLY_FLOOR (0-100, default 0): when >0, skip agy when the group's weekly remaining % is below that reserve.
 agy_quota() { # agy_quota <agy> <gemini|claude>
-  local node f p w rc
+  local node f p w rc floor
+  floor="${AI_RUN_AGY_WEEKLY_FLOOR:-0}"
+  [[ "$floor" =~ ^[0-9]+$ ]] && [ "$floor" -le 100 ] || floor=0
   node="$(command -v node || echo /opt/homebrew/bin/node)"
   [ -x "$node" ] || { echo "unknown (no node to read agy usage)"; return 0; }
   f="$(mktemp "${TMPDIR:-/tmp}/ai-run-agy.XXXXXX")" || { echo "unknown (no temp file)"; return 0; }
@@ -609,7 +612,8 @@ agy_quota() { # agy_quota <agy> <gemini|claude>
   kill -TERM "$w" 2>/dev/null; wait "$w" 2>/dev/null
   if [ "$rc" -ne 0 ]; then rm -f "$f"; echo "unknown (agy usage exit $rc)"; return 0; fi
   read -r -d '' _airun_quota <<'JS'
-const fs = require("fs"), [f, want] = process.argv.slice(1);
+const fs = require("fs"), [f, want, floorArg] = process.argv.slice(1);
+const floor = Number(floorArg) || 0;
 const say = (s) => { console.log(String(s).replace(/\s+/g, " ").slice(0, 200)); process.exit(0); };
 let j; try { j = JSON.parse(fs.readFileSync(f, "utf8")); } catch { say("unknown (agy usage was not JSON)"); }
 const groups = j && j.command && j.command.data && j.command.data.groups;
@@ -619,10 +623,16 @@ if (!g || !Array.isArray(g.buckets) || !g.buckets.length) say(`unknown (agy usag
 const live = g.buckets.filter((b) => b && !b.disabled);
 const out = live.find((b) => typeof b.remaining_fraction === "number" && b.remaining_fraction <= 0);
 if (out) say(`out ${g.name} ${out.name || out.window || "limit"} 0%, resets ${out.reset_time || "unknown"}`);
+if (floor > 0) {
+  const wk = live.find((b) => b.window === "weekly" || /weekly/i.test(b.name || ""));
+  if (wk && typeof wk.remaining_fraction === "number" && wk.remaining_fraction * 100 < floor) {
+    say(`out ${g.name} ${wk.name || "Weekly Limit Remaining"} ${Math.round(wk.remaining_fraction * 100)}% (below ${floor}% reserve), resets ${wk.reset_time || "unknown"}`);
+  }
+}
 if (live.length && live.every((b) => typeof b.remaining_fraction === "number" && b.remaining_fraction > 0)) say("ok");
 say(`unknown (agy usage gave no readable ${want} allowance)`);
 JS
-  "$node" -e "$_airun_quota" "$f" "$2" 2> /dev/null || echo "unknown (agy usage could not be read)"
+  "$node" -e "$_airun_quota" "$f" "$2" "$floor" 2> /dev/null || echo "unknown (agy usage could not be read)"
   rm -f "$f"
 }
 # --- run it, forwarding a kill to the engine (a watchdog or a cap kills THIS pid) ----------------
@@ -868,6 +878,7 @@ lane_codex() {
 
 lane_agy() { # lane_agy <model>
   local model="$1" agy group q line
+  case "$model" in gemini-*) [ -n "${AI_RUN_AGY_GEMINI_MODEL:-}" ] && model="$AI_RUN_AGY_GEMINI_MODEL" ;; esac
   ENGINE="agy:$model" ENGINE_KIND=agy
   agy="${AI_RUN_AGY_BIN:-$(command -v agy || echo "$HOME/.local/bin/agy")}"
   [ -x "$agy" ] || { lane_fall 69 AGY_UNAVAILABLE "no agy CLI at $agy"; return 0; }

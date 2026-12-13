@@ -848,6 +848,16 @@ out="$(run "$AI" --role worker -- "fix")"; rc=$?
 check "both Antigravity groups at 0%: skipped WITHOUT being called; agy usage asked once per lane (rc=$rc)" [ "$rc|$(calls agy)|$(grep -c . "$TMP/agy-usage.log")|$(order)" = "0|0|2|codex claude" ]
 check "…each skip logged by name with agy's own reset time" [ "$(grep -c $'\tstop=AGY_LIMIT_TO_[A-Z]*\tlane=agy:[^\t]*\tnext=[^\t]*\twhy=agy usage shows [^\t]* 0%, resets 2026-12-09T[^\t]* — skipped, not called' "$AI_RUN_LOG")" -eq 2 ]
 
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo 0.4 > "$TMP/agy-usage-gemini"
+out="$(run env AI_RUN_AGY_GEMINI_MODEL=gemini-4-carbon-medium AI_RUN_AGY_WEEKLY_FLOOR=30 "$AI" --role worker -- "fix")"; rc=$?
+check "AI_RUN_AGY_GEMINI_MODEL steps down the Gemini model when above the weekly floor (rc=$rc, $(order))" [ "$rc|$(order)" = "0|codex agy:gemini-4-carbon-medium" ]
+check "…logged as engine=agy:gemini-4-carbon-medium" grep -qE $'\trole=worker\tengine=agy:gemini-4-carbon-medium\t' "$AI_RUN_LOG"
+
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo 0.25 > "$TMP/agy-usage-gemini"
+out="$(run env AI_RUN_AGY_GEMINI_MODEL=gemini-4-carbon-medium AI_RUN_AGY_WEEKLY_FLOOR=30 "$AI" --role worker -- "fix")"; rc=$?
+check "AI_RUN_AGY_WEEKLY_FLOOR=30 skips agy Gemini at 25% WITHOUT calling it (rc=$rc, $(order))" [ "$rc|$(calls agy)|$(order)" = "0|0|codex claude" ]
+check "…logged with the reserve reason" grep -q 'below 30% reserve' "$AI_RUN_LOG"
+
 echo "=== 18. the brain chain, in order ==="
 reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"; echo limit > "$TMP/agy-mode"
 out="$(run "$AI" --role brain -- "plan")"; rc=$?

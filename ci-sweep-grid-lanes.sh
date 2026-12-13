@@ -33,6 +33,7 @@ while IFS=$'\t' read -r grepo gkind gevidence gtask ghead; do
   [ "$gkind" = "pr_stale" ] || continue
   bare="${grepo#*/}"
   [ -n "$bare" ] || continue
+  case " ${CI_SWEEP_EXCLUDED_REPOS:-} " in *" $(printf '%s' "$bare" | tr '[:upper:]' '[:lower:]') "*) continue ;; esac
   if [ -n "$ONLY_REPOS" ]; then case " $ONLY_REPOS " in *" $bare "*) ;; *) continue ;; esac; fi
   num="${gevidence##*/pull/}"; num="${num%%[^0-9]*}"
   [ -n "$num" ] || continue

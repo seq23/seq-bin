@@ -18,9 +18,8 @@ usage runs out, stop: ai-run records the stop and the work waits for the reset.
 
     gh run list --repo seq23/<name> --status failure --limit 5 --json name,createdAt,databaseId
 
-Sweep ALL her repos, not only those appearing in notifications: sprylabs-hpc-site,
-local-guides-citation-velocity, approvalprep, how-we-know, dream-wedding-builder,
-authority-backlink-network, plus any other seq23 repo with recent activity.
+Sweep all in-scope repos, including those absent from notifications. Apply the business map
+exclusions at the top of this brief before checking any repo.
 
 ## Then
 

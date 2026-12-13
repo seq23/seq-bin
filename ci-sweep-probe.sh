@@ -199,6 +199,7 @@ for dir in "$GITHUB_DIR"/*/; do
     *) continue ;;
   esac
   repo="$(basename "${origin%.git}")"
+  case " ${CI_SWEEP_EXCLUDED_REPOS:-} " in *" $(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]') "*) continue ;; esac
   case " $PARKED_REPOS " in *" $repo "*) continue ;; esac
 
   if [ -n "$ONLY_REPOS" ]; then

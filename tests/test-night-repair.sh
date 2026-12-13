@@ -101,7 +101,7 @@ morning; check "the list says 0 open, exit 0" eval 'rc 0 && has "0 problems open
 
 echo "one fixed"; one; night
 check "a green PR waits for the hand read" eval 'rc 0 && state livefix-shop-1 ready && has "1 fixed tonight, 1 wait for the hand read, 0 still broken"'
-check "the commit really is at the remote" eval 'remote log --format=%s --all | grep -qx fix'
+check "the commit really is at the remote" eval '[ "$(remote log --format=%s --all | grep -cx fix)" -ge 1 ]'
 check "main is untouched: it never merges" eval '[ "$(remote log --format=%s main)" = a ] && [ ! -e "$FAKE/forbidden" ]'
 check "the worker got none of her logins" eval '! grep -qE "her-login|her-cloud" "$FAKE/env-livefix-shop-1" && ! grep -qx "HOME=$HOME" "$FAKE/env-livefix-shop-1"'
 check "nor her Claude seat or the credit" eval 'grep -qx AI_RUN_NO_CLAUDE_SEAT=1 "$FAKE/env-livefix-shop-1" && grep -qx AI_RUN_NO_CREDIT=1 "$FAKE/env-livefix-shop-1"'
@@ -122,7 +122,7 @@ for m in cannot empty clear-noproof leak settings clear; do i=$((i + 1)); note l
 check "cannot: still broken, with why" eval 'state livefix-shop-1 cannot && has "5 still broken"'
 check "said fixed, changed nothing: still broken, no PR" eval 'state livefix-shop-2 cannot && has "it said fixed and changed nothing"'
 check "said nothing is broken with no proof: still broken" state livefix-shop-3 cannot
-check "an address in its commits: never pushed, never printed" eval 'state livefix-shop-4 held && ! remote log -p --all | grep -q real.person && hasnt real.person'
+check "an address in its commits: never pushed, never printed" eval 'state livefix-shop-4 held && [ "$(remote log -p --all | grep -c real.person)" = 0 ] && hasnt real.person'
 check "changed git settings: put back, not sent" eval 'state livefix-shop-5 held && ! git -C "$C/github/shop" config core.hooksPath'
 check "nothing broken, with proof: waits for the hand read, not counted fixed" eval 'state livefix-shop-6 clear && has "0 fixed tonight, 1 wait"'
 night $NEXT; check "tried and unchanged: no worker the next night" workers 6

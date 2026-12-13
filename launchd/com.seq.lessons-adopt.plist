@@ -19,7 +19,7 @@
 		<string>/Users/sequoiataylor/bin/lessons-adopt</string>
 	</array>
 	<key>StartCalendarInterval</key>
-	<dict><key>Hour</key><integer>5</integer><key>Minute</key><integer>0</integer></dict>
+	<dict><key>Weekday</key><integer>6</integer><key>Hour</key><integer>5</integer><key>Minute</key><integer>0</integer></dict>
 	<key>StandardOutPath</key>
 	<string>/Users/sequoiataylor/Library/Logs/lessons-adopt.log</string>
 	<key>StandardErrorPath</key>

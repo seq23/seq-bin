@@ -62,6 +62,10 @@ HEAVY_START = (22 * 60, 6 * 60 + 30)
 HEAVY_STOP = 6 * 60 + 55
 DAY = (10 * 60, 22 * 60)
 MAX_HEAVY = 2
+# The night's check, sweep and repair: one cut off by a restart is started again the same night (her words 13 Dec 2026: "the
+# checks and sweep should happen overnight"; 12 Dec the Mac restarted at 22:57 and the night was lost). Both pick up where
+# they stopped. Any other heavy job keeps its own rule.
+RESUME_AFTER_CUT = ("com.seq.whats-broken-night", "com.seq.post-land-check")
 MORNING_LAST_START = 6 * 60 + 14   # the last morning slot (the catch-up's 06:14)
 YOUTUBE = ("com.howweknow.", "com.seq.shorts-arm", "com.seq.boss-comment-watch", "com.seq.oneshot.hwk-money")
 
@@ -168,6 +172,10 @@ def held_slots(skip_label=None):
         except (OSError, ValueError):
             continue
         if not alive(rec.get("pid", 0), rec.get("start")):
+            # The guard removes its own record however the job ends, so one left behind was cut off (a restart, a crash).
+            if name in RESUME_AFTER_CUT:
+                write_pending(name, "HEAVY", now_central(), "cut off partway")
+                say("CUT_OFF %s: its run ended without finishing; pending, it starts again in the open window" % name)
             try:
                 os.remove(os.path.join(d, name))
             except OSError:
@@ -512,6 +520,9 @@ def youtube_paused(label):
 def catch_up(dry):
     t = now_central()
     m = minute(t)
+    if not dry:
+        with locked("heavy"):
+            held_slots()   # a run cut off by a restart becomes pending here
     d = state_dir("pending")
     names = sorted(os.listdir(d))
     started = left = paused = waiting = 0

@@ -86,6 +86,8 @@ cp "$F/noroute" "$CI_SWEEP_LOG_DIR/$CI_SWEEP_RUN_ID.d/left-no-land-route.tsv" 2>
 [ -f "$F/sweep-no-verdict" ] && { echo "killed"; exit 137; }
 echo "CI-SWEEP-COMPLETE: MAIN-RED-UNFINISHED — 4 red, 0 fixed" > "$CI_SWEEP_LOG_DIR/$CI_SWEEP_RUN_ID.log"; exit 20
 SH
+printf '#!/bin/bash\ncat "$FAKE_DIR/repairs" 2>/dev/null || echo "- **Night repairs: 0 problems open, 0 fixed overnight, 0 waiting for the hand read, 0 still broken.**"\nexit "$(cat "$FAKE_DIR/repairs-rc" 2>/dev/null || echo 0)"\n' > "$W/fake-repair"
+export WHATS_BROKEN_REPAIR="$W/fake-repair"; chmod +x "$W/fake-repair"
 chmod +x "$BIN/gh" "$W/fake-land-after" "$W/fake-notify" "$W/fake-land" "$W/fake-sweep"
 
 iso() { jq -rn --argjson t $((NIGHT - $1 * 60)) '$t | todate'; }
@@ -274,6 +276,19 @@ echo "=== the pr-watch name runs the day watch (a launchd copy that still says p
 reset; pr seq23/dailystory 184 seq23 120 pass
 dayrun $((NIGHT - 1800)) 21:30 "$HERE/../pr-watch"
 check "pr-watch: the day watch ran, landed it, and said so" eval '[ "$DRC" -eq 0 ] && grep -q "^OUTPUT whats-broken day: 1 open checked, 1 stuck, 1 lands started" "$W/dout" && [ "$(starts seq23/dailystory#184)" -eq 1 ]'
+
+echo "=== the night repairs come first in the 06:25 list (13 Dec 2026) ==="
+reset; echo "- **Night repairs: 3 problems open, 1 fixed overnight, 1 waiting for the hand read, 2 still broken.**" > "$F/repairs"; night; list
+check "they are the first line under the heading" eval 'sed -n 2p "$W/lout" | grep -q "1 fixed overnight"'
+echo 2 > "$F/repairs-rc"; list; check "a repair pass that could not read everything: exit 2, never all read" [ "$LRC" -eq 2 ]
+AT=$((NIGHT + 60 * 3600)) list; check "they are printed even when the night pass itself was not read" eval '[ "$LRC" -eq 3 ] && lhas "1 fixed overnight" && lhas "NOT READ"'
+reset; : > "$F/repairs"; night; list; check "no word from the repair pass: NOT READ, never silence" eval '[ "$LRC" -eq 2 ] && lhas "Night repairs: NOT READ"'
+
+echo "=== a sweep cut off by a restart runs the next time, whatever the day (12 Dec 2026, 22:57) ==="
+reset; mkdir -p "$W/logs/night/2026-12-08"; touch "$W/logs/night/2026-12-08/sweep.out" "$W/logs/night/2026-12-08/night.tmp"
+AT=$((NIGHT + 86400)) night
+check "Wednesday finishes Tuesday's cut-off sweep" eval 'has "2026-12-08 sweep was cut off" && grep -q "^sweep=CI-SWEEP-COMPLETE" "$W/logs/night/2026-12-09/night.txt"'
+AT=$((NIGHT + 2 * 86400)) night; check "and only once: Thursday skips it again" eval 'has "sweep skipped"'
 
 echo
 echo "whats-broken: $pass passed, $failn failed"

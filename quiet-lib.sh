@@ -19,3 +19,14 @@ first_failing_line() {
     || grep -m1 '##\[error\]' <<<"$log")"
   printf '%s' "$line" | sed -E 's/^[[:space:]]+//' | cut -c1-220
 }
+
+# before_boot <epoch>: rc 0 when that moment is before this computer last started, so whatever process left it there is gone
+# and its process number may belong to another program now (12 Dec 2026: the Mac restarted at 22:57 under the night pass).
+# An unreadable start time answers no. BOOT_EPOCH stands in for it in tests.
+boot_epoch() {
+  if [ -n "${BOOT_EPOCH:-}" ]; then echo "$BOOT_EPOCH"
+  elif [ -r /proc/stat ]; then awk '$1=="btime"{print $2}' /proc/stat
+  else sysctl -n kern.boottime 2>/dev/null | sed -nE 's/^\{ sec = ([0-9]+),.*/\1/p'; fi
+}
+before_boot() { local b; b="$(boot_epoch)"; [[ "${1:-}" =~ ^[0-9]+$ && "$b" =~ ^[0-9]+$ ]] && [ "$1" -lt "$b" ]; }
+file_epoch() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }

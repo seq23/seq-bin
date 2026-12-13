@@ -237,5 +237,16 @@ touch -t "$(date -v-3H -v-10M +%Y%m%d%H%M)" "$MAC_WINDOW_MORNING_FLAG"; MAC_WIND
 mkdir -p "$(dirname "$MAC_WINDOW_MORNING_FLAG")"; echo '{}' > "$MAC_WINDOW_MORNING_FLAG"; touch -t "$(date -v-2H +%Y%m%d%H%M)" "$MAC_WINDOW_MORNING_FLAG"
 MAC_WINDOW_NOW=05:50 "$MW" run MORNING com.seq.boss-scorecard -- true >/dev/null
 if [ -n "$(find "$MAC_WINDOW_MORNING_FLAG" -mmin -5 2>/dev/null)" ]; then ok; else no "a morning job did not refresh the flag"; fi
+
+# A night cut off by a restart (12 Dec 2026, 22:57) starts again the same night: its slot record is still there and its process is not.
+left() { mkdir -p "$T/state/heavy" "$T/state/pending"; echo '{"pid": 999999, "start": "gone", "slots": 1}' > "$T/state/heavy/$1"; : > "$T/lctl.log"; }
+plist com.seq.whats-broken-night 22 0; plist com.seq.post-land-check 23 15; plist com.seq.other-heavy 22 0
+left com.seq.whats-broken-night; left com.seq.post-land-check; left com.seq.other-heavy
+out="$(MAC_WINDOW_NOW=23:40 "$MW" catch-up)"
+grep -q 'kickstart.*com.seq.whats-broken-night' "$T/lctl.log" && grep -q 'kickstart.*com.seq.post-land-check' "$T/lctl.log" && ok || no "the cut-off night was not started again: $out"
+grep -q 'kickstart.*com.seq.other-heavy' "$T/lctl.log" && no "a heavy job with no pick-up rule was started again" || ok
+MAC_WINDOW_NOW=23:41 "$MW" run HEAVY com.seq.whats-broken-night -- true >/dev/null; MAC_WINDOW_NOW=23:41 "$MW" run HEAVY com.seq.post-land-check -- true >/dev/null
+: > "$T/lctl.log"; MAC_WINDOW_NOW=23:50 "$MW" catch-up >/dev/null; grep -q 'kickstart' "$T/lctl.log" && no "a night that finished was started again" || ok
+left com.seq.whats-broken-night; MAC_WINDOW_NOW=12:00 "$MW" catch-up | grep -q 'PENDING_WAITS com.seq.whats-broken-night' && ! grep -q 'kickstart.*whats-broken-night' "$T/lctl.log" && ok || no "past the window it must wait for the next night"
 echo "test-mac-window: $pass passed, $fail failed"
 [ "$fail" = 0 ] && [ "$pass" -ge 75 ]

@@ -541,6 +541,7 @@ codex_cmd() { # codex_cmd [answer-file]: with a file, Codex's last message is wr
     roots="$(writable_roots)"
     [ -n "$roots" ] && CMD+=(-c "sandbox_workspace_write.writable_roots=$(printf '%s\n' "$roots" | toml_list)")
   fi
+  case "${AI_RUN_CODEX_REASONING:-}" in low|medium|high|xhigh) CMD+=(-c "model_reasoning_effort=$AI_RUN_CODEX_REASONING") ;; esac
   [ -n "${1:-}" ] && CMD+=(-o "$1")
   CMD+=("$PROMPT")
 }

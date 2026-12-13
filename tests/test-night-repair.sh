@@ -163,5 +163,8 @@ check "the same night takes the note up again: the dead run's lock does not bloc
 one; start_hanging; kill -TERM "$first"; wait "$first"; RC=$?
 check "the window's stop ends its worker too and is recorded" eval 'rc 75 && ! kill -0 "$(cat "$FAKE/child")" 2>/dev/null && jq -e ".phase == \"cut\"" "$NIGHT_REPAIR_DIR/2026-12-13/record.json" >/dev/null'
 
+echo "the fence"; one; night   # the last rule that matches wins, so the deny must come after the allow
+check "a worker cannot leave a git hook that would run later with her logins" grep -qE 'allow file-write\*.*deny file-write\* \(subpath "[^"]*/shop/\.git/hooks"\)' "$NIGHT_REPAIR_DIR/work/livefix-shop-1/agy"
+
 echo "OUTPUT test-night-repair: $pass passed, $failn failed"
 [ "$failn" -eq 0 ] && [ "$pass" -ge 40 ]

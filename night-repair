@@ -224,8 +224,9 @@ def fence(wt, box, common):
     """Antigravity runs with every permission on and no sandbox: this is its sandbox (macOS sandbox-exec; the last rule wins)."""
     agy = shutil.which("agy") or HOME + "/.local/bin/agy"
     q = lambda paths: " ".join('(subpath "%s")' % os.path.realpath(x) for x in paths)
-    rules = "(version 1)(allow default)(deny file-write* %s)(allow file-write* %s)(deny file-read* %s)" % (
+    rules = "(version 1)(allow default)(deny file-write* %s)(allow file-write* %s)(deny file-write* %s)(deny file-read* %s)" % (
         q([HOME]), q([wt, box, common, HOME + "/.gemini", HOME + "/Library/Caches", HOME + "/Library/Keychains"]),
+        q([common + "/hooks"]),   # shared by every checkout of the repo: a hook left there would run later with her logins
         q(HOME + x for x in ("/.config", "/.ssh", "/.npmrc", "/.gitconfig", "/.claude", "/.claude-wp", "/.codex", "/.boss-os", "/Brains", "/Work",
                              "/Library/Preferences/.wrangler", "/Library/Messages", "/Library/Mail", "/Documents", "/Downloads", "/Desktop")))
     path = os.path.join(box, "agy")

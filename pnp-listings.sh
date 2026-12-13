@@ -98,7 +98,7 @@ while :; do
   last=$(printf "%s\n" "$new" | grep -E "^(RESULT:|STOP:|STOP \[)" | tail -1)
   echo "$(date) try $try ($model): ${last:-no result}" >> "$LOG"
   if [[ "$last" == RESULT:* ]]; then
-    if ! [[ "$last" =~ ^RESULT:\ renewed\ [1-9][0-9]*, ]]; then
+    if [ "$renew_day" = 1 ] && ! [[ "$last" =~ ^RESULT:\ renewed\ [1-9][0-9]*, ]]; then
       last="STOP [RENEWAL_UNVERIFIED]: no positive renewal count or confirmed eligibility reason ($last)"
     fi
     break
@@ -134,6 +134,10 @@ if [[ "$last" == RESULT:* ]] || [[ "$last" == "STOP [NO_RENEWAL_AVAILABLE]:"* ]]
 fi
 if [[ "$last" == RESULT:* ]]; then
   echo "$today $last" >> "$STATE/results.log"
+  # Success on a renewal day marks p-n-p marketplace_renew_sent=today so the 16:00 CT backup reminder is skipped.
+  # Through the vault: wrangler's own sign-in on this Mac expires, and then this write failed in silence (13 Nov 2026).
+  [ $renew_day = 1 ] && { (cd ~/GitHub/boss-os && node scripts/vault/vault.mjs run -- bash -c "cd ~/GitHub/p-n-p && npx wrangler d1 execute pnp-admin --remote --command \"INSERT INTO settings (key, value) VALUES ('marketplace_renew_sent', '$today') ON CONFLICT(key) DO UPDATE SET value = excluded.value\"" >> "$LOG" 2>&1) \
+    || echo "$today NAMED STOP [RENEW_MARK_NOT_SAVED] the site was not told the listings are done; the 4 pm reminder will still go" >> "$LOG"; }
   # A real photo the Chrome tools would not attach is the team's to fix, never hers.
   echo "$last" | grep -qi "attach refused" && echo "$today NAMED STOP [REAL_PHOTOS_NOT_ATTACHED] the Chrome tools refused a real-work file; the listings kept their current photos ($last)" >> "$LOG"
   exit 0

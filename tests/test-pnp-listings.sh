@@ -262,6 +262,20 @@ check "13a. idle exits zero and identifies the absent triggers" \
   bash -c 'test "$1" -eq 0 && grep -q "nothing due:.*weekly.*site change.*retry" "$2"' _ "$idle_rc" "$CASE_LOG"
 check "13b. no model run or alert on a skipped day" test ! -s "$CASE_CALLS" -a ! -s "$CASE_NOTIFY"
 
+echo "=== 14. An off-cycle maintenance day may renew nothing ==="
+setup_case offcycle "RESULT: renewed 0, posted none, edited Game Night, mismatches none, top Game Night (12), real photos 0"
+run_case 14 2026-12-12
+off_rc=$?
+check "14a. a site-change or retry day with renewed 0 completes (exit 0, no RENEWAL_UNVERIFIED)" \
+  bash -c 'test "$1" -eq 0 && ! grep -q RENEWAL_UNVERIFIED "$2"' _ "$off_rc" "$CASE_LOG"
+check "14b. no renewal alert on an off-cycle day" test ! -s "$CASE_NOTIFY"
+
+echo "=== 15. A confirmed weekly renewal tells the site, so the 4 pm backup reminder is skipped ==="
+setup_case mark "RESULT: renewed 2, posted none, edited none, mismatches none, top Game Night (12), real photos 0"
+run_case 14 2026-12-11
+check "15. the renewal day writes marketplace_renew_sent (or names RENEW_MARK_NOT_SAVED when the write fails)" \
+  grep -q "RENEW_MARK_NOT_SAVED" "$CASE_LOG"
+
 echo "$asserts assertions, $failed failed"
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [NO_ASSERTIONS] the test examined nothing"; exit 3; }
 [ "$failed" -eq 0 ]

@@ -513,7 +513,7 @@ echo "=== no desktop pop-up (her ruling 5 Dec 2026) ==="
 check "post-land-check never calls osascript; alerts go to a file" eval '! grep -q osascript "$(dirname "$0")/../post-land-check" && grep -q "post-land-alerts.md" "$(dirname "$0")/../post-land-check"'
 
 KINDS="$(grep -rhE '^Kind: ' "$W" --include='*fix-*.md' | sort -u | paste -sd' ' -)"
-check "each fix sheet says which kind it is, for the repair's order (saw: $KINDS)" eval '[[ "$KINDS" == *"Kind: engineering"* && "$KINDS" == *"Kind: live"* ]]'
+check "each fix sheet says which kind it is, for the repair's order (saw: $KINDS)" eval '[[ "$KINDS" == *"Kind: live"* && "$KINDS" == *"Kind: unread"* ]]'
 
 echo "=== the repair follows the check, however it ends (13 Dec 2026) ==="
 printf '#!/bin/bash\necho "$*" >> "%s/repair-calls"\n' "$W" > "$W/fake-night-repair"; chmod +x "$W/fake-night-repair"; export POST_LAND_NIGHT_REPAIR="$W/fake-night-repair"

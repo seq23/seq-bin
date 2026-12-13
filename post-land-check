@@ -727,7 +727,7 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
     *)       nkey="outcome:$key:not-checked:$TODAY";   ntext="$slugp $shortout: NOT CHECKED — COULDN'T CHECK — $seen; look: $url" ;;
   esac
   if [ "$expect" != none ] && [ "$verdict" != PASS ]; then
-    if ! fix_sheet "$key" "$url" live "$seen"; then
+    if ! fix_sheet "$key" "$url" live "$seen" "$([ "$verdict" = FAIL ] && echo live || echo unread)"; then
       ounproved=$((ounproved + 1))
       notify "Live proof for $key is unresolved and the repair sheet could not be written. The check stays DUE."
       continue

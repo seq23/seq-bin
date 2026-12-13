@@ -600,6 +600,16 @@ sweep run-after-death
 check "the dead run is recorded MAIN-RED-RECLAIMED" [ "$(awk -F'\t' '$4=="run-died"{print $3}' "$LEDGER")" = "MAIN-RED-RECLAIMED" ]
 check "…and the new run went on to its own verdict" [ "$(last_verdict)" = "MAIN-GREEN" ]
 
+# 13 Dec 2026: after a restart the dead run's process number can belong to another program. It is never waited on or killed.
+echo "=== 19b. a lock from before a restart, its number now another program's ==="
+setup green
+sleep 300 & OTHER=$!
+mkdir -p "$LOGS/.lock"; echo "$OTHER" > "$LOGS/.lock/pid"; echo run-before-restart > "$LOGS/.lock/run-id"; echo 1000 > "$LOGS/.lock/started"; date +%s > "$LOGS/.lock/heartbeat"
+BOOT_EPOCH=2000 sweep run-after-restart
+check "the sweep runs to its own verdict" [ "$(last_verdict)" = "MAIN-GREEN" ]
+check "the other program is left alone" kill -0 "$OTHER"
+kill "$OTHER" 2>/dev/null
+
 # =============================================================================
 # 20 (26 Sep 2026, owner's instruction — low on credits): state/pause-until pauses the
 # sweep at zero cost and lets it resume itself. The date is compared in America/Chicago,

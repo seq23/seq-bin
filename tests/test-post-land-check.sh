@@ -512,5 +512,18 @@ unset POST_LAND_TASKS POST_LAND_NOTICE POST_LAND_TODAY
 echo "=== no desktop pop-up (her ruling 5 Dec 2026) ==="
 check "post-land-check never calls osascript; alerts go to a file" eval '! grep -q osascript "$(dirname "$0")/../post-land-check" && grep -q "post-land-alerts.md" "$(dirname "$0")/../post-land-check"'
 
+KINDS="$(grep -rhE '^Kind: ' "$W" --include='*fix-*.md' | sort -u | paste -sd' ' -)"
+check "each fix sheet says which kind it is, for the repair's order (saw: $KINDS)" eval '[[ "$KINDS" == *"Kind: engineering"* && "$KINDS" == *"Kind: live"* ]]'
+
+echo "=== the repair follows the check, however it ends (13 Dec 2026) ==="
+printf '#!/bin/bash\necho "$*" >> "%s/repair-calls"\n' "$W" > "$W/fake-night-repair"; chmod +x "$W/fake-night-repair"; export POST_LAND_NIGHT_REPAIR="$W/fake-night-repair"
+check "an unreadable list: the repair still starts, and is told the check failed" eval 'POST_LAND_DUE_FILE="$W/nowhere.md" "$PLC" </dev/null >/dev/null 2>&1; [ "$(cat "$W/repair-calls")" = "run --check-rc 2" ]'
+: > "$W/repair-calls"; echo "# list" > "$W/empty-list.md"
+check "a night with nothing due starts it once, told 0" eval 'POST_LAND_DUE_FILE="$W/empty-list.md" "$PLC" </dev/null >/dev/null 2>&1; [ "$(cat "$W/repair-calls")" = "run --check-rc 0" ]'
+: > "$W/repair-calls"
+check "land's own single check and a dry run never start it" eval 'POST_LAND_DUE_FILE="$W/empty-list.md" "$PLC" --now seq23/x#1 </dev/null >/dev/null 2>&1; POST_LAND_DUE_FILE="$W/empty-list.md" "$PLC" --dry-run </dev/null >/dev/null 2>&1; [ ! -s "$W/repair-calls" ]'
+check "it runs in this job's own slot: no second one is asked for" eval '! grep -vE "^ *#" "$(dirname "$0")/../post-land-check" | grep -q "mac-window"'
+unset POST_LAND_NIGHT_REPAIR
+
 echo "post-land-check: $passes ok, $fails failed"
 [ "$fails" -eq 0 ]

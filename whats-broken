@@ -365,10 +365,9 @@ night() {
       *) say "NAMED STOP [MAC_WINDOW_UNREAD] mac-window check exited $wrc; nothing read"; exit 3 ;;
     esac
   fi
-  local day dir; day="$(ct %Y-%m-%d)"
+  local day dir owed; day="$(ct %Y-%m-%d)"; owed="$(sweep_owed)"   # read before tonight's own folder exists
   if [ -n "$DRY" ]; then scratch="$(mktemp -d)"; dir="$scratch/night/$day"; else dir="$LOGS/night/$day"; fi
   mkdir -p "$dir" || { say "NAMED STOP [NO_NIGHT_DIR] cannot create $dir"; exit 3; }
-  local owed; owed="$(sweep_owed)"
   rm -f "$dir"/sweep.out "$dir"/prs.tsv "$dir"/inbox.tsv "$dir"/sweep-inbox.tsv "$dir"/night.txt
   { echo "day=$day"; echo "started=$NOW"; } > "$dir/night.tmp"
   local out prc

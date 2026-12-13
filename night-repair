@@ -560,7 +560,7 @@ def run(args):
 
     def unread(slug, e):
         say("couldn't check %s: %s" % (slug, e))
-        rec["unread"].append("%s: %s" % (slug, clean(e, 160)))
+        rec["unread"] = [x for x in rec["unread"] if not x.startswith(slug + ":")] + ["%s: %s" % (slug, clean(e, 160))]
 
     def settle_all(wait):
         for n in mine:
@@ -585,6 +585,7 @@ def run(args):
                 unread(n["slug"], x)
 
     def touch(n):
+        rec["unread"] = [x for x in rec["unread"] if not x.startswith(n["slug"] + ":")]   # read after all
         if n["slug"] not in rec["touched"]:
             rec["touched"].append(n["slug"])
         put()

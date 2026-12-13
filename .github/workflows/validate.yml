@@ -263,6 +263,11 @@ jobs:
       # what's-broken pass and its 06:25 list replace the Tue/Sat CI sweep and its retry and resume jobs.
       # Task 12 (11 Dec 2026): day and night share one record, so a head is never landed twice and a PR the 06:25 list
       # named is never bannered again by the day watch that day.
+      # 13 Dec 2026 (her words: "the checks and sweep should happen overnight and it should all be fixed"): the notes the
+      # nightly check writes are repaired the same night. A claim is never a fix; it never merges; a restart, a dead
+      # lock, a spent worker lane and a failed check are each named, never silence.
+      - name: night-repair fixes the nightly check's notes to a green PR, never merges, and never calls a claim fixed
+        run: ./tests/test-night-repair.sh
       - name: whats-broken lands what is landable, hands red PRs to the workers, never lands a reviewer's PR, never lands one head twice, and its list never says green unread
         run: ./tests/test-whats-broken.sh
 

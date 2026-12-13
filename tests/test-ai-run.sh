@@ -268,6 +268,10 @@ reset; echo limit-in > "$TMP/codex-mode"
 out="$(AI_RUN_NO_CLAUDE_FALLBACK=1 run "$AI" --role worker -- "x")"; rc=$?
 check "with the fallback switched off, a limit is still exit 75 with its reset (rc=$rc)" grep -q 'CODEX_LIMIT\] resets in 2 days 3 hours' <<<"$out"
 check "…and no claude" no_claude
+reset; echo limit-in > "$TMP/codex-mode"
+run env AI_RUN_NO_CLAUDE_SEAT=1 AI_RUN_NO_CREDIT=1 AI_RUN_AGY_BIN="$TMP/nope/agy" "$AI" --role worker -- "x" > "$TMP/noseat" 2>&1; rc=$?
+check "AI_RUN_NO_CLAUDE_SEAT: Codex out, Antigravity gone: a named stop (rc=$rc)" eval '[ "$rc" -eq 69 ] && grep -q "NAMED STOP \[AGY_UNAVAILABLE\]" "$TMP/noseat"'
+check "…and never her Claude seat or the credit" eval 'no_claude && ! tail -3 "$AI_RUN_LOG" | grep -qE "next=(claude|credit)"'
 reset; echo printed > "$TMP/codex-mode"
 out="$(run "$AI" --role worker -- "x")"; rc=$?
 check "a run that only PRINTED a limit line and finished is exit 0, not a limit (rc=$rc)" [ "$rc" -eq 0 ]

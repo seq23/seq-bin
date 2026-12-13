@@ -6,7 +6,7 @@ skills etc..."): it replaces "drafts only". launchd 05:00 Central (com.seq.lesso
 
   lessons-adopt [--days N] [--cap N] [--dry-run]
     --days   how far back to read and backfill (default 7; 14 for the first run over 20 Nov-4 Dec)
-    --cap    the most PRs this run opens (default 5, biggest repeats first)
+    --cap    the most PRs this run opens (default 2, biggest repeats first; her ruling 13 Dec 2026)
     --dry-run  backfill and sort, write the report, open nothing and log nothing
 
 1. BACKFILL (the fix for the missing 29 Nov-1 Dec files): every day in the window with no complete lessons file is
@@ -58,7 +58,7 @@ def usage(msg=""):
 
 
 def args(argv):
-    o = {"days": 7, "cap": 5, "dry": False}; i = 0
+    o = {"days": 7, "cap": 2, "dry": False}; i = 0
     while i < len(argv):
         a = argv[i]
         if a == "--dry-run": o["dry"] = True

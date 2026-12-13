@@ -775,6 +775,48 @@ check "two tries with the vault locked logged credit=VAULT_UNREADABLE twice" [ "
 echo open > "$TMP/vault-mode"
 out="$(AI_RUN_CALLER=locked AI_RUN_MAX_RUNS=2 run "$AI" --role brain -- "vault open again")"; rc=$?
 check "…and once the vault opens the run goes ahead, never RUN_CAP (rc=$rc)" eval '[ "$rc" -eq 0 ] && ! grep -q RUN_CAP <<<"$out"'
+# A credit try time-capped BEFORE Claude started (no cost_usd=, 11 Dec 18:00:04) is not a run; one that DID start
+# on the key (credit=TIME_CAP with cost_usd=unknown) STILL counts so a loop on the key is stopped.
+reset; : > "$AI_RUN_LOG"
+AI_RUN_CALLER=cap-prestart AI_RUN_MAX_RUNS=2 run "$AI" --role brain -- "genuine" >/dev/null
+echo hang > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"
+AI_RUN_CALLER=cap-prestart AI_RUN_MAX_RUNS=2 AI_RUN_MAX_SECS=2 run "$AI" --role brain -- "vault-hang" >/dev/null 2>&1
+sleep 0.3
+check "a credit try time-capped before Claude starts logs credit=TIME_CAP with no cost_usd=" \
+  grep -qE $'\tcaller=cap-prestart\t.*\tcredit=TIME_CAP\tbytes=[1-9][0-9]*\tsecs=[0-9]+$' "$AI_RUN_LOG"
+rm -f "$TMP/claude-mode" "$TMP/vault-mode"
+out="$(AI_RUN_CALLER=cap-prestart AI_RUN_MAX_RUNS=2 run "$AI" --role brain -- "after-prestart-cap")"; rc=$?
+check "…it does not count toward the cap of 2: the next run goes ahead, never RUN_CAP (rc=$rc)" eval '[ "$rc" -eq 0 ] && ! grep -q RUN_CAP <<<"$out"'
+reset; : > "$AI_RUN_LOG"
+AI_RUN_CALLER=cap-started AI_RUN_MAX_RUNS=2 run "$AI" --role brain -- "genuine" >/dev/null
+echo open > "$TMP/vault-mode"; echo slow > "$TMP/credit-mode"; echo weekly0 > "$TMP/claude-mode"
+AI_RUN_CALLER=cap-started AI_RUN_MAX_RUNS=2 AI_RUN_MAX_SECS=2 run "$AI" --role brain -- "credit-slow" >/dev/null 2>&1
+sleep 0.3
+check "a credit run that DID start before timing out logs credit=TIME_CAP with cost_usd=unknown" \
+  grep -qE $'\tcaller=cap-started\t.*\tcredit=TIME_CAP\tcost_usd=unknown\tbytes=' "$AI_RUN_LOG"
+rm -f "$TMP/claude-mode" "$TMP/credit-mode"
+out="$(AI_RUN_CALLER=cap-started AI_RUN_MAX_RUNS=2 run "$AI" --role brain -- "should-stop")"; rc=$?
+check "…and STILL counts toward the cap of 2: exit 75 NAMED STOP [RUN_CAP] naming 2 runs (rc=$rc)" \
+  eval '[ "$rc" -eq 75 ] && grep -q "NAMED STOP \[RUN_CAP\] cap-started has already made 2 Claude runs today" <<<"$out"'
+# A seat=none / SEAT_TOKEN_MISSING fall (before any model starts, even with no next= hop) does not count.
+reset; : > "$AI_RUN_LOG"
+for i in 1 2; do
+  AI_RUN_CALLER=notok AI_RUN_MAX_RUNS=2 AI_RUN_VAULT_SECS=1 AI_RUN_NO_CREDIT=1 run env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN "$AI" --role brain -- "no token $i" >/dev/null 2>&1
+done
+check "two SEAT_TOKEN_MISSING stops logged seat=none twice with no next= hop" \
+  [ "$(grep -c $'\tcaller=notok\t.*\tstop=SEAT_TOKEN_MISSING\tseat=none\t' "$AI_RUN_LOG")" -eq 2 ]
+out="$(AI_RUN_CALLER=notok AI_RUN_MAX_RUNS=2 run "$AI" --role brain -- "token back")"; rc=$?
+check "…seat=none does not count: once the token is back the run goes ahead, never RUN_CAP (rc=$rc)" eval '[ "$rc" -eq 0 ] && ! grep -q RUN_CAP <<<"$out"'
+# Real 11 Dec lessons-pass log replay (fixture): 1 genuine run + 1 pre-start credit=TIME_CAP + hops/RUN_CAPs = 1 run, not 2.
+reset
+TODAY="$(date +%Y-%m-%d)"
+sed "s/^2026-12-11/$TODAY/" "$ROOT/tests/fixtures/ai-run-2026-12-11-lessons-pass.log" > "$AI_RUN_LOG"
+out="$(AI_RUN_CALLER=lessons-pass AI_RUN_MAX_RUNS=1 run "$AI" --role brain -- "cap 1 check")"; rc=$?
+check "11 Dec lessons-pass fixture counts exactly 1 Claude run (cap 1 stops naming 1 run, not 2; rc=$rc)" \
+  eval '[ "$rc" -eq 75 ] && grep -q "NAMED STOP \[RUN_CAP\] lessons-pass has already made 1 Claude runs today" <<<"$out"'
+sed "s/^2026-12-11/$TODAY/" "$ROOT/tests/fixtures/ai-run-2026-12-11-lessons-pass.log" > "$AI_RUN_LOG"
+out="$(AI_RUN_CALLER=lessons-pass AI_RUN_MAX_RUNS=2 run "$AI" --role brain -- "nightly replay")"; rc=$?
+check "…and under cap 2 the 23:20 nightly run goes ahead instead of stopping RUN_CAP (rc=$rc)" eval '[ "$rc" -eq 0 ] && ! grep -q RUN_CAP <<<"$out"'
 
 echo "=== 17. her model plan (draft 3, 4 Dec 2026): the worker chain, in order, every fall logged by name ==="
 order() { tr '\n' ' ' < "$TMP/order.log" 2>/dev/null | sed 's/ $//'; }

@@ -1,19 +1,19 @@
 #!/bin/bash
 # Camille's Boss OS duty: own the Porch & Party Marketplace listings (job description: ~/bin/pnp-listings-job.md).
-# launchd com.seq.boss-fb-renew runs this daily at 14:40 local (spread away from the morning jobs).
+# launchd com.seq.boss-fb-renew runs this daily at 13:40 Central (spread away from the morning jobs).
 # The model runs ONLY when there is work: a renewal day (every 7 days from 23 Oct 2026), the site's
 # rentals or services page changed since the last run, or FORCE=1. Other days cost nothing.
-# Success on a renewal day marks p-n-p marketplace_renew_sent=today so the 16:00 CT backup reminder is skipped.
 # 13 Nov 2026 (owner: a failed read retries itself; she is emailed only with a real to-do):
 #  - the site read retries, and a read that still fails never counts as "the site changed";
 #  - a run with no RESULT is tried once more after 10 minutes, then again on the next day's run
 #    ($STATE/retry holds the count of failed days in a row) even when nothing else is due;
-#  - she is emailed ONLY when Facebook wants her own sign-in (login, password, checkpoint, captcha),
-#    once a day; any other failure is the team's: one fix job on the 3rd failed day in a row.
+#  - browser/sign-in failures keep their same-day retries; a failed weekly renewal gets a same-day
+#    alert with its reason. Other operational failures open a team fix on the 3rd failed day.
 set -u
-STATE=~/.boss-os/pnp-listings; LOG=~/Library/Logs/fb-renew/$(date +%F).log
 today=$(TZ=America/Chicago date +%F)
-n=$(( ( $(date -j -f %F "$today" +%s) - $(date -j -f %F 2026-10-23 +%s) ) / 86400 ))
+STATE=~/.boss-os/pnp-listings; LOG=~/Library/Logs/fb-renew/$today.log
+# Convert Central calendar dates at UTC midnight so DST cannot shift the Friday check.
+n=$(( ( $(date -u -j -f '%F %T' "$today 00:00:00" +%s) - $(date -u -j -f '%F %T' '2026-10-23 00:00:00' +%s) ) / 86400 ))
 renew_day=0; { [ $n -gt 0 ] && [ $((n % 7)) -eq 0 ]; } && renew_day=1
 mkdir -p "$STATE" "$(dirname "$LOG")"
 site_docs="$(mktemp -d)" || site_docs=""
@@ -29,7 +29,7 @@ changed=0
 if [ $read_ok = 1 ]; then [ "$sig" != "$(cat $STATE/site.sig 2>/dev/null)" ] && changed=1
 else echo "$today NOTE [SITE_NOT_READ] the site pages could not be read after 3 tries; not counted as a change, read again on the next run" >> "$LOG"; fi
 retry=0; [ -f $STATE/retry ] && retry=1
-[ "${FORCE:-0}" = 1 ] || [ $renew_day = 1 ] || [ $changed = 1 ] || [ $retry = 1 ] || { echo "$today nothing due" >> "$LOG"; exit 0; }
+[ "${FORCE:-0}" = 1 ] || [ $renew_day = 1 ] || [ $changed = 1 ] || [ $retry = 1 ] || { echo "$today nothing due: no weekly renewal check, detected site change or pending retry" | tee -a "$LOG"; exit 0; }
 # Real work first (owner, 1 Nov 2026: "the listings should show more of OUR REAL WORK"): bring the
 # newest real job photos and clips onto this Mac before the model runs (~/bin/pnp-real-work.mjs,
 # read-only, through the vault). A source that cannot be read is a NAMED STOP in the log and the
@@ -97,7 +97,13 @@ while :; do
   new=$(tail -n +$((mark + 1)) "$LOG")
   last=$(printf "%s\n" "$new" | grep -E "^(RESULT:|STOP:|STOP \[)" | tail -1)
   echo "$(date) try $try ($model): ${last:-no result}" >> "$LOG"
-  [[ "$last" == RESULT:* ]] && break
+  if [[ "$last" == RESULT:* ]]; then
+    if ! [[ "$last" =~ ^RESULT:\ renewed\ [1-9][0-9]*, ]]; then
+      last="STOP [RENEWAL_UNVERIFIED]: no positive renewal count or confirmed eligibility reason ($last)"
+    fi
+    break
+  fi
+  [[ "$last" == "STOP [NO_RENEWAL_AVAILABLE]:"* ]] && break
   # Browser not reachable or Facebook wants her sign-in: tell her at once, then try again up to 3 more
   # times today, never "tomorrow" (her words 11 Dec 2026: "she should alert me to open a browser and try
   # again 2 -3 more times today"; spaced 3 hours apart so she can get home: "over like 9 hrs or something").
@@ -120,28 +126,48 @@ while :; do
   [ $plain = 1 ] && break; plain=1
   echo "$(date) no result on the first try (${last:-nothing said}); trying once more in 10 minutes" >> "$LOG"; sleep ${LISTINGS_RETRY_WAIT:-600}; open -ga "Google Chrome"; sleep 20
 done
-if [[ "$last" == RESULT:* ]]; then
-  [ $read_ok = 1 ] && echo "$sig" > $STATE/site.sig
-  rm -f $STATE/retry; echo "$today $last" >> $STATE/results.log
-  # A real photo the Chrome tools would not attach is the team's to fix, never hers: say so in the log.
-  echo "$last" | grep -qi "attach refused" && echo "$today NAMED STOP [REAL_PHOTOS_NOT_ATTACHED] the Chrome tools refused a real-work file; the listings kept their current photos ($last)" >> "$LOG"
-  # Through the vault: wrangler's own sign-in on this Mac expires, and then this write failed in
-  # silence, so Valerie kept being told to renew by hand (found 13 Nov 2026).
-  [ $renew_day = 1 ] && { (cd ~/GitHub/boss-os && node scripts/vault/vault.mjs run -- bash -c "cd ~/GitHub/p-n-p && npx wrangler d1 execute pnp-admin --remote --command \"INSERT INTO settings (key, value) VALUES ('marketplace_renew_sent', '$today') ON CONFLICT(key) DO UPDATE SET value = excluded.value\"" >> "$LOG" 2>&1) \
-    || echo "$today NAMED STOP [RENEW_MARK_NOT_SAVED] the site was not told the listings are done; the 4 pm reminder will still go" >> "$LOG"; }
-else
-  [ "${FORCE:-0}" = 1 ] && exit 1
-  days=$(( $(cat $STATE/retry 2>/dev/null || echo 0) + 1 )); echo $days > $STATE/retry
-  echo "$today NAMED STOP [LISTINGS_NOT_DONE] ${last:-no result} (failed day $days in a row; the next daily run tries again)" >> "$LOG"
-  if is_browser_stop "$last" 0; then
-    # She was told at each retry today; one last line so she knows today's tries are over.
-    if [ "$(cat $STATE/signin-told 2>/dev/null)" != "$today" ]; then
-      cd ~/GitHub/boss-os && npm run -s notify -- --from Camille --subject "Marketplace listings: not done today, the browser stayed closed" \
-        --body "I tried $((browser_round + 1)) times today and could not get into Chrome or Facebook (${last}). Nothing was changed. Nothing else is needed from you today; the next run starts by itself." >> "$LOG" 2>&1 \
-        && echo "$today" > $STATE/signin-told
-    fi
-  elif [ $days = 3 ]; then
-    # Not hers to fix: one repair for the team on the 3rd failed day in a row, never an email to her.
-    cd ~/GitHub/boss-os && LISTINGS_LAST="${last:-no result line}" node scripts/vault/vault.mjs run -- node -e 'import("./scripts/ops/lib/duty-kit.mjs").then(async (k) => { const why = await k.fixJob(await k.bossApi(), { title: "Marketplace listings: the daily run has failed 3 days in a row", prompt: "the Porch & Party Marketplace listings job on her Mac (~/bin/pnp-listings.sh, launchd com.seq.boss-fb-renew, log ~/Library/Logs/fb-renew/) has ended without a RESULT line three days running. Its last line: " + process.env.LISTINGS_LAST + ". Find why (Chrome not open, the Claude in Chrome extension not connected, the model seat), fix it at source, and run it once with FORCE=1." }); if (why) { console.error("NOTE [FIX_JOB_NOT_OPENED] " + why); process.exit(1); } console.log("fix job opened for the team"); })' >> "$LOG" 2>&1
-  fi
+if [[ "$last" == RESULT:* ]] || [[ "$last" == "STOP [NO_RENEWAL_AVAILABLE]:"* ]]; then
+  # Either result completes the inventory/site audit. An unavailable renewal stays a failed renewal,
+  # but it does not force the same completed audit to run again every day.
+  [ "$read_ok" = 1 ] && printf '%s\n' "$sig" > "$STATE/site.sig"
+  rm -f "$STATE/retry"
 fi
+if [[ "$last" == RESULT:* ]]; then
+  echo "$today $last" >> "$STATE/results.log"
+  # A real photo the Chrome tools would not attach is the team's to fix, never hers.
+  echo "$last" | grep -qi "attach refused" && echo "$today NAMED STOP [REAL_PHOTOS_NOT_ATTACHED] the Chrome tools refused a real-work file; the listings kept their current photos ($last)" >> "$LOG"
+  exit 0
+fi
+
+stop_code=LISTINGS_NOT_DONE
+case "$last" in
+  "STOP [NO_RENEWAL_AVAILABLE]:"*) stop_code=NO_RENEWAL_AVAILABLE ;;
+  "STOP [RENEWAL_UNVERIFIED]:"*) stop_code=RENEWAL_UNVERIFIED ;;
+esac
+reason="${last:-no result}"
+[ "$stop_code" = LISTINGS_NOT_DONE ] || reason="${last#*: }"
+stop_line="$today NAMED STOP [$stop_code] $reason"
+printf '%s\n' "$stop_line" | tee -a "$LOG"
+[ "${FORCE:-0}" = 1 ] && exit 1
+if [ "$renew_day" = 1 ] && ! is_browser_stop "$last" 0 &&
+   [ "$(cat "$STATE/renewal-told" 2>/dev/null)" != "$today" ]; then
+  (cd ~/GitHub/boss-os && npm run -s notify -- --from Camille --subject "Marketplace weekly renewal: no renewals confirmed" \
+    --body "$stop_line" >> "$LOG" 2>&1) && echo "$today" > "$STATE/renewal-told"
+fi
+[ "$stop_code" = NO_RENEWAL_AVAILABLE ] && exit 1
+
+days=$(( $(cat "$STATE/retry" 2>/dev/null || echo 0) + 1 ))
+echo "$days" > "$STATE/retry"
+echo "$today failed day $days in a row; the next daily run tries again" >> "$LOG"
+if is_browser_stop "$last" 0; then
+  # She was told at each retry today; one last line so she knows today's tries are over.
+  if [ "$(cat $STATE/signin-told 2>/dev/null)" != "$today" ]; then
+    cd ~/GitHub/boss-os && npm run -s notify -- --from Camille --subject "Marketplace listings: not done today, the browser stayed closed" \
+      --body "I tried $((browser_round + 1)) times today and could not get into Chrome or Facebook (${last}). Nothing was changed. Nothing else is needed from you today; the next run starts by itself." >> "$LOG" 2>&1 \
+      && echo "$today" > $STATE/signin-told
+  fi
+elif [ $days = 3 ]; then
+  # Open a team repair on the third consecutive failed attempt.
+  cd ~/GitHub/boss-os && LISTINGS_LAST="${last:-no result line}" node scripts/vault/vault.mjs run -- node -e 'import("./scripts/ops/lib/duty-kit.mjs").then(async (k) => { const why = await k.fixJob(await k.bossApi(), { title: "Marketplace listings: the daily run has failed 3 days in a row", prompt: "the Porch & Party Marketplace listings job on her Mac (~/bin/pnp-listings.sh, launchd com.seq.boss-fb-renew, log ~/Library/Logs/fb-renew/) has ended without a RESULT line three days running. Its last line: " + process.env.LISTINGS_LAST + ". Find why (Chrome not open, the Claude in Chrome extension not connected, the model seat), fix it at source, and run it once with FORCE=1." }); if (why) { console.error("NOTE [FIX_JOB_NOT_OPENED] " + why); process.exit(1); } console.log("fix job opened for the team"); })' >> "$LOG" 2>&1
+fi
+exit 1

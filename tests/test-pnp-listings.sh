@@ -11,7 +11,10 @@
 #   7. STOP [OTHER] is the team's (even if its prose mentions Chrome/extension): 0 emails, LISTINGS_NOT_DONE
 #   8. NEGATIVE: a run with no RESULT/STOP line whose output carries --chrome flags never emails her
 #   9. Untyped STOP: falls back to keywords and logs NOTE [UNTYPED_STOP]
-#  10. A RESULT: run emails her nothing and removes any retry file
+#  10. A confirmed renewal emails her nothing and removes any retry file
+#  11. A weekly zero from the old output format fails and stays out of the success record
+#  12. Verified unavailability stops without a retry loop and alerts once that Friday
+#  13. A day with no triggers exits successfully and explains the skip
 # RULE 0: zero assertions is not a pass.
 set -uo pipefail
 
@@ -55,6 +58,10 @@ STUB
 
 cat > "$STUBS/date" <<'STUB'
 #!/bin/bash
+if [ "$#" -eq 1 ] && [ "$1" = "+%F" ]; then
+  printf '%s\n' "$TEST_DATE"
+  exit 0
+fi
 if [ "$#" -eq 1 ] && [ "$1" = "+%H" ] && [ -n "${TEST_HOUR:-}" ]; then
   printf '%s\n' "$TEST_HOUR"
   exit 0
@@ -95,7 +102,7 @@ setup_case() {
   CASE_STATE="$CASE_HOME/.boss-os/pnp-listings"
   : > "$CASE_NOTIFY"
   : > "$CASE_CALLS"
-  # Mark a pending retry so the script runs without FORCE=1 (FORCE=1 exits before writing LISTINGS_NOT_DONE and closing notes).
+  # Keep the weekday cases runnable without FORCE=1.
   echo 0 > "$CASE_STATE/retry"
 
   cat > "$CASE_HOME/bin/ai-run" <<'STUB'
@@ -118,14 +125,16 @@ STUB
 
 run_case() {
   local hour="${1:-14}"
+  local run_date="${2:-2026-12-10}"
+  CASE_LOG="$CASE_HOME/Library/Logs/fb-renew/$run_date.log"
   HOME="$CASE_HOME" \
   PATH="$STUBS:$PATH" \
   TEST_HOUR="$hour" \
+  TEST_DATE="$run_date" \
   TEST_NOTIFY_LOG="$CASE_NOTIFY" \
   TEST_AI_CALLS="$CASE_CALLS" \
   TEST_AI_REPLY_FILE="$CASE_HOME/reply.txt" \
     bash "$JOB"
-  CASE_LOG="$CASE_HOME/Library/Logs/fb-renew/$(/bin/date +%F).log"
 }
 
 echo "=== 1–5. STOP [BROWSER]: immediate alert, real retry clock time, 3 retries (4 runs), 1 closing note, forbidden phrases absent ==="
@@ -221,6 +230,37 @@ check "10c. RESULT: removes retry file" \
   test ! -e "$CASE_STATE/retry"
 check "10d. RESULT: appends to results.log" \
   grep -q "RESULT: renewed 1" "$CASE_STATE/results.log"
+
+echo "=== 11. Legacy weekly zero fails, alerts that Friday and never records success ==="
+setup_case zero "RESULT: renewed 0, posted none, edited none, mismatches none, top Listing (220), real photos 0"
+rm "$CASE_STATE/retry"
+run_case 14 2026-12-04
+zero_rc=$?
+check "11a. zero exits nonzero" test "$zero_rc" -ne 0
+check "11b. missing eligibility evidence is a named stop" grep -q 'NAMED STOP \[RENEWAL_UNVERIFIED\]' "$CASE_LOG"
+check "11c. legacy zero is absent from the success record" test ! -e "$CASE_STATE/results.log"
+check "11d. same-day alert contains the reason" grep -q '2026-12-04 NAMED STOP \[RENEWAL_UNVERIFIED\]' "$CASE_NOTIFY"
+
+echo "=== 12. A verified absence of Renew actions is a named stop and alerts once ==="
+setup_case unavailable "STOP [NO_RENEWAL_AVAILABLE]: Checked 9 active listings; none offered Renew."
+run_case 14 2026-12-11
+unavailable_rc=$?
+check "12a. no available renewal exits nonzero" test "$unavailable_rc" -ne 0
+check "12b. named stop records the inventory count and reason" grep -q 'NAMED STOP \[NO_RENEWAL_AVAILABLE\].*9 active listings' "$CASE_LOG"
+check "12c. a completed audit clears the retry and records no renewal" \
+  test ! -e "$CASE_STATE/retry" -a ! -e "$CASE_STATE/results.log"
+run_case 14 2026-12-11
+alert_count=$(grep -c 'NAMED STOP \[NO_RENEWAL_AVAILABLE\]' "$CASE_NOTIFY")
+check "12d. the same Friday sends one reason across repeated runs" test "$alert_count" -eq 1
+
+echo "=== 13. An off-cycle day with no triggers makes no model call ==="
+setup_case idle ""
+rm "$CASE_STATE/retry"
+run_case 14 2026-12-12
+idle_rc=$?
+check "13a. idle exits zero and identifies the absent triggers" \
+  bash -c 'test "$1" -eq 0 && grep -q "nothing due:.*weekly.*site change.*retry" "$2"' _ "$idle_rc" "$CASE_LOG"
+check "13b. no model run or alert on a skipped day" test ! -s "$CASE_CALLS" -a ! -s "$CASE_NOTIFY"
 
 echo "$asserts assertions, $failed failed"
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [NO_ASSERTIONS] the test examined nothing"; exit 3; }

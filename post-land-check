@@ -77,6 +77,8 @@
 #   POST_LAND_SYNC (a command given the list's path; default: open-loops-proof.mjs --sync via the vault).
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=quiet-lib.sh
+. "$HERE/quiet-lib.sh"   # before_boot, file_epoch
 
 DUE_FILE="${POST_LAND_DUE_FILE:-$HOME/Work/tasks/post-land-checks.md}"
 AI_RUN="${POST_LAND_AI_RUN:-$HOME/bin/ai-run}"
@@ -120,6 +122,16 @@ while [ $# -gt 0 ]; do
   shift
 done
 mkdir -p "$(dirname "$LOG")" 2>/dev/null
+# THE REPAIR FOLLOWS THE CHECK (her words 13 Dec 2026: "the checks and sweep should happen overnight and it should all be
+# fixed"): however this nightly run ends, night-repair starts next, told how the check went, and works the fix sheets.
+# It runs inside this job's own heavy slot. The start it replaces (the Boss OS live-repair worker, #297) asked mac-window
+# for a second slot while this job held one: on 12 Dec 2026 it waited all night and never ran.
+start_night_repair() { # $1 this check's exit code
+  [ -z "$NOW_KEY$DRY$SAME_KEY$OUTCOMES_ONLY" ] || return 0
+  [ -n "${POST_LAND_NIGHT_REPAIR:-}" ] || [ -z "${POST_LAND_DUE_FILE:-}" ] || return 0   # a test's own list never starts real repairs
+  "${POST_LAND_NIGHT_REPAIR:-$HERE/night-repair}" run --check-rc "$1" </dev/null >>"$LOG" 2>&1
+}
+trap 'start_night_repair $?' EXIT   # an exit before the checks start (an unreadable list) still reaches the repair
 say() { printf '%s %s\n' "$(TZ=America/Chicago date '+%d %b %H:%M CT')" "$*" | tee -a "$LOG"; }
 provenance_read=0; provenance_foreign=0; provenance_unknown=0
 provenance_census() {
@@ -152,7 +164,7 @@ fix_sheet() { # $1 owner/repo#pr  $2 verdict url  $3 kind (optional)  $4 observe
       "STATUS: TODO $title on ${repo##*/} PR $pr — $2" \
       "# $title on $1" "" \
       "Written by post-land-check $(TZ=America/Chicago date '+%d %b %Y %H:%M CT'). Evidence: $2" \
-      "${4:-Read the findings in the verdict comment.}" "" \
+      "${4:-Read the findings in the verdict comment.}" "Kind: ${5:-$([ "${3:-}" = live ] && echo live || echo engineering)}" "" \
       "1. Recheck the current live state and the check itself. Fix the underlying defect in $repo if confirmed." \
       "2. Land the fix through land-after <fix pr> --task $slug --repo $repo and attach fresh live proof." > "$tmp" &&
       { ln "$tmp" "$sheet" 2>/dev/null || [ -e "$sheet" ] || [ -e "$TASKS/done/$slug.md" ]; }
@@ -255,8 +267,8 @@ HELD=()
 take() { # $1 key -> rc 1 when another run holds it
   local d="$LOCKS/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_').lock"
   if mkdir "$d" 2>/dev/null; then HELD+=("$d"); return 0; fi
-  # A lock older than 2 hours belongs to a run that died: take it over.
-  if [ -n "$(find "$d" -maxdepth 0 -mmin +120 2>/dev/null)" ]; then HELD+=("$d"); return 0; fi
+  # A lock older than 2 hours, or from before the Mac last started, belongs to a run that died: take it over.
+  if [ -n "$(find "$d" -maxdepth 0 -mmin +120 2>/dev/null)" ] || before_boot "$(file_epoch "$d")"; then HELD+=("$d"); return 0; fi
   return 1
 }
 # On the way out of a nightly run (every exit below, "nothing due" included), after the verdicts: lessons-pass drafts
@@ -308,19 +320,7 @@ lessons_on_exit() {
   # line rides on the outcome of the PR that built the nightly lessons loop: seq-bin #237, NOT CHECKED for that day.
   notice "outcome:seq23/seq-bin#${LESSONS_PR:-237}:not-checked:$day" "seq-bin #${LESSONS_PR:-237} nightly lessons pass for $day: NOT CHECKED — it did not finish (exit $rc), so that day's failures and her corrections have no drafted check lines yet; the 05:00 lessons-adopt run tries the day again; look: ~/Work/tasks/lessons/$day.md" || true
 }
-# The daytime repo-change schedule ends before post-land verification. Reuse
-# its existing worker after the nightly check, scoped to live-proof repairs.
-start_live_repairs() {
-  [ -z "$NOW_KEY$DRY$SAME_KEY$OUTCOMES_ONLY$PAUSED_UNTIL${POST_LAND_REPAIR:-}" ] || return 0
-  local runtime="$HOME/.boss-os/runtime/scripts/ops"
-  if ! grep -q -- '--live-outcome-repairs' "$runtime/repo-change.mjs" 2>/dev/null; then
-    say "Live repair intake is available to the daytime worker; the scoped overnight worker is awaiting deployment."
-    return 0
-  fi
-  "$HERE/mac-window" run HEAVY com.seq.live-outcome-repairs -- \
-    bash "$runtime/repo-change.sh" --live-outcome-repairs </dev/null >>"$LOG" 2>&1
-}
-trap 'provenance_census; for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; lessons_on_exit; start_live_repairs' EXIT
+trap 'CHECK_RC=$?; provenance_census; for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; lessons_on_exit; start_night_repair "$CHECK_RC"' EXIT
 
 # The fixes earlier FAILs still owe, before any new check (and on nights with nothing due).
 if [ -z "$NOW_KEY$SAME_KEY" ] && [ -z "$DRY" ]; then

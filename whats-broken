@@ -65,6 +65,7 @@ SWEEP="${WHATS_BROKEN_SWEEP:-$HERE/ci-sweep.sh}"
 LAND="${WHATS_BROKEN_LAND:-$HERE/land}"
 LA="${WHATS_BROKEN_LAND_AFTER:-$HERE/land-after}"
 MW="${WHATS_BROKEN_MAC_WINDOW:-$HERE/mac-window}"
+REPAIR="${WHATS_BROKEN_REPAIR:-$HERE/night-repair}"
 NOTIFY="${WHATS_BROKEN_NOTIFY:-$HERE/ci-sweep-notify.sh}"
 HANDOFF="${WHATS_BROKEN_HANDOFF:-$HOME/HANDOFF.md}"
 GRID="${WHATS_BROKEN_GRID_INBOX:-$HOME/Library/Logs/ci-sweep/state/grid-inbox.tsv}"   # boss-os grid:post writes here
@@ -345,6 +346,14 @@ day() {
   scan day
 }
 
+# The night whose sweep was cut off (the Mac restarted 12 Dec 2026 at 22:57, or the window closed on it), or nothing: the
+# newest night's records hold a started sweep (sweep.out) and no finished record (night.txt). Tuesday and Saturday stay
+# the sweep's days; this only finishes one of them.
+sweep_owed() {
+  local d; d="$(ls -1d "$LOGS"/night/????-??-?? 2>/dev/null | sort | tail -1)"
+  [ -n "$d" ] && [ -e "$d/sweep.out" ] && [ ! -e "$d/night.txt" ] && basename "$d"
+  return 0
+}
 night() {
   local scratch=""
   [ "${1:-}" = --dry-run ] && DRY=1
@@ -359,7 +368,8 @@ night() {
   local day dir; day="$(ct %Y-%m-%d)"
   if [ -n "$DRY" ]; then scratch="$(mktemp -d)"; dir="$scratch/night/$day"; else dir="$LOGS/night/$day"; fi
   mkdir -p "$dir" || { say "NAMED STOP [NO_NIGHT_DIR] cannot create $dir"; exit 3; }
-  rm -f "$dir"/prs.tsv "$dir"/inbox.tsv "$dir"/sweep-inbox.tsv "$dir"/night.txt
+  local owed; owed="$(sweep_owed)"
+  rm -f "$dir"/sweep.out "$dir"/prs.tsv "$dir"/inbox.tsv "$dir"/sweep-inbox.tsv "$dir"/night.txt
   { echo "day=$day"; echo "started=$NOW"; } > "$dir/night.tmp"
   local out prc
   out="$(scan night "$dir" 2>&1)"; prc=$?   # a subshell: the scan's exit is its own
@@ -416,6 +426,7 @@ night() {
   echo "handed=$kept" >> "$dir/night.tmp"
   local repair=0
   case "$(ct %u)" in 2|6) repair=1 ;; esac
+  if [ "$repair" -eq 0 ] && [ -n "$owed" ]; then repair=1; say "the $owed sweep was cut off before its verdict: it runs now, whatever the day"; fi
   if [ -n "$DRY" ]; then
     say "DRY RUN ($day CT): ${census#OUTPUT }"
     while IFS=$'\t' read -r what key url detail; do printf '  %-10s %s %s — %s\n' "$what" "$key" "$url" "${detail:0:160}"; done < "$dir/prs.tsv"
@@ -435,6 +446,7 @@ night() {
   fi
   local run_id sweep_rc verdict; run_id="night-$day-$(date +%H%M%S)"
   mkdir -p "$LOGS/sweep"
+  : > "$dir/sweep.out"   # from here until night.txt is written, a cut-off night owes its sweep (sweep_owed)
   CI_SWEEP_LOG_DIR="$LOGS/sweep" CI_SWEEP_GRID_INBOX="$dir/sweep-inbox.tsv" CI_SWEEP_RUN_ID="$run_id" CI_SWEEP_NEW_FAILURES_ONLY=1 \
     "$SWEEP" > "$dir/sweep.out" 2>&1 </dev/null; sweep_rc=$?
   verdict="$(grep -h '^CI-SWEEP-COMPLETE:' "$LOGS/sweep/$run_id.log" "$dir/sweep.out" 2>/dev/null | tail -1)"
@@ -452,9 +464,9 @@ night() {
 }
 
 # --- the 06:25 list ---------------------------------------------------------------------------------------
-not_read() { # why -> the NOT READ block everywhere it is read, exit 3
+not_read() { # why -> the NOT READ block everywhere it is read, exit 3 (the repairs have their own record: still named first)
   local stamp; stamp="$(ct %H:%M)"
-  printf '### What'"'"'s broken (06:25 list, %s CT)\n- **NOT READ** — %s. Nothing is known about mains or stuck PRs; this is not "all green".\n' "$stamp" "$1" > "$LIST_OUT"
+  printf '### What'"'"'s broken (06:25 list, %s CT)\n%s\n- **NOT READ** — %s. Nothing is known about mains or stuck PRs; this is not "all green".\n' "$stamp" "$REPAIRS" "$1" > "$LIST_OUT"
   cat "$LIST_OUT"; write_block "$WB_S" "$WB_E" < "$LIST_OUT" || say "the HANDOFF block could not be written either"
   "$NOTIFY" --banner "What's broken" "NOT READ" "$1" >/dev/null 2>&1 || say "the banner could not be shown"
   say "NAMED STOP [NIGHT_NOT_READ] $1"
@@ -465,6 +477,9 @@ not_read() { # why -> the NOT READ block everywhere it is read, exit 3
 list() {
   mkdir -p "$LOGS" || { say "NAMED STOP [NO_LOG_DIR] $LOGS"; exit 3; }
   LIST_OUT="$LOGS/list-$(ct %Y-%m-%d).md"
+  # The night repairs come first (her words 13 Dec 2026): what was fixed, what waits, what is still broken.
+  REPAIRS="$("$REPAIR" morning 2>>"$LOGS/night-repair.err")"; REPAIRS_RC=$?
+  [ -n "$REPAIRS" ] || { REPAIRS="- **Night repairs: NOT READ.** Their record could not be read (exit $REPAIRS_RC)."; REPAIRS_RC=3; }
   local dir="$LOGS/last-night"
   [ -f "$dir/night.txt" ] || not_read "no night pass has finished (no $dir/night.txt)"
   local nt="$dir/night.txt" status fin day
@@ -527,6 +542,7 @@ list() {
   local sweep; sweep="$(kv "$nt" sweep)"
   {
     printf '### What'"'"'s broken (06:25 list from the %s 22:00 CT night pass, %s)\n' "$day" "$status"
+    printf '%s\n' "$REPAIRS"
     if [ "${#L[@]}" -eq 0 ]; then printf -- '- none: %s repos read, every main green, no PR stuck\n' "$nrepos"
     else printf '%s\n' "${L[@]}"; fi
     printf -- '- _Night: %s. Sweep: %s. Records: %s_\n' "$(kv "$nt" scan | sed 's/^OUTPUT whats-broken scan: //')" "${sweep:-none}" "$dir"
@@ -536,7 +552,8 @@ list() {
   local nrev; nrev="$(grep -c '^reviewer	' "$dir/prs.tsv")"
   local banner="$nred red mains, $nrev need a reviewer"
   [ "$sweep_skipped" -eq 0 ] || banner="CI repair skipped, $nrev need a reviewer"
-  "$NOTIFY" --banner "What's broken" "$banner" \
+  banner="$(grep -oE '[0-9]+ fixed overnight, [0-9]+ waiting' <<<"$REPAIRS" | head -1 || true); $banner"
+  "$NOTIFY" --banner "What's broken" "${banner#; }" \
     "$( [ "${#L[@]}" -eq 0 ] && echo "all green: $nrepos repos read" || printf '%s; ' "${L[@]:0:3}" | sed -E 's/\*\*//g; s/ \(https[^)]*\)//g' | cut -c1-200)" >/dev/null 2>&1 \
     || say "the banner could not be shown"
   # The shared record: every PR this list named is today's notice, so the day watch does not banner it again today.
@@ -545,7 +562,7 @@ list() {
   else say "the notice record $STATE could not be written: the day watch may banner these PRs again today"; fi
   echo "OUTPUT whats-broken list: $nrepos repos read, $nred red mains, $(grep -c . "$dir/prs.tsv") stuck PRs, $unk couldn't check"
   [ "$hrc" -eq 0 ] || exit 4
-  [ "$unk" -eq 0 ] || exit 2
+  [ "$unk" -eq 0 ] && [ "$REPAIRS_RC" -eq 0 ] || exit 2
   exit 0
 }
 

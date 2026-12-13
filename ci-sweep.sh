@@ -58,6 +58,8 @@
 # reported, or it exits non-zero with a named reason.
 
 set -uo pipefail
+# shellcheck source=quiet-lib.sh
+. "$(cd "$(dirname "$0")" && pwd)/quiet-lib.sh"   # before_boot
 
 # --- what the sweep is allowed to spend --------------------------------------
 #   DEADLINE_MIN  = 210  the convergence budget (3h30): ~22:05 start, done ~01:35.
@@ -916,7 +918,10 @@ if [ -z "${CI_SWEEP_SUPERVISED:-}" ]; then
     started="$(cat "$LOCK/started" 2>/dev/null || echo 0)"
     now="$(date +%s)"
     reclaim=""
-    if [ -z "$holder" ] || ! kill -0 "$holder" 2>/dev/null; then
+    # After a restart the holder's number may be another program's: never asked whether it lives, and never killed.
+    if before_boot "$started"; then
+      reclaim="the Mac has restarted since that run began (pid $holder is gone)"; holder=""
+    elif [ -z "$holder" ] || ! kill -0 "$holder" 2>/dev/null; then
       reclaim="its process is gone"
     elif [ "$beat" -eq 0 ]; then
       reclaim="its lock has no heartbeat, so it predates the supervisor and cannot be shown to be alive rather than merely running"

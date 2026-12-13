@@ -862,6 +862,10 @@ out="$(run env AI_RUN_AGY_GEMINI_MODEL=gemini-4-carbon-medium AI_RUN_AGY_WEEKLY_
 check "AI_RUN_AGY_WEEKLY_FLOOR=30 skips agy Gemini at 25% WITHOUT calling it (rc=$rc, $(order))" [ "$rc|$(calls agy)|$(order)" = "0|0|codex claude" ]
 check "…logged with the reserve reason" grep -q 'below 30% reserve' "$AI_RUN_LOG"
 
+reset; : > "$AI_RUN_LOG"; echo ok > "$TMP/codex-mode"
+out="$(run env AI_RUN_CODEX_REASONING=low "$AI" --role worker -- "fix")"; rc=$?
+check "AI_RUN_CODEX_REASONING=low passes -c model_reasoning_effort=low to codex exec (rc=$rc)" [ "$rc" -eq 0 ] && grep -q -- '-c model_reasoning_effort=low' "$TMP/codex-args.log"
+
 echo "=== 18. the brain chain, in order ==="
 reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"; echo limit > "$TMP/agy-mode"
 out="$(run "$AI" --role brain -- "plan")"; rc=$?

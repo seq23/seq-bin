@@ -302,6 +302,19 @@ AT=$((NIGHT + 86400)) night
 check "Wednesday finishes Tuesday's cut-off sweep" eval 'has "2026-12-08 sweep was cut off" && grep -q "^sweep=CI-SWEEP-COMPLETE" "$W/logs/night/2026-12-09/night.txt"'
 AT=$((NIGHT + 2 * 86400)) night; check "and only once: Thursday skips it again" eval 'has "sweep skipped"'
 
+echo "=== the night repairs come first in the 06:25 list (13 Dec 2026) ==="
+reset; echo "- **Night repairs: 3 problems open, 1 fixed overnight, 1 waiting for the hand read, 2 still broken.**" > "$F/repairs"; night; list
+check "they are the first line under the heading" eval 'sed -n 2p "$W/lout" | grep -q "1 fixed overnight"'
+echo 2 > "$F/repairs-rc"; list; check "a repair pass that could not read everything: exit 2, never all read" [ "$LRC" -eq 2 ]
+AT=$((NIGHT + 60 * 3600)) list; check "they are printed even when the night pass itself was not read" eval '[ "$LRC" -eq 3 ] && lhas "1 fixed overnight" && lhas "NOT READ"'
+reset; : > "$F/repairs"; night; list; check "no word from the repair pass: NOT READ, never silence" eval '[ "$LRC" -eq 2 ] && lhas "Night repairs: NOT READ"'
+
+echo "=== a sweep cut off by a restart runs the next time, whatever the day (12 Dec 2026, 22:57) ==="
+reset; mkdir -p "$W/logs/night/2026-12-08"; touch "$W/logs/night/2026-12-08/sweep.out" "$W/logs/night/2026-12-08/night.tmp"
+AT=$((NIGHT + 86400)) night
+check "Wednesday finishes Tuesday's cut-off sweep" eval 'has "2026-12-08 sweep was cut off" && grep -q "^sweep=CI-SWEEP-COMPLETE" "$W/logs/night/2026-12-09/night.txt"'
+AT=$((NIGHT + 2 * 86400)) night; check "and only once: Thursday skips it again" eval 'has "sweep skipped"'
+
 echo
 echo "whats-broken: $pass passed, $failn failed"
 [ "$pass" -gt 0 ] || { echo "FAIL: zero checks ran"; exit 1; }

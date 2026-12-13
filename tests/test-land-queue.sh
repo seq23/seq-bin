@@ -133,7 +133,7 @@ if [ "$1" = "+%s" ]; then n=$(( $(cat "$STATE/clock2" 2>/dev/null || echo 1000) 
 SH
 chmod +x "$W/bin/gh" "$W/bin/date"
 main_run() { # <read it ends at> [past] -> $CONC and $W/mainrun
-  rm -f "$W/reads" "$W/clock2"; echo "$1" > "$W/ends-at"; CONC=unset; wait_main_run 903 "${2:-}" > "$W/mainrun" 2>&1
+  rm -f "$W/reads" "$W/clock2"; echo "$1" > "$W/ends-at"; CONC="not set"; wait_main_run 903 "${2:-}" > "$W/mainrun" 2>&1
 }
 main_run 10; { [ "$CONC" = success ] && grep -q "a long run, not a lost one" "$W/mainrun"; } || { echo "FAIL: a run of 90+ min was not waited for: '$CONC' $(cat "$W/mainrun")"; fail=1; }
 main_run 999; [ "$CONC" = still-running ] || { echo "FAIL: a run that never ends is not said to be running: '$CONC'"; fail=1; }

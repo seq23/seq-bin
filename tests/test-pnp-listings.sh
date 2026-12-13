@@ -1,0 +1,281 @@
+#!/bin/bash
+# Tests pnp-listings.sh end-to-end with stub binaries on PATH and a temp HOME:
+# no network, no Chrome, no Claude, no credentials.
+# Pins:
+#   1. STOP [BROWSER] alerts her at once with the right subject and log line
+#   2. The retry time in her email is a real clock time, never blank
+#   3. Same-day browser retries stop after 3 retries (4 runs, 3 "told her" lines)
+#   4. The closing note goes once per day and asks nothing of her
+#   5. "tomorrow" and "needs you to sign in" never appear in anything sent to her
+#   6. No retry starts at or after 23:00 (stubbed hour)
+#   7. STOP [OTHER] is the team's (even if its prose mentions Chrome/extension): 0 emails, LISTINGS_NOT_DONE
+#   8. NEGATIVE: a run with no RESULT/STOP line whose output carries --chrome flags never emails her
+#   9. Untyped STOP: falls back to keywords and logs NOTE [UNTYPED_STOP]
+#  10. A confirmed renewal emails her nothing and removes any retry file
+#  11. A weekly zero from the old output format fails and stays out of the success record
+#  12. Verified unavailability stops without a retry loop and alerts once that Friday
+#  13. A day with no triggers exits successfully and explains the skip
+# RULE 0: zero assertions is not a pass.
+set -uo pipefail
+
+ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+JOB="$ROOT/pnp-listings.sh"
+PROMPT_DOC="$ROOT/pnp-listings-job.md"
+[ -f "$JOB" ] || { echo "NAMED STOP [MISSING] $JOB"; exit 3; }
+[ -f "$PROMPT_DOC" ] || { echo "NAMED STOP [MISSING] $PROMPT_DOC"; exit 3; }
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+asserts=0
+failed=0
+ok()  { asserts=$((asserts + 1)); echo "  o $*"; }
+bad() { asserts=$((asserts + 1)); failed=$((failed + 1)); echo "  x $*"; }
+check() { local d="$1"; shift; if "$@"; then ok "$d"; else bad "$d"; fi; }
+
+STUBS="$TMP/stubs"
+mkdir -p "$STUBS"
+
+cat > "$STUBS/curl" <<'STUB'
+#!/bin/bash
+exit 22
+STUB
+
+cat > "$STUBS/open" <<'STUB'
+#!/bin/bash
+exit 0
+STUB
+
+cat > "$STUBS/sleep" <<'STUB'
+#!/bin/bash
+exit 0
+STUB
+
+cat > "$STUBS/node" <<'STUB'
+#!/bin/bash
+exit 1
+STUB
+
+cat > "$STUBS/date" <<'STUB'
+#!/bin/bash
+if [ "$#" -eq 1 ] && [ "$1" = "+%F" ]; then
+  printf '%s\n' "$TEST_DATE"
+  exit 0
+fi
+if [ "$#" -eq 1 ] && [ "$1" = "+%H" ] && [ -n "${TEST_HOUR:-}" ]; then
+  printf '%s\n' "$TEST_HOUR"
+  exit 0
+fi
+exec /bin/date "$@"
+STUB
+
+cat > "$STUBS/npm" <<'STUB'
+#!/bin/bash
+{
+  printf 'NOTIFY_CALL:'
+  for arg in "$@"; do
+    printf ' %s' "$arg"
+  done
+  printf '\n'
+} >> "$TEST_NOTIFY_LOG"
+exit 0
+STUB
+
+chmod +x "$STUBS/curl" "$STUBS/open" "$STUBS/sleep" "$STUBS/node" "$STUBS/date" "$STUBS/npm"
+
+CASE_HOME=""
+CASE_LOG=""
+CASE_NOTIFY=""
+CASE_CALLS=""
+CASE_STATE=""
+
+setup_case() {
+  local name="$1"
+  local reply="$2"
+  CASE_HOME="$TMP/case-$name"
+  rm -rf "$CASE_HOME"
+  mkdir -p "$CASE_HOME/bin" "$CASE_HOME/GitHub/boss-os" "$CASE_HOME/.boss-os/pnp-listings" "$CASE_HOME/Library/Logs/fb-renew"
+  cp "$PROMPT_DOC" "$CASE_HOME/bin/pnp-listings-job.md"
+  printf '%s\n' "$reply" > "$CASE_HOME/reply.txt"
+  CASE_NOTIFY="$CASE_HOME/notify.log"
+  CASE_CALLS="$CASE_HOME/ai-calls.log"
+  CASE_STATE="$CASE_HOME/.boss-os/pnp-listings"
+  : > "$CASE_NOTIFY"
+  : > "$CASE_CALLS"
+  # Keep the weekday cases runnable without FORCE=1.
+  echo 0 > "$CASE_STATE/retry"
+
+  cat > "$CASE_HOME/bin/ai-run" <<'STUB'
+#!/bin/bash
+out=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--out" ]; then
+    out="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+echo "call" >> "$TEST_AI_CALLS"
+[ -n "$out" ] && cat "$TEST_AI_REPLY_FILE" >> "$out"
+exit 0
+STUB
+  chmod +x "$CASE_HOME/bin/ai-run"
+}
+
+run_case() {
+  local hour="${1:-14}"
+  local run_date="${2:-2026-12-10}"
+  CASE_LOG="$CASE_HOME/Library/Logs/fb-renew/$run_date.log"
+  HOME="$CASE_HOME" \
+  PATH="$STUBS:$PATH" \
+  TEST_HOUR="$hour" \
+  TEST_DATE="$run_date" \
+  TEST_NOTIFY_LOG="$CASE_NOTIFY" \
+  TEST_AI_CALLS="$CASE_CALLS" \
+  TEST_AI_REPLY_FILE="$CASE_HOME/reply.txt" \
+    bash "$JOB"
+}
+
+echo "=== 1–5. STOP [BROWSER]: immediate alert, real retry clock time, 3 retries (4 runs), 1 closing note, forbidden phrases absent ==="
+setup_case browser "STOP [BROWSER]: Facebook is signed out in every connected Chrome (checked: 2 browsers)"
+run_case 14
+
+check "1a. notify carries 'please open Chrome and sign in to Facebook'" \
+  grep -q "please open Chrome and sign in to Facebook" "$CASE_NOTIFY"
+check "1b. log records 'browser not reachable; told her, retry 1 at <time>'" \
+  grep -qE "browser not reachable; told her, retry 1 at [1-9][0-9]?:[0-5][0-9][AP]M$" "$CASE_LOG"
+
+retry_alerts=$(grep -c "please open Chrome and sign in to Facebook" "$CASE_NOTIFY")
+retry_with_clock=$(grep -cE "I will try again by myself at [1-9][0-9]?:[0-5][0-9][AP]M \(retry [1-3] of 3 today\)\." "$CASE_NOTIFY")
+check "2. every retry email carries a real clock time, never blank ($retry_with_clock/$retry_alerts)" \
+  test "$retry_alerts" -eq 3 -a "$retry_with_clock" -eq 3
+
+ai_runs=$(wc -l < "$CASE_CALLS" | tr -d ' ')
+told_lines=$(grep -c "browser not reachable; told her, retry " "$CASE_LOG")
+check "3a. stops after exactly 3 retries = 4 total ai-run calls (got $ai_runs)" \
+  test "$ai_runs" -eq 4
+check "3b. log has exactly 3 'told her' lines (got $told_lines)" \
+  test "$told_lines" -eq 3
+
+closing_count=$(grep -c "Marketplace listings: not done today, the browser stayed closed" "$CASE_NOTIFY")
+check "4a. closing note goes once (got $closing_count)" \
+  test "$closing_count" -eq 1
+check "4b. closing note asks nothing of her" \
+  grep -q "Nothing else is needed from you today; the next run starts by itself." "$CASE_NOTIFY"
+
+# A second run the same day must not send a second closing note (signin-told already set to today).
+run_case 23
+closing_after_second=$(grep -c "Marketplace listings: not done today, the browser stayed closed" "$CASE_NOTIFY")
+check "4c. closing note is not sent a second time the same day (got $closing_after_second)" \
+  test "$closing_after_second" -eq 1
+
+check "5a. 'tomorrow' never appears in anything sent to her" \
+  bash -c '! grep -qi "tomorrow" "$1"' _ "$CASE_NOTIFY"
+check "5b. 'needs you to sign in' never appears in anything sent to her" \
+  bash -c '! grep -qi "needs you to sign in" "$1"' _ "$CASE_NOTIFY"
+
+echo "=== 6. No retry starts at or after 23:00 ==="
+setup_case late "STOP [BROWSER]: Facebook is signed out in every connected Chrome (checked: 1 browsers)"
+run_case 23
+late_runs=$(wc -l < "$CASE_CALLS" | tr -d ' ')
+late_told=$(grep -c "browser not reachable; told her, retry " "$CASE_LOG")
+late_retry_mail=$(grep -c "please open Chrome and sign in to Facebook" "$CASE_NOTIFY")
+check "6a. at 23:00 only 1 run happens, no retry starts (got $late_runs)" \
+  test "$late_runs" -eq 1
+check "6b. at 23:00 zero 'told her, retry' log lines (got $late_told)" \
+  test "$late_told" -eq 0
+check "6c. at 23:00 zero retry emails sent (got $late_retry_mail)" \
+  test "$late_retry_mail" -eq 0
+
+echo "=== 7. STOP [OTHER] is the team's (even when prose mentions Chrome/extension) ==="
+setup_case other "STOP [OTHER]: Chrome extension crashed while editing a listing"
+run_case 14
+other_mails=$(wc -l < "$CASE_NOTIFY" | tr -d ' ')
+check "7a. STOP [OTHER] sends zero emails to her (got $other_mails)" \
+  test "$other_mails" -eq 0
+check "7b. STOP [OTHER] logs NAMED STOP [LISTINGS_NOT_DONE]" \
+  grep -q "NAMED STOP \[LISTINGS_NOT_DONE\] STOP \[OTHER\]:" "$CASE_LOG"
+check "7c. STOP [OTHER] does not trigger keyword fallback or browser alert" \
+  bash -c '! grep -qE "NOTE \[UNTYPED_STOP\]|browser not reachable" "$1"' _ "$CASE_LOG"
+
+echo "=== 8. NEGATIVE: no RESULT/STOP line with --chrome flags in output never emails her ==="
+setup_case silent "$(printf '%s\n%s\n' "AI_RUN_CLAUDE_ARGS='--chrome --allowedTools=mcp__claude-in-chrome__*'" "STOPPED unexpectedly while checking chrome")"
+run_case 14
+silent_mails=$(wc -l < "$CASE_NOTIFY" | tr -d ' ')
+silent_runs=$(wc -l < "$CASE_CALLS" | tr -d ' ')
+check "8a. silent run with --chrome output sends zero emails to her (got $silent_mails)" \
+  test "$silent_mails" -eq 0
+check "8b. silent run tries once more (2 total runs) and logs LISTINGS_NOT_DONE (runs=$silent_runs)" \
+  bash -c 'test "$1" -eq 2 && grep -q "NAMED STOP \[LISTINGS_NOT_DONE\] no result" "$2"' _ "$silent_runs" "$CASE_LOG"
+
+echo "=== 9. Last resort: untyped STOP: still alerts her and logs keyword read ==="
+setup_case untyped "STOP: Facebook is signed out in Chrome"
+run_case 14
+check "9a. untyped browser STOP: still sends her the Chrome/Facebook alert" \
+  grep -q "please open Chrome and sign in to Facebook" "$CASE_NOTIFY"
+check "9b. untyped browser STOP: logs that it was read by keywords" \
+  grep -q "NOTE \[UNTYPED_STOP\].*read by keywords" "$CASE_LOG"
+
+echo "=== 10. RESULT: run emails her nothing and leaves no retry file ==="
+setup_case ok "RESULT: renewed 1, posted none, edited none, mismatches none, top Game Night (12), real photos 0"
+run_case 14
+ok_rc=$?
+ok_mails=$(wc -l < "$CASE_NOTIFY" | tr -d ' ')
+check "10a. RESULT: exits 0 (rc=$ok_rc)" \
+  test "$ok_rc" -eq 0
+check "10b. RESULT: sends zero emails to her (got $ok_mails)" \
+  test "$ok_mails" -eq 0
+check "10c. RESULT: removes retry file" \
+  test ! -e "$CASE_STATE/retry"
+check "10d. RESULT: appends to results.log" \
+  grep -q "RESULT: renewed 1" "$CASE_STATE/results.log"
+
+echo "=== 11. Legacy weekly zero fails, alerts that Friday and never records success ==="
+setup_case zero "RESULT: renewed 0, posted none, edited none, mismatches none, top Listing (220), real photos 0"
+rm "$CASE_STATE/retry"
+run_case 14 2026-12-04
+zero_rc=$?
+check "11a. zero exits nonzero" test "$zero_rc" -ne 0
+check "11b. missing eligibility evidence is a named stop" grep -q 'NAMED STOP \[RENEWAL_UNVERIFIED\]' "$CASE_LOG"
+check "11c. legacy zero is absent from the success record" test ! -e "$CASE_STATE/results.log"
+check "11d. same-day alert contains the reason" grep -q '2026-12-04 NAMED STOP \[RENEWAL_UNVERIFIED\]' "$CASE_NOTIFY"
+
+echo "=== 12. A verified absence of Renew actions is a named stop and alerts once ==="
+setup_case unavailable "STOP [NO_RENEWAL_AVAILABLE]: Checked 9 active listings; none offered Renew."
+run_case 14 2026-12-11
+unavailable_rc=$?
+check "12a. no available renewal exits nonzero" test "$unavailable_rc" -ne 0
+check "12b. named stop records the inventory count and reason" grep -q 'NAMED STOP \[NO_RENEWAL_AVAILABLE\].*9 active listings' "$CASE_LOG"
+check "12c. a completed audit clears the retry and records no renewal" \
+  test ! -e "$CASE_STATE/retry" -a ! -e "$CASE_STATE/results.log"
+run_case 14 2026-12-11
+alert_count=$(grep -c 'NAMED STOP \[NO_RENEWAL_AVAILABLE\]' "$CASE_NOTIFY")
+check "12d. the same Friday sends one reason across repeated runs" test "$alert_count" -eq 1
+
+echo "=== 13. An off-cycle day with no triggers makes no model call ==="
+setup_case idle ""
+rm "$CASE_STATE/retry"
+run_case 14 2026-12-12
+idle_rc=$?
+check "13a. idle exits zero and identifies the absent triggers" \
+  bash -c 'test "$1" -eq 0 && grep -q "nothing due:.*weekly.*site change.*retry" "$2"' _ "$idle_rc" "$CASE_LOG"
+check "13b. no model run or alert on a skipped day" test ! -s "$CASE_CALLS" -a ! -s "$CASE_NOTIFY"
+
+echo "=== 14. An off-cycle maintenance day may renew nothing ==="
+setup_case offcycle "RESULT: renewed 0, posted none, edited Game Night, mismatches none, top Game Night (12), real photos 0"
+run_case 14 2026-12-12
+off_rc=$?
+check "14a. a site-change or retry day with renewed 0 completes (exit 0, no RENEWAL_UNVERIFIED)" \
+  bash -c 'test "$1" -eq 0 && ! grep -q RENEWAL_UNVERIFIED "$2"' _ "$off_rc" "$CASE_LOG"
+check "14b. no renewal alert on an off-cycle day" test ! -s "$CASE_NOTIFY"
+
+echo "=== 15. A confirmed weekly renewal tells the site, so the 4 pm backup reminder is skipped ==="
+setup_case mark "RESULT: renewed 2, posted none, edited none, mismatches none, top Game Night (12), real photos 0"
+run_case 14 2026-12-11
+check "15. the renewal day writes marketplace_renew_sent (or names RENEW_MARK_NOT_SAVED when the write fails)" \
+  grep -q "RENEW_MARK_NOT_SAVED" "$CASE_LOG"
+
+echo "$asserts assertions, $failed failed"
+[ "$asserts" -gt 0 ] || { echo "NAMED STOP [NO_ASSERTIONS] the test examined nothing"; exit 3; }
+[ "$failed" -eq 0 ]

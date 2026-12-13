@@ -1,55 +1,58 @@
 #!/bin/bash
-# whats-broken — the ONE PR watcher: by day it lands what is landable and names what is stuck; by night it lands
-# and fixes what is red; one short morning list says what is broken.
+# whats-broken — the ONE PR watcher: by day it names what is stuck and what waits for the hand read; by night it has
+# what is red fixed; one short morning list says what is broken. IT LANDS NOTHING (seq-bin 304, 13 Dec 2026): `land`
+# needs the written reads of a person who read the diff (her words 11 Dec 2026), so every land this script started
+# since then was refused, while its block, its records and the README still said it lands.
 #
 # WHY (her words, 4 Dec 2026): "so since it retird whatever in its place should also deal with stuck PRs at end
 # of each day"; "we just fucking said we are retiring the ci sweep?!!!!!!!". It replaces the Tue/Sat CI sweep and
 # its retry and resume-on-wake jobs (com.seq.ci-sweep, -retry, -resume, retired in launchd/retired.txt).
 # FOLDED IN (task 12, her "ok go with your recommendation", 11 Dec 2026): pr-watch, the every-30-min day watch
 # (23 Nov 2026, boss-os #552 red 3 h: "how do we catch and stop this issue?"), is now `whats-broken day`;
-# ~/bin/pr-watch only execs it. Day and night share ONE record (below), so a land one mode started is never started
-# again by the other at the same head, and a PR the morning list named is not bannered again by the day watch.
+# ~/bin/pr-watch only execs it. Day and night share ONE record (below), so a PR the morning list named is not bannered
+# again by the day watch.
 #
 #   whats-broken day [--dry-run]     launchd com.seq.pr-watch, every 30 min, LIGHT (10:00-21:59 CT; it checks the
 #       window itself too, so 07:00-09:59 it reads nothing). Every open, non-draft PR in the owner's repos that nothing
 #       has moved on for 30+ min (its last commit, and every check's start and end, are all that old) and that no live
 #       land-after holds is STUCK:
-#         green, the owner's own   -> land-after (its review-class gate decides; exit 4 = "needs a reviewer"), at most
-#                                     3 a run. Reported, never started: a sheet that says FAIL at this head, a land
-#                                     either mode started at this head in the last 24 h, a do-not-merge/hold/wip label.
+#         green, the owner's own   -> "waiting for the hand read". `land --check` (read-only, in the repo's checkout) says
+#                                     what its description still lacks; a repo with no checkout here, and an answer that
+#                                     never came, each say so. Reported as such: a sheet that says FAIL at this head, a
+#                                     do-not-merge/hold/wip label.
 #         green, anyone else's     -> reported only (Dependabot, a stranger)
 #         red                      -> one line: the failing check, the first failing test line, the link
 #         checks pending 30+ min   -> one line naming them
 #       The lines replace the "Stuck PRs" block in HANDOFF Today (ask-hook puts it in front of the coordinator on every
 #       message), and ONE banner names the PRs not bannered, and not named by the morning list, today. It never closes,
-#       pushes to, comments on or edits a PR: every gh call of the scan goes through a read-only allowlist.
-#       --dry-run: ignores the window, starts nothing (land-after --dry-run), writes nothing, prints the block.
+#       lands, pushes to, comments on or edits a PR: every gh call of the scan goes through a read-only
+#       allowlist, and land --check, which reads GitHub itself, writes nothing there.
+#       --dry-run: ignores the window, writes nothing, prints the block.
 #   whats-broken night [--dry-run]   launchd com.seq.whats-broken-night, daily 22:00 CT, HEAVY. Repairs run Tuesday and Saturday.
-#       1. the same scan in night mode: no window of its own (the night's HEAVY one), up to 20 lands, no HANDOFF block or
+#       1. the same scan in night mode: no window of its own (the night's HEAVY one), no HANDOFF block or
 #          banner. Every open PR in the owner's repos, quiet 30+ min:
-#            green, the owner's own, complete      -> land-after (its review-class gate decides)
-#            green but needs a reviewer (exit 4)   -> listed for her, never landed
+#            green, the owner's own, complete      -> listed as waiting for the hand read (a review class too: that
+#                                                     read is what clears it)
 #            red, or green with a description land refuses -> handed to the workers (the sweep's inbox)
-#          Every stuck PR's outcome is one line in <dir>/prs.tsv (landing|landed-earlier|reviewer|to-fix|left|unknown).
+#          Every stuck PR's outcome is one line in <dir>/prs.tsv (waiting|to-fix|left|unknown).
 #       2. ci-sweep.sh, in its OWN state folder (~/Library/Logs/whats-broken/sweep; the retired sweep's pause file
 #          and lock in ~/Library/Logs/ci-sweep never block it), with that inbox plus Boss OS's grid inbox: the
-#          Codex workers fix red mains and the handed PRs; it merges only through `land` (review gates kept),
-#          never `gh pr merge`, for a handed PR (a repo land has no route for is reported, never handed).
-#       3. <dir>/night.txt: what was read and done, read by the 06:25 list. --dry-run: land-after --dry-run only,
-#          no sweep, nothing written outside a scratch folder; prints what it would do.
+#          Codex workers fix red mains and the handed PRs; it merges nothing, and lists its green PRs as waiting for
+#          the hand read (<sweep work>/waiting-hand-read.tsv). A repo land has no route for is reported, never handed.
+#       3. <dir>/night.txt: what was read and done, read by the 06:25 list. --dry-run: no sweep, nothing written
+#          outside a scratch folder; prints what it would do.
 #   whats-broken list                launchd com.seq.whats-broken-list, daily 06:25 CT, MORNING.
 #       Reads ONLY the last night's records (a fresh probe of every repo took 10+ minutes): red mains from the
-#       sweep's last probe, every stuck PR and what the night did with it (a landing's state is read back from
-#       GitHub, one read each). Writes the "What's broken" block in HANDOFF Today, one banner, and stdout, and puts
+#       sweep's last probe, every stuck PR, what the night did with it, and the sweep's own PRs that wait for the hand
+#       read (each one's state is read back from GitHub, one read each). Writes the "What's broken" block in HANDOFF Today, one banner, and stdout, and puts
 #       every PR it names on today's notice record, so the day watch does not banner it again today.
 #       No night record, a stale one (30+ h), or one that read nothing: "NOT READ", exit 3, never "all green".
 #   whats-broken --self-test         tests/test-whats-broken.sh, then tests/test-whats-broken-day.sh
 #
 # THE SHARED RECORD, ~/Library/Logs/whats-broken/state (files older than 7 days are deleted):
-#   landed.tsv       repo#n, head sha, epoch, day|night: one row per land started. Neither mode starts a land for a PR
-#                    with a row at the same head in the last 24 h (a new push is a new head, and may land).
 #   notified-<day>   one repo#n per line: bannered by the day watch, or named by that morning's list. One notice a day.
 #   fail-*           a PR head's first failing line, read once per head.
+#   desc-*           what `land --check` said of a PR, read once per head, description, comments and labels.
 #
 # Exit (day): 0 every open PR was read; 2 some PR could not be read ("couldn't check" lines, never "none stuck");
 # 3 NAMED STOP: the PR list or the window could not be read; 4 the HANDOFF block could not be written.
@@ -72,10 +75,9 @@ GRID="${WHATS_BROKEN_GRID_INBOX:-$HOME/Library/Logs/ci-sweep/state/grid-inbox.ts
 GITHUB_DIR="${WHATS_BROKEN_GITHUB_DIR:-$HOME/GitHub}"
 TASKS="$HOME/Work/tasks"
 NOW="${WHATS_BROKEN_NOW_EPOCH:-$(date +%s)}"
-OWNER="${WHATS_BROKEN_OWNER:-seq23}"   # only her own PRs are landed or handed
+OWNER="${WHATS_BROKEN_OWNER:-seq23}"   # only her own PRs are listed for the hand read or handed
 QUIET="${WHATS_BROKEN_QUIET_MIN:-30}"
 LIMIT="${WHATS_BROKEN_LIMIT:-500}"
-LAND_ONCE_H="${WHATS_BROKEN_LAND_ONCE_HOURS:-24}"
 STALE_H="${WHATS_BROKEN_STALE_HOURS:-30}"
 DRY=""; MODE=""; NDIR=""
 
@@ -127,18 +129,32 @@ WB_S="<!-- WHATS-BROKEN:START -->"; WB_E="<!-- WHATS-BROKEN:END -->"
 
 # --- the shared record ------------------------------------------------------------------------------------
 notified() { [ -f "$STATE/notified-$DAY" ] && grep -qxF -- "$1" "$STATE/notified-$DAY"; }
-land_seen() { # repo#n sha -> "HH:MM CT by whats-broken <mode>" (rc 0) when either mode started a land at this head
-  # lately; rc 1 when neither did; rc 2 when the record exists but cannot be read (unknown: never a land)
-  [ -e "$STATE/landed.tsv" ] || return 1
-  [ -r "$STATE/landed.tsv" ] || return 2
-  local row; row="$(awk -F'\t' -v k="$1" -v s="$2" -v since=$((NOW - LAND_ONCE_H * 3600)) \
-    '$1 == k && $2 == s && $3 + 0 >= since {r = $3 "\t" $4} END {if (r != "") print r}' "$STATE/landed.tsv")"
-  [ -n "$row" ] || return 1
-  printf '%s CT by whats-broken %s' "$(ct_at "${row%%$'\t'*}" %H:%M)" "${row#*$'\t'}"
-}
-land_record() { # repo#n sha: a land was started now, by this mode
-  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$NOW" "$MODE" >> "$STATE/landed.tsv" 2>/dev/null \
-    || say "WARN [LAND_RECORD_NOT_WRITTEN] $1's land started but $STATE/landed.tsv could not be written: the other mode may start it again"
+
+# --- what land still asks of a green PR's description ---------------------------------------------------------
+# land's own read-only `land --check`, run in the repo's checkout (never a copy of its gates). stdout one line,
+# "<verdict>\t<detail>":
+#   ok          nothing to fix
+#   review CODES  only a person's read is missing for this class of PR (the hand read clears it)
+#   fix CODES   description lines a worker can fill in
+#   stop WHY    land --check stopped for another reason (a closed PR, a repo it does not know)
+#   unread WHY  GitHub did not answer: unknown, never complete
+#   nocheckout WHY  this Mac has no checkout of the repo to run it in
+# A verdict is kept per head, description, comments and labels; an unread one never is.
+description_of() { # repo n sha key
+  local repo="$1" n="$2" dir="$GITHUB_DIR/${1#*/}" cache out rc codes v
+  cache="$STATE/desc-${repo//\//_}-$n-${3:0:12}-$4"
+  [ -s "$cache" ] && { cat "$cache"; return; }
+  [[ "$(git -C "$dir" remote get-url origin 2>/dev/null)" =~ [/:]"$repo"(\.git)?$ ]] || { printf 'nocheckout\tno checkout of %s at %s\n' "$repo" "$dir"; return; }
+  # POST_LAND_FREE_READ=false: whether its Outcome proves anything is for the person landing it, so no model is asked here.
+  out="$(cd "$dir" && POST_LAND_FREE_READ=false "$LAND" --check "$n" </dev/null 2>&1 | sed $'s/\033\\[[0-9;]*m//g'; exit "${PIPESTATUS[0]}")"; rc=$?
+  codes="$(sed -nE 's/^  [0-9]+\. \[([A-Z_]+)\].*/\1/p' <<<"$out" | paste -sd, - | sed 's/,/, /g')"
+  if [ "$rc" -eq 0 ]; then v=$'ok\t'
+  elif [ "$rc" -eq 75 ]; then printf 'unread\t%s\n' "$(grep -m1 'could not verify' <<<"$out" | cut -c1-200)"; return
+  elif [ -z "$codes" ]; then printf 'stop\t%s\n' "$(grep -E 'STOPPED:|NAMED STOP' <<<"$out" | tail -1 | sed 's/^STOPPED: //' | cut -c1-200)"; return
+  elif grep -qE 'REVIEW_PASS_MISSING|REVIEW_REQUIRED|STALE_PASS|LAUNCH_PASS_MISSING' <<<"$codes"; then v="review	$codes"
+  else v="fix	$codes"; fi
+  [ -n "$DRY" ] || printf '%s\n' "$v" > "$cache"
+  printf '%s\n' "$v"
 }
 
 # --- the scan: every open PR, by day and by night ----------------------------------------------------------
@@ -157,6 +173,10 @@ to_fix() { # repo url key what-to-fix
   rec to-fix "$3" "$2" "$4"
   printf '%s\tpr_stale\t%s\tnight-%s\t%s\n' "$1" "$2" "$DAY" "$(tr '\t\n' '  ' <<<"$4")" >> "$NDIR/inbox.tsv"
 }
+to_fix_desc() { # repo url key codes n: a description land refuses goes to the night's workers
+  [ "$MODE" = night ] || return 0
+  to_fix "$1" "$2" "$3" "Stuck PR, green but land refuses its description ($4). Fill each line truthfully from the diff, the task sheet and commands you run now (~/bin/pr-body-template.md; \`land --check $5\` lists them); a claim you cannot prove is deleted, never invented; never write a reviewer's PASS or VERDICT line."
+}
 banner() { # title subtitle body (the day watch only)
   [ -n "$DRY" ] || [ "$MODE" = night ] && return 0
   "$NOTIFY" --banner "$1" "$2" "$3" >/dev/null 2>&1 || say "the banner could not be shown"
@@ -166,7 +186,7 @@ day_block() { # stdin: the day block (the night writes records only; the 06:25 l
   [ -n "$DRY" ] && { cat; return 0; }
   write_block "$STUCK_S" "$STUCK_E"
 }
-sheet_for() { # repo n -> the task sheet whose line 1 names repo#n, so the land's result lands on the builder's own sheet
+sheet_for() { # repo n -> the task sheet whose line 1 names repo#n
   local f; for f in "$TASKS"/*.md; do [ -f "$f" ] && head -1 "$f" | grep -qF " $1#$2 " && { printf '%s' "$f"; return 0; }; done; return 1
 }
 first_fail_line() { # repo job-link sha n -> the first failing test line from the job's failed log (cached per head)
@@ -185,17 +205,12 @@ first_fail_line() { # repo job-link sha n -> the first failing test line from th
 
 scan() { # day | night <dir>  (DRY set by the caller; the night runs it in a subshell)
   MODE="$1"; NDIR="${2:-}"
-  local label=day MAXL="${WHATS_BROKEN_MAX_LANDS:-3}"
-  if [ "$MODE" = night ]; then label=scan; MAXL="${WHATS_BROKEN_NIGHT_MAX_LANDS:-20}"; : >> "$NDIR/prs.tsv"; : >> "$NDIR/inbox.tsv"; fi
+  local label=day
+  if [ "$MODE" = night ]; then label=scan; : >> "$NDIR/prs.tsv"; : >> "$NDIR/inbox.tsv"; fi
   DAY="$(ct %Y-%m-%d)"; local STAMP; STAMP="$(ct %H:%M)"
-  LINES=(); KEYS=(); UNK=0; local STUCK=0 LANDS=0 OPEN=0 HELD=0 RED=0
+  LINES=(); KEYS=(); UNK=0; local STUCK=0 WAIT=0 OPEN=0 HELD=0 RED=0
   [ -n "$DRY" ] || mkdir -p "$STATE" || { say "NAMED STOP [NO_STATE_DIR] cannot create $STATE"; exit 3; }
-  if [ -z "$DRY" ]; then
-    find "$STATE" -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null
-    if [ -f "$STATE/landed.tsv" ]; then   # rows past 7 days go; the file itself is touched by every land
-      awk -F'\t' -v since=$((NOW - 7 * 86400)) '$3 + 0 >= since' "$STATE/landed.tsv" > "$STATE/landed.tmp" && mv "$STATE/landed.tmp" "$STATE/landed.tsv"
-    fi
-  fi
+  [ -n "$DRY" ] || find "$STATE" -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null
   ERR="$(mktemp)"; trap 'rm -f "$ERR"' EXIT
   local LIST
   LIST="$(ghr search prs --owner "$OWNER" --state open --limit "$LIMIT" --json repository,number,title,author,isDraft,url 2>"$ERR")"
@@ -210,14 +225,13 @@ scan() { # day | night <dir>  (DRY set by the caller; the night runs it in a sub
   fi
   [ "$(jq length <<<"$LIST")" -ge "$LIMIT" ] && unk "— the list stopped at $LIMIT PRs; any past it went unread"
 
-  cd "$HOME" || exit 3   # land-after finds the repo's checkout under ~/GitHub, never this folder
-  local repo n author draft title url view checks st quiet fname flink pend sha labels key short ffl sheet slug seen out lrc why codes
+  local repo n author draft title url view checks st quiet fname flink pend sha labels key short ffl sheet verdict detail note
   while IFS=$'\x1f' read -r repo n author draft title url; do
     [ -n "$repo" ] || continue
     [ "$draft" = true ] && continue
     OPEN=$((OPEN + 1))
     if "$LA" --holds "$repo" "$n" >/dev/null 2>&1; then HELD=$((HELD + 1)); continue; fi
-    view="$(ghr pr view "$n" -R "$repo" --json headRefOid,commits,labels 2>"$ERR")"
+    view="$(ghr pr view "$n" -R "$repo" --json headRefOid,commits,labels,body,comments 2>"$ERR")"
     jq -e '.headRefOid | type == "string"' <<<"$view" >/dev/null 2>&1 \
       || { unk "$repo#$n — its head could not be read ($(head -c 120 "$ERR" | tr '\n' ' '))"; continue; }
     checks="$(ghr pr checks "$n" -R "$repo" --json name,bucket,startedAt,completedAt,link 2>"$ERR")"
@@ -250,50 +264,36 @@ scan() { # day | night <dir>  (DRY set by the caller; the night runs it in a sub
         add "$key" "- **$key checks pending** $quiet: $pend ($url) — $short"; rec left "$key" "$url" "checks pending $quiet: $pend" ;;
       green)
         if [ "$author" != "$OWNER" ]; then
-          add "$key" "- **$key green** $quiet, by $author: reported only (whats-broken lands only $OWNER's own PRs) ($url) — $short"; rec left "$key" "$url" "green, by $author: reported only"; continue
+          add "$key" "- **$key green** $quiet, by $author: reported only ($url) — $short"; rec left "$key" "$url" "green, by $author: reported only"; continue
         fi
         if held_label "$labels"; then
           add "$key" "- **$key green** $quiet, labelled hold/do-not-merge: left alone ($url) — $short"; rec left "$key" "$url" "green, labelled hold/do-not-merge: left alone"; continue
         fi
-        sheet="$(sheet_for "$repo" "$n")"; slug=""
-        if [ -n "$sheet" ]; then
-          if head -1 "$sheet" | grep -qE "^STATUS: FAIL $repo#$n $sha( |$)"; then
-            add "$key" "- **$key green, but its land FAILED at this head**: $(head -1 "$sheet" | cut -c1-200) — sheet $sheet (not started again)"; rec left "$key" "$url" "its land FAILED at this head: $(head -1 "$sheet" | cut -c1-160)"; continue
-          fi
-          slug="$(basename "$sheet" .md)"
+        sheet="$(sheet_for "$repo" "$n")"
+        if [ -n "$sheet" ] && head -1 "$sheet" | grep -qE "^STATUS: FAIL $repo#$n $sha( |$)"; then
+          add "$key" "- **$key green, but its land FAILED at this head**: $(head -1 "$sheet" | cut -c1-200) — sheet $sheet"; rec left "$key" "$url" "its land FAILED at this head: $(head -1 "$sheet" | cut -c1-160)"; continue
         fi
-        # The shared record: a land either mode started at this head is never started again by the other.
-        seen="$(land_seen "$key" "$sha")"; case $? in
-          2) unk "$key — the shared land record ($STATE/landed.tsv) could not be read, so a second land cannot be ruled out; not started"; continue ;;
-          0)
-          add "$key" "- **$key green** $quiet: its land was already started at this head ($seen); not started again — read its sheet or \`land-after --status\` ($url) — $short"
-          rec landed-earlier "$key" "$url" "land already started at this head ($seen); not started again"; continue ;;
+        IFS=$'\t' read -r verdict detail < <(description_of "$repo" "$n" "$sha" "$(jq -c '[.body, [.comments[]?.body], [.labels[]?.name]]' <<<"$view" | cksum | tr ' ' -)")
+        note=""
+        case "$verdict" in
+          ok) : ;;
+          review) note=" (land asks for $detail: that read clears it)" ;;
+          nocheckout) note=" (its description was not checked: $detail)" ;;
+          fix)
+            add "$key" "- **$key green** $quiet, its description lacks $detail (\`land --check $n\` prints each line to add); then it waits for the hand read ($url) — $short"
+            to_fix_desc "$repo" "$url" "$key" "$detail" "$n"; continue ;;
+          stop) add "$key" "- **$key green** $quiet, but land --check stopped: ${detail:-no reason given} ($url)"; rec left "$key" "$url" "green, but land --check stopped: ${detail:-no reason given}"; continue ;;
+          *) unk "$key — green, but land --check could not read it (${detail:-no reason given})"; continue ;;
         esac
-        if [ "$LANDS" -ge "$MAXL" ]; then add "$key" "- **$key green** $quiet: queued for the next run ($MAXL lands a run) ($url) — $short"; rec left "$key" "$url" "green, past $MAXL lands this run"; continue; fi
-        out="$(LAND_AFTER_RATE_WAIT_SECS=120 LAND_AFTER_READ_PATIENCE_SECS=60 "$LA" "$n" --repo "$repo" ${slug:+--task "$slug"} ${DRY:+--dry-run} 2>&1)"; lrc=$?
-        why="$(printf '%s' "$out" | grep -m1 -E 'REFUSED|could not verify|would land|started' | sed -E 's/^land-after: //; s/^REFUSED — //')"
-        # "needs a reviewer": only the reason, never land-after's whole how-to (it is on the PR's own refusal).
-        [ "$lrc" -eq 4 ] && why="$(sed -E 's/^[^ ]+ needs a reviewer: //; s/: a fresh reviewer (looks|must|checks) .*//; s/; nothing started\..*//' <<<"$why")"
-        why="${why:0:200}"
-        case $lrc in
-          0) if [ -n "$DRY" ]; then add "$key" "- **$key green** $quiet: would start land-after (dry run) — $short"; rec would-land "$key" "$url" "dry run: land-after --dry-run says it would land"
-             else LANDS=$((LANDS + 1)); land_record "$key" "$sha"
-               add "$key" "- **$key green** $quiet: land started (\`land-after $n --repo $repo\`${slug:+ --task $slug}) — $short"; rec landing "$key" "$url" "land-after started${slug:+ (sheet $slug)}"; fi ;;
-          4) add "$key" "- **$key needs a reviewer** (green $quiet): ${why:-land-after asked for a fresh reviewer PASS} ($url)"; rec reviewer "$key" "$url" "${why:-needs a fresh reviewer PASS}" ;;
-          75) unk "$key — land-after could not verify it (${why:-no reason given})" ;;
-          *) add "$key" "- **$key green** $quiet, land not started: ${why:-land-after exited $lrc} ($url)"
-             codes="$(grep -oE '^  [0-9]+\. \[[A-Z_]+\]' <<<"$out" | grep -oE '[A-Z_]+' | paste -sd, - | sed 's/,/, /g')"
-             if [ "$MODE" = night ] && [ "$lrc" -eq 1 ] && [ -n "$codes" ]; then
-               to_fix "$repo" "$url" "$key" "Stuck PR, green but land refuses its description ($codes). Fill each line truthfully from the diff, the task sheet and commands you run now (~/bin/pr-body-template.md; \`land --check $n\` lists them); a claim you cannot prove is deleted, never invented; never write a reviewer's PASS or VERDICT line."
-             else rec left "$key" "$url" "land not started: ${why:-land-after exited $lrc}"; fi ;;
-        esac ;;
+        WAIT=$((WAIT + 1))
+        add "$key" "- **$key green** $quiet, waiting for the hand read$note ($url) — $short"; rec waiting "$key" "$url" "green $quiet$note" ;;
     esac
   done < <(jq -r '.[] | [.repository.nameWithOwner, (.number | tostring), (.author.login // "?"), (.isDraft | tostring),
                          (.title | gsub("[\u001f\n\r]"; " ")), .url] | join("\u001f")' <<<"$LIST")
 
   # --- night: the records are the output; HANDOFF and the banner are the 06:25 list's -----------------------
   if [ "$MODE" = night ]; then
-    echo "OUTPUT whats-broken scan: $OPEN open checked, $STUCK stuck, $LANDS lands started, $(grep -c . "$NDIR/inbox.tsv") handed to the night fix pass, $UNK couldn't check (night)"
+    echo "OUTPUT whats-broken scan: $OPEN open checked, $STUCK stuck, $WAIT waiting for the hand read, $(grep -c . "$NDIR/inbox.tsv") handed to the night fix pass, $UNK couldn't check (night)"
     [ "$UNK" -eq 0 ] || exit 2
     exit 0
   fi
@@ -315,12 +315,12 @@ scan() { # day | night <dir>  (DRY set by the caller; the night runs it in a sub
   if [ "${#NEW[@]}" -gt 0 ]; then
     names="$(printf '%s\n' "${NEW[@]}" | grep -v '^unk$' | sed 's#^[^/]*/##' | paste -sd ' ' -)"
     [ "$UNK" -gt 0 ] && names="${names:+$names; }$UNK couldn't check"
-    banner "Stuck PRs" "$STUCK stuck, $LANDS lands started" "$names — see Stuck PRs in HANDOFF Today"
+    banner "Stuck PRs" "$STUCK stuck, $WAIT waiting for the hand read" "$names — see Stuck PRs in HANDOFF Today"
     [ -n "$DRY" ] || printf '%s\n' "${NEW[@]}" >> "$STATE/notified-$DAY"
   fi
 
   [ "$hrc" -eq 0 ] || say "NAMED STOP [HANDOFF_NOT_WRITTEN] the Stuck PRs block could not be written to $HANDOFF"
-  echo "OUTPUT whats-broken day: $OPEN open checked, $STUCK stuck, $LANDS lands started, $UNK couldn't check${DRY:+ (dry run: nothing started or written)}"
+  echo "OUTPUT whats-broken day: $OPEN open checked, $STUCK stuck, $WAIT waiting for the hand read, $UNK couldn't check${DRY:+ (dry run: nothing written)}"
   [ "$hrc" -eq 0 ] || exit 4
   [ "$UNK" -eq 0 ] || exit 2
   exit 0
@@ -385,7 +385,7 @@ night() {
     exit 3
   fi
   # The workers' inbox: tonight's handed PRs + Boss OS's grid inbox, one line per PR. A PR in a repo land has
-  # no route for is never handed: the sweep would merge it with `gh pr merge`, past land's review gates.
+  # no route for is never handed: its fix could not be landed with land, so it is reported for her instead.
   local line repo url kept=0 dropped=0
   : > "$dir/sweep-inbox.tsv"
   while IFS= read -r line; do
@@ -415,12 +415,12 @@ night() {
       printf '%s\n' "$line" >> "$dir/sweep-inbox.tsv"; kept=$((kept + 1))
     else
       dropped=$((dropped + 1))
-      awk -F'\t' -v OFS='\t' -v u="$url" '$1=="to-fix" && $3==u {$1="left"; $4="not handed: land has no route for this repo (a worker fix would merge past the review gates); " $4} 1' \
+      awk -F'\t' -v OFS='\t' -v u="$url" '$1=="to-fix" && $3==u {$1="left"; $4="not handed: land has no route for this repo; " $4} 1' \
         "$dir/prs.tsv" > "$dir/prs.tmp" && mv "$dir/prs.tmp" "$dir/prs.tsv"
     fi
   done < <(cat "$dir/inbox.tsv" 2>/dev/null; [ -s "$GRID" ] && awk -F'\t' '$2=="pr_stale"' "$GRID")
-  local n_land n_rev n_left n_unk
-  n_land="$(grep -cE '^(landing|would-land)	' "$dir/prs.tsv")"; n_rev="$(grep -c '^reviewer	' "$dir/prs.tsv")"
+  local n_wait n_left n_unk
+  n_wait="$(grep -c '^waiting	' "$dir/prs.tsv")"
   n_left="$(grep -c '^left	' "$dir/prs.tsv")"; n_unk="$(grep -c '^unknown	' "$dir/prs.tsv")"
   echo "handed=$kept" >> "$dir/night.tmp"
   local repair=0
@@ -430,7 +430,7 @@ night() {
     say "DRY RUN ($day CT): ${census#OUTPUT }"
     while IFS=$'\t' read -r what key url detail; do printf '  %-10s %s %s — %s\n' "$what" "$key" "$url" "${detail:0:160}"; done < "$dir/prs.tsv"
     if [ "$repair" -eq 1 ]; then say "would run ci-sweep.sh (own state $LOGS/sweep) with $kept PR(s) handed to the workers ($dropped not handed: no land route), plus every red main"; else say "CI repair skipped (Tuesday and Saturday only)"; fi
-    echo "OUTPUT whats-broken night: dry run, $n_land would land, $n_rev need a reviewer, $kept to the workers, $n_left left, $n_unk couldn't check; nothing started or written"
+    echo "OUTPUT whats-broken night: dry run, $n_wait waiting for the hand read, $kept to the workers, $n_left left, $n_unk couldn't check; nothing started or written"
     rm -rf "$scratch"; [ "$prc" -eq 0 ] && exit 0; exit 2
   fi
   if [ "$repair" -eq 0 ]; then
@@ -439,7 +439,7 @@ night() {
     { echo "status=$report_status"; echo "sweep=skipped (Tuesday and Saturday at 22:00 CT)"
       echo "finished=$(date +%s)"; } >> "$dir/night.tmp"
     mv "$dir/night.tmp" "$dir/night.txt"; ln -sfn "$dir" "$LOGS/last-night"
-    echo "OUTPUT whats-broken night: ${census#OUTPUT whats-broken scan: }; $n_land lands started, $n_rev need a reviewer, $kept queued for the next repair night; sweep skipped"
+    echo "OUTPUT whats-broken night: ${census#OUTPUT whats-broken scan: }; $kept queued for the next repair night; sweep skipped"
     [ "$prc" -eq 0 ] && exit 0
     exit 2
   fi
@@ -458,7 +458,7 @@ night() {
   mv "$dir/night.tmp" "$dir/night.txt"; ln -sfn "$dir" "$LOGS/last-night"
   ln -sfn "$dir" "$LOGS/last-sweep"
   [ "$rc" -eq 4 ] && say "NAMED STOP [SWEEP_NO_VERDICT] the sweep ended (exit $sweep_rc) without a verdict line; see $dir/sweep.out"
-  echo "OUTPUT whats-broken night: ${census#OUTPUT whats-broken scan: }; $n_land lands started, $n_rev need a reviewer, $kept to the workers; sweep ${verdict:-NO VERDICT}"
+  echo "OUTPUT whats-broken night: ${census#OUTPUT whats-broken scan: }; $kept to the workers; sweep ${verdict:-NO VERDICT}"
   exit $rc
 }
 
@@ -512,31 +512,42 @@ list() {
     done < <(awk -F'\t' '$1=="RED" || $1=="SILENT" {w[$2] = (w[$2] ? w[$2] ", " : "") "`" $3 "`"} END {for (r in w) print r "\t" w[r]}' "$probe" | sort)
   fi
   # Stuck PRs and what the night did with each.
-  local what key url detail st
+  # "Waiting for the hand read" is said only of a PR GitHub says is open now; one it does not answer for is "couldn't check".
+  local what key url detail st swait="$work/waiting-hand-read.tsv" nwait=0
+  read_back() { # url line-when-open line-when-merged key -> one line in L; counts what could not be read
+    case "$(gh pr view "$1" --json state -q .state 2>/dev/null </dev/null)" in
+      OPEN) L+=("$2"); return 0 ;;
+      MERGED) L+=("$3") ;;
+      CLOSED) L+=("- **$4 closed** since the night pass ($1)") ;;
+      *) unk=$((unk + 1)); L+=("- **couldn't check** $4 — GitHub did not answer for its state, so whether it still waits is unknown ($1)") ;;
+    esac
+    return 1
+  }
   while IFS=$'\t' read -r what key url detail; do
     [ -n "$what" ] || continue
     case "$what" in
-      landing|landed-earlier|to-fix)
-        if [ "$what" = to-fix ] && [ "$sweep_skipped" -eq 1 ]; then
-          L+=("- **$key queued for the next repair night**: ${detail:0:200} ($url)")
-          continue
-        fi
-        st="$(gh pr view "$url" --json state -q .state 2>/dev/null)"
-        case "$st" in
-          MERGED) [ "$what" != to-fix ] && L+=("- **$key landed** overnight ($url)") || L+=("- **$key fixed and landed** overnight by the workers ($url)") ;;
-          CLOSED) L+=("- **$key closed** overnight ($url)") ;;
-          OPEN) [ "$what" != to-fix ] && L+=("- **$key land started, still open** — read its sheet or \`land-after --status\` ($url)") \
-                  || L+=("- **$key still open after the workers** — ${detail:0:200} ($url)") ;;
-          *) unk=$((unk + 1)); L+=("- **couldn't check** $key — GitHub did not answer for its state ($url)") ;;
-        esac ;;
-      reviewer) L+=("- **$key needs a reviewer** (never landed by the night pass): ${detail:0:200} ($url)") ;;
+      waiting) read_back "$url" "- **$key waiting for the hand read**: ${detail:0:200} ($url)" "- **$key landed** since the night pass ($url)" "$key" && nwait=$((nwait + 1)) ;;
+      to-fix)
+        if [ "$sweep_skipped" -eq 1 ]; then L+=("- **$key queued for the next repair night**: ${detail:0:200} ($url)")
+        elif grep -qF "	$url	" "$swait" 2>/dev/null; then
+          read_back "$url" "- **$key fixed by the workers, waiting for the hand read** ($url)" "- **$key fixed by the workers and landed** since ($url)" "$key" && nwait=$((nwait + 1))
+        else read_back "$url" "- **$key still open after the workers** — ${detail:0:200} ($url)" "- **$key landed** since the night pass ($url)" "$key"; fi ;;
       unknown) unk=$((unk + 1)); L+=("- **couldn't check** ${detail:0:200}") ;;
       *) L+=("- **$key** ${detail:0:200} ($url)") ;;
     esac
   done < "$dir/prs.tsv"
+  # The sweep's own green PRs (its fixes for red mains): never in prs.tsv, and nobody else would name them.
+  if [ "$sweep_skipped" -eq 0 ] && [ ! -r "$swait" ]; then
+    unk=$((unk + 1)); L+=("- **couldn't check** which of the sweep's own fixes wait for the hand read — its list is not there ($swait)")
+  elif [ "$sweep_skipped" -eq 0 ]; then
+    while IFS=$'\t' read -r repo n url detail; do
+      [ -n "$n" ] && ! grep -qF "	$url	" "$dir/prs.tsv" || continue
+      read_back "$url" "- **$repo#$n waiting for the hand read**: the sweep's own fix, ${detail:0:120} ($url)" "- **$repo#$n landed** since the night pass ($url)" "$repo#$n" && nwait=$((nwait + 1))
+    done < "$swait"
+  fi
   # The sweep's own PRs in a repo land has no route for: left open (never gh pr merge), hers to read.
   while IFS=$'\t' read -r repo n url; do
-    [ -n "$n" ] && L+=("- **$repo#$n left open for you**: land has no route for $repo, so the night never merges it; read it and merge it yourself ($url)")
+    [ -n "$n" ] && L+=("- **$repo#$n left open for you**: land has no route for $repo; read it and merge it yourself ($url)")
   done < <(cat "$work/left-no-land-route.tsv" 2>/dev/null)
   local sweep; sweep="$(kv "$nt" sweep)"
   {
@@ -548,9 +559,8 @@ list() {
   } > "$LIST_OUT"
   cat "$LIST_OUT"
   local hrc=0; write_block "$WB_S" "$WB_E" < "$LIST_OUT" || { hrc=1; say "NAMED STOP [HANDOFF_NOT_WRITTEN] $HANDOFF"; }
-  local nrev; nrev="$(grep -c '^reviewer	' "$dir/prs.tsv")"
-  local banner="$nred red mains, $nrev need a reviewer"
-  [ "$sweep_skipped" -eq 0 ] || banner="CI repair skipped, $nrev need a reviewer"
+  local banner="$nred red mains, $nwait waiting for the hand read"
+  [ "$sweep_skipped" -eq 0 ] || banner="CI repair skipped, $nwait waiting for the hand read"
   banner="$(grep -oE '[0-9]+ fixed overnight, [0-9]+ waiting' <<<"$REPAIRS" | head -1 || true); $banner"
   "$NOTIFY" --banner "What's broken" "${banner#; }" \
     "$( [ "${#L[@]}" -eq 0 ] && echo "all green: $nrepos repos read" || printf '%s; ' "${L[@]:0:3}" | sed -E 's/\*\*//g; s/ \(https[^)]*\)//g' | cut -c1-200)" >/dev/null 2>&1 \
@@ -559,7 +569,7 @@ list() {
   if mkdir -p "$STATE"; then
     cut -f2 "$dir/prs.tsv" | grep -E '^[^ ]+#[0-9]+$' >> "$STATE/notified-$(ct %Y-%m-%d)"
   else say "the notice record $STATE could not be written: the day watch may banner these PRs again today"; fi
-  echo "OUTPUT whats-broken list: $nrepos repos read, $nred red mains, $(grep -c . "$dir/prs.tsv") stuck PRs, $unk couldn't check"
+  echo "OUTPUT whats-broken list: $nrepos repos read, $nred red mains, $(grep -c . "$dir/prs.tsv") stuck PRs, $nwait waiting for the hand read, $unk couldn't check"
   [ "$hrc" -eq 0 ] || exit 4
   [ "$unk" -eq 0 ] && [ "$REPAIRS_RC" -eq 0 ] || exit 2
   exit 0

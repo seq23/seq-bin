@@ -1,5 +1,5 @@
 The CI repair sweep — run by `whats-broken night` (launchd com.seq.whats-broken-night, Tuesday and Saturday at 22:00 CT),
-convergence budget 3h30. Goal: every repo's `main` green, and every stuck PR landed or closed. Find every red GitHub
+convergence budget 3h30. Goal: every repo's `main` green, and every stuck PR green and ready for the hand read, or closed. Find every red GitHub
 Actions run across Sequoia's repos and FIX them at the root. She should not be getting daily failure notifications.
 
 **You do the fixing yourself.** You run through `~/bin/ai-run --role worker --routine` in `~/GitHub` with network on;
@@ -147,16 +147,15 @@ discipline (worktree, tests, a PR you do not merge):
 - A **PENDING** security lane (`ALERTS_RATE_LIMITED` / `ALERTS_UNREADABLE`) means GitHub did
   not answer; it is unknown, not clean. Nothing to fix; the next probe reads it again.
 
-## Merging: the wrapper lands your fix, not you
+## Merging: neither you nor the wrapper merges; a person reads your fix and lands it
 
 - **Open a PR and drive its checks to green. Do NOT merge it.** After your round the
-  wrapper audits it, reads `gh pr checks` ITSELF (never your word), merges it — with
-  `land <pr>` where land knows the repo (that also deploys), otherwise `gh pr merge
-  --merge --delete-branch` — and watches `main` to a terminal state. The next probe tells
-  you whether it worked.
+  wrapper audits it, reads `gh pr checks` ITSELF (never your word) and lists it as waiting
+  for the hand read (13 Dec 2026). `main` stays red until a person lands it: that is not a
+  reason to work the lane again or to open a second PR.
 - **A `grid: stale PR #N` lane is a Boss OS grid task** (7 Oct 2026): a pull request in that
   repo that has sat open. Your job is to make it landable — update it from `main`, fix what is
-  red on it, drive its checks green — and the wrapper lands it like your own. If it is
+  red on it, drive its checks green — and the wrapper lists it for the hand read like your own. If it is
   superseded or wrong, close it with a one-line reason instead. Either way the lane goes green
   when the PR is no longer open. Do not open a duplicate PR for the same change.
 - **The night pass hands you stuck PRs the same way** (whats-broken night, 4 Dec 2026): each line's
@@ -164,10 +163,10 @@ discipline (worktree, tests, a PR you do not merge):
   its description (CODES)": fill each named line truthfully from the diff, the task sheet and commands
   you run now (`~/bin/pr-body-template.md`; `land --check <pr>` lists them); a claim you cannot prove is
   deleted, never invented. Never write a reviewer's `Ship-ready: PASS` or `VERDICT` line, and never
-  merge a PR that needs a reviewer: `land` refuses it, and it stays open for her list.
-- **Only PRs this run opened, and grid PRs above, are merged.** To reuse yesterday's parked PR, open a new PR
+  merge any PR: a person reads it first.
+- **Only PRs this run opened, and grid PRs above, are listed.** To reuse yesterday's parked PR, open a new PR
   from it. A PR the audit names SUSPECT, or in a repo you parked, is left open for her.
-- **how-we-know is merged like every other repo** (her approval, 23 Sep 2026). What is
+- **how-we-know is worked like every other repo** (her approval, 23 Sep 2026). What is
   still forbidden there: touching its LIVE LOOP STATE — no breaker resets, no
   `workflow_dispatch` of the loop, no edits to or commits of `loop/state/`. A tripped
   breaker or held state is hers to clear: park the repo and say what it is waiting on.
@@ -221,10 +220,10 @@ something genuinely only she can do (a credential, an account switch, a real dec
 ## THE SWEEP DOES NOT END WHEN YOU DO — you are one round of a loop
 
 **Your report is a claim. `~/bin/ci-sweep-probe.sh` is the evidence.** After you finish,
-the wrapper audits, merges what is green, and asks GitHub directly what state `main` is
+the wrapper audits, lists what is green for the hand read, and asks GitHub directly what state `main` is
 in — every active workflow's newest run on the default branch, plus the silence checks.
 If anything is still red it runs you AGAIN as a fresh run, handing you what was
-merged and the fact that it did not work. **Rounds continue while they make progress** —
+landed by hand, what waits for the hand read (leave those alone) and what is still red. **Rounds continue while they make progress** —
 a red lane went away, or a red lane's failure signature changed (a new root cause
 surfaced). Two rounds in a row that change nothing end the run as STUCK; the 3h30 budget
 ends it as UNFINISHED, with the exact unfinished list carried to the next run. **This run never retries itself**: if it does not end MAIN-GREEN, a
@@ -292,12 +291,12 @@ reviewed a fix PR in, or investigated a red lane of), exactly this form, own lin
     CI-SWEEP-WORKED: <repo>
 
 Include the repos you were briefed as red AND any repo that turned red while you were
-working (a lane you found red yourself). The wrapper's merge pass only considers PRs in
+working (a lane you found red yourself). The wrapper's PR pass only considers PRs in
 repos it knows this run worked; a repo that turned red mid-round and is not named here
-is left out of this round's merge pass (26 Oct 2026: sprylabs-hpc-site#161 sat green and
-unmerged a whole extra round). The wrapper admits a named repo only if its main is not
+is left out of this round's pass (26 Oct 2026: sprylabs-hpc-site#161 sat green and
+unlisted a whole extra round). The wrapper admits a named repo only if its main is not
 green when it checks, so naming a repo you did not work does not make someone else's PR
-yours to merge. A round that ends `fixed` with no CI-SWEEP-WORKED line is logged as
+yours. A round that ends `fixed` with no CI-SWEEP-WORKED line is logged as
 SWEEP_ROUND_WORK_UNNAMED and costs a fleet-wide re-probe.
 
 ## Required final line

@@ -55,6 +55,9 @@ printf '{"live": ["o/r", "seq23/boss-os"]}\n' > "$W/live-repos.json"
 cp "$HERE/../pr-body-template.md" "$W/"   # the ONE template beside land (same LAND_DIR): every "add:" line land prints comes from it
 cp "$HERE/../outcome-read" "$W/"   # the one reader land asks about every real Outcome check (same LAND_DIR)
 cp "$HERE/../quality-gates.mjs" "$W/"   # land runs its quality checks from beside itself (LAND_DIR)
+cp "$HERE/../quiet-lib.sh" "$W/"   # ask_model, the free reader land asks whether an Outcome proves anything live: a fake here, never the real one
+printf '#!/bin/bash\ncat > /dev/null; cat "%s/proof" 2>/dev/null || exit 3\n' "$W" > "$W/free-read"; chmod +x "$W/free-read"
+export POST_LAND_FREE_READ="$W/free-read" LAND_PROOF_CACHE="$W/proof-cache"
 FAKE="$W/fake"; BIN="$W/bin"; mkdir -p "$FAKE" "$BIN"
 # The build-first shape (staging on every land, a named e2e workflow, promote.yml on a green e2e)
 # has no live repo since both creator dashboards retired (3 Nov 2026), so these cases run against a
@@ -1224,7 +1227,8 @@ check "outcome: an Outcome with no 'check:' command is refused, not merged" eval
 handoff_fixture; fixture approvalprep
 rm -f "$W/plc-default-calls"
 echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"Outcome: Noelle acts on her decisions — check: grep -c acted ~/Library/Logs/noelle.log — expect: >= 3\n\n## Not built\n- the job-target lever (G1)\n- G19, the sales reader'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
-run_land approvalprep
+echo "Proof: WEAK - it reads only the code on main" > "$W/proof"; run_land approvalprep; rm -f "$W/proof"
+check "outcome: a proof the reader calls weak is WARNED in the real land and never stops it (6f, 13 Dec 2026)" eval '[ "$RC" -eq 0 ] && merge_called && has "warn [OUTCOME_PROOF_WEAK] PR #7" && has "it reads only the code on main"'
 check "outcome: a real Outcome lands rc 0 and writes ONE OUTCOME-CHECK DUE line with the task slug, day, floor, outcome and check" eval '[ "$RC" -eq 0 ] && merge_called && [ "$(outcome_lines)" -eq 1 ] && due_list | grep -qF -- "- OUTCOME-CHECK DUE seq23/approvalprep#7 $MERGESHA — task:noelle-levers by:2026-11-25 expect:>=3 — outcome: Noelle acts on her decisions — check: grep -c acted ~/Library/Logs/noelle.log"'
 check "…and prints the Not built section word for word between its markers" eval 'sed -n "/^--- NOT BUILT (PR #7, word for word) ---$/,/^--- END NOT BUILT ---$/p" <<<"$OUT" | sed "1d;\$d" | diff - <(printf "%s\n" "- the job-target lever (G1)" "- G19, the sales reader") >/dev/null'
 run_land approvalprep

@@ -45,12 +45,20 @@ case "$*" in
       '{state: $st, baseRefName: $base, headRefOid: $head, files: $fl, body: $body, comments: $cm, author: {login: "builder-bot"},
         commits: [], url: $url, changedFiles: ($fl | length), additions: 3, deletions: 1} + (if $lb == null then {} else {labels: $lb} end)'; exit 0 ;;
   "api --paginate repos/"*"/issues/"*"/events"*) down events; cat "$F/label-events" 2>/dev/null || echo '[]'; exit 0 ;;
+  "api repos/o/secret --jq .private") echo true; exit 0 ;;
+  "api repos/o/newrepo --jq .private") echo false; exit 0 ;;
   "api rate_limit"*) echo $(( $(date +%s) + 3 )); exit 0 ;;   # the allowance comes back in 3 s: past LAND_RATE_WAIT=1
   "api repos/{owner}/{repo}/commits/"*"/check-suites"*) jq -rn '"2026-11-22T12:05:00Z" | fromdateiso8601'; exit 0 ;;
 esac
 echo "fake gh: unexpected $*" >&2; exit 1
 SH
-chmod +x "$BIN/gh"
+# The shared free reader as ask_model reaches it: answers from $F/proof (none: the reader is down, its exit 3).
+cat > "$BIN/free-read" <<'SH'
+#!/bin/bash
+cat > "$FAKE_DIR/proof-source"; echo x >> "$FAKE_DIR/proof-asks"
+case "$(cat "$FAKE_DIR/proof" 2>/dev/null)" in "") echo "NAMED STOP [FREE_READER_UNAVAILABLE]" >&2; exit 3 ;; hang) sleep 5; echo "Proof: LIVE - too late to count" ;; *) cat "$FAKE_DIR/proof" ;; esac
+SH
+chmod +x "$BIN/gh" "$BIN/free-read"; export POST_LAND_FREE_READ="$BIN/free-read" LAND_PROOF_CACHE="$W/proof-cache"
 
 # --- two checkouts whose origin reads as github.com/o/<repo>: neither repo is on live-repos.json, and land has no
 # deploy route for either (a repo not yet launched). newrepo holds no data store; dbrepo has a migration on main. ---
@@ -61,7 +69,7 @@ mkrepo() { # $1 name  $2.. extra files on main
   mkdir -p "$W/$n/src/client" "$W/$n/src/emails"; echo "# $n" > "$W/$n/README.md"; printf 'function alpha() {\n  return 1;\n}\n' > "$W/$n/src/app.js"
   echo "export const Home = 1;" > "$W/$n/src/client/Home.tsx"; echo "<p>hello</p>" > "$W/$n/src/emails/hello.html"   # screens and an email already on main: nothing here is a first launch
   for f in "$@"; do mkdir -p "$W/$n/$(dirname "$f")"; echo "-- $f" > "$W/$n/$f"; done
-  printf "Serves https://example.com/\n" > "$W/$n/site-domain.txt"
+  printf "Serves https://example.com/\nReads https://api.github.com/repos/o/secret and https://api.github.com/repos/o/dark\n" > "$W/$n/site-domain.txt"
   git -C "$W/$n" add -A && git -C "$W/$n" commit -q -m "init" && git -C "$W/$n" push -q origin main && git -C "$W/$n" fetch -q origin
   git -C "$W/$n" checkout -q -b work; echo "more" >> "$W/$n/README.md"; printf 'function alpha() {\n  return 2;\n}\n' > "$W/$n/src/app.js"
   git -C "$W/$n" commit -q -am "the PR's work" && git -C "$W/$n" push -q origin HEAD:refs/pull/7/head
@@ -75,7 +83,7 @@ chk() { # [repo dir name] -> OUT, RC of the real `land --check 7`
   LAND_STOPS_DIR="$(mktemp -d "$W/stops.XXXXXX")"; export LAND_STOPS_DIR   # each case a fresh PR history ("tried before")
   OUT="$(cd "$W/$d" && PATH="$BIN:$PATH" env ${SURF:+LAND_SURFACES="$SURF"} "$LAND" --check 7 2>&1 </dev/null | sed $'s/\033\\[[0-9;]*m//g'; exit "${PIPESTATUS[0]}")"; RC=$?
 }
-reset() { rm -f "$F"/body "$F"/files "$F"/labels "$F"/comments "$F"/state "$F"/base "$F"/url "$F"/outage "$F"/events "$F"/label-events; printf '%s' "${1-}" > "$F/body"; }
+reset() { rm -f "$F"/body "$F"/files "$F"/labels "$F"/comments "$F"/state "$F"/base "$F"/url "$F"/outage "$F"/events "$F"/label-events "$F"/proof "$F"/proof-asks "$F"/proof-source; rm -rf "$LAND_PROOF_CACHE"; printf '%s' "${1-}" > "$F/body"; }
 has() { grep -qF -- "$1" <<<"$OUT"; }
 problems() { grep -cE '^  [0-9]+\. \[[A-Z_]+\] ' <<<"$OUT"; }
 codes() { sed -nE 's/^  [0-9]+\. \[([A-Z_]+)\] .*/\1/p' <<<"$OUT" | paste -sd' ' -; }
@@ -221,6 +229,34 @@ reset "$FULL"; echo WEIRD > "$F/state"; chk
 check "rule 0: a state GitHub never sends is 'could not verify' (exit 75), never exit 0" eval '[ "$RC" -eq 75 ] && ! has "has everything"'
 reset "$DOCS"; echo work/other > "$F/base"; chk
 check "a stacked PR (base is not main): listed as STACKED_PR, exit 1" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = STACKED_PR ] && has "merges into work/other"'
+
+echo "=== an Outcome that proves nothing live is WARNED, never stopped (check note 6f, 13 Dec 2026) ==="
+asks() { grep -c . "$F/proof-asks" 2>/dev/null || true; }
+proof_pr() { reset "${FULL/grep -c ok ~\/Work\/tasks\/x.log/$1}"; echo "$CODE" > "$F/files"; printf '%s' "$2" > "$F/proof"; }
+proof_pr "grep -c alpha ~/bin/land" "Proof: WEAK - it only finds text in the code"; chk
+check "a check the reader calls weak: exit 0, one warning with the reader's why and what to check instead" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = OUTCOME_PROOF_WEAK ] && has "would not show the change running: it only finds text in the code. Point check: at what it produces" && has "do not stop it" && ! has "STOPPED:"'
+check "…the reader was given the promise and the command, not the whole PR" eval 'grep -qx "Outcome: alpha returns 2" "$F/proof-source" && grep -qx "Check: grep -c alpha ~/bin/land" "$F/proof-source" && ! grep -q "Mutation" "$F/proof-source"'
+chk; check "…asked once: a second --check reads the kept answer" eval '[ "$(asks)" -eq 1 ] && [ "$(wcodes)" = OUTCOME_PROOF_WEAK ]'
+proof_pr "grep -c ok ~/Work/tasks/x.log" "**Proof:** LIVE — the log line is written by the run"; chk
+check "a check that reads live output: no warning" eval 'clean && [ -z "$(wcodes)" ] && has "outcome proof: reads live output (the log line is written by the run)"'
+proof_pr "grep -c ok ~/Work/tasks/x.log" ""; chk
+check "the reader down: 'not judged', exit 0, never a warning and never 'live'" eval 'clean && [ -z "$(wcodes)" ] && has "outcome proof: not judged" && ! has "reads live output"'
+printf 'Proof: WEAK - late' > "$F/proof"; chk
+check "…and a reader that was down is asked again, not remembered" eval '[ "$(asks)" -eq 2 ] && [ "$(wcodes)" = OUTCOME_PROOF_WEAK ]'
+proof_pr "grep -c ok ~/Work/tasks/x.log" "Proof: it depends, could be WEAK or LIVE"; chk
+check "an answer that is neither: 'not judged'" eval 'clean && has "outcome proof: not judged"'
+proof_pr "grep -c ok ~/Work/tasks/x.log" hang; export LAND_PROOF_SECS=1; chk; unset LAND_PROOF_SECS
+check "a reader that hangs is cut off: 'not judged'" eval 'clean && has "outcome proof: not judged" && ! has "too late to count"'
+reset "$DOCS"; chk
+check "Outcome: none has no check to judge: the reader is not asked" eval 'clean && [ "$(asks)" = 0 ] || [ ! -e "$F/proof-asks" ]'
+proof_pr "gh api repos/o/secret/contents/a.json" "Proof: LIVE - a file"; chk
+check "a check that reads a PRIVATE repo: exit 0, warned with what to use instead, and the reader is not asked" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = OUTCOME_CHECK_PRIVATE_REPO ] && has "reads o/secret, a private repo" && has "Use a live page or endpoint instead, or a file the job writes under ~/Work/tasks" && [ ! -e "$F/proof-asks" ]'
+proof_pr "curl -fsS https://raw.githubusercontent.com/o/secret/main/a.json" "Proof: LIVE - a file"; chk
+check "…its raw file address too" eval '[ "$(wcodes)" = OUTCOME_CHECK_PRIVATE_REPO ]'
+proof_pr "grep -c alpha src/app.js" "Proof: LIVE - a file"; chk
+check "a public repo (the PR's own, read by a relative path): no private warning" eval 'clean && [ -z "$(wcodes)" ] && ! has "is private"'
+proof_pr "curl -fsS https://raw.githubusercontent.com/o/dark/main/a.json" "Proof: LIVE - a file"; chk
+check "GitHub not saying whether a repo is private: 'not judged', never a warning and never called public" eval '[ "$RC" -eq 0 ] && [ -z "$(wcodes)" ] && has "not judged whether o/dark is private"'
 
 echo "=== --check only reads (safety) ==="
 : > "$F/calls"

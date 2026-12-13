@@ -1,10 +1,11 @@
 #!/bin/bash
 # claude-scout against a fake gh, a fake ai-run and fixture sources; offline, no model, no money.
-# Proves (weekly): finds already on the Saved Links page, in the repo library or carded before are dropped; every new
-# find gets a card in the page's own shape; a re-run with nothing new is 0 cards with no model run; the model runs bare,
+# Proves (weekly): finds already on the Saved Links page or in the repo library are dropped; every new find gets a card in
+# the page's own shape; a card nobody has published is listed again by every later run, with no second model run, until
+# it is on the page (seq-bin 317), through a failed run and a same-day re-run too; the model runs bare,
 # plan-only, no connectors, never with the API key; a missing card, a bad verdict, an answer with no completion line,
-# a model limit, an unread source and an outage each end unsure (75 or 9), never 0, and mark nothing they did not judge
-# as seen; an unread source keeps its cursor; the Saved Links copy unreadable or unparsable is exit 2 with no model run;
+# a model limit, an unread source and an outage each end unsure (75 or 9), never 0, and move no cursor past a find they
+# did not judge; an unread source keeps its cursor; the Saved Links copy unreadable or unparsable is exit 2 with no model run;
 # a stale report is deleted first; any failure files ONE issue. (quarterly): every skill gets keep or replace, a skill
 # left out or a model limit is 75, an unread input is named, one issue is filed every quarter, and no skill file changes.
 set -uo pipefail
@@ -101,10 +102,10 @@ scout() { # scout <name> [args...]: run with a fresh store unless KEEP=1
   local n="$1"; shift
   mkdir -p "$W/$n"; [ -n "${KEEP:-}" ] || rm -rf "$W/state-$n"
   FAKE_STORE="$W/$n" FAKE_FX="$W/fx" ANTHROPIC_API_KEY=sk-test-should-not-pass \
-  CLAUDE_SCOUT_CONFIG="${CFG:-$W/config.json}" CLAUDE_SCOUT_OUT="$W/out-$n" CLAUDE_SCOUT_QOUT="$W/qout-$n" CLAUDE_SCOUT_STATE="$W/state-${STATE_OF:-$n}" \
+  CLAUDE_SCOUT_CONFIG="${CFG:-$W/config.json}" CLAUDE_SCOUT_OUT="$W/out-${OUT_OF:-$n}" CLAUDE_SCOUT_QOUT="$W/qout-$n" CLAUDE_SCOUT_STATE="$W/state-${STATE_OF:-$n}" \
   CLAUDE_SCOUT_SAVED="${SAVED:-$W/saved.html}" CLAUDE_SCOUT_LIBRARY="$W/library.md" CLAUDE_SCOUT_SKILLS="$W/skills" \
   CLAUDE_SCOUT_SKILLCHECK="$W/skillcheck" CLAUDE_SCOUT_PROJECTS="$W/projects" CLAUDE_SCOUT_AI_RUN="$W/bin/ai-run" \
-  CLAUDE_SCOUT_GH="$W/bin/gh" CLAUDE_SCOUT_NOW="2026-12-14T04:00:00Z" "$CS" "$@" > "$W/$n.out" 2>&1
+  CLAUDE_SCOUT_GH="$W/bin/gh" CLAUDE_SCOUT_NOW="${NOW:-2026-12-14T04:00:00Z}" "$CS" "$@" > "$W/$n.out" 2>&1
   echo $? > "$W/$n.rc"
 }
 rc() { cat "$W/$1.rc"; }
@@ -132,14 +133,51 @@ check "model ran once" eq "$(calls ok)" 1
 check "model runs bare, plan-only, no connectors, never with the API key, from an empty folder" has "$W/ok/how" "args=--role brain caller=claude-scout bare=1 nocredit=1 mcp=none key= cl= cwd="
 check "the model never starts in a repo folder" hasnt "$W/ok/how" "cwd=$HERE"
 check "no issue on a good run" test ! -f "$W/ok/gh.issues"
-check "judged finds are marked seen" has "$W/state-ok/seen.json" "github.com/cool/skillpack"
 check "every read source's cursor moves" eq "$(node -e 'console.log(Object.keys(JSON.parse(require("fs").readFileSync(process.argv[1]))).length)' "$W/state-ok/cursors.json")" 5
 
-# --- a re-run with nothing new: 0 cards, no model run, exit 0 ---
-mkdir -p "$W/again"; KEEP=1 STATE_OF=ok scout again
+# --- 317: a card is known only once it is on the page. Until then every run lists it again, with no second model run ---
+ncards() { node -e 'try { console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).length) } catch { console.log("none") }' "$1"; }
+mkpage() { # <cards file> <page out> <js filter on a card c>: the page copy after the coordinator published those cards
+  node -e 'const fs=require("fs"),[f,out,page,keep]=process.argv.slice(1); const c=JSON.parse(fs.readFileSync(f)).filter(new Function("c","return "+keep));
+fs.writeFileSync(out, fs.readFileSync(page,"utf8").replace("\n];", ",\n"+c.map((x)=>JSON.stringify(x)).join(",\n")+"\n];"))' "$1" "$2" "$W/saved.html" "$3"
+}
+cp "$C" "$W/first.cards.json"
+KEEP=1 STATE_OF=ok OUT_OF=ok scout again
 check "re-run exits 0" eq "$(rc again)" 0
 check "re-run makes no model run" eq "$(calls again)" 0
-check "re-run says 0 cards" has "$W/again.out" "OUTPUT 0 cards"
+check "317: the same-day re-run lists all 5 unpublished cards again" has "$W/again.out" "OUTPUT 0 cards, 5 from earlier listed again (not on the page yet)"
+check "317: ...unchanged, in today's cards file" eq "$(node -e 'const r=(f)=>JSON.stringify(JSON.parse(require("fs").readFileSync(f)).sort());console.log(r(process.argv[1])===r(process.argv[2]))' "$C" "$W/first.cards.json")" true
+check "317: the report names each one" has "$W/out-ok/$DAY.md" "- T cool/skillpack (watch) https://github.com/cool/skillpack — id scout-cool-skillpack"
+
+# The next Sunday, 2 of the 5 published (one repo, one release card): the other 3 are listed again.
+mkpage "$W/first.cards.json" "$W/page2.html" '["scout-cool-skillpack","scout-releases-anthropics-claude-code-v2-1-346"].includes(c[0])'
+KEEP=1 STATE_OF=ok OUT_OF=ok SAVED="$W/page2.html" NOW=2026-12-21T04:00:00Z scout next
+N="$W/out-ok/2026-12-20.cards.json"
+check "317: a week later the 3 cards still off the page are listed again, the 2 published are not" eq "$(ncards "$N"):$(grep -c 'cool/skillpack\|v2-1-346' "$N")" "3:0"
+check "317: ...with no model run" eq "$(calls next)" 0
+# Nothing read and the model not run: what waits is still listed. An incomplete answer leaves the file that holds it.
+cp -R "$W/out-ok" "$W/out-w"; cp "$W/fx/search.json" "$W/fx/search.keep"
+printf '{"items":[%s]}' "$(repo brand/newkit 70 'new kit')" > "$W/fx/search.json"
+FAKE_AI=fail STATE_OF=w OUT_OF=w SAVED="$W/page2.html" NOW=2026-12-28T04:00:00Z scout wlimit
+check "317: the model out of its plan: exit 75, and the 3 waiting cards are still listed" eq "$(rc wlimit):$(ncards "$W/out-w/2026-12-27.cards.json")" "75:3"
+FAKE_AI=nosentinel STATE_OF=w OUT_OF=w SAVED="$W/page2.html" NOW=2026-12-28T04:00:00Z scout wnos
+check "317: an answer that did not complete: exit 9, and the waiting cards' file is untouched" eq "$(rc wnos):$(ncards "$W/out-w/2026-12-27.cards.json")" "9:3"
+SAVED="$W/nope.html" KEEP=1 OUT_OF=w NOW=2026-12-28T04:00:00Z scout wpage
+check "317: the page copy unreadable: exit 2, and the waiting cards' file is untouched" eq "$(rc wpage):$(ncards "$W/out-w/2026-12-27.cards.json")" "2:3"
+echo 'cut off [' > "$W/out-w/2026-12-27.cards.json"
+STATE_OF=w OUT_OF=w SAVED="$W/page2.html" NOW=2026-12-28T04:00:00Z scout wbad
+check "317: an earlier cards file that cannot be read is named, exit 75, never 'none waiting'" eq "$(rc wbad):$(grep -c 'the earlier cards file, kept as .*2026-12-27.cards.json.unread: not read' "$W/out-w/2026-12-27.md")" "75:1"
+check "317: ...and kept, not overwritten" has "$W/out-w/2026-12-27.cards.json.unread" "cut off"
+mv "$W/fx/search.keep" "$W/fx/search.json"
+# All 5 published: nothing new, nothing waiting, 0 cards.
+mkpage "$W/first.cards.json" "$W/page5.html" true
+KEEP=1 STATE_OF=ok OUT_OF=ok SAVED="$W/page5.html" NOW=2026-12-21T04:00:00Z scout pub
+check "317: once all are on the page none is listed" eq "$(rc pub):$(ncards "$N"):$(grep -c '^OUTPUT 0 cards: ' "$W/pub.out")" "0:none:1"
+# A page that only mentions the repo a release card comes from has not published that release card.
+sed 's#README"#see https://github.com/anthropics/claude-code"#' "$W/saved.html" > "$W/mention.html"
+SAVED="$W/mention.html" scout mention
+check "317: a page that only names the repo does not hide its release card" has "$W/out-mention/$DAY.cards.json" "scout-releases-anthropics-claude-code-v2-1-346"
+check "317: two releases of a long-named repo never share a card id" eq "$(node -e 'const {slug}=require(process.argv[1]);const a=slug("releases:anthropics/claude-agent-sdk-typescript:v0.2.100"),b=slug("releases:anthropics/claude-agent-sdk-typescript:v0.2.101");console.log(a!==b&&a.length<=56)' "$CS")" true
 
 # --- a stale report is deleted first ---
 mkdir -p "$W/out-stale"; echo "STALE REPORT" > "$W/out-stale/$DAY.md"; echo '[]' > "$W/out-stale/$DAY.cards.json"
@@ -161,9 +199,11 @@ check "a missing card is exit 75" eq "$(rc drop)" 75
 check "named CARDS_MISSING" has "$W/drop.out" "NAMED STOP [CARDS_MISSING]"
 check "the other cards are still written" eq "$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).length)' "$W/out-drop/$DAY.cards.json")" 4
 first="$(node -e 'const p=require("fs").readFileSync(process.argv[1],"utf8");console.log(JSON.parse(p.match(/```json\n([\s\S]*?)```/)[1])[0].id)' "$W/drop/prompt")"
-check "the find with no card is not marked seen" hasnt "$W/state-drop/seen.json" "\"$first\""
+check "the find with no card is named in the report" has "$W/out-drop/$DAY.md" "- $first: no card in the answer"
 check "its source's cursor stays" eq "$(node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1]));console.log(Object.keys(c).length)' "$W/state-drop/cursors.json")" 4
 check "an issue names the stop" has "$W/drop/gh.issues" "CARDS_MISSING"
+KEEP=1 STATE_OF=drop OUT_OF=drop scout drop2
+check "the next run cards the left-out find, beside the 4 still waiting" eq "$(rc drop2):$(calls drop2):$(ncards "$W/out-drop/$DAY.cards.json")" "0:1:5"
 
 # --- a card with a verdict outside the four is not a card ---
 FAKE_AI=badverdict scout badv
@@ -175,13 +215,13 @@ FAKE_AI=nosentinel scout nosent
 check "no completion line is exit 9" eq "$(rc nosent)" 9
 check "named SCOUT_DID_NOT_COMPLETE" has "$W/nosent.out" "NAMED STOP [SCOUT_DID_NOT_COMPLETE]"
 check "no cards file from an incomplete answer" test ! -f "$W/out-nosent/$DAY.cards.json"
-check "nothing marked seen" test ! -f "$W/state-nosent/seen.json"
+check "no cursor moved" test ! -f "$W/state-nosent/cursors.json"
 
 # --- the model is out (plan limit): 75, never 0 ---
 FAKE_AI=fail scout limit
 check "a plan limit is exit 75" eq "$(rc limit)" 75
 check "named MODEL_UNAVAILABLE with ai-run's stop" has "$W/limit.out" "NAMED STOP [MODEL_UNAVAILABLE] ai-run exit 76 (NAMED STOP [CLAUDE_LIMIT]"
-check "nothing seen after a limit" hasnt "$W/state-limit/seen.json" "github.com/"
+check "no card and no cursor for a find it did not judge" eq "$(ncards "$W/out-limit/$DAY.cards.json"):$(cat "$W/state-limit/cursors.json")" "none:{}"
 
 # --- one source fails: cards for the rest, 75, that cursor stays ---
 FAKE_GH_FAIL=search/repositories scout onefail

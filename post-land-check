@@ -78,7 +78,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=quiet-lib.sh
-. "$HERE/quiet-lib.sh"   # before_boot, file_epoch
+. "$HERE/quiet-lib.sh"   # before_boot, file_epoch, ask_model (the shared free reader)
 
 DUE_FILE="${POST_LAND_DUE_FILE:-$HOME/Work/tasks/post-land-checks.md}"
 AI_RUN="${POST_LAND_AI_RUN:-$HOME/bin/ai-run}"
@@ -454,23 +454,6 @@ count_of() { # stdin output -> number<TAB>integer|lines, keeping a last-row numb
     if (n == 1 && last ~ /^[0-9]+$/ && length(last) <= 18) print last "\tinteger"
     else print n+0 "\tlines"
   }'
-}
-ask_model() { # $1 instruction  $2 source  $3 a literal the answer must carry -> stdout the answer; rc 0 answered
-  # THE SHARED FREE READER (27 Nov 2026, boss-os #584 Not built): a free model with NO tools reads the instruction
-  # (system role) and the source (user role, evidence only) and answers in text, through boss-os
-  # scripts/ops/free-read.mjs run in the vault. No shell, no files, no connectors, none of her settings or logins.
-  # Its exit 3 (free reader down, allowance spent, no usable answer) prints nothing, so the line is COULDNT-CHECK.
-  # --kind 3 (4 Dec 2026, model plan draft 3): the read walks THE ONE MODEL ORDER (boss-os chains.json kind 3: the free
-  # lanes, then Antigravity, her Claude seat, the capped API last), so a spent free allowance falls through to the next
-  # lane instead of ending the read (10 of 3 Dec's 47 unchecked lines were FREE_ALLOWANCE_EXHAUSTED).
-  local o i rc; o="$(mktemp)"; i="$(mktemp)"; printf '%s\n' "$1" > "$i"
-  if [ -n "${POST_LAND_FREE_READ:-}" ]; then
-    printf '%s\n' "$2" | "$POST_LAND_FREE_READ" --worker danielle --kind 3 --instruction-file "$i" --require "$3" > "$o" 2>>"$LOG"; rc=$?
-  else
-    printf '%s\n' "$2" | (cd "$HOME/.boss-os/runtime" && npm run --silent vault:run -- node scripts/ops/free-read.mjs \
-      --worker danielle --kind 3 --instruction-file "$i" --require "$3") > "$o" 2>>"$LOG"; rc=$?
-  fi
-  cat "$o" >> "$LOG" 2>/dev/null; cat "$o"; rm -f "$o" "$i"; return "$rc"
 }
 answer_line() { # $1 label (e.g. "Check")  stdin the model's answer -> the text after the first "<label>:" line; rc 1 none
   sed -nE "s/^[[:space:]#*>\`-]*$1:[[:space:]]*//p" | sed -E 's/[[:space:]*`]+$//; s/^`+//' | grep -m1 .

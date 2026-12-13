@@ -37,7 +37,7 @@
 #   BEFORE ANYTHING STARTS it runs land's read-only `land --check <pr>` and refuses AT ONCE with the full list of
 #   what the PR's description still lacks, each with the line to add (pr-body-template.md carries them all).
 #   A refusal exits 1, except "it needs a fresh reviewer's PASS first" (none, voided, stale, builder-signed,
-#   no Engineering, or a protected PR's REVIEW_REQUIRED): exit 4, so pr-watch can say "needs a reviewer" without reading the words.
+#   no Engineering, or a protected PR's REVIEW_REQUIRED): exit 4, so a caller can tell it from a missing line without reading the words.
 #
 #   land-after --sweep       (nightly, housekeeping.sh) a `landing` sheet whose worker is gone (power loss,
 #                            kill -9) becomes FAIL unknown on its sheet, so nothing waits unseen. A finished sheet
@@ -398,7 +398,7 @@ main() {
   case "${1:-}" in
     --self-test) exec bash "$HERE/tests/test-land-after.sh" ;;
     --status) mkdir -p "$TASKS"; status; exit 0 ;;
-    --holds) # <owner/repo> <pr>: rc 0 with the holder's pid when a live land holds that PR, 1 when none does (pr-watch)
+    --holds) # <owner/repo> <pr>: rc 0 with the holder's pid when a live land holds that PR, 1 when none does (whats-broken)
       [[ "${2:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [[ "${3:-}" =~ ^[0-9]+$ ]] || refuse "usage: land-after --holds <owner/repo> <pr>"
       lock_holder "$(pr_lock "$2" "$3")"; exit $? ;;
     --sweep) mkdir -p "$TASKS" "$LOGS" "$LOCKS"; load_land_blocks || { echo "FAIL: land's blocks could not be read"; exit 1; }; sweep; exit 0 ;;
@@ -476,7 +476,7 @@ main() {
       say "REFUSED — $REPO#$PR needs a reviewer: $why; nothing started. All $n thing(s) to fix, each with its line:"
       printf '%s\n' "$list"
       say "the fresh reviewer posts its line with: gh pr comment $PR -R $REPO --body '<the add: line above, filled in>'"
-      exit 4   # pr-watch reads this code: "needs a reviewer"
+      exit 4   # its own code: "needs a reviewer"
     fi
     say "REFUSED — $REPO#$PR's description has $n thing(s) to fix ($(paste -sd',' - <<<"$codes" | sed 's/,/, /g')); nothing started. Each with the line to add (pr-body-template.md carries them all):"
     printf '%s\n' "$list"
@@ -493,7 +493,7 @@ main() {
   local LOCK SLOCK holder
   LOCK="$(pr_lock "$REPO" "$PR")"
   SLOCK="$(slug_lock "$SLUG")"
-  # --dry-run: every check above ran; nothing is written, locked or started (pr-watch --dry-run).
+  # --dry-run: every check above ran; nothing is written, locked or started.
   if [ -n "$DRY" ]; then
     holder="$(lock_holder "$LOCK")" && refuse "$REPO#$PR is already being landed (pid $holder); nothing started"
     say "would land $REPO#$PR (sheet $TASKS/$SLUG.md); --dry-run, nothing started"; exit 0

@@ -253,22 +253,22 @@ jobs:
       - name: ai-run-gates builds the gates for Claude and agy, and the agy bridge refuses what the gates refuse
         run: node ai-run-gates.mjs --self-test
       # 23 Nov 2026 (her question, boss-os #552 red 3 h: "how do we catch and stop this issue?"): the day watch
-      # (pr-watch, folded into `whats-broken day` by task 12, 11 Dec 2026) lands a quiet green PR through land-after
-      # or names it in HANDOFF; an unreadable list is couldn't check, never "none stuck"; a held PR is never started
-      # twice; one banner per PR per day; only read verbs reach gh; 07:00-09:59 CT it reads nothing.
+      # (pr-watch, folded into `whats-broken day` by task 12, 11 Dec 2026) names every quiet PR in HANDOFF, a
+      # green one as waiting for the hand read (it lands nothing); an unreadable list is couldn't check, never "none
+      # stuck"; one banner per PR per day; only read verbs reach gh; 07:00-09:59 CT it reads nothing.
       - name: whats-broken day picks up every PR quiet 30+ min, never none-stuck on an outage, read-only on GitHub
         run: ./tests/test-whats-broken-day.sh
 
       # 4 Dec 2026 (her words: "whatever in its place should also deal with stuck PRs at end of each day"): the nightly
       # what's-broken pass and its 06:25 list replace the Tue/Sat CI sweep and its retry and resume jobs.
-      # Task 12 (11 Dec 2026): day and night share one record, so a head is never landed twice and a PR the 06:25 list
+      # Task 12 (11 Dec 2026): day and night share one record, so a PR the 06:25 list
       # named is never bannered again by the day watch that day.
       # 13 Dec 2026 (her words: "the checks and sweep should happen overnight and it should all be fixed"): the notes the
       # nightly check writes are repaired the same night. A claim is never a fix; it never merges; a restart, a dead
       # lock, a spent worker lane and a failed check are each named, never silence.
       - name: night-repair fixes the nightly check's notes to a green PR, never merges, and never calls a claim fixed
         run: ./tests/test-night-repair.sh
-      - name: whats-broken lands what is landable, hands red PRs to the workers, never lands a reviewer's PR, never lands one head twice, and its list never says green unread
+      - name: whats-broken lists what waits for the hand read, hands red PRs to the workers, starts no land (the real land-after in the loop), and its list never says green unread
         run: ./tests/test-whats-broken.sh
 
       # 28 Nov 2026 token cuts: one-line answers for agents. A red names its check and first failing line; a gh

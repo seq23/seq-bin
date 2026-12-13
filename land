@@ -2118,7 +2118,7 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
   # line is a warning, printed with the line that would fix it; only a form the diff touches without its TEST submission
   # still stops, because that is a safety proof, not wording. CI, the tested-tree merge and the deploy watch are untouched.
   local warn_codes="$LAND_WARN_CODES"
-  # AUTO INTENT (speed plan item 6, her "go all" 11 Dec 2026): land-after (pr-watch's lands) sets LAND_AUTO_INTENT=1. A PR
+  # AUTO INTENT (speed plan item 6, her "go all" 11 Dec 2026): land-after sets LAND_AUTO_INTENT=1. A PR
   # in no review class, not protected, touching no form without its proof, whose Asked for row quotes words she really
   # wrote (quality-gates found them in her messages), lands on those words as if run with --owner. Anything risky still
   # stops for the coordinator's hand review.

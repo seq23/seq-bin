@@ -231,6 +231,46 @@ check "…the line is FAIL and the Notices line says NOT WORKING" eval 'grep -q 
 reset; osheet; due_list "$(oline 'grep -c nomatch ~/Work/tasks/acted.log')"; export VERDICT_5="Outcome check (live): PASS — fine"
 check "grep -c finding nothing (the Noelle case: 0 acted on) is NOT WORKING by code, never 'could not check'" eval '[ "$(orun)" = 0 ] && grep -q "^- OUTCOME-CHECK FAIL " "$W/post-land-checks.md" && grep -q "NOT WORKING — expected at least 3; saw 0, needed at least 3" "$W/store/notices" && [ "$(calls)" = 0 ]'
 
+# Keep the real provenance path and parser. Supply a fixed scalar at the external read boundary.
+cat > "$W/bin/provenance-reader" <<'PYREADER'
+#!/usr/bin/env python3
+import os, runpy, sys
+if sys.argv[1] == "--floor":
+    print(0)
+else:
+    sys.exit(runpy.run_path(os.environ["REAL_OUTCOME_READ"])["main"](sys.argv[1:]))
+PYREADER
+chmod +x "$W/bin/provenance-reader"
+export REAL_OUTCOME_READ="$HERE/outcome-read"
+mkdir -p "$H/GitHub/app"
+git -C "$H/GitHub/app" init -q
+printf 'Serves https://own.example/\n' > "$H/GitHub/app/README.md"
+git -C "$H/GitHub/app" add README.md
+git -C "$H/GitHub/app" -c user.name=Tester -c user.email=tester@example.test commit -qm "declare the owned site"
+
+# shellcheck disable=SC2034 # The fixture SHA is read in the eval checks.
+PROVENANCE_SHA="$(git -C "$H/GitHub/app" rev-parse HEAD)"
+provenance_case() {
+  reset; osheet; : > "$W/log"
+  due_list "$(oline "curl -fsSL https://$1/ | grep -c badge" | sed "s/aaa111/$2/")"
+  POST_LAND_OUTCOME_READ="$W/bin/provenance-reader" orun
+}
+
+check "foreign host short count is inconclusive and never starts a repair" eval '
+  [ "$(provenance_case foreign.example "$PROVENANCE_SHA")" = 1 ] &&
+  grep -q "^Outcome check (live): COULDNT-CHECK.*foreign.example" <<<"$(first)" &&
+  ! grep -q "NOT WORKING" "$W/store/notices" &&
+  grep -q "OUTPUT post-land-check provenance: 1 checks read, 1 foreign, 0 unknown" "$W/log"'
+check "own host short count is still NOT WORKING" eval '
+  [ "$(provenance_case own.example "$PROVENANCE_SHA")" = 0 ] &&
+  grep -q "NOT WORKING" "$W/store/notices" &&
+  grep -q "OUTPUT post-land-check provenance: 1 checks read, 0 foreign, 0 unknown" "$W/log"'
+check "unknown merge provenance keeps NOT WORKING and logs why" eval '
+  [ "$(provenance_case foreign.example 0000aaa)" = 0 ] &&
+  grep -q "NOT WORKING" "$W/store/notices" &&
+  grep -q "committed tree could not be read" "$W/log" &&
+  grep -q "OUTPUT post-land-check provenance: 1 checks read, 0 foreign, 1 unknown" "$W/log"'
+
 reset; osheet; printf 'Report header\n1\n' > "$H/Work/tasks/mixed.log"
 due_list "$(oline 'cat ~/Work/tasks/mixed.log')"
 check "a number on the last report line is not a measured shortfall: a final COULDN'T CHECK, never NOT WORKING" eval '[ "$(orun)" = 1 ] && grep -q "^- OUTCOME-CHECK COULDNT " "$W/post-land-checks.md" && grep -q "without an explicit count" "$W/store/notices" && ! grep -q "NOT WORKING" "$W/store/notices"'
@@ -402,6 +442,7 @@ check "sync down on a night with nothing due: exit 1, never a quiet 0" eval '[ "
 echo "=== same-day fast check: retry once, post a PASS early, and let the nightly check decide any remaining DUE line ==="
 cat > "$W/flaky-reader" <<'READER'
 #!/bin/bash
+[ "$1" != --provenance ] || exec "$REAL_OUTCOME_READ" "$@"
 echo x >> "$PLC_STORE/reads"; n="$(wc -l < "$PLC_STORE/reads" | tr -d ' ')"
 if [ "$n" -le "${FLAKY_FAILS:-1}" ]; then echo "could not read: the page answered 404 (the deploy is still going out)"; exit 4; fi
 echo 5

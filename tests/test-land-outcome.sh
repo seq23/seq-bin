@@ -17,7 +17,12 @@ declare -F outcome_parse gate_not_built job_files not_built_section live_files s
 fails=0; passes=0
 ok() { local label="$1"; shift; if "$@"; then passes=$((passes+1)); else echo "  FAIL $label"; fails=$((fails+1)); fi; }
 T=2026-11-24
-op() { OUT="$(outcome_parse 7 "$1" "${2:-}" "$T" "${LIVE:-}")"; RC=$?; }
+R="$(mktemp -d)"; trap 'rm -rf "$R"' EXIT
+git -C "$R" init -q -b main || exit 1
+printf '%s\n' 'https://x.example/' 'https://x/' > "$R/README.md"
+git -C "$R" add README.md && git -C "$R" -c user.email=t@t -c user.name=t commit -qm 'Declare fixture hosts' || exit 1
+OUTCOME_HEAD="$(git -C "$R" rev-parse HEAD)" || exit 1
+op() { OUT="$(cd "$R" && outcome_parse 7 "$1" "${2:-}" "$T" "${LIVE:-}" "${OUTCOME_REPO-a/b}" "$OUTCOME_HEAD")"; RC=$?; }
 LIVE=""
 # shellcheck disable=SC2034  # WANT is read inside the eval'd check
 accept() { op "$1" "${3:-}"; WANT="$2"; ok "accepted: $1 -> $2 (got rc $RC: $OUT)" eval '[ "$RC" -eq 0 ] && [ "$OUT" = "$WANT" ]'; }
@@ -137,7 +142,7 @@ ro_refuse "cat ~/.config/gh/hosts.yml" "outside the folders a check may read"
 ro_refuse "grep -c token ~/.boss-os/vault.json" "outside the folders a check may read"
 ro_refuse "cat ~/.ssh/id_ed25519" "outside the folders a check may read"
 ro_refuse "cat ~/Work/tasks/../../.config/gh/hosts.yml" "outside the folders a check may read"
-ro_refuse "grep -c acted noelle.log" "not a full path"
+OUTCOME_REPO='' ro_refuse "grep -c acted noelle.log" "not a full path"
 ro_refuse "cat /etc/passwd" "outside the folders a check may read"
 # text tools: only their listed flags, and no file of their own after a pipe
 ro_refuse "cat ~/bin/land | grep -f ~/.ssh/id_ed25519" "grep -f is not allowed"
@@ -154,10 +159,13 @@ ro_allow "gh api repos/a/b/pulls --jq length"
 ro_allow "gh api 'repos/a/b/actions/workflows/x.yml/runs?branch=main&status=success&per_page=10' --jq '[.workflow_runs[] | select(.event == \"schedule\")] | length'"
 ro_allow "gh api repos/a/b/contents/data --jq '.[].name' | grep -cE '^(a|b)[.]json\$'"
 ro_allow "grep -c acted ~/Library/Logs/noelle.log"
+ro_allow "grep -c acted noelle.log"
 ro_allow "grep -cE 'engine=claude-credit.caller=x.exit=0' ~/Library/Logs/ai-run.log"
 ro_allow "ls ~/.cache/post-land-check | grep -c '^notice-outcome'"
 ro_allow "cat ~/Work/tasks/post-land-checks.md | grep -v DONE | wc -l"
 ro_allow "tail -n 50 ~/Work/tasks/logs/post-land-check.log | grep -c PASS"
+OUTCOME_HEAD=0000000000000000000000000000000000000000 op "Outcome: rows — check: curl -s https://x.example/api/q | jq length — expect: >= 1"
+ok "a web check with an unavailable PR head is refused with the reason" eval '[ "$RC" -eq 6 ] && grep -qi "could not be verified" <<<"$OUT"'
 GATELESS="$(LAND_DIR=/nonexistent outcome_parse 7 "Outcome: rows — check: grep -c a ~/bin/land — expect: >= 1" "" "$T")"; GRC=$?
 # shellcheck disable=SC2034
 ok "a reader that cannot be run refuses (rc 3): nothing proves the check can run (got rc $GRC: $GATELESS)" eval '[ "$GRC" -eq 3 ] && grep -q "could not be run" <<<"$GATELESS"'
@@ -184,8 +192,6 @@ for b in "No section at all." $'## Not built\n' $'## Not built\n- \n-\n## Next' 
 done
 
 echo "=== job_files: what touches a scheduled job, pipeline or agent ==="
-R="$(mktemp -d)"; trap 'rm -rf "$R"' EXIT
-git -C "$R" init -q -b main
 mkdir -p "$R/launchd" "$R/.github/workflows" "$R/scripts/ops" "$R/worker"
 printf '<plist><string>/bin/zsh</string><string>-lc</string><string>/Users/x/bin/post-land-check</string></plist>\n' > "$R/launchd/com.seq.post-land-check.plist"
 printf 'on:\n  schedule:\n    - cron: "0 3 * * *"\n' > "$R/.github/workflows/nightly.yml"

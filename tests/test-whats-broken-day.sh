@@ -111,16 +111,16 @@ hf() { grep -qF -- "$1" "$WHATS_BROKEN_HANDOFF"; }
 block() { sed -n '/<!-- STUCK-PRS:START -->/,/<!-- STUCK-PRS:END -->/p' "$WHATS_BROKEN_HANDOFF"; }
 waits() { grep -qF -- "- **$1 green** $2, waiting for the hand read" "$WHATS_BROKEN_HANDOFF"; }   # repo#n quiet
 checked() { grep -c "^$1 --check $2$" "$F/land-log" 2>/dev/null; }   # repo n -> how often land --check was asked
-reads_only() { [ ! -s "$F/forbidden" ] && ! grep -vE '^(search prs|pr view|pr checks|run view) ' "$F/gh-log" | grep -q .; }
+reads_only() { [ ! -s "$F/forbidden" ] && ! grep -qvE '^(search prs|pr view|pr checks|run view) ' "$F/gh-log"; }
 
 echo "=== outage: the list unreadable is couldn't check, never none stuck ==="
 for m in down ratelimit junk; do
   reset; echo "$m" > "$F/list-mode"
   run
   check "list $m: exit 3, NAMED STOP [PR_LIST_FAILED]" eval '[ "$RC" -eq 3 ] && has "NAMED STOP [PR_LIST_FAILED]"'
-  check "…HANDOFF says couldn't check, never none stuck" eval 'block | grep -q "couldn.t check" && ! block | grep -q "none stuck"'
+  check "…HANDOFF says couldn't check, never none stuck" eval 'block | grep -c "couldn.t check" >/dev/null && ! block | grep -c "none stuck" >/dev/null'
   check "…the OUTPUT line says couldn't check" has "OUTPUT whats-broken day: couldn't check"
-  [ "$m" = ratelimit ] && check "rate limit: the reason names it" eval 'block | grep -q "rate limit"'
+  [ "$m" = ratelimit ] && check "rate limit: the reason names it" eval 'block | grep -c "rate limit" >/dev/null'
 done
 run
 check "a second outage run the same day: still exit 3, ONE banner" eval '[ "$RC" -eq 3 ] && [ "$(wc -l < "$F/banners")" -eq 1 ]'
@@ -129,7 +129,7 @@ echo "=== green, the owner's own, quiet 45 min: waiting for the hand read, never
 reset; pr seq23/dailystory 184 seq23 false 45 pass 40
 run
 check "rc 0, land --check read its description, and no land was started" eval '[ "$RC" -eq 0 ] && [ "$(checked seq23/dailystory 184)" -eq 1 ] && [ ! -e "$F/started" ]'
-check "…HANDOFF line says it waits for the hand read, in ONE block right under the Jobs list" eval 'waits seq23/dailystory#184 "40 min" && ! hf "land started" && [ "$(grep -c "STUCK-PRS:START" "$WHATS_BROKEN_HANDOFF")" -eq 1 ] && grep -A2 "JOBS:END" "$WHATS_BROKEN_HANDOFF" | grep -q "STUCK-PRS:START"'
+check "…HANDOFF line says it waits for the hand read, in ONE block right under the Jobs list" eval 'waits seq23/dailystory#184 "40 min" && ! hf "land started" && [ "$(grep -c "STUCK-PRS:START" "$WHATS_BROKEN_HANDOFF")" -eq 1 ] && grep -A2 "JOBS:END" "$WHATS_BROKEN_HANDOFF" | grep -c "STUCK-PRS:START" >/dev/null'
 check "…one banner naming it" eval '[ "$(wc -l < "$F/banners")" -eq 1 ] && grep -q "dailystory#184" "$F/banners"'
 check "…the census line" has "OUTPUT whats-broken day: 1 open checked, 1 stuck, 1 waiting for the hand read, 0 couldn't check"
 cp "$WHATS_BROKEN_HANDOFF" "$W/h1"
@@ -146,7 +146,7 @@ check "…and no second banner that day" eval '[ "$(wc -l < "$F/banners")" -eq 1
 check "…the block was replaced, not stacked; everything else byte for byte" eval '[ "$(grep -c "STUCK-PRS:START" "$WHATS_BROKEN_HANDOFF")" -eq 1 ] && diff <(sed "/STUCK-PRS:START/,/STUCK-PRS:END/d" "$W/h1") <(sed "/STUCK-PRS:START/,/STUCK-PRS:END/d" "$WHATS_BROKEN_HANDOFF") >/dev/null && hf "ENG-CHECK DUE seq23/x#1" && hf "### Session note — 11:00" && hf "## Later"'
 rm -f "$F/held-seq23_dailystory-184"; pr seq23/aplayer-mode 101 seq23 false 60 pass 60; echo review > "$F/la-seq23_aplayer-mode-101"
 run
-check "a later run: a banner names only the PR new today" eval '[ "$(wc -l < "$F/banners")" -eq 2 ] && tail -1 "$F/banners" | grep -q "aplayer-mode#101" && ! tail -1 "$F/banners" | grep -q "dailystory#184"'
+check "a later run: a banner names only the PR new today" eval '[ "$(wc -l < "$F/banners")" -eq 2 ] && tail -1 "$F/banners" | grep -c "aplayer-mode#101" >/dev/null && ! tail -1 "$F/banners" | grep -c "dailystory#184" >/dev/null'
 check "a review class: it waits for the hand read too, which clears it" eval 'hf "aplayer-mode#101 green** 60 min, waiting for the hand read (land asks for REVIEW_PASS_MISSING: that read clears it)"'
 reset; pr seq23/dailystory 184 seq23 false 45 pass 40
 printf 'STATUS: FAIL seq23/dailystory#184 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 2026-11-23 — land: deploy failed; log x\nGoal: y\n' > "$HOME/Work/tasks/ds.md"
@@ -231,9 +231,9 @@ check "…HANDOFF untouched, no banner, no state written" eval 'cmp -s "$W/h0" "
 echo "=== none stuck, and a HANDOFF with no Today ==="
 reset; pr seq23/d 4 seq23 false 10 pass 5
 run
-check "nothing stuck: 'none stuck (1 open PRs checked)'" eval '[ "$RC" -eq 0 ] && block | grep -q "none stuck (1 open PRs checked)"'
+check "nothing stuck: 'none stuck (1 open PRs checked)'" eval '[ "$RC" -eq 0 ] && block | grep -c "none stuck (1 open PRs checked)" >/dev/null'
 printf '# HANDOFF\nonly a pinned block\n' > "$WHATS_BROKEN_HANDOFF"; run
-check "a HANDOFF with no Today gets one, the pinned text kept" eval 'hf "<!-- TODAY:START -->" && hf "only a pinned block" && block | grep -q "none stuck"'
+check "a HANDOFF with no Today gets one, the pinned text kept" eval 'hf "<!-- TODAY:START -->" && hf "only a pinned block" && block | grep -c "none stuck" >/dev/null'
 mkdir -p "$W/ro"; chmod 500 "$W/ro"; WHATS_BROKEN_HANDOFF="$W/ro/HANDOFF.md" run; chmod 700 "$W/ro"
 check "an unwritable HANDOFF: NAMED STOP [HANDOFF_NOT_WRITTEN], exit 4, never a silent 0" eval '[ "$RC" -eq 4 ] && has "HANDOFF_NOT_WRITTEN"'
 

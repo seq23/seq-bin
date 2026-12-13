@@ -155,7 +155,7 @@ check "the four red mains, with their workflows" eval 'lhas "**aplayer-mode main
 check "a green main is not listed" eval '! lhas "boss-os main red" && ! lhas "dailystory main red"'
 check "what the night did with each PR, read back from GitHub" eval 'lhas "seq23/dailystory#184 waiting for the hand read**" && lhas "seq23/boss-os#700 landed** since the night pass" && lhas "seq23/boss-os#701 still open after the workers" && lhas "seq23/dailystory#185 landed** since the night pass"'
 check "…one GitHub read per waiting or handed PR, never a fresh probe of every repo" eval '[ "$(grep -c . "$F/gh-log")" -eq 4 ] && ! grep -q "run list\|search prs" "$F/gh-log"'
-check "the block is in HANDOFF Today under Jobs, the rest kept; one banner" eval 'grep -A2 "JOBS:END" "$WHATS_BROKEN_HANDOFF" | grep -q "WHATS-BROKEN:START" && grep -q "notes kept" "$WHATS_BROKEN_HANDOFF" && [ "$(grep -c . "$F/banners")" -eq 1 ] && grep -q "4 red mains, 1 waiting for the hand read" "$F/banners"'
+check "the block is in HANDOFF Today under Jobs, the rest kept; one banner" eval 'grep -A2 "JOBS:END" "$WHATS_BROKEN_HANDOFF" | grep -c "WHATS-BROKEN:START" >/dev/null && grep -q "notes kept" "$WHATS_BROKEN_HANDOFF" && [ "$(grep -c . "$F/banners")" -eq 1 ] && grep -q "4 red mains, 1 waiting for the hand read" "$F/banners"'
 list
 check "a second list replaces the block, never stacks it" eval '[ "$(grep -c "WHATS-BROKEN:START" "$WHATS_BROKEN_HANDOFF")" -eq 1 ]'
 rm -f "$F/state-seq23_boss-os-701"; list
@@ -291,7 +291,7 @@ check "pr-watch: the day watch ran, listed it, and started nothing" eval '[ "$DR
 
 echo "=== the night repairs come first in the 06:25 list (13 Dec 2026) ==="
 reset; echo "- **Night repairs: 3 problems open, 1 fixed overnight, 1 waiting for the hand read, 2 still broken.**" > "$F/repairs"; night; list
-check "they are the first line under the heading" eval 'sed -n 2p "$W/lout" | grep -q "1 fixed overnight"'
+check "they are the first line under the heading" eval 'sed -n 2p "$W/lout" | grep -c "1 fixed overnight" >/dev/null'
 echo 2 > "$F/repairs-rc"; list; check "a repair pass that could not read everything: exit 2, never all read" [ "$LRC" -eq 2 ]
 AT=$((NIGHT + 60 * 3600)) list; check "they are printed even when the night pass itself was not read" eval '[ "$LRC" -eq 3 ] && lhas "1 fixed overnight" && lhas "NOT READ"'
 reset; : > "$F/repairs"; night; list; check "no word from the repair pass: NOT READ, never silence" eval '[ "$LRC" -eq 2 ] && lhas "Night repairs: NOT READ"'
@@ -304,7 +304,7 @@ AT=$((NIGHT + 2 * 86400)) night; check "and only once: Thursday skips it again" 
 
 echo "=== the night repairs come first in the 06:25 list (13 Dec 2026) ==="
 reset; echo "- **Night repairs: 3 problems open, 1 fixed overnight, 1 waiting for the hand read, 2 still broken.**" > "$F/repairs"; night; list
-check "they are the first line under the heading" eval 'sed -n 2p "$W/lout" | grep -q "1 fixed overnight"'
+check "they are the first line under the heading" eval 'sed -n 2p "$W/lout" | grep -c "1 fixed overnight" >/dev/null'
 echo 2 > "$F/repairs-rc"; list; check "a repair pass that could not read everything: exit 2, never all read" [ "$LRC" -eq 2 ]
 AT=$((NIGHT + 60 * 3600)) list; check "they are printed even when the night pass itself was not read" eval '[ "$LRC" -eq 3 ] && lhas "1 fixed overnight" && lhas "NOT READ"'
 reset; : > "$F/repairs"; night; list; check "no word from the repair pass: NOT READ, never silence" eval '[ "$LRC" -eq 2 ] && lhas "Night repairs: NOT READ"'

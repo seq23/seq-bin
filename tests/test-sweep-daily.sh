@@ -380,7 +380,7 @@ check "…no land is started and nothing is merged" no_merge
 absent "…and no log line says it was landed or that land refused it" grep -qE 'LANDED|land refused|landing with' "$LOGS/run-wait.log"
 check "main is red until a person lands it: never green (rc=$rc, $(last_verdict))" eval '[ "$rc" -ne 0 ] && [ "$(last_verdict)" != MAIN-GREEN ]'
 check "the summary names it" grep -q 'green and waiting for the hand read: gamma#5' <<<"$(last_line run-wait)"
-check "round 2 is told to leave it alone" eval 'grep -A3 "WAITING for the hand read — do NOT re-work" "$LOGS/run-wait.d/carryover-2.md" | grep -q "gamma#5: Fix gamma"'
+check "round 2 is told to leave it alone" eval 'grep -A3 "WAITING for the hand read — do NOT re-work" "$LOGS/run-wait.d/carryover-2.md" | grep -c "gamma#5: Fix gamma" >/dev/null'
 check "it is carried to the next run" grep -q $'^gamma\t5\t' "$LOGS/state/unfinished-prs.tsv"
 rm -f "$CARRY" "$LOGS/state/unfinished-prs.tsv"; setup red-g green-g
 printf 'gamma\t5\tfix/g\tFix gamma\n' > "$TMP/open-prs"; echo pass > "$TMP/checks-gamma-5"; echo "gamma 5" > "$TMP/hand-land"

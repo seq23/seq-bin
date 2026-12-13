@@ -79,6 +79,7 @@ sig_of() { jq -r '[.[].number]|sort|map(tostring)|join(",")' | cksum | cut -d' '
 while IFS=$'\t' read -r full protect; do
   bare="${full#*/}"
   [ -n "$bare" ] || continue
+  case " ${CI_SWEEP_EXCLUDED_REPOS:-} " in *" $(printf '%s' "$bare" | tr '[:upper:]' '[:lower:]') "*) continue ;; esac
   if [ -n "$ONLY_REPOS" ]; then case " $ONLY_REPOS " in *" $bare "*) ;; *) continue ;; esac; fi
   tab="https://github.com/$full/security"
 
@@ -164,6 +165,7 @@ if [ "${CI_SWEEP_PUSH_PROTECTION:-1}" = 1 ]; then
     while IFS= read -r full; do
       [ -n "$full" ] || continue
       bare="${full#*/}"
+      case " ${CI_SWEEP_EXCLUDED_REPOS:-} " in *" $(printf '%s' "$bare" | tr '[:upper:]' '[:lower:]') "*) continue ;; esac
       if [ -n "$ONLY_REPOS" ]; then case " $ONLY_REPOS " in *" $bare "*) ;; *) continue ;; esac; fi
       checked=$((checked+1))
       if st="$(read_api "repos/$full")"; then

@@ -413,3 +413,6 @@ jobs:
         run: ./tests/test-pause-job.sh
       - name: duty-pause is done only when Boss OS reads the duty back in the asked state
         run: node tests/test-duty-pause.mjs
+      # 13 Dec 2026 (#299 live outcome repair): pnp-listings.sh uses BSD date -v+<n>M and -j -f, so it runs on macOS.
+      - name: pnp-listings reads typed stop codes, retries browser failures up to 3 times before 23:00, and never emails her on team stops or silent runs
+        run: ./tests/test-pnp-listings.sh

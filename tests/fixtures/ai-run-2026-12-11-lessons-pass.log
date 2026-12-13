@@ -1,0 +1,11 @@
+2026-12-11T05:00:40-0600	role=brain	engine=claude	caller=lessons-pass	exit=1	stop=CLAUDE_LIMIT_TO_CREDIT	seat=seq.taylor-token	lane=claude	next=credit	why=resets 7am (America/Chicago) · out of usage credits — the work waits for the reset; no Codex or free fallback.	bytes=53359	secs=3
+2026-12-11T05:00:41-0600	role=brain	engine=claude-credit	caller=lessons-pass	exit=76	stop=CLAUDE_LIMIT	credit=VAULT_UNREADABLE	bytes=53359	secs=1
+2026-12-11T11:57:44-0600	role=brain	engine=claude	caller=lessons-pass	exit=75	stop=RUN_CAP	bytes=53032	secs=0
+2026-12-11T12:12:56-0600	role=brain	engine=claude	caller=lessons-pass	exit=75	stop=RUN_CAP	bytes=53032	secs=0
+2026-12-11T12:27:23-0600	role=brain	engine=claude	caller=lessons-pass	exit=75	stop=RUN_CAP	bytes=53032	secs=0
+2026-12-11T13:53:17-0600	role=brain	engine=claude	caller=lessons-pass	exit=0	seat=seq.taylor-token	bytes=53318	secs=145
+2026-12-11T18:00:04-0600	role=brain	engine=claude	caller=lessons-pass	exit=0	stop=SEAT_TOKEN_MISSING_TO_CREDIT	seat=none	signin=VAULT_UNREADABLE	lane=claude	next=credit	why=no plan token for the Claude seat (the Boss OS vault did not open or did not answer within 20 s); this run was not moved to the Mac's login — seat runs bill her seq.taylor plan token only.	bytes=37628	secs=0
+2026-12-11T18:00:04-0600	role=brain	engine=claude-credit	caller=lessons-pass	exit=76	stop=CLAUDE_LIMIT	credit=TIME_CAP	bytes=37628	secs=0
+2026-12-11T18:03:50-0600	role=brain	engine=claude	caller=lessons-pass	exit=75	stop=RUN_CAP	bytes=37628	secs=0
+2026-12-11T23:06:23-0600	role=brain	engine=claude	caller=lessons-pass	exit=75	stop=RUN_CAP	bytes=80885	secs=0
+2026-12-11T23:20:19-0600	role=brain	engine=claude	caller=lessons-pass	exit=75	stop=RUN_CAP	bytes=85381	secs=0

@@ -18,7 +18,8 @@
 #                                   then each OUTCOME-CHECK whose by-day has come
 #   post-land-check --now <key>     only the FORM-PROOF line for <owner/repo>#<pr> (land starts this, detached)
 #   post-land-check --same-day <key>  only that OUTCOME-CHECK line, now (land starts it, detached, right after the
-#                                   deploy of a PR whose Outcome says `by: same day`); one retry after 10 minutes
+#                                   deploy of a PR whose Outcome says `by: same day`); one retry after 10 minutes.
+#                                   A confirmed PASS can post early; otherwise the nightly run decides.
 #   post-land-check --outcomes-only every OUTCOME-CHECK line, no form proof or engineering check (a backfill)
 #   post-land-check --dry-run       print what would run, run nothing
 #
@@ -578,7 +579,8 @@ outcome_source() { # $1 output(path) $2 the PR as text $3 task sheet text
 #     an overdue line (a night was missed) gets the same one final run, so silence is impossible;
 #   - `expect:none` (a PR that declared `Outcome: none`) is COULDN'T CHECK at once, naming why nothing was checked;
 #   - --same-day <key> (land starts it right after the deploy, for `by: same day`): the check now, and when that is not a
-#     PASS one more try after POST_LAND_RETRY_SECS (600); the second answer is final. Only one answer is ever posted;
+#     PASS one more try after POST_LAND_RETRY_SECS (600). If neither proves the outcome, keep it DUE for the nightly
+#     run. The lessons backfill for 11 Dec (#324) finished after both early checks, but still on its by-day;
 #   - a verdict is final only once her Notices line holds it. Decided and commented but Boss OS down: the verdict is kept
 #     in $LOCKS/verdict-<key>, the line stays DUE, the run exits 1, and the next run posts that same verdict (never a
 #     second check, never a second comment).
@@ -695,13 +697,20 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
         rm -f "$outf"; continue
       fi
       evaluate
-      if [ -n "$SAME_KEY" ] && [ "$verdict" != PASS ]; then   # right after the deploy: one more try, then that answer is final
+      if [ -n "$SAME_KEY" ] && [ "$verdict" != PASS ]; then
         say "  same-day first try: $verdict — $seen; one more try in ${RETRY_SECS}s, nothing posted yet"
         sleep "$RETRY_SECS"; evaluate
+        [ "$verdict" = PASS ] || final=""
       fi
     fi
     if [ -z "$final" ] && [ "$verdict" != PASS ]; then
-      oruns=$((oruns - 1)); owaiting=$((owaiting + 1)); say "  not yet ($verdict: $seen); waits for its by-day $by, nothing posted"; continue
+      oruns=$((oruns - 1)); owaiting=$((owaiting + 1))
+      if [ -n "$SAME_KEY" ]; then
+        say "  not proven on its land day ($verdict: $seen); waits for tonight's run, nothing posted"
+      else
+        say "  not yet ($verdict: $seen); waits for its by-day $by, nothing posted"
+      fi
+      continue
     fi
     if ! url="$(post_comment "$key" "$(cbody_of "$verdict" "$seen" "$why")")"; then
       url="(comment not posted)"
@@ -766,7 +775,7 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
   printf '%s %s %s — %s — %s\n' "$(TZ=America/Chicago date '+%F %H:%M')" "$key" "$vword" "$seen" "$url" >> "$VERDICT_LOG"
   rm -f "$vf"
 done <<<"$OUTL"
-[ "$owaiting" -eq 0 ] || say "outcome: $owaiting line(s) before their by-day showed no PASS yet; they wait, silently, for it"
+[ "$owaiting" -eq 0 ] || say "outcome: $owaiting line(s) stay DUE for a later run"
 ran=$((ran + oruns)); fails=$((fails + ofails)); unproved=$((unproved + ounproved))
 
 [ "$ran" -gt 0 ] || { say "nothing due${NOW_KEY:+ for $NOW_KEY}"; exit "$SYNC_BAD"; }

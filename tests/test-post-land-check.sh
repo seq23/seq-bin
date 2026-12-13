@@ -439,7 +439,7 @@ check "sync down: the checks still run (DONE), the night exits 1 with NAMED STOP
   eval '[ "$(SYNC_DOWN=1 orun)" = 1 ] && grep -q "^- OUTCOME-CHECK DONE o/app#5 " "$W/post-land-checks.md" && grep -q "NAMED STOP \[OPEN_LOOPS_SYNC_FAILED\].*OPEN_LOOPS_UNREACHABLE" "$W/out" && grep -q "Landed, not yet proven rows could not all be made" "$W/store/banners"'
 reset; due_list "- something else"
 check "sync down on a night with nothing due: exit 1, never a quiet 0" eval '[ "$(SYNC_DOWN=1 orun)" = 1 ] && grep -q "OPEN_LOOPS_SYNC_FAILED" "$W/out"'
-echo "=== same day (4 Dec 2026): land starts --same-day <key> right after the deploy; one retry after 10 minutes; ONE verdict ==="
+echo "=== same-day fast check: retry once, post a PASS early, and let the nightly check decide any remaining DUE line ==="
 cat > "$W/flaky-reader" <<'READER'
 #!/bin/bash
 [ "$1" != --provenance ] || exec "$REAL_OUTCOME_READ" "$@"
@@ -459,11 +459,20 @@ check "…only that line: the form proof and engineering check stay DUE, no ai-r
 check "…the verdict log greps it: one PASS line" eval '[ "$(grep -c " o/app#5 PASS — saw 5 on the live page — https://github.com/o/app/pull/5#code" "$W/post-land-verdicts.log")" = 1 ]'
 check "…a second same-day start (a replay) posts nothing more" eval '[ "$(POST_LAND_OUTCOME_READ="$W/flaky-reader" orun --same-day o/app#5)" = 0 ] && [ "$(comments)" = 1 ] && [ "$(notices)" = 1 ]'
 reset; osheet; due_list "$(oline "$FOUR" '>=3' 2026-11-25)"; export VERDICT_5="Outcome check (live): PASS — saw 5"
-check "same-day, both reads fail: exactly two reads, then a final COULDN'T CHECK with the reason, exit 1" eval '[ "$(FLAKY_FAILS=9 POST_LAND_OUTCOME_READ="$W/flaky-reader" orun --same-day o/app#5)" = 1 ] && [ "$(reads)" = 2 ] && grep -q "^- OUTCOME-CHECK COULDNT o/app#5 " "$W/post-land-checks.md" && [ "$(comments)" = 1 ] && [ "$(notices)" = 1 ] && grep -q "COULDN.T CHECK — the check could not read the live system" "$W/store/notices"'
+check "same-day, both reads are inconclusive: exactly two reads, exit 0" eval '[ "$(FLAKY_FAILS=9 POST_LAND_OUTCOME_READ="$W/flaky-reader" orun --same-day o/app#5)" = 0 ] && [ "$(reads)" = 2 ]'
+check "…the line stays DUE with no comment or notice" eval 'grep -q "^- OUTCOME-CHECK DUE o/app#5 " "$W/post-land-checks.md" && [ "$(comments)" = 0 ] && [ "$(notices)" = 0 ]'
+check "…the live proof marker records the deferral" grep -Fq "waits for tonight's run, nothing posted" "$W/log"
 reset; osheet; due_list "$(oline "$FOUR" '>=3' 2026-11-25)"; export VERDICT_5="Outcome check (live): PASS — saw 5"
 check "same-day, the first read already works: PASS with no retry (one read)" eval '[ "$(FLAKY_FAILS=0 POST_LAND_OUTCOME_READ="$W/flaky-reader" orun --same-day o/app#5)" = 0 ] && [ "$(reads)" = 1 ]'
-reset; osheet; due_list "$(oline "grep -c nomatch ~/Work/tasks/acted.log" '>=3' 2026-11-25)"; export VERDICT_5="Outcome check (live): PASS — fine"
-check "same-day, a forced failing outcome (0 seen, both tries): NOT WORKING on her Notices line, exit 0" eval '[ "$(orun --same-day o/app#5)" = 0 ] && grep -q "^outcome:o/app#5:not-working	app #5 Noelle acts on her decisions: NOT WORKING — expected at least 3; saw 0, needed at least 3" "$W/store/notices" && [ "$(notices)" = 1 ]'
+printf '#!/bin/bash\nprintf "%%s\\n" "$1" >> "$PLC_STORE/repairs"\n' > "$W/bin/repair"; chmod +x "$W/bin/repair"
+printf '#!/bin/bash\necho 0\n' > "$W/zero-reader"; chmod +x "$W/zero-reader"
+reset; osheet; due_list "$(oline "grep -c nomatch ~/Work/tasks/acted.log" '>=3' 2026-11-25)"
+check "same-day, a count of zero stays DUE, exit 0" eval '[ "$(POST_LAND_REPAIR="$W/bin/repair" POST_LAND_OUTCOME_READ="$W/zero-reader" orun --same-day o/app#5)" = 0 ] && grep -q "^- OUTCOME-CHECK DUE o/app#5 " "$W/post-land-checks.md"'
+check "…there is no comment, notice, or recorded verdict" eval '[ "$(comments)" = 0 ] && [ "$(notices)" = 0 ] && [ ! -s "$W/post-land-verdicts.log" ]'
+check "…there is no fix sheet or repair handoff" eval '[ ! -e "$POST_LAND_TASKS/livefix-app-5.md" ] && [ ! -e "$W/store/repairs" ]'
+check "nightly on the by-day, a count still at zero becomes a final FAIL" eval '[ "$(POST_LAND_REPAIR="$W/bin/repair" POST_LAND_OUTCOME_READ="$W/zero-reader" orun)" = 0 ] && grep -q "^- OUTCOME-CHECK FAIL o/app#5 " "$W/post-land-checks.md"'
+check "…the nightly run posts one verdict and starts one repair" eval '[ "$(comments)" = 1 ] && [ "$(notices)" = 1 ] && grep -q "^outcome:o/app#5:not-working" "$W/store/notices" && [ -f "$POST_LAND_TASKS/livefix-app-5.md" ] && [ "$(cat "$W/store/repairs")" = "o/app#5" ]'
+check "…a nightly replay posts no second verdict or repair" eval '[ "$(POST_LAND_REPAIR="$W/bin/repair" orun)" = 0 ] && [ "$(comments)" = 1 ] && [ "$(notices)" = 1 ] && [ "$(cat "$W/store/repairs")" = "o/app#5" ]'
 unset POST_LAND_RETRY_SECS
 
 echo "=== Outcome: none (4 Dec 2026): a land that declared no outcome still ends in ONE posted verdict ==="
@@ -500,7 +509,8 @@ check "a lessons-pass that finishes writes no lessons line" eval '! grep -q "les
 
 unset POST_LAND_TASKS POST_LAND_NOTICE POST_LAND_TODAY
 
-echo "post-land-check: $passes ok, $fails failed"
-[ "$fails" -eq 0 ]
 echo "=== no desktop pop-up (her ruling 5 Dec 2026) ==="
 check "post-land-check never calls osascript; alerts go to a file" eval '! grep -q osascript "$(dirname "$0")/../post-land-check" && grep -q "post-land-alerts.md" "$(dirname "$0")/../post-land-check"'
+
+echo "post-land-check: $passes ok, $fails failed"
+[ "$fails" -eq 0 ]

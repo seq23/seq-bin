@@ -154,6 +154,43 @@ UNFINISHED_PRS="$STATE_DIR/unfinished-prs.tsv"
 mkdir -p "$LOG_DIR" "$STATE_DIR"
 
 say() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$RUN_LOG"; }
+
+# Read one committed snapshot for the whole run. A business key can also be its repo name.
+load_business_scope() {
+  local ref="origin/main:src/shared/boss/business-map.json" rows repo business status
+  if ! rows="$(git -C "$GITHUB_DIR/boss-os" show "$ref" 2>/dev/null | jq -sr '
+    def held_repos($parent):
+      if (.key | type) != "string" or (.label | type) != "string"
+         or (.status != "live" and .status != "paused" and .status != "parked" and .status != "off")
+      then error("invalid business record") else . end
+      | (if .status == "paused" or .status == "parked" then {label, status} else $parent end) as $hold
+      | (if $hold then
+          (.key, (.repos // [])[], (.offers[]? | (.repos // [])[]))
+          | split("/") | last | ascii_downcase
+          | if test("^[a-z0-9_.-]+$") then [., $hold.label, $hold.status] else error("invalid repo name") end
+        else empty end),
+        (.units[]? | held_repos($hold));
+    if length != 1 or (.[0].businesses | type) != "array" or (.[0].businesses | length) == 0
+    then error("missing businesses") else .[0].businesses end
+    | [.[] | held_repos(null)] | unique_by(.[0])[] | @tsv
+  ' 2>/dev/null)"; then
+    say "NAMED STOP [BUSINESS_MAP_UNREADABLE] could not read the business map at $GITHUB_DIR/boss-os $ref; sweep stopped before probing or dispatch"
+    return 3
+  fi
+  export CI_SWEEP_EXCLUDED_REPOS=""
+  while IFS=$'\t' read -r repo business status; do
+    [ -n "$repo" ] || continue
+    CI_SWEEP_EXCLUDED_REPOS="${CI_SWEEP_EXCLUDED_REPOS:+$CI_SWEEP_EXCLUDED_REPOS }$repo"
+    say "SKIP $repo: $business is $status on the business map"
+  done <<< "$rows"
+}
+
+filter_repo_rows() { # include or exclude rows by their first (repo) column
+  awk -F'\t' -v excluded=" $CI_SWEEP_EXCLUDED_REPOS " -v keep_held="$1" '
+    { repo = tolower($1); sub(/^.*\//, "", repo) }
+    (index(excluded, " " repo " ") > 0) == keep_held
+  ' "$2"
+}
 # Format an epoch: BSD date takes -r, GNU date takes -d @. The tests run on both.
 at_time() { local e="$1"; shift; date -r "$e" "$@" 2>/dev/null || date -d "@$e" "$@"; }
 at_time_utc() { local e="$1"; shift; date -u -r "$e" "$@" 2>/dev/null || date -u -d "@$e" "$@"; }
@@ -286,6 +323,7 @@ admit_worked_repos() {
     if ! printf '%s' "$repo" | grep -qE '^[A-Za-z0-9._-]+$'; then
       say "  NAMED STOP [SWEEP_WORKED_UNPARSED] round $round: could not read a repo from: $line"; continue
     fi
+    case " $CI_SWEEP_EXCLUDED_REPOS " in *" $(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]') "*) continue ;; esac
     case " $claimed " in *" $repo "*) continue ;; esac
     claimed="$claimed $repo"
     grep -qxF "$repo" "$WORK/scope-repos" 2>/dev/null || outside="$outside $repo"
@@ -641,7 +679,9 @@ write_next_carryover() {
     echo "Fixed but not yet re-run on main (do not re-work; the next run re-checks them):"
     awk -F'\t' '{print "  - " $2 " / " $3 ": " $6}' "$WORK/unverified.tsv" 2>/dev/null || true
     echo "The sweep's own fix PRs still open (the next run lands these if green):"
-    awk -F'\t' '{print "  - " $1 "#" $2 " (" $3 "): " $4}' "$UNFINISHED_PRS" 2>/dev/null || true
+    if [ -n "${CI_SWEEP_EXCLUDED_REPOS+x}" ] && [ -s "$UNFINISHED_PRS" ]; then
+      filter_repo_rows 0 "$UNFINISHED_PRS" | awk -F'\t' '{print "  - " $1 "#" $2 " (" $3 "): " $4}'
+    fi
     echo
     echo "## Where the fleet stood when it ended"
     sed 's/^/- /' "$WORK/summary.txt" 2>/dev/null
@@ -714,8 +754,13 @@ conclude() {
   say "    verdict: $verdict — $detail"
   record_outcome "$verdict"
   # The sweep's own fix PRs still open are carried to the next run to finish.
-  unfinished_prs > "$UNFINISHED_PRS.tmp" 2>/dev/null
-  if [ -s "$UNFINISHED_PRS.tmp" ]; then mv "$UNFINISHED_PRS.tmp" "$UNFINISHED_PRS"; else rm -f "$UNFINISHED_PRS.tmp" "$UNFINISHED_PRS"; fi
+  if [ -n "${CI_SWEEP_EXCLUDED_REPOS+x}" ] && [ -f "$WORK/scope-repos" ]; then
+    {
+      [ ! -s "$UNFINISHED_PRS" ] || filter_repo_rows 1 "$UNFINISHED_PRS"
+      unfinished_prs
+    } > "$UNFINISHED_PRS.tmp" 2>/dev/null
+    if [ -s "$UNFINISHED_PRS.tmp" ]; then mv "$UNFINISHED_PRS.tmp" "$UNFINISHED_PRS"; else rm -f "$UNFINISHED_PRS.tmp" "$UNFINISHED_PRS"; fi
+  fi
   # Only a run that classified the fleet rewrites what it carries forward.
   if [ -f "$WORK/unverified.tsv" ]; then
     if [ -s "$WORK/unverified.tsv" ]; then
@@ -824,6 +869,7 @@ probe_main() {
 # dispatch to, which are parked from yesterday, and the merge route per repo. No
 # lock, no AI run, no PR, no merge, no notification.
 if [ -n "${CI_SWEEP_DRY_RUN:-}" ]; then
+  load_business_scope || exit $?
   echo "[dry-run] schedule: nightly 22:00 CT through whats-broken night (launchd com.seq.whats-broken-night); never retries itself"
   echo "[dry-run] engine: every round runs ai-run --role worker --routine, whose lanes come from boss-os chains.json: $("$AI_RUN" --role worker --print-chain 2>&1 | head -1); Codex back within 24h with both agy lanes out waits (WAIT_FOR_CODEX_RESET) instead of using Claude; every lane out is a named stop"
   echo "[dry-run] budget: ${DEADLINE_MIN} min convergence, hard kill at ${HARD_KILL_MIN} awake min; round 1 cap ${ROUND1_CAP_MIN} min, later rounds ${ROUNDN_CAP_MIN} min"
@@ -922,6 +968,23 @@ if [ -z "${CI_SWEEP_SUPERVISED:-}" ]; then
   # reader took yesterday's verdict for today's and called a live run "lingering").
   # conclude() points it here again; a run without a verdict line is still running.
   ln -sfn "$RUN_LOG" "$LOG_DIR/latest.log"
+
+  unset CI_SWEEP_EXCLUDED_REPOS
+  if ! load_business_scope; then
+    conclude "MAIN-UNKNOWN" "the business map could not be read; sweep stopped before probing or dispatch."
+    release_lock
+    exit 3
+  fi
+  if [ -s "$GRID_INBOX" ] && [ -n "$CI_SWEEP_EXCLUDED_REPOS" ]; then
+    if ! filter_repo_rows 0 "$GRID_INBOX" > "$WORK/grid-inbox.tsv"; then
+      say "NAMED STOP [GRID_SCOPE_UNREADABLE] could not filter $GRID_INBOX; sweep stopped before probing or dispatch"
+      conclude "MAIN-UNKNOWN" "the grid inbox could not be filtered against the business map."
+      release_lock
+      exit 3
+    fi
+    GRID_INBOX="$WORK/grid-inbox.tsv"
+    export CI_SWEEP_GRID_INBOX="$GRID_INBOX"
+  fi
 
   say "=== CI sweep supervisor: convergence budget ${DEADLINE_MIN} min, hard kill at ${HARD_KILL_MIN} awake min ($(at_time "$KILL_AT" +%H:%M)) ==="
   echo "$STARTED_AT" > "$WORK/started-at"
@@ -1032,6 +1095,10 @@ fi
 # =============================================================================
 
 # --- preconditions, each a named stop rather than a crash --------------------
+if [ -z "${CI_SWEEP_EXCLUDED_REPOS+x}" ]; then
+  say "NAMED STOP [BUSINESS_MAP_UNREADABLE] supervisor did not load business scope"
+  exit 3
+fi
 [ -x "$AI_RUN" ] || { say "NAMED STOP [NO_AI_RUN] not executable: $AI_RUN — every round runs through it."; exit 4; }
 [ -f "$PROMPT_FILE" ] || { say "NAMED STOP [NO_PROMPT_FILE] missing: $PROMPT_FILE"; exit 5; }
 if ! command -v gh >/dev/null 2>&1; then
@@ -1060,7 +1127,9 @@ prev_sigs=""          # their failure signatures
 final_passes=0        # merge passes run at the green point for fix PRs still open
 skip_progress=0       # the last iteration only dispatched lanes; no round ran
 if [ -s "$UNFINISHED_PRS" ]; then
-  cp "$UNFINISHED_PRS" "$WORK/carried-prs.tsv"
+  filter_repo_rows 0 "$UNFINISHED_PRS" > "$WORK/carried-prs.tsv"
+fi
+if [ -s "$WORK/carried-prs.tsv" ]; then
   cut -f1 "$WORK/carried-prs.tsv" >> "$WORK/scope-repos"
   say "resuming $(grep -c . "$WORK/carried-prs.tsv") fix PR(s) the previous run left open: $(awk -F'\t' '{printf "%s#%s ", $1, $2}' "$WORK/carried-prs.tsv")"
 fi
@@ -1069,8 +1138,8 @@ fi
 # arrive above, through unfinished-prs.tsv; round 1 is briefed that it is a resume.
 if [ -n "$RESUME_FROM" ]; then
   PREV_WORK="$LOG_DIR/$RESUME_FROM.d"
-  cat "$PREV_WORK/merged.tsv" >> "$WORK/merged.tsv" 2>/dev/null
-  cat "$PREV_WORK/dispatched.tsv" >> "$WORK/dispatched.tsv" 2>/dev/null
+  filter_repo_rows 0 "$PREV_WORK/merged.tsv" >> "$WORK/merged.tsv" 2>/dev/null
+  filter_repo_rows 0 "$PREV_WORK/dispatched.tsv" >> "$WORK/dispatched.tsv" 2>/dev/null
   say "resumed from $RESUME_FROM: $(grep -c . "$WORK/merged.tsv") merge(s) and $(grep -c . "$WORK/dispatched.tsv") dispatch(es) carried"
 fi
 PROGRESS_LOG="$WORK/progress.tsv"; : > "$PROGRESS_LOG"
@@ -1314,6 +1383,12 @@ while :; do
   [ -s "$CARRY" ] && ROUND_PROMPT="$ROUND_PROMPT
 
 $(cat "$CARRY")"
+  if [ -n "$CI_SWEEP_EXCLUDED_REPOS" ]; then
+    ROUND_PROMPT="Business map exclusions for this run (case-insensitive): $CI_SWEEP_EXCLUDED_REPOS
+Skip these repos before any repo-specific read, dispatch, or worktree creation, including when they appear in notifications or carryover.
+
+$ROUND_PROMPT"
+  fi
 
   # ONE CODEX RUN PER ROUND, through ai-run (owner ruling 3 Nov 2026). --out writes the
   # round log line by line as it happens, so a capped round still leaves its transcript

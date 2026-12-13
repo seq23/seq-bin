@@ -2235,14 +2235,15 @@ note_outcome_check() { # $1 "<by>\t<N|infer>\t<outcome>\t<check|infer>" (outcome
   fi
   # SAME DAY (her yes 4 Dec 2026: "anything that works on request gets its live check the same day it lands"). This runs in
   # land's exit trap, after the deploy and smoke ended green, so the check never reads the old deploy. A line due today
-  # (`by: same day`, or Outcome: none) is checked now, detached, with one retry 10 minutes on; post-land-check posts ONE verdict.
+  # (`by: same day`, or Outcome: none) is checked now, detached. A live outcome gets one retry after 10 minutes.
+  # A PASS can post early; if the outcome still lacks proof, the nightly run decides it.
   local runner="${LAND_POST_CHECK:-${LAND_DIR:-$HOME/bin}/post-land-check}" today="${LAND_TODAY:-$(TZ=America/Chicago date +%F)}"
   if [ "$n" = none ]; then echo "     OUTCOME: none declared ($out); its verdict, COULDN'T CHECK with that reason, is posted now"
   else echo "     OUTCOME: check due $by — $out"; fi
   [ "$by" = "$today" ] || return 0
   if [ -x "$runner" ]; then
     POST_LAND_DUE_FILE="${LAND_DUE_FILE:-$HOME/Work/tasks/post-land-checks.md}" nohup "$runner" --same-day "$slug#$PR" >/dev/null 2>&1 </dev/null &
-    echo "     same-day outcome check started (post-land-check --same-day $slug#$PR; one retry after 10 minutes; verdict on her Notices line)"
+    echo "     same-day outcome check started (post-land-check --same-day $slug#$PR). Live outcomes that still lack proof after the retry stay DUE for the nightly run."
   else
     echo "     post-land-check is not installed at $runner: tonight's run gives the verdict"
   fi

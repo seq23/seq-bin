@@ -387,6 +387,36 @@ function engineDir() {
   return dir;
 }
 
+// Room under MAX_SEEDS: seeds already in open PRs (pending) take room first; only seeds this job added that the
+// engine has finished are dropped to make more. Pure, so the shared-config case is tested directly.
+function seedRoom({ existing, fresh, pending = 0, mine = new Set(), doneQueries = new Set() }) {
+  const kept = existing.slice(), dropped = [];
+  while (kept.length + pending + fresh.length > MAX_SEEDS) {
+    const i = kept.findIndex((s) => { const q = norm(typeof s === "string" ? s : s.query); return mine.has(q) && doneQueries.has(q); });
+    if (i < 0) break;
+    dropped.push(kept[i]); kept.splice(i, 1);
+  }
+  const room = Math.max(0, MAX_SEEDS - kept.length - pending);
+  const add = fresh.slice(0, room);
+  return { kept, dropped, add, waiting: fresh.slice(add.length) };
+}
+
+// Seeds that other OPEN chatgpt-seeds/* PRs on the same repo and config would add (not yet on main). An unreadable
+// list is named (unread), never taken as zero.
+function pendingSeeds(site, branch, onMain) {
+  const list = spawnSync(GH, ["pr", "list", "-R", site.seeds.repo, "--state", "open", "--json", "headRefName", "-q", ".[].headRefName"], { encoding: "utf8" });
+  if (list.status !== 0) return { queries: [], unread: `gh pr list failed for ${site.seeds.repo}` };
+  const heads = list.stdout.split("\n").map((h) => h.trim()).filter((h) => h.startsWith("chatgpt-seeds/") && h !== branch);
+  const out = new Set();
+  for (const h of heads) {
+    const r = spawnSync(GH, ["api", "-H", "Accept: application/vnd.github.raw", `repos/${site.seeds.repo}/contents/${site.seeds.config}?ref=${encodeURIComponent(h)}`], { encoding: "utf8" });
+    if (r.status !== 0) return { queries: [], unread: `could not read ${site.seeds.config} on ${h}` };
+    let c; try { c = JSON.parse(r.stdout); } catch { return { queries: [], unread: `${site.seeds.config} on ${h} is not JSON` }; }
+    for (const s of Array.isArray(c.seeds) ? c.seeds : []) { const q = norm(typeof s === "string" ? s : s?.query); if (q && !onMain.has(q)) out.add(q); }
+  }
+  return { queries: [...out] };
+}
+
 function seedsForSite(site, week, wk, { dry }) {
   const rows = Object.values(wk.asked || {});
   const gaps = rows.filter((r) => r.status === "CHECKED" && !r.ours && r.queries.length);
@@ -406,6 +436,11 @@ function seedsForSite(site, week, wk, { dry }) {
   if (written.wall) return { status: "stopped", why: `seed writer: ${WALL_WORDS[written.wall] || written.wall}`, wall: written.wall, gaps: gaps.length };
   const existing = Array.isArray(cfg.seeds) ? cfg.seeds : [];
   const have = new Set(existing.map((s) => norm(typeof s === "string" ? s : s.query)));
+  // Sites can share one config (local-guides: several guide sites, one search-loop.config.json). Seeds other open
+  // chatgpt-seeds PRs on the same config add count against the 25 too, or two PRs each under 25 merge to 26 (W50).
+  const pend = pendingSeeds(site, branch, have);
+  if (pend.unread) return { status: "stopped", why: `SEEDS_PENDING_UNREAD: ${pend.unread}`, gaps: gaps.length };
+  for (const q of pend.queries) have.add(q);
   const fresh = written.seeds.filter((s) => !have.has(norm(s.query)) && (have.add(norm(s.query)) || true));
   if (!fresh.length) return { status: "none", why: `every gap's search is already a seed${written.refused.length ? `; refused: ${written.refused.join("; ")}` : ""}`, gaps: gaps.length, refused: written.refused };
   // Room: drop only seeds THIS job added that the engine has finished (built, strengthened, answered).
@@ -413,15 +448,8 @@ function seedsForSite(site, week, wk, { dry }) {
   const mine = new Set((ledger[site.seeds.repo] || []).map(norm));
   const book = (() => { const r = git(repoDir, ["show", `origin/main:${cfg.ledger_dir || "data/search-loop"}/seeds.json`]); try { return r.status === 0 ? JSON.parse(r.stdout).seeds || {} : {}; } catch { return {}; } })();
   const doneQueries = new Set(Object.values(book).filter((b) => SEED_DONE.has(b?.status)).map((b) => norm(b.query)));
-  let kept = existing.slice();
-  const dropped = [];
-  while (kept.length + fresh.length > MAX_SEEDS) {
-    const i = kept.findIndex((s) => { const q = norm(typeof s === "string" ? s : s.query); return mine.has(q) && doneQueries.has(q); });
-    if (i < 0) break;
-    dropped.push(kept[i]); kept.splice(i, 1);
-  }
-  const room = MAX_SEEDS - kept.length; const add = fresh.slice(0, Math.max(0, room)); const waiting = fresh.slice(add.length);
-  if (!add.length) return { status: "waiting", why: `SEEDS_FULL: ${site.seeds.repo} already lists ${existing.length} seeds the engine has not finished`, gaps: gaps.length };
+  const { kept, dropped, add, waiting } = seedRoom({ existing, fresh, pending: pend.queries.length, mine, doneQueries });
+  if (!add.length) return { status: "waiting", why: `SEEDS_FULL: ${site.seeds.repo} already lists ${existing.length} seeds the engine has not finished${pend.queries.length ? ` and open seed PRs add ${pend.queries.length} more` : ""}`, gaps: gaps.length };
   const next = { ...cfg, seeds: [...kept, ...add.map(({ q, ...s }) => s)] };
   if (dry) return { status: "dry", add, dropped, waiting, gaps: gaps.length, refused: written.refused };
   // A worktree on origin/main; the edit, the engine's validator, one commit, one PR, then land-after.
@@ -690,7 +718,7 @@ async function runNight({ sites, due, state, lastState, night, week, deadline, h
   return code;
 }
 
-module.exports = { tidyCited, readSession, questionProblems, seedProblems, namesUs, brandTerms, installText, isoWeek, nightOf, slotOf, central, minutesToTwo, brainExcerpt, seedsForSite, jsonFrom };
+module.exports = { tidyCited, readSession, questionProblems, seedProblems, namesUs, brandTerms, installText, isoWeek, nightOf, slotOf, central, minutesToTwo, brainExcerpt, seedsForSite, seedRoom, jsonFrom };
 if (require.main === module) {
   main().then((code) => process.exit(code), (e) => { console.error(e.message); if (e.reason === "ALREADY_RUNNING") process.exit(0); process.exit(e.code ?? 1); });
 }

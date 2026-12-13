@@ -72,6 +72,18 @@ absent() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then bad "$what"; el
 
 # --- the fakes ---------------------------------------------------------------
 BIN="$TMP/bin"; mkdir -p "$BIN" "$TMP/github/gamma/.git" "$TMP/github/alpha/.git" "$TMP/github/delta/.git" "$TMP/logs"
+MAP_REPO="$TMP/github/boss-os"
+MAP_FILE=src/shared/boss/business-map.json
+mkdir -p "$MAP_REPO/${MAP_FILE%/*}"
+git -C "$MAP_REPO" init -q || exit 1
+commit_map() {
+  git -C "$MAP_REPO" add "$MAP_FILE" &&
+  git -C "$MAP_REPO" -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false \
+    -c core.hooksPath=/dev/null commit -qm 'Business map fixture' &&
+  git -C "$MAP_REPO" update-ref refs/remotes/origin/main HEAD
+}
+echo '{"businesses":[{"key":"alpha","label":"Alpha","status":"live"}]}' > "$MAP_REPO/$MAP_FILE"
+commit_map || exit 1
 # The real ai-run runs this fake codex. Every `exec` invocation's argv (minus the prompt, its last
 # argument) is logged: each must be `exec -s workspace-write` with network on.
 cat > "$BIN/codex" <<'SH'
@@ -804,6 +816,34 @@ else
   else bad "NO TEETH — section 16's single round did not depend on unverified_lanes"; fi
   rm -f "$UNV"
 fi
+
+echo "=== business map excludes held repos before the sweep uses its inbox or carried PRs ==="
+cat > "$MAP_REPO/$MAP_FILE" <<'JSON'
+{"businesses":[{"key":"group","label":"Group","status":"live","units":[
+  {"key":"paused-business","label":"Paused business","status":"paused","repos":["seq23/Held-Repo"],"offers":[{"repos":["seq23/held-repo"]}]},
+  {"key":"parked-business","label":"Parked business","status":"parked","offers":[{"repos":["seq23/shelved-repo"]}]}
+]}]}
+JSON
+commit_map || exit 1
+# An uncommitted edit cannot turn the held repos back on.
+echo '{"businesses":[{"key":"held-repo","label":"Held repo","status":"live"}]}' > "$MAP_REPO/$MAP_FILE"
+setup green
+printf 'held-repo\t7\tfix/held\tHeld fix\n' > "$UPR"
+printf 'seq23/Held-Repo\tpr_stale\thttps://github.com/seq23/Held-Repo/pull/7\tgrid-1\tHeld\n' > "$TMP/grid.tsv"
+sweep run-map-scope CI_SWEEP_GRID_INBOX="$TMP/grid.tsv"; rc=$?
+check "the remaining repos were probed and the run passed" eval '[ "$rc" -eq 0 ] && [ -s "$TMP/probe-n" ]'
+check "the paused repo was logged once" [ "$(grep -c 'SKIP held-repo: Paused business is paused on the business map' "$LOGS/run-map-scope.log")" -eq 1 ]
+check "repo listed in a parked offer is skipped" grep -q 'SKIP shelved-repo: Parked business is parked on the business map' "$LOGS/run-map-scope.log"
+check "the scoped grid inbox is empty" eval '[ -f "$LOGS/run-map-scope.d/grid-inbox.tsv" ] && [ ! -s "$LOGS/run-map-scope.d/grid-inbox.tsv" ]'
+absent "held PRs are not read by GitHub" grep -qi 'held-repo' "$TMP/gh-calls.log"
+check "unfinished held PR is retained for when the business resumes" grep -q '^held-repo' "$UPR"
+
+echo "=== unreadable business map stops the run ==="
+git -C "$MAP_REPO" update-ref -d refs/remotes/origin/main || exit 1
+setup red-a1
+sweep run-map-unreadable; rc=$?
+check "the run exits nonzero with a named stop" eval '[ "$rc" -ne 0 ] && grep -q "NAMED STOP \[BUSINESS_MAP_UNREADABLE\]" "$LOGS/run-map-unreadable.log"'
+check "the stop runs no probe, worker, or GitHub command" eval '[ ! -e "$TMP/probe-n" ] && [ ! -s "$TMP/codex-args.log" ] && [ ! -s "$TMP/gh-calls.log" ]'
 
 # --- Rule 0 ------------------------------------------------------------------
 if [ "$asserts" -eq 0 ]; then

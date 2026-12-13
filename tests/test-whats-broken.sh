@@ -193,6 +193,14 @@ echo "=== the retired sweep's pause file never blocks the night pass (the real c
 reset; fleet
 mkdir -p "$HOME/Library/Logs/ci-sweep/state"; echo 2099-12-31 > "$HOME/Library/Logs/ci-sweep/state/pause-until"
 printf '#!/bin/bash\nexit 0\n' > "$W/probe"; chmod +x "$W/probe"
+map_repo="$W/github/boss-os"
+map_file=src/shared/boss/business-map.json
+mkdir -p "$map_repo/${map_file%/*}"
+echo '{"businesses":[{"key":"boss-os","label":"Boss OS","status":"live"}]}' > "$map_repo/$map_file"
+git -C "$map_repo" init -q && git -C "$map_repo" add "$map_file" &&
+  git -C "$map_repo" -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false \
+    -c core.hooksPath=/dev/null commit -qm 'Business map fixture' &&
+  git -C "$map_repo" update-ref refs/remotes/origin/main HEAD || exit 1
 printf '#!/bin/bash\nCI_SWEEP_DRY_RUN=1 CI_SWEEP_PROBE_BIN="%s" CI_SWEEP_LAND_BIN="%s" CI_SWEEP_GITHUB_DIR="%s" exec "%s"\n' "$W/probe" "$W/fake-land" "$W/github" "$HERE/../ci-sweep.sh" > "$W/real-sweep"; chmod +x "$W/real-sweep"
 WHATS_BROKEN_SWEEP="$W/real-sweep" night
 check "the real sweep ran past the old pause file (no PAUSED), in the night's own folder" eval '! grep -q "PAUSED" "$W/logs/night/2026-12-08/sweep.out" && grep -q "\[dry-run\] schedule: nightly 22:00 CT" "$W/logs/night/2026-12-08/sweep.out"'

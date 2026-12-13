@@ -56,7 +56,7 @@ SH
 cat > "$BIN/free-read" <<'SH'
 #!/bin/bash
 cat > "$FAKE_DIR/proof-source"; echo x >> "$FAKE_DIR/proof-asks"
-case "$(cat "$FAKE_DIR/proof" 2>/dev/null)" in "") echo "NAMED STOP [FREE_READER_UNAVAILABLE]" >&2; exit 3 ;; hang) sleep 30 ;; *) cat "$FAKE_DIR/proof" ;; esac
+case "$(cat "$FAKE_DIR/proof" 2>/dev/null)" in "") echo "NAMED STOP [FREE_READER_UNAVAILABLE]" >&2; exit 3 ;; hang) sleep 5; echo "Proof: LIVE - too late to count" ;; *) cat "$FAKE_DIR/proof" ;; esac
 SH
 chmod +x "$BIN/gh" "$BIN/free-read"; export POST_LAND_FREE_READ="$BIN/free-read" LAND_PROOF_CACHE="$W/proof-cache"
 
@@ -246,7 +246,7 @@ check "…and a reader that was down is asked again, not remembered" eval '[ "$(
 proof_pr "grep -c ok ~/Work/tasks/x.log" "Proof: it depends, could be WEAK or LIVE"; chk
 check "an answer that is neither: 'not judged'" eval 'clean && has "outcome proof: not judged"'
 proof_pr "grep -c ok ~/Work/tasks/x.log" hang; export LAND_PROOF_SECS=1; chk; unset LAND_PROOF_SECS
-check "a reader that hangs is cut off: 'not judged'" eval 'clean && has "outcome proof: not judged"'
+check "a reader that hangs is cut off: 'not judged'" eval 'clean && has "outcome proof: not judged" && ! has "too late to count"'
 reset "$DOCS"; chk
 check "Outcome: none has no check to judge: the reader is not asked" eval 'clean && [ "$(asks)" = 0 ] || [ ! -e "$F/proof-asks" ]'
 proof_pr "gh api repos/o/secret/contents/a.json" "Proof: LIVE - a file"; chk

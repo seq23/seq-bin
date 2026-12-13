@@ -117,5 +117,30 @@ SH
 chmod +x "$W/bin/gh"
 export RECENT_OUT="#429" ; [ "$(recent_lands 431)" = "#429" ] || { echo "FAIL: recent land not reported"; fail=1; }
 RECENT_OUT="" ; [ -z "$(recent_lands 431)" ] || { echo "FAIL: warning with no recent land"; fail=1; }
+# A LONG RUN IS NOT AN UNANSWERED ONE (13 Dec 2026): a clock that moves 10 min per read, a run that answers "in_progress".
+cat > "$W/bin/gh" <<'SH'
+#!/bin/bash
+[ -e "$STATE/mute" ] && exit 1
+case "$*" in
+  *"actions/runs/903 --jq .status"*) echo in_progress ;;
+  *"actions/runs/903 --jq .conclusion"*) n=$(( $(cat "$STATE/reads" 2>/dev/null || echo 0) + 1 )); echo $n > "$STATE/reads"
+    if [ "$n" -ge "$(cat "$STATE/ends-at")" ]; then echo success; else cat "$STATE/old" 2>/dev/null; fi ;;
+esac
+SH
+cat > "$W/bin/date" <<'SH'
+#!/bin/bash
+if [ "$1" = "+%s" ]; then n=$(( $(cat "$STATE/clock2" 2>/dev/null || echo 1000) + 600 )); echo $n > "$STATE/clock2"; echo $n; else /bin/date "$@"; fi
+SH
+chmod +x "$W/bin/gh" "$W/bin/date"
+main_run() { # <read it ends at> [past] -> $CONC and $W/mainrun
+  rm -f "$W/reads" "$W/clock2"; echo "$1" > "$W/ends-at"; CONC="not set"; wait_main_run 903 "${2:-}" > "$W/mainrun" 2>&1
+}
+main_run 10; { [ "$CONC" = success ] && grep -q "a long run, not a lost one" "$W/mainrun"; } || { echo "FAIL: a run of 90+ min was not waited for: '$CONC' $(cat "$W/mainrun")"; fail=1; }
+main_run 999; [ "$CONC" = still-running ] || { echo "FAIL: a run that never ends is not said to be running: '$CONC'"; fail=1; }
+[ "$(cat "$W/reads")" -lt 30 ] || { echo "FAIL: the long wait has no end"; fail=1; }
+echo cancelled > "$W/old"; main_run 4 cancelled; [ "$CONC" = success ] || { echo "FAIL: a re-run's old conclusion was read as its result: '$CONC'"; fail=1; }
+main_run 4; [ "$CONC" = cancelled ] || { echo "FAIL: a cancelled run was waited past: '$CONC'"; fail=1; }
+rm -f "$W/old"; touch "$W/mute"; main_run 4; [ -z "$CONC" ] || { echo "FAIL: GitHub silent is not unreadable: '$CONC'"; fail=1; }
+rm -f "$W/mute" "$W/bin/date"
 [ $fail -eq 0 ] && echo "test-land-queue: ok"
 exit $fail

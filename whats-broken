@@ -25,7 +25,8 @@
 #         checks pending 30+ min   -> one line naming them
 #       The lines replace the "Stuck PRs" block in HANDOFF Today (ask-hook puts it in front of the coordinator on every
 #       message), and ONE banner names the PRs not bannered, and not named by the morning list, today. It never closes,
-#       lands, pushes to, comments on or edits a PR: every gh call of the scan goes through a read-only allowlist.
+#       lands, pushes to, comments on or edits a PR: every gh call of the scan goes through a read-only
+#       allowlist, and land --check, which reads GitHub itself, writes nothing there.
 #       --dry-run: ignores the window, writes nothing, prints the block.
 #   whats-broken night [--dry-run]   launchd com.seq.whats-broken-night, daily 22:00 CT, HEAVY. Repairs run Tuesday and Saturday.
 #       1. the same scan in night mode: no window of its own (the night's HEAVY one), no HANDOFF block or
@@ -579,6 +580,6 @@ case "${1:-}" in
   night) shift; night "$@" ;;
   list) list ;;
   --self-test) "$HERE/tests/test-whats-broken.sh" && exec "$HERE/tests/test-whats-broken-day.sh" ;;
-  -h|--help) sed -n '2,61p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help) sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) say "usage: whats-broken day [--dry-run] | night [--dry-run] | list | --self-test"; exit 3 ;;
 esac

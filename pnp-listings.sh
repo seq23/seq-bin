@@ -66,7 +66,28 @@ $(cat "$REAL/list.txt" 2>/dev/null || echo "REAL WORK ON THIS MAC: none could be
 # free API credit is never tried (a key has no Claude in Chrome either; ai-run THE SEAT). --chrome implies it too.
 LIMIT_RE='usage limit|limit reached|hit your [a-z ]*limit|out of (extra )?usage|rate.?limit|overloaded'
 WAIT=${LISTINGS_LIMIT_WAIT:-3600}
+# Decides whose failure $last is: hers (open Chrome / sign in to Facebook) or the team's.
+# Reads the model's typed stop code (STOP [BROWSER]: vs STOP [OTHER]:). Keywords (BROWSER_RE) are
+# ONLY the logged last resort when an untyped STOP: comes back (engineering.md automatic fail 1 /
+# best-method rule: a model reads meaning; keywords are only the logged last resort when no model answers).
 BROWSER_RE="log ?in|sign ?in|password|checkpoint|captcha|verif|two-factor|2fa|browser|chrome|extension|not connected|no tab"
+is_browser_stop() {
+  local line="$1"
+  local log_fallback="${2:-1}"
+  case "$line" in
+    "STOP [BROWSER]"*) return 0 ;;
+    "STOP ["*"]"*) return 1 ;;
+    "STOP:"*)
+      if printf '%s\n' "$line" | grep -qiE "$BROWSER_RE"; then
+        [ "$log_fallback" = 1 ] && echo "$(date) NOTE [UNTYPED_STOP] no stop code returned; read by keywords as browser/sign-in ($line)" >> "$LOG"
+        return 0
+      fi
+      [ "$log_fallback" = 1 ] && echo "$(date) NOTE [UNTYPED_STOP] no stop code returned; read by keywords as team-side ($line)" >> "$LOG"
+      return 1
+      ;;
+    *) return 1 ;;
+  esac
+}
 last=""; model=opus; try=0; plain=0; browser_round=0
 while :; do
   try=$((try + 1))
@@ -74,13 +95,13 @@ while :; do
   printf "%s" "$PROMPT" | AI_RUN_SEAT=login AI_RUN_CLAUDE_MODEL=$model AI_RUN_CLAUDE_ARGS='--chrome --allowedTools=mcp__claude-in-chrome__*' \
     ~/bin/ai-run --kind 4 --role brain --cwd ~ --out "$LOG" > /dev/null 2>&1
   new=$(tail -n +$((mark + 1)) "$LOG")
-  last=$(printf "%s\n" "$new" | grep -E "^(RESULT|STOP):" | tail -1)
+  last=$(printf "%s\n" "$new" | grep -E "^(RESULT:|STOP:|STOP \[)" | tail -1)
   echo "$(date) try $try ($model): ${last:-no result}" >> "$LOG"
   [[ "$last" == RESULT:* ]] && break
   # Browser not reachable or Facebook wants her sign-in: tell her at once, then try again up to 3 more
   # times today, never "tomorrow" (her words 11 Dec 2026: "she should alert me to open a browser and try
   # again 2 -3 more times today"; spaced 3 hours apart so she can get home: "over like 9 hrs or something").
-  if echo "$last" | grep -qiE "$BROWSER_RE"; then
+  if is_browser_stop "$last"; then
     [ $browser_round -ge ${LISTINGS_BROWSER_TRIES:-3} ] && break
     [ "$(date +%H)" -ge 23 ] && break
     browser_round=$((browser_round + 1))
@@ -92,7 +113,7 @@ while :; do
   fi
   if [ -z "$last" ] && printf "%s\n" "$new" | tail -n 20 | grep -qiE "$LIMIT_RE"; then
     if [ $model = opus ]; then model=sonnet; echo "$(date) usage limit on the first model; trying the next model now" >> "$LOG"; continue; fi
-    [ "$(date +%H)" -ge 21 ] && { last="STOP: Claude usage limit on every model, all day"; break; }
+    [ "$(date +%H)" -ge 21 ] && { last="STOP [OTHER]: Claude usage limit on every model, all day"; break; }
     echo "$(date) usage limit on every model; trying again in $((WAIT / 60)) minutes" >> "$LOG"
     sleep "$WAIT"; model=opus; open -ga "Google Chrome"; sleep 20; continue
   fi
@@ -112,7 +133,7 @@ else
   [ "${FORCE:-0}" = 1 ] && exit 1
   days=$(( $(cat $STATE/retry 2>/dev/null || echo 0) + 1 )); echo $days > $STATE/retry
   echo "$today NAMED STOP [LISTINGS_NOT_DONE] ${last:-no result} (failed day $days in a row; the next daily run tries again)" >> "$LOG"
-  if echo "$last" | grep -qiE "$BROWSER_RE"; then
+  if is_browser_stop "$last" 0; then
     # She was told at each retry today; one last line so she knows today's tries are over.
     if [ "$(cat $STATE/signin-told 2>/dev/null)" != "$today" ]; then
       cd ~/GitHub/boss-os && npm run -s notify -- --from Camille --subject "Marketplace listings: not done today, the browser stayed closed" \

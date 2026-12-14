@@ -25,6 +25,7 @@
 # The stubs never touch the network or the real vault (AI_RUN_VAULT_REPO points at a fake checkout).
 # RULE 0: zero assertions is a failure.
 set -uo pipefail
+export AI_RUN_NO_COOLDOWN=1
 ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 AI="$ROOT/ai-run"
 [ -x "$AI" ] || { echo "NAMED STOP [MISSING] $AI is missing or not executable."; exit 3; }
@@ -1168,6 +1169,15 @@ LOUD="$(printf '%s' '{"hook_event_name":"Stop","last_assistant_message":"Fixed i
 check "…and without the flag (her own sessions) the soft check still sends it back" grep -q '"decision":"block".*LAST_LINE' <<<"$LOUD"
 reset; out="$(run "$AI" --kind wpos_lp -- "lp" 2>&1)"; rc=$?
 check "private data: --kind wpos_lp is still refused before any lane, gates or not (rc=$rc)" [ "$rc|$(codex_calls)$(claude_calls)$(calls agy)" = "64|000" ]
+
+# Per-lane cooldown (14 Dec 2026): a Codex limit sets a cooldown file so the immediate next call skips Codex without spawning it.
+CD_DIR="$TMP/lane-cooldown"; rm -rf "$CD_DIR"
+reset; echo limit > "$TMP/codex-mode"
+AI_RUN_NO_COOLDOWN=0 AI_RUN_COOLDOWN_DIR="$CD_DIR" AI_RUN_CODEX_COOLDOWN_SECS=300 AI_RUN_NO_CLAUDE_FALLBACK=1 run "$AI" --role worker --cwd "$REPO" -- "first" >/dev/null 2>&1; rc1=$?
+check "per-lane cooldown: first Codex limit exits 75 and writes cooldown file (rc=$rc1)" eval '[ "$rc1" -eq 75 ] && [ -f "$CD_DIR/codex" ]'
+reset; echo ok > "$TMP/codex-mode"
+out2="$(AI_RUN_NO_COOLDOWN=0 AI_RUN_COOLDOWN_DIR="$CD_DIR" AI_RUN_NO_CLAUDE_FALLBACK=1 run "$AI" --role worker --cwd "$REPO" -- "second" 2>&1)"; rc2=$?
+check "per-lane cooldown: second call during cooldown skips Codex without calling it (rc=$rc2, calls=$(codex_calls))" eval '[ "$rc2" -eq 75 ] && [ "$(codex_calls)" -eq 0 ] && grep -q "cached cooldown" <<<"$out2"'
 
 echo
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [ZERO_ASSERTIONS] nothing was checked."; exit 3; }

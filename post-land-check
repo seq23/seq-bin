@@ -783,6 +783,29 @@ done <<<"$OUTL"
 ran=$((ran + oruns)); fails=$((fails + ofails)); unproved=$((unproved + ounproved))
 
 [ "$ran" -gt 0 ] || { say "nothing due${NOW_KEY:+ for $NOW_KEY}"; exit "$SYNC_BAD"; }
+# Auto-archive excess closed (DONE/FAIL/COULDNT) rows so post-land-checks.md stays lean forever (all DUE rows stay untouched).
+if [ -z "$DRY" ] && [ -z "$NOW_KEY" ] && [ -f "$DUE_FILE" ]; then
+  python3 -c '
+import fcntl, os, re, sys
+due_path, keep = sys.argv[1], int(sys.argv[2])
+arch_path = due_path[:-3] + "-archive.md" if due_path.endswith(".md") else due_path + ".archive"
+lock = open(os.path.join(os.environ.get("TMPDIR", "/tmp"), "handoff-md.lock"), "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
+lines = open(due_path, encoding="utf-8").read().splitlines(True)
+closed_idx = [i for i, l in enumerate(lines) if re.match(r"^- (ENG-CHECK|FORM-PROOF|OUTCOME-CHECK) (DONE|FAIL|COULDNT) ", l)]
+if len(closed_idx) <= keep:
+    sys.exit(0)
+move_set = set(closed_idx[:-keep])
+archived = [lines[i] for i in sorted(move_set)]
+kept = [l for i, l in enumerate(lines) if i not in move_set]
+with open(arch_path, "a", encoding="utf-8") as af:
+    af.writelines(archived)
+tmp = due_path + ".arch.tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    f.writelines(kept); f.flush(); os.fsync(f.fileno())
+os.replace(tmp, due_path)
+' "$DUE_FILE" "${POST_LAND_KEEP_CLOSED:-50}" 2>/dev/null || true
+fi
 [ "$fails" -eq 0 ] || notify "Post-land check: $fails FAIL(s); each is marked FAIL in ~/Work/tasks/post-land-checks.md and has a fix sheet in ~/Work/tasks"
 if [ "$unproved" -gt 0 ]; then notify "Post-land check: $unproved line(s) got no verdict and stay DUE"; exit 1; fi
 exit "$SYNC_BAD"

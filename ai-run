@@ -849,9 +849,45 @@ start_engine() { # start_engine prompt|null: CMD, its stdin the prompt or /dev/n
 }
 lane_out() { tail -c +"$((LANE_START + 1))" "$DEST"; }   # what this lane printed
 
+# Per-lane cooldown (14 Dec 2026 overhaul): after a rate/weekly limit, skip that lane for a short window
+# (default 900s) instead of hammering a limited provider hundreds of times per night.
+# In test harnesses (which redirect AI_RUN_LOG or AI_RUN_VAULT_REPO to a temp dir), skip cooldown unless AI_RUN_COOLDOWN_DIR is set.
+COOLDOWN_DIR="${AI_RUN_COOLDOWN_DIR:-$HOME/.boss-os/lane-cooldown}"
+cooldown_enabled() {
+  [ "${AI_RUN_NO_COOLDOWN:-0}" = 1 ] && return 1
+  [ -n "${AI_RUN_COOLDOWN_DIR:-}" ] && return 0
+  [ -z "${AI_RUN_LOG:-}" ] && [ -z "${AI_RUN_VAULT_REPO:-}" ]
+}
+cooldown_active() { # cooldown_active <lane> -> prints reason & returns 0 if still cooling down
+  cooldown_enabled || return 1
+  local f="$COOLDOWN_DIR/$1" until reason now
+  [ -f "$f" ] || return 1
+  IFS=$'\t' read -r until reason < "$f" 2>/dev/null || return 1
+  [[ "$until" =~ ^[0-9]+$ ]] || return 1
+  now="$(date +%s)"
+  [ "$now" -lt "$until" ] || { rm -f "$f" 2>/dev/null; return 1; }
+  printf '%s' "${reason:-rate-limited}"
+  return 0
+}
+cooldown_set() { # cooldown_set <lane> <secs> <reason>
+  cooldown_enabled || return 0
+  local lane="$1" secs="${2:-900}" reason="$3" until tmp
+  [[ "$secs" =~ ^[0-9]+$ ]] && [ "$secs" -gt 0 ] || return 0
+  mkdir -p "$COOLDOWN_DIR" 2>/dev/null || return 0
+  until=$(( $(date +%s) + secs ))
+  tmp="$COOLDOWN_DIR/.$lane.$$.tmp"
+  printf '%s\t%s\n' "$until" "$(printf '%s' "$reason" | tr '\t\n' '  ' | cut -c1-160)" > "$tmp" 2>/dev/null &&
+    mv -f "$tmp" "$COOLDOWN_DIR/$lane" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+}
+
 lane_codex() {
-  local answer="" line reset
+  local answer="" line reset cd_note
   ENGINE=codex ENGINE_KIND=codex
+  if cd_note="$(cooldown_active codex)"; then
+    CODEX_LIMITED=1 CODEX_RESET="$cd_note"
+    lane_fall 75 CODEX_LIMIT "cached cooldown ($cd_note) — skipped without calling Codex."
+    return 0
+  fi
   # The brain role's answer is Codex's last message, never its transcript (a caller reads it as the answer).
   [ "$ROLE" = brain ] && { answer="$(mktemp "${TMPDIR:-/tmp}/ai-run-answer.XXXXXX")" || answer=""; }
   codex_cmd "$answer" || { [ -n "$answer" ] && rm -f "$answer"; return 0; }
@@ -864,6 +900,7 @@ lane_codex() {
     if [ -n "$line" ]; then
       reset="$(printf '%s' "$line" | grep -oiE 'try again (at|in) [^.]+' | head -1 | sed -E 's/^[Tt]ry again (at )?//')"
       CODEX_LIMITED=1 CODEX_RESET="$reset"
+      cooldown_set codex "${AI_RUN_CODEX_COOLDOWN_SECS:-900}" "resets ${reset:-unknown}"
       lane_fall 75 CODEX_LIMIT "resets ${reset:-unknown (Codex gave no reset time: $(printf '%s' "$line" | cut -c1-160))} — the work waits for the reset (Claude fallback switched off for this job)."
       [ -n "$answer" ] && rm -f "$answer"
       return 0
@@ -882,15 +919,21 @@ lane_codex() {
 }
 
 lane_agy() { # lane_agy <model>
-  local model="$1" agy group q line
+  local model="$1" agy group q line cd_note
   case "$model" in gemini-*) [ -n "${AI_RUN_AGY_GEMINI_MODEL:-}" ] && model="$AI_RUN_AGY_GEMINI_MODEL" ;; esac
   ENGINE="agy:$model" ENGINE_KIND=agy
   agy="${AI_RUN_AGY_BIN:-$(command -v agy || echo "$HOME/.local/bin/agy")}"
   [ -x "$agy" ] || { lane_fall 69 AGY_UNAVAILABLE "no agy CLI at $agy"; return 0; }
   case "$model" in gemini-*) group=gemini ;; *) group=claude ;; esac   # agy usage: "Gemini Models", "Claude and GPT models"
+  if cd_note="$(cooldown_active "agy-$group")"; then
+    lane_fall 75 AGY_LIMIT "cached cooldown ($cd_note) — skipped without calling agy"
+    return 0
+  fi
   q="$(agy_quota "$agy" "$group")"
   case "$q" in
-    out\ *) lane_fall 75 AGY_LIMIT "agy usage shows ${q#out } — skipped, not called"; return 0 ;;
+    out\ *)
+      cooldown_set "agy-$group" "${AI_RUN_AGY_COOLDOWN_SECS:-900}" "${q#out }"
+      lane_fall 75 AGY_LIMIT "agy usage shows ${q#out } — skipped, not called"; return 0 ;;
     ok) ;;
     *) LOG_EXTRA="usage=${q#unknown }" ;;
   esac
@@ -900,7 +943,9 @@ lane_agy() { # lane_agy <model>
   if [ "$RC" -ne 0 ]; then
     # agy's own refusal, on a failed exit: "error: Individual quota reached…" and "AGY_ERROR: {…RESOURCE_EXHAUSTED (code 429)…}".
     line="$(lane_out | tail -n 40 | grep -iE '^(error:|AGY_ERROR:).*(RESOURCE_EXHAUSTED|quota reached|code 429)' | head -1 | cut -c1-160)"
-    if [ -n "$line" ]; then lane_fall 75 AGY_LIMIT "agy refused: $line"
+    if [ -n "$line" ]; then
+      cooldown_set "agy-$group" "${AI_RUN_AGY_COOLDOWN_SECS:-900}" "$line"
+      lane_fall 75 AGY_LIMIT "agy refused: $line"
     # agy prints its error LAST; its first line is the model's own narration ("I'll start by checking…", 9 Dec 2026).
     else lane_fall "$RC" AGY_ERROR "agy exit $RC: $(lane_out | grep '[^[:space:]]' | tail -n 1 | cut -c1-160)"; fi
     return 0

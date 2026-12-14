@@ -1176,8 +1176,9 @@ reset; echo limit > "$TMP/codex-mode"
 AI_RUN_NO_COOLDOWN=0 AI_RUN_COOLDOWN_DIR="$CD_DIR" AI_RUN_CODEX_COOLDOWN_SECS=300 AI_RUN_NO_CLAUDE_FALLBACK=1 run "$AI" --role worker --cwd "$REPO" -- "first" >/dev/null 2>&1; rc1=$?
 check "per-lane cooldown: first Codex limit exits 75 and writes cooldown file (rc=$rc1)" eval '[ "$rc1" -eq 75 ] && [ -f "$CD_DIR/codex" ]'
 reset; echo ok > "$TMP/codex-mode"
-out2="$(AI_RUN_NO_COOLDOWN=0 AI_RUN_COOLDOWN_DIR="$CD_DIR" AI_RUN_NO_CLAUDE_FALLBACK=1 run "$AI" --role worker --cwd "$REPO" -- "second" 2>&1)"; rc2=$?
-check "per-lane cooldown: second call during cooldown skips Codex without calling it (rc=$rc2, calls=$(codex_calls))" eval '[ "$rc2" -eq 75 ] && [ "$(codex_calls)" -eq 0 ] && grep -q "cached cooldown" <<<"$out2"'
+out="$(AI_RUN_NO_COOLDOWN=0 AI_RUN_COOLDOWN_DIR="$CD_DIR" AI_RUN_NO_CLAUDE_FALLBACK=1 run "$AI" --role worker --cwd "$REPO" -- "second" 2>&1)"; rc2=$?
+check "per-lane cooldown: second call during cooldown skips Codex without calling it (rc=$rc2, calls=$(codex_calls))" eval '[ "$rc2" -eq 75 ] && [ "$(codex_calls)" -eq 0 ]'
+check "per-lane cooldown: second call explains cached cooldown" grep -q "cached cooldown" <<<"$out"
 
 echo
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [ZERO_ASSERTIONS] nothing was checked."; exit 3; }

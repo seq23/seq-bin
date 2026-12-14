@@ -591,6 +591,7 @@ LAND_LARGE_FILES="${LAND_LARGE_FILES:-8}"
 LAND_LARGE_UI_LINES="${LAND_LARGE_UI_LINES:-40}"
 LAND_UI_PATH='(^|/)(client|app|public|pages|components|views|ui|routes|functions)/|\.(tsx|jsx|html|css|vue|svelte)$'
 LAND_CONTRACT_PATH='(^|/)(migrations|e2e)/|(^|/)tests/e2e/|(^|/)playwright[a-z.]*\.config\.[jt]s$'
+LAND_UNIT_TEST_PATH='(^|/)tests/|(\.test|\.spec)\.[cm]?[jt]sx?$'
 large_reason() {
   local add="${1-}" del="${2-}" files="${3-}" lines paths ui contract
   case "${add:-?}${del:-?}${files:-?}" in *[!0-9]*) echo "PR size unreadable (+${add:-?}/-${del:-?}, ${files:-?} files) — treated as large, fail closed"; return 0 ;; esac
@@ -647,8 +648,11 @@ unshipped_large_reason() { # $1 production state  $2 sha about to ship
   [ "$n" -le "$LAND_RANGE_MAX" ] || { echo "$n commits on main since production ${prod:0:7} (more than $LAND_RANGE_MAX) — treated as large"; return 0; }
   for c in $(git rev-list --first-parent "$prod..$sha"); do
     stat="$(git diff --numstat "$c^" "$c" 2>/dev/null)" || { echo "commit ${c:0:7} since production ${prod:0:7} could not be measured — treated as large, fail closed"; return 0; }
-    add="$(awk -F'\t' '{a += $1} END {print a + 0}' <<<"$stat")"; del="$(awk -F'\t' '{d += $2} END {print d + 0}' <<<"$stat")"
-    files="$(grep -c . <<<"$stat" || true)"
+    # Unit test files (outside tests/e2e/ and playwright) do not count toward the 200-line/8-file e2e trigger (her yes 14 Dec 2026).
+    local prod_stat
+    prod_stat="$(awk -F'\t' -v ut="$LAND_UNIT_TEST_PATH" -v ct="$LAND_CONTRACT_PATH" '$3 ~ ct || $3 !~ ut {print}' <<<"$stat")"
+    add="$(awk -F'\t' '{a += $1} END {print a + 0}' <<<"$prod_stat")"; del="$(awk -F'\t' '{d += $2} END {print d + 0}' <<<"$prod_stat")"
+    files="$(grep -c . <<<"$prod_stat" || true)"
     if why="$(cut -f3- <<<"$stat" | large_reason "$add" "$del" "$files")"; then
       subj="$(git log --format=%s -1 "$c" 2>/dev/null)"
       echo "main carries ${c:0:7} (${subj:0:50}) past production ${prod:0:7}, large and not yet proven: $why"
@@ -981,8 +985,8 @@ run_e2e_on_main() { # $1 sha of main's head
 PR_ADD="?"; PR_DEL="?"; PR_FILES="?"; PR_PATHS=""
 pr_size() { # $1 pr number
   local stats
-  stats="$(gh pr view "$1" --json additions,deletions,changedFiles,files \
-            -q '"\(.additions) \(.deletions) \(.changedFiles)", (.files[].path)' 2>/dev/null)" || stats=""
+  stats="$(gh pr view "$1" --json files \
+            -q '[.files[] | select((.path | test("(^|/)(migrations|e2e)/|(^|/)tests/e2e/|(^|/)playwright[a-z.]*\\.config\\.[jt]s$")) or (.path | test("(^|/)tests/|(\\.test|\\.spec)\\.[cm]?[jt]sx?$") | not))] as $p | "\(($p | map(.additions) | add // 0)) \(($p | map(.deletions) | add // 0)) \($p | length)", (.files[].path)' 2>/dev/null)" || stats=""
   [ -n "$stats" ] || stats="? ? ?"
   read -r PR_ADD PR_DEL PR_FILES <<<"$(head -1 <<<"$stats")"
   PR_PATHS="$(tail -n +2 <<<"$stats")"
@@ -2713,7 +2717,7 @@ if [ -n "${RUNID:-}" ] && [ -n "${HEAD:-}" ] && [ -n "$MERGESHA" ] && [ -n "$PR_
   ST_TM="$(gh api "repos/{owner}/{repo}/commits/$MERGESHA" --jq '.commit.tree.sha' 2>/dev/null || true)"
   ST_TH="$(gh api "repos/{owner}/{repo}/commits/$HEAD" --jq '.commit.tree.sha' 2>/dev/null || true)"
   if [ -n "$ST_TM" ] && [ "$ST_TM" = "$ST_TH" ] && [ -n "$ST_WFPATH" ] \
-     && { [ -z "$ST_GATE" ] || [ "$ST_GATE" = "$PR_WF" ]; } \
+     && { [ -z "$ST_GATE" ] || [ "$ST_GATE" = "$PR_WF" ] || { [ -n "${E2E_WF:-}" ] && [ "$ST_GATE" = "$E2E_WF" ]; }; } \
      && git show "origin/main:$ST_WFPATH" >/dev/null 2>&1 \
      && ! git show "origin/main:$ST_WFPATH" | grep -vE '^[[:space:]]*(#|group:)' | grep -qE 'github\.(event|ref|head_ref|base_ref)'; then
     SAME_TREE=1

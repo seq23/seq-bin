@@ -955,9 +955,14 @@ lane_agy() { # lane_agy <model>
 }
 
 lane_claude() {
-  local line
+  local line cd_note
   ENGINE=claude ENGINE_KIND=claude
   [ "$ROLE" = worker ] && [ "${AI_RUN_WORKER:-}" = claude ] && ENGINE="claude-override"
+  if cd_note="$(cooldown_active claude)"; then
+    CLAUDE_RESET="$cd_note"
+    lane_fall 76 CLAUDE_LIMIT "cached cooldown ($cd_note) — skipped without calling Claude."
+    return 0
+  fi
   unset ANTHROPIC_API_KEY   # THE PLAN FIRST: a key from the caller's environment never reaches claude (see credit_run)
   run_cap
   claude_cmd || return 0
@@ -999,6 +1004,11 @@ lane_claude() {
     if [ -z "$CLAUDE_RESET" ]; then
       EPOCH="$(printf '%s' "$line" | grep -oE '\|[[:space:]]*[0-9]{10}' | grep -oE '[0-9]{10}' | head -1)"
       [ -n "$EPOCH" ] && CLAUDE_RESET="$(date -r "$EPOCH" '+%b %-d at %-I:%M%p %Z' 2>/dev/null || date -d "@$EPOCH" '+%b %-d at %-I:%M%p %Z' 2>/dev/null)"
+    fi
+    if printf '%s' "$line" | grep -qi 'weekly'; then
+      cooldown_set claude "${AI_RUN_CLAUDE_WEEKLY_COOLDOWN_SECS:-3600}" "weekly limit, resets ${CLAUDE_RESET:-unknown}"
+    else
+      cooldown_set claude "${AI_RUN_CLAUDE_COOLDOWN_SECS:-900}" "resets ${CLAUDE_RESET:-unknown}"
     fi
     lane_fall 76 CLAUDE_LIMIT "$(waits_text)"
     return 0

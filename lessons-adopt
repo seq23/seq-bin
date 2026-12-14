@@ -167,7 +167,7 @@ Every G number at most once.
 Groups:
 """ + "\n".join(lines) + "\n\nAdopted themes:\n" + ("\n".join(adopted) or "(none yet)") + "\n"
     open(os.path.join(work, "prompt"), "w").write(prompt)
-    env = dict(os.environ, AI_RUN_BARE="1", AI_RUN_CLAUDE_MODEL="haiku", AI_RUN_MAX_SECS="300", AI_RUN_MAX_RUNS="4",
+    env = dict(os.environ, AI_RUN_BARE="1", AI_RUN_CLAUDE_MODEL="haiku", AI_RUN_NO_CREDIT="1", AI_RUN_MAX_SECS="300", AI_RUN_MAX_RUNS="4",
                AI_RUN_CALLER="lessons-adopt")
     if run(["grep", "-q", "AI_RUN_BARE", AI_RUN]).returncode != 0:
         lane, ans = "claude", f"NAMED STOP [BARE_UNSUPPORTED] {AI_RUN} has no no-tools mode"
@@ -247,7 +247,7 @@ printed); `## Mutation proof` (the break you made and the test that went red); `
 Last line of your answer, exactly: CHECK-RAN: <the command that runs the new check> -> exit 0
 """
     out = os.path.join(work, f"worker-{t['slug']}.log")
-    env = dict(os.environ, AI_RUN_CALLER="lessons-adopt", AI_RUN_MAX_SECS="2400")
+    env = dict(os.environ, AI_RUN_CALLER="lessons-adopt", AI_RUN_NO_CREDIT="1", AI_RUN_MAX_SECS="2400")
     w = run([AI_RUN, "--role", "worker", "--cwd", wt, "--out", out], input=brief, env=env, timeout=2700)
     try: said = open(out, encoding="utf-8", errors="replace").read() + w.stdout
     except OSError: said = w.stdout

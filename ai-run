@@ -543,7 +543,9 @@ codex_cmd() { # codex_cmd [answer-file]: with a file, Codex's last message is wr
     roots="$(writable_roots)"
     [ -n "$roots" ] && CMD+=(-c "sandbox_workspace_write.writable_roots=$(printf '%s\n' "$roots" | toml_list)")
   fi
-  case "${AI_RUN_CODEX_REASONING:-}" in low|medium|high|xhigh) CMD+=(-c "model_reasoning_effort=$AI_RUN_CODEX_REASONING") ;; esac
+  local cdx_reason="${AI_RUN_CODEX_REASONING:-}"
+  if [ -z "$cdx_reason" ] && [ "$ROLE" = worker ]; then cdx_reason=low; fi
+  case "$cdx_reason" in low|medium|high|xhigh) CMD+=(-c "model_reasoning_effort=$cdx_reason") ;; esac
   [ -n "${1:-}" ] && CMD+=(-o "$1")
   CMD+=("$PROMPT")
 }
@@ -601,11 +603,11 @@ agy_cmd() { # agy_cmd <agy> <model>
 }
 # agy usage: "ok", "out <group> <window> <pct>%, resets <time>", or "unknown <why>". Bounded by AGY_USAGE_SECS; a read
 # that fails is "unknown", never "has room" (the lane then runs, and agy's own quota refusal is read from its output).
-# AI_RUN_AGY_WEEKLY_FLOOR (0-100, default 0): when >0, skip agy when the group's weekly remaining % is below that reserve.
+# AI_RUN_AGY_WEEKLY_FLOOR (0-100, default 30): when >0, skip agy when the group's weekly remaining % is below that reserve.
 agy_quota() { # agy_quota <agy> <gemini|claude>
   local node f p w rc floor
-  floor="${AI_RUN_AGY_WEEKLY_FLOOR:-0}"
-  [[ "$floor" =~ ^[0-9]+$ ]] && [ "$floor" -le 100 ] || floor=0
+  floor="${AI_RUN_AGY_WEEKLY_FLOOR:-30}"
+  [[ "$floor" =~ ^[0-9]+$ ]] && [ "$floor" -le 100 ] || floor=30
   node="$(command -v node || echo /opt/homebrew/bin/node)"
   [ -x "$node" ] || { echo "unknown (no node to read agy usage)"; return 0; }
   f="$(mktemp "${TMPDIR:-/tmp}/ai-run-agy.XXXXXX")" || { echo "unknown (no temp file)"; return 0; }

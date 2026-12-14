@@ -68,6 +68,10 @@ ANY 22:00 0
 EOF
 "$MW" --self-test >/dev/null && ok || no "self-test"
 
+# 1b. The watch on Scooter's mail runs at any hour (her words 14 Dec 2026); it leaves nothing pending.
+for hhmm in 03:00 07:28 23:30; do MAC_WINDOW_NOW=$hhmm "$MW" run LIGHT com.seq.scooter-watch --no-wait -- touch "$T/tail-$hhmm" >/dev/null; [ -e "$T/tail-$hhmm" ] && ok || no "the tail did not run at $hhmm"; done
+[ ! -e "$T/state/pending/com.seq.scooter-watch" ] && ok || no "the tail left a pending record"
+
 # 2. Woken outside: never runs, one named line, one pending record (a second wake does not add one).
 out=$(MAC_WINDOW_NOW=06:40 "$MW" run LIGHT com.seq.t-light -- touch "$T/ran-light")
 [ ! -e "$T/ran-light" ] && ok || no "LIGHT ran at 06:40"

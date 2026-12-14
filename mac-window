@@ -62,6 +62,10 @@ HEAVY_START = (22 * 60, 6 * 60 + 30)
 HEAVY_STOP = 6 * 60 + 55
 DAY = (10 * 60, 22 * 60)
 MAX_HEAVY = 2
+# Runs at any hour, the 07:00-09:59 rest included, whenever the Mac is on: the watch on Scooter's mail (her words 14 Dec
+# 2026: "if it doesnt cost anything it should ping hourly 24 hrs"; his 07:28 and 07:30 emails had waited for 10:00). A
+# tick that finds nothing new reads one table and ends; it starts a worker only when he has written.
+ROUND_THE_CLOCK = ("com.seq.scooter-watch",)
 # The night's check, sweep and repair: one cut off by a restart is started again the same night (her words 13 Dec 2026: "the
 # checks and sweep should happen overnight"; 12 Dec the Mac restarted at 22:57 and the night was lost). Both pick up where
 # they stopped. Any other heavy job keeps its own rule.
@@ -332,7 +336,7 @@ def run(cls, label, cmd, no_wait):
     t = now_central()
     m = minute(t)
     sweep_morning_flag(m)
-    if not inside(cls, m):
+    if label not in ROUND_THE_CLOCK and not inside(cls, m):
         first = write_pending(label, cls, t, "outside")
         say("OUTSIDE_WINDOW %s %s woken %02d:%02d; %s, runs once when its window opens at %s"
             % (label, cls, t.hour, t.minute, "pending" if first else "already pending", opens(cls, m)))
@@ -537,7 +541,7 @@ def catch_up(dry):
         except (OSError, ValueError):
             rec = {"class": "ANY"}
         cls = rec.get("class", "ANY")
-        if not inside(cls, m):
+        if label not in ROUND_THE_CLOCK and not inside(cls, m):
             waiting += 1
             say("PENDING_WAITS %s %s: its window opens at %s" % (label, cls, opens(cls, m)))
             continue

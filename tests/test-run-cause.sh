@@ -2,7 +2,8 @@
 # The sweep says WHY a run ended badly, and calls nothing broken that was never tested (her words, 14 Dec 2026).
 # Drives ci-sweep-probe.sh's own run_cause against a fake gh. RULE 0: zero cases examined is not a pass.
 set -uo pipefail
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; OWNER=seq23; n=0; bad=0
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; n=0; bad=0
+export OWNER=seq23
 eval "$(sed -n '/^run_cause() {/,/^}/p' "$ROOT/ci-sweep-probe.sh")"
 gh() { case "$*" in
   *"run view"*) [ "$JOBS" = down ] && return 1; printf '%s' "$JOBS" ;;

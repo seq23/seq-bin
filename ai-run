@@ -851,12 +851,12 @@ lane_out() { tail -c +"$((LANE_START + 1))" "$DEST"; }   # what this lane printe
 
 # Per-lane cooldown (14 Dec 2026 overhaul): after a rate/weekly limit, skip that lane for a short window
 # (default 900s) instead of hammering a limited provider hundreds of times per night.
-# In test harnesses (which redirect AI_RUN_USAGE_LOG to a temp file), skip cooldown unless AI_RUN_COOLDOWN_DIR is set.
+# In test harnesses (which redirect AI_RUN_LOG or AI_RUN_VAULT_REPO to a temp dir), skip cooldown unless AI_RUN_COOLDOWN_DIR is set.
 COOLDOWN_DIR="${AI_RUN_COOLDOWN_DIR:-$HOME/.boss-os/lane-cooldown}"
 cooldown_enabled() {
   [ "${AI_RUN_NO_COOLDOWN:-0}" = 1 ] && return 1
   [ -n "${AI_RUN_COOLDOWN_DIR:-}" ] && return 0
-  [ -z "${AI_RUN_USAGE_LOG:-}" ]
+  [ -z "${AI_RUN_LOG:-}" ] && [ -z "${AI_RUN_VAULT_REPO:-}" ]
 }
 cooldown_active() { # cooldown_active <lane> -> prints reason & returns 0 if still cooling down
   cooldown_enabled || return 1

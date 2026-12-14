@@ -62,7 +62,7 @@ async function mirror(status, loops, env = {}) {
 const panel = (html, k) => html.split(`id="p-${k}"`)[1]?.split('<section class="panel"')[0] ?? "";
 const spineLinks = (p) => [...(p.match(/<nav class="spine"[^>]*>(.*?)<\/nav>/)?.[1] ?? "").matchAll(/href="#([^"]+)"/g)].map((m) => m[1]);
 const YEAR = ["2026-12", "2027-01", "2027-02", "2027-03", "2027-04", "2027-05", "2027-06", "2027-07", "2027-08", "2027-09", "2027-10", "2027-11"];
-const weekOf = (html, fri) => html.split(`id="o-w-${fri}"`)[1]?.split('<section class="wk')[0] ?? "";
+const weekOf = (html, fri) => html.split(`id="o-w-${fri}"`)[1]?.split('<details class="wk')[0] ?? "";
 
 test("weeks start on Friday: Thu is the old week, Fri the new one, across a clock change and New Year", () => {
   assert.equal(weekStart("2026-12-04"), "2026-12-04"); // Fri
@@ -124,7 +124,11 @@ test("the board: five tabs with true counts, her items in their Friday weeks, mo
   assert.match(jan, /href="https:\/\/example\.test\/a\?b=1&amp;c=2"/);
   // the month spine: all 12 months down the left of Open, each landing on its own heading (see the spine tests below)
   const openPanel = panel(html, "open");
-  assert.equal(openPanel.split('<section class="wk').length - 1, 3);
+  assert.equal(openPanel.split('<details class="wk').length - 1, 3);
+  // Each week folds (her ask, 11 Dec 2026): this week starts open, every later week starts closed, each with a summary to press.
+  const folds = openPanel.match(/<details class="wk[^>]*>/g);
+  assert.deepEqual(folds.map((t) => / open>$/.test(t)), [true, false, false]);
+  assert.equal(openPanel.split('<summary class="lbl">').length - 1, 3);
   assert.deepEqual(spineLinks(openPanel), YEAR.map((k) => `o-m-${k}`));
   // the other three states
   assert.match(panel(html, "parked"), /TEST idea/);
@@ -236,7 +240,7 @@ for (const [name, rows] of [
 test("the month spine keeps a later month that holds a row, after the twelve", () => {
   const { html } = buildBoard([L("far", { owner: "sequoia", next_date: "2028-03-10" })], { today: TODAY });
   assert.deepEqual(spineLinks(panel(html, "open")), [...YEAR, "2028-03"].map((m) => `o-m-${m}`));
-  assert.match(html, /id="o-m-2028-03">March 2028<\/h2><section class="wk" id="o-w-2028-03-10">/);
+  assert.match(html, /id="o-m-2028-03">March 2028<\/h2><details class="wk" id="o-w-2028-03-10">/);
 });
 
 test("the month spine sits in the page's CSS: sticky down the left, on a phone too", () => {

@@ -257,7 +257,8 @@ run_ai() { # $1 label  $2 prompt -> rc of ai-run
   # USAGE SAVER (her approved changes, built 27 Nov 2026): a routine check runs on Sonnet, starts with no connectors
   # (it reads a diff and a command's output), and is capped at 15 minutes a check and 200 checks a day. The pause was
   # already honoured above (or overridden by POST_LAND_FORCE=1), so ai-run is told not to stop on it a second time.
-  AI_RUN_CALLER=post-land-check AI_RUN_CLAUDE_MODEL="${POST_LAND_MODEL:-sonnet}" AI_RUN_MCP=none \
+  AI_RUN_CALLER=post-land-check AI_RUN_CLAUDE_MODEL="${POST_LAND_MODEL:-sonnet}" \
+    AI_RUN_AGY_GEMINI_MODEL="${POST_LAND_AGY_GEMINI_MODEL:-gemini-4-neon-high}" AI_RUN_MCP=none \
     AI_RUN_MAX_SECS="${POST_LAND_MAX_SECS:-900}" AI_RUN_MAX_RUNS="${POST_LAND_MAX_RUNS:-200}" AI_RUN_IGNORE_PAUSE=1 \
     "$AI_RUN" --role brain --network --cwd "$HOME" --out "$LOG" -- "$2" </dev/null
 }
@@ -382,29 +383,49 @@ A real person filling this form may hit it now. Fix it today (her rule, 23 Nov 2
   fi
 done <<<"$LINES"
 
-# 2. Every engineering check in ONE batch (Fast PRs item 1).
+# 2. Engineering checks in small chunks (default 5 PRs per run, capped at 25 min each; never one giant multi-hour batch).
 ENG="$(awk -F'\t' '$1 == "ENG-CHECK"' <<<"$LINES")"
 if [ -n "$ENG" ] && [ -z "$NOW_KEY" ] && take "eng-check-batch"; then
-  ran=$((ran + 1)); start="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-  list="$(awk -F'\t' '{ print "- " $2 " (merge " $3 "): " $4 }' <<<"$ENG")"
+  batch_size="${POST_LAND_ENG_BATCH_SIZE:-5}"
+  [[ "$batch_size" =~ ^[1-9][0-9]*$ ]] || batch_size=5
   n_eng="$(wc -l <<<"$ENG" | tr -d ' ')"
-  say "engineering check: $n_eng PR(s) in one batch"
-  # The 15-minute cap is per CHECK, and the batch is many checks in one run (engineering check on seq-bin#184: 54 PRs
-  # under one 900 s cap left ~16 s a diff). Five minutes a PR, never under 15 minutes nor over 4 hours.
-  eng_secs=$(( n_eng * 300 )); [ "$eng_secs" -lt 900 ] && eng_secs=900; [ "$eng_secs" -gt 14400 ] && eng_secs=14400
-  POST_LAND_MAX_SECS="${POST_LAND_MAX_SECS:-$eng_secs}" run_ai "the engineering batch" "$ENG_PROMPT_HEAD
+  n_chunks=$(( (n_eng + batch_size - 1) / batch_size ))
+  say "engineering check: $n_eng PR(s) in $n_chunks batch(es) of up to $batch_size"
+  chunk_idx=0
+  while [ $(( chunk_idx * batch_size )) -lt "$n_eng" ]; do
+    start_row=$(( chunk_idx * batch_size + 1 ))
+    end_row=$(( start_row + batch_size - 1 ))
+    chunk_idx=$(( chunk_idx + 1 ))
+    chunk="$(sed -n "${start_row},${end_row}p" <<<"$ENG")"
+    [ -n "$chunk" ] || break
+    ran=$((ran + 1)); start="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    list="$(awk -F'\t' '{ print "- " $2 " (merge " $3 "): " $4 }' <<<"$chunk")"
+    n_chunk="$(wc -l <<<"$chunk" | tr -d ' ')"
+    say "engineering check chunk $chunk_idx/$n_chunks: $n_chunk PR(s)"
+    # Five minutes a PR, never under 15 minutes nor over 1 hour (default 5-PR chunk = 1500 s).
+    eng_secs=$(( n_chunk * 300 )); [ "$eng_secs" -lt 900 ] && eng_secs=900; [ "$eng_secs" -gt 3600 ] && eng_secs=3600
+    POST_LAND_MAX_SECS="${POST_LAND_MAX_SECS:-$eng_secs}" run_ai "engineering chunk $chunk_idx/$n_chunks" "$ENG_PROMPT_HEAD
 $list"
-  if [ -z "$DRY" ]; then
-    while IFS=$'\t' read -r kind key sha rest; do
-      if v="$(verdict_comment "$key" "Engineering check" "$start")"; then
-        verdict="${v%%	*}"; url="${v#*	}"
-        if [ "$verdict" = PASS ]; then mark ENG-CHECK "$key" DONE "$url"; say "  PASS $key $url"
-        else mark ENG-CHECK "$key" FAIL "$url"; fails=$((fails + 1)); say "  FAIL $key $url"; fix_sheet "$key" "$url"; fi
-      else
-        unproved=$((unproved + 1)); say "  NO VERDICT: no 'Engineering check:' comment on $key after the run; the line stays DUE"
+    if [ -z "$DRY" ]; then
+      chunk_verdicts=0
+      while IFS=$'\t' read -r kind key sha rest; do
+        if v="$(verdict_comment "$key" "Engineering check" "$start")"; then
+          chunk_verdicts=$((chunk_verdicts + 1))
+          verdict="${v%%	*}"; url="${v#*	}"
+          if [ "$verdict" = PASS ]; then mark ENG-CHECK "$key" DONE "$url"; say "  PASS $key $url"
+          else mark ENG-CHECK "$key" FAIL "$url"; fails=$((fails + 1)); say "  FAIL $key $url"; fix_sheet "$key" "$url"; fi
+        else
+          unproved=$((unproved + 1)); say "  NO VERDICT: no 'Engineering check:' comment on $key after the run; the line stays DUE"
+        fi
+      done <<<"$chunk"
+      if [ "$chunk_verdicts" -eq 0 ] && [ "$end_row" -lt "$n_eng" ]; then
+        rem=$(( n_eng - end_row ))
+        unproved=$(( unproved + rem ))
+        say "  STOPPING engineering chunks after a 0-verdict batch ($rem remaining PR(s) stay DUE)"
+        break
       fi
-    done <<<"$ENG"
-  fi
+    fi
+  done
 fi
 
 # 3. OUTCOME-CHECK lines (her order 24 Nov 2026: "nothing is called working until its real output is seen live").

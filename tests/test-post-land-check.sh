@@ -33,6 +33,7 @@ cat > "$W/bin/ai-run" <<'AI'
 # Any other run (form proofs, engineering checks) posts the scenario's verdict as a comment itself, as before.
 S="$PLC_STORE"; echo x >> "$S/ai-calls"; n="$(wc -l < "$S/ai-calls" | tr -d ' ')"
 echo "model=${AI_RUN_CLAUDE_MODEL:-} mcp=${AI_RUN_MCP:-} bare=${AI_RUN_BARE:-} secs=${AI_RUN_MAX_SECS:-} runs=${AI_RUN_MAX_RUNS:-} ignore=${AI_RUN_IGNORE_PAUSE:-}" >> "$S/ai-env"
+echo "agy_gemini=${AI_RUN_AGY_GEMINI_MODEL:-}" >> "$S/ai-agy-env"
 prompt="${@: -1}"; printf '%s\n' "$prompt" > "$S/ai-prompt"; printf '%s\n' "$prompt" > "$S/ai-prompt-$n"
 out=""; net=0; cwd=""; a=("$@"); for ((i = 0; i < ${#a[@]}; i++)); do case "${a[i]}" in --out) out="${a[i+1]}";; --network) net=1;; --cwd) cwd="${a[i+1]}";; esac; done
 # Swallow stdin like claude -p would (bounded, so a mutation fails the test instead of hanging it).
@@ -524,6 +525,23 @@ check "a night with nothing due starts it once, told 0" eval 'POST_LAND_DUE_FILE
 check "land's own single check and a dry run never start it" eval 'POST_LAND_DUE_FILE="$W/empty-list.md" "$PLC" --now seq23/x#1 </dev/null >/dev/null 2>&1; POST_LAND_DUE_FILE="$W/empty-list.md" "$PLC" --dry-run </dev/null >/dev/null 2>&1; [ ! -s "$W/repair-calls" ]'
 check "it runs in this job's own slot: no second one is asked for" eval '! grep -vE "^ *#" "$(dirname "$0")/../post-land-check" | grep -q "mac-window"'
 unset POST_LAND_NIGHT_REPAIR
+
+# Engineering check chunking + 0-verdict circuit breaker + AGY Gemini step-down (14 Dec 2026)
+reset; rm -f "$PLC_STORE/ai-env" "$PLC_STORE/ai-agy-env" "$PLC_STORE/ai-calls"
+due_list "$(for i in 21 22 23 24 25 26 27; do echo "- ENG-CHECK DUE o/app#$i 0a0b$i — landed under her bypass 14 Dec 2026 01:00 CT; a fresh reviewer checks"; done)"
+VERDICT_21="Engineering check: PASS — clean" VERDICT_22="Engineering check: PASS — clean" \
+VERDICT_23="Engineering check: PASS — clean" VERDICT_24="Engineering check: PASS — clean" \
+VERDICT_25="Engineering check: PASS — clean" VERDICT_26="Engineering check: PASS — clean" \
+VERDICT_27="Engineering check: PASS — clean" run >/dev/null
+check "7 engineering checks split into 2 chunks (5 + 2)" eval '[ "$(wc -l < "$PLC_STORE/ai-calls" | tr -d " ")" = "2" ]'
+check "chunk 1 (5 PRs) gets 1500s and chunk 2 (2 PRs) gets 900s" eval 'grep -q " secs=1500 " "$PLC_STORE/ai-env" && grep -q " secs=900 " "$PLC_STORE/ai-env"'
+check "all 7 PRs across both chunks are marked DONE" eval '[ "$(grep -c "^- ENG-CHECK DONE o/app#2[1-7] " "$W/post-land-checks.md")" = "7" ]'
+check "routine post-land checks step down AGY Gemini to gemini-4-neon-high" grep -q "^agy_gemini=gemini-4-neon-high$" "$PLC_STORE/ai-agy-env"
+
+reset; rm -f "$PLC_STORE/ai-env" "$PLC_STORE/ai-calls"
+due_list "$(for i in 31 32 33 34 35 36 37; do echo "- ENG-CHECK DUE o/app#$i 0a0b$i — landed under her bypass 14 Dec 2026 01:00 CT; a fresh reviewer checks"; done)"
+check "0-verdict chunk stops immediately without running chunk 2" eval '[ "$(run)" -ne 0 ] && [ "$(wc -l < "$PLC_STORE/ai-calls" | tr -d " ")" = "1" ]'
+check "remaining PRs after a 0-verdict stop stay DUE" eval '[ "$(grep -c "^- ENG-CHECK DUE o/app#3[1-7] " "$W/post-land-checks.md")" = "7" ]'
 
 echo "post-land-check: $passes ok, $fails failed"
 [ "$fails" -eq 0 ]

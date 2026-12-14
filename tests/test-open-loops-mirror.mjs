@@ -245,3 +245,20 @@ test("the month spine sits in the page's CSS: sticky down the left, on a phone t
   assert.match(html, /\.spine\{position:sticky;[^}]*flex-direction:column/);
   assert.match(html, /@media \(max-width:600px\)\{\.cal\{grid-template-columns:2\.9rem minmax\(0,1fr\)/);
 });
+
+test("rows.json is written beside index.html with all open rows, and never written on a failed read", async () => {
+  const ok = await mirror(200, LOOPS);
+  assert.equal(ok.code, 0, ok.o);
+  const rowsPath = path.join(ok.dir, "rows.json");
+  assert.ok(fs.existsSync(rowsPath), "rows.json should exist beside index.html");
+  const parsed = JSON.parse(fs.readFileSync(rowsPath, "utf8"));
+  assert.equal(parsed.today, TODAY);
+  assert.equal(parsed.open_count, parsed.loops.length);
+  assert.ok(parsed.loops.every((l) => l.status === "open"), "only open rows are mirrored");
+  assert.ok(parsed.loops.some((l) => l.id === "hers_tue"), "includes her rows");
+  assert.ok(!parsed.loops.some((l) => l.id === "gone"), "excludes closed rows");
+
+  const bad = await mirror(500, []);
+  assert.equal(bad.code, 2);
+  assert.ok(!fs.existsSync(path.join(bad.dir, "rows.json")), "failed fetch writes no rows.json");
+});

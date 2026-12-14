@@ -42,6 +42,7 @@ const stamp = new Date().toLocaleString("en-US", { timeZone: TZ, weekday: "short
 const { html, body, counts } = buildBoard(all, { today, stamp });
 fs.mkdirSync(DIR, { recursive: true });
 fs.writeFileSync(`${DIR}/index.html`, html);
+fs.writeFileSync(`${DIR}/rows.json`, `${JSON.stringify({ updated_at: new Date().toISOString(), today, counts, open_count: open.length, loops: open }, null, 2)}\n`);
 const hash = crypto.createHash("sha256").update(body).digest("hex").slice(0, 16);
 const live = fs.existsSync(`${DIR}/published.hash`) ? fs.readFileSync(`${DIR}/published.hash`, "utf8").trim() : "";
 fs.writeFileSync(`${DIR}/last.hash`, hash);

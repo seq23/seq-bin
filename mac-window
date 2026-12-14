@@ -64,8 +64,9 @@ DAY = (10 * 60, 22 * 60)
 MAX_HEAVY = 2
 # Runs at any hour, the 07:00-09:59 rest included, whenever the Mac is on: the watch on Scooter's mail (her words 14 Dec
 # 2026: "if it doesnt cost anything it should ping hourly 24 hrs"; his 07:28 and 07:30 emails had waited for 10:00). A
-# tick that finds nothing new reads one table and ends; it starts a worker only when he has written.
-ROUND_THE_CLOCK = ("com.seq.scooter-watch",)
+# tick that finds nothing new reads one table and ends; it starts a worker only when he has written. And West Peek OS's
+# own job claimer, Porter and the chiefs (14 Dec 2026: "west peek OS should not adhere to quiet hours for my mac").
+ROUND_THE_CLOCK = ("com.seq.scooter-watch", "ventures.westpeek.os.local-jobs")
 # The night's check, sweep and repair: one cut off by a restart is started again the same night (her words 13 Dec 2026: "the
 # checks and sweep should happen overnight"; 12 Dec the Mac restarted at 22:57 and the night was lost). Both pick up where
 # they stopped. Any other heavy job keeps its own rule.

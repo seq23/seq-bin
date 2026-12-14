@@ -119,9 +119,10 @@ function weeksHtml(rows, today, prefix, { proof = false, empty }) {
     `${i > 0 && k.slice(5) === "01" ? `<span class="yr">${k.slice(0, 4)}</span>` : ""}<a href="#${prefix}-m-${k}"${k === nowMonth ? ' aria-current="date"' : ""}>${esc(fmt(`${k}-15`, { month: "short" }).slice(0, 3))}</a>`).join("")}</nav>`;
   const week = (w, i) => {
     const list = w.rows.length ? `<ul>${w.rows.map((r) => item(r.l, { day: r.day, from: r.from, today, proof })).join("")}</ul>` : `<p class="none">${esc(empty)}</p>`;
-    return `<section class="wk${i === 0 ? " now" : ""}" id="${prefix}-w-${w.fri}">` +
-      `<div class="lbl"><span class="wl">${esc(weekWords(w.fri))}</span>${i === 0 ? '<span class="tw">This week</span>' : ""}<span class="ct">${w.rows.length ? `${w.rows.length} item${w.rows.length === 1 ? "" : "s"}` : ""}</span></div>` +
-      `<div class="items">${list}</div></section>`;
+    // Each week folds (her ask, 11 Dec 2026): this week starts open, later weeks start closed. No script needed.
+    return `<details class="wk${i === 0 ? " now" : ""}" id="${prefix}-w-${w.fri}"${i === 0 ? " open" : ""}>` +
+      `<summary class="lbl"><span class="wl">${esc(weekWords(w.fri))}</span>${i === 0 ? '<span class="tw">This week</span>' : ""}<span class="ct">${w.rows.length ? `${w.rows.length} item${w.rows.length === 1 ? "" : "s"}` : ""}</span></summary>` +
+      `<div class="items">${list}</div></details>`;
   };
   // Every month on the spine has its own heading to land on; a month with no week says so in one line.
   const body = months.map((k) => {
@@ -221,12 +222,12 @@ const CSS = `:root{--bg:#fbf8f3;--ink:#2a2622;--muted:#736b63;--line:#e7e0d6;--h
 .yr{font:600 11px "IBM Plex Mono",ui-monospace,Menlo,monospace;letter-spacing:.08em;color:var(--muted);padding:8px 0 2px;border-top:1px solid var(--line);margin-top:4px}
 .mh{font:600 13px "IBM Plex Mono",ui-monospace,Menlo,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin:18px 0 0;padding-bottom:4px;border-bottom:1px solid var(--line);scroll-margin-top:72px}.mh:first-child{margin-top:10px}
 .mnone{padding:8px 0;border-bottom:1px solid var(--line)}
-.wk{display:grid;grid-template-columns:9.5rem minmax(0,1fr);gap:4px 14px;padding:14px 0;border-bottom:1px solid var(--line);scroll-margin-top:72px}
-.lbl{display:flex;flex-direction:column;gap:2px}.wl{font-weight:600;font-size:14px}.tw{font:600 11px "IBM Plex Mono",ui-monospace,Menlo,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--link)}.ct{color:var(--muted);font-size:12px}
+.wk{padding:4px 0;border-bottom:1px solid var(--line);scroll-margin-top:72px}
+.lbl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:44px;cursor:pointer;list-style:none}.lbl::-webkit-details-marker{display:none}.lbl::before{content:"›";color:var(--link);font-size:18px;width:12px;text-align:center}.wk[open]>.lbl::before{transform:rotate(90deg)}.lbl:focus-visible{outline:2px solid var(--link);outline-offset:2px}.items{padding:0 0 10px 22px}.wl{font-weight:600;font-size:14px}.tw{font:600 11px "IBM Plex Mono",ui-monospace,Menlo,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--link)}.ct{color:var(--muted);font-size:12px}
 ul{list-style:none;margin:0;padding:0}.it{display:grid;grid-template-columns:16px 2.4rem 1fr;align-items:baseline;padding:5px 0;overflow-wrap:anywhere}
 ul.flat .it{grid-template-columns:16px 0 1fr;border-bottom:1px solid var(--line);padding:9px 0}
 .dy{color:var(--muted);font-size:13px}.bd{display:flex;flex-direction:column;min-width:0}.tt{font-size:15px}.mt,.nx{color:var(--muted);font-size:13px}
 .nx{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.due{color:var(--ink);font-weight:600}.due.late{color:var(--late)}
 .none{color:var(--muted);margin:2px 0}
-@media (max-width:600px){.cal{grid-template-columns:2.9rem minmax(0,1fr);gap:0 10px}.spine{padding-right:6px}.wk{grid-template-columns:minmax(0,1fr);gap:6px 10px}.lbl{flex-direction:row;align-items:baseline;gap:8px;flex-wrap:wrap}
+@media (max-width:600px){.cal{grid-template-columns:2.9rem minmax(0,1fr);gap:0 10px}.spine{padding-right:6px}.lbl{gap:8px}.items{padding-left:8px}
 .tabs{gap:2px}.tabs label{font-size:12px;flex-direction:column;gap:0;padding:4px 2px}}`;

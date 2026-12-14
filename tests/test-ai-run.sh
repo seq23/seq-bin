@@ -866,6 +866,18 @@ reset; : > "$AI_RUN_LOG"; echo ok > "$TMP/codex-mode"
 out="$(run env AI_RUN_CODEX_REASONING=low "$AI" --role worker -- "fix")"; rc=$?
 check "AI_RUN_CODEX_REASONING=low passes -c model_reasoning_effort=low to codex exec (rc=$rc)" [ "$rc" -eq 0 ] && grep -q -- '-c model_reasoning_effort=low' "$TMP/codex-args.log"
 
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo 0.25 > "$TMP/agy-usage-gemini"
+out="$(run "$AI" --role worker -- "fix")"; rc=$?
+check "default AI_RUN_AGY_WEEKLY_FLOOR (30%) skips agy Gemini at 25% even when caller sets no env (rc=$rc, $(order))" [ "$rc|$(calls agy)|$(order)" = "0|0|codex claude" ]
+
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo 0.25 > "$TMP/agy-usage-gemini"
+out="$(run env AI_RUN_AGY_WEEKLY_FLOOR=0 "$AI" --role worker -- "fix")"; rc=$?
+check "AI_RUN_AGY_WEEKLY_FLOOR=0 explicitly overrides the 30% default reserve (rc=$rc, $(order))" [ "$rc|$(order)" = "0|codex agy:gemini-4-neon-high" ]
+
+reset; : > "$AI_RUN_LOG"; echo ok > "$TMP/codex-mode"
+out="$(run "$AI" --role worker -- "fix")"; rc=$?
+check "default AI_RUN_CODEX_REASONING on --role worker is low even when caller sets no env (rc=$rc)" [ "$rc" -eq 0 ] && grep -q -- '-c model_reasoning_effort=low' "$TMP/codex-args.log"
+
 echo "=== 18. the brain chain, in order ==="
 reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"; echo limit > "$TMP/agy-mode"
 out="$(run "$AI" --role brain -- "plan")"; rc=$?

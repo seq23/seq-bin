@@ -703,8 +703,16 @@ def morning():
                 unread.append("%s: %s" % (n["slug"], x))
                 e["state"] = "unknown"
     c = tally(notes, tries, rec)
+    # A check that could not look is not a break (her words, 14 Dec 2026: "wrong messaging that says failture when its
+    # something else"): that day 58 of "115 still broken" were our own check asking a page or file that is not there.
+    blind = [(n, e) for n, e in c["broken"] if n["kind"] == "unread" and not e.get("state")]
+    broken = [(n, e) for n, e in c["broken"] if (n, e) not in blind]
+    real = len(notes) - len(blind)
     print("- **Night repairs: %d problems open, %d fixed overnight, %d waiting for the hand read, %d still broken.**"
-          % (len(notes), c["fixed"], len(c["waiting"]), len(c["broken"])))
+          % (real, c["fixed"], len(c["waiting"]), len(broken)))
+    if blind:
+        print("- Not known to be broken: %d landed change%s our own check could not look at (a wrong address or a file that is not there); rechecked after the real ones."
+              % (len(blind), "" if len(blind) == 1 else "s"))
     for n, e in c["waiting"]:
         print("- **%s, %s**: %s%s" % (n["repo"], "fixed, waits for the hand read" if e["state"] == "ready" else "rechecked and nothing is broken, waits for the hand read",
                                       e["why"], " (%s)" % e["url"] if e.get("url") else " (%s)" % n["evidence"]))
@@ -714,10 +722,10 @@ def morning():
     stop = rec["stop"] or ("" if rec["phase"] == "done" else "it was still working at this time" if alive else "the Mac stopped it partway")
     if stop:
         print("- **The repairs stopped early**: %s. The rest wait for tonight." % clean(stop, 300).rstrip("."))
-    tried = [(n, e) for n, e in c["broken"] if e.get("state")]
+    tried = [(n, e) for n, e in broken if e.get("state")]
     for n, e in tried[:8]:
         print("- **%s, still broken**: %s (%s)" % (n["repo"], e.get("why") or "its PR's checks have not finished", e.get("url") or n["evidence"]))
-    rest = len(c["broken"]) - len(tried[:8])
+    rest = len(broken) - len(tried[:8])
     if rest:
         print("- %d more still broken%s; the next night takes them, worst and newest first." % (rest, "" if tried[8:] else " and not tried yet"))
     for n, _ in c["landed"]:

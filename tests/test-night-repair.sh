@@ -99,6 +99,10 @@ echo "no notes"; fresh; night
 check "no worker starts, and it says 0" eval 'rc 0 && workers 0 && has "OUTPUT night-repair: 0 open"'
 morning; check "the list says 0 open, exit 0" eval 'rc 0 && has "0 problems open"'
 
+echo "a check that could not look is not a break"; fresh; note livefix-shop-1 shop 1 "12 Dec"; note livefix-shop-2 shop 2 "12 Dec" "" unread
+mode 1 down; night; morning
+check "unread proofs are named apart, never counted as broken" eval 'has "1 problems open" && has "1 still broken" && has "Not known to be broken: 1 landed change our own check could not look at"'
+
 echo "one fixed"; one; night
 check "a green PR waits for the hand read" eval 'rc 0 && state livefix-shop-1 ready && has "1 fixed tonight, 1 wait for the hand read, 0 still broken"'
 check "the commit really is at the remote" eval '[ "$(remote log --format=%s --all | grep -cx fix)" -ge 1 ]'

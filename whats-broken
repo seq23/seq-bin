@@ -508,8 +508,12 @@ list() {
     nrepos="$(cut -f2 "$probe" | sort -u | grep -c .)"
     [ "$nrepos" -gt 0 ] || not_read "the night's probe read 0 repos ($probe)"
     while IFS=$'\t' read -r repo wfs; do
-      nred=$((nred + 1)); L+=("- **$repo main red**: $wfs")
-    done < <(awk -F'\t' '$1=="RED" || $1=="SILENT" {w[$2] = (w[$2] ? w[$2] ", " : "") "`" $3 "`"} END {for (r in w) print r "\t" w[r]}' "$probe" | sort)
+      nred=$((nred + 1)); L+=("- **$repo broken on main**: $wfs")
+    done < <(awk -F'\t' '$1=="RED" || $1=="SILENT" {c = $5; if (!sub(/^run #[0-9]+ concluded [a-z_]+: /, "", c)) c = ($1=="SILENT" ? "did not run when it should have" : ""); w[$2] = (w[$2] ? w[$2] ", " : "") "`" $3 "`" (c != "" ? " " c : "")} END {for (r in w) print r "\t" w[r]}' "$probe" | sort)
+    # Ran and tested nothing (no machine, stopped early): said as what it is, never counted as broken (14 Dec 2026).
+    while IFS=$'\t' read -r repo wf words; do
+      L+=("- **$repo not broken, not tested**: \`$wf\` $words")
+    done < <(awk -F'\t' '$1=="QUIET" && $4 ~ /\|(NO_MACHINE|STOPPED)$/ {c = $5; sub(/^run #[0-9]+ /, "", c); print $2 "\t" $3 "\t" c}' "$probe" | sort)
   fi
   # Stuck PRs and what the night did with each.
   # "Waiting for the hand read" is said only of a PR GitHub says is open now; one it does not answer for is "couldn't check".

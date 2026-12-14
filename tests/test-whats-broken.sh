@@ -104,7 +104,7 @@ iso() { jq -rn --argjson t $((NIGHT - $1 * 60)) '$t | todate'; }
 reset() {
   rm -rf "${F:?}"/* "$W/logs" "$W/grid-inbox.tsv" "$HOME/Library"; echo '[]' > "$F/list"
   printf '# HANDOFF\n\n## Today\n<!-- TODAY:START -->\n<!-- JOBS:START -->\n### Jobs\n<!-- JOBS:END -->\n\nnotes kept\n<!-- TODAY:END -->\n' > "$WHATS_BROKEN_HANDOFF"
-  printf 'GREEN\tboss-os\tci\tsig\t\nRED\taplayer-mode\tCI\tsig\tfailed\nRED\tapprovalprep\tDeploy\tsig\tfailed\nRED\tauthority-backlink-network\tbuild\tsig\tx\nRED\tcreator-studios\tCI\tsig\tx\nRED\tcreator-studios\tLint\tsig\tx\nQUIET\tdailystory\tnightly\tsig\t\n' > "$F/probe"
+  printf 'GREEN\tboss-os\tci\tsig\t\nRED\taplayer-mode\tCI\tsig\tfailed\nRED\tapprovalprep\tDeploy\tsig\tfailed\nRED\tauthority-backlink-network\tbuild\tsig\tx\nRED\tcreator-studios\tCI\tsig\tx\nRED\tcreator-studios\tLint\tsig\tx\nQUIET\tdailystory\tApp preview\tdailystory|App preview|NO_MACHINE\trun #5 did not run: GitHub had no machine for it, so nothing was tested\nQUIET\tdailystory\tnightly\tsig\t\n' > "$F/probe"
 }
 pr() { # repo n author minutes-quiet pass|fail
   local repo="$1" n="$2" k="${1//\//_}-$2" b; b="$([ "$5" = fail ] && echo fail || echo pass)"
@@ -151,8 +151,9 @@ echo "=== the 06:25 list from that night ==="
 echo OPEN > "$F/state-seq23_dailystory-184"; echo MERGED > "$F/state-seq23_boss-os-700"; echo OPEN > "$F/state-seq23_boss-os-701"; echo MERGED > "$F/state-seq23_dailystory-185"
 : > "$F/gh-log"; list
 check "exit 0 and a census line" eval '[ "$LRC" -eq 0 ] && lhas "OUTPUT whats-broken list: 6 repos read, 4 red mains, 5 stuck PRs, 1 waiting for the hand read, 0 couldn'"'"'t check"'
-check "the four red mains, with their workflows" eval 'lhas "**aplayer-mode main red**: \`CI\`" && lhas "**approvalprep main red**" && lhas "**authority-backlink-network main red**" && lhas "**creator-studios main red**: \`CI\`, \`Lint\`"'
-check "a green main is not listed" eval '! lhas "boss-os main red" && ! lhas "dailystory main red"'
+check "the four red mains, with their workflows" eval 'lhas "**aplayer-mode broken on main**: \`CI\`" && lhas "**approvalprep broken on main**" && lhas "**authority-backlink-network broken on main**" && lhas "**creator-studios broken on main**: \`CI\`, \`Lint\`"'
+check "a run GitHub had no machine for is said as not tested, never as broken" eval 'lhas "dailystory not broken, not tested**: \`App preview\` did not run: GitHub had no machine" && ! lhas "dailystory broken on main"'
+check "a green main is not listed" eval '! lhas "boss-os broken on main" && ! lhas "dailystory broken on main"'
 check "what the night did with each PR, read back from GitHub" eval 'lhas "seq23/dailystory#184 waiting for the hand read**" && lhas "seq23/boss-os#700 landed** since the night pass" && lhas "seq23/boss-os#701 still open after the workers" && lhas "seq23/dailystory#185 landed** since the night pass"'
 check "…one GitHub read per waiting or handed PR, never a fresh probe of every repo" eval '[ "$(grep -c . "$F/gh-log")" -eq 4 ] && ! grep -q "run list\|search prs" "$F/gh-log"'
 check "the block is in HANDOFF Today under Jobs, the rest kept; one banner" eval 'grep -A2 "JOBS:END" "$WHATS_BROKEN_HANDOFF" | grep -c "WHATS-BROKEN:START" >/dev/null && grep -q "notes kept" "$WHATS_BROKEN_HANDOFF" && [ "$(grep -c . "$F/banners")" -eq 1 ] && grep -q "4 red mains, 1 waiting for the hand read" "$F/banners"'

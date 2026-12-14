@@ -26,7 +26,8 @@
 #   PENDING it has not reached a terminal state yet
 #   SILENT  a finding: commits happened and CI did not run, or a push-triggered
 #           workflow has never run on the default branch
-#   QUIET   a workflow_dispatch/schedule-only lane that has not run — informational
+#   QUIET   a workflow_dispatch/schedule-only lane that has not run, or a newest run that tested
+#           nothing (GitHub had no machine for it, or it was stopped before it finished) — informational
 #   NOCI    a repo with no workflows AND no commits — a standing condition
 # ONLY RED AND SILENT BLOCK CONVERGENCE. QUIET and NOCI are printed on every run so
 # they cannot become invisible, but a loop that treats them as failures can never
@@ -77,6 +78,35 @@ TRIGGERS="${CI_SWEEP_TRIGGERS_BIN:-$HOME/bin/ci-sweep-triggers.py}"
 GRACE_MIN="${CI_SWEEP_GRACE_MIN:-5}"
 
 log() { echo "$*" >&2; }
+
+# WHY A RUN ENDED BADLY (her words, 14 Dec 2026: "stop false alarms and wrong messaging that says failture when its
+# something else"). "failure" from GitHub covers a test that broke, a job that ran out of time, and a job GitHub never
+# had a machine for; that morning keepmyproof was called red for the last one. The cause is GitHub's own annotation and
+# the failing step, never a guess. Prints `<KIND>\t<plain words>`: NO_MACHINE and STOPPED tested nothing; TIMEOUT and
+# BROKE are real. What cannot be read prints UNKNOWN, and the lane stays RED (fail closed).
+run_cause() { # repo run-id conclusion
+  local jobs notes ids id step
+  jobs="$(gh run view "$2" --repo "$OWNER/$1" --json jobs 2>/dev/null || true)"
+  printf '%s' "$jobs" | jq -e '.jobs|type=="array"' >/dev/null 2>&1 || { printf 'UNKNOWN\tthe reason could not be read\n'; return 0; }
+  ids="$(printf '%s' "$jobs" | jq -r '[.jobs[]|select(.conclusion!="success" and .conclusion!="skipped")|.databaseId // empty][0:5][]' 2>/dev/null)"
+  notes=""
+  for id in $ids; do
+    notes="$notes$(gh api "repos/$OWNER/$1/check-runs/$id/annotations" -q '.[]|select(.annotation_level=="failure")|.message' 2>/dev/null || true)
+"
+  done
+  step="$(printf '%s' "$jobs" | jq -r '[.jobs[]|select(.conclusion=="failure" or .conclusion=="timed_out")|.steps[]?|select(.conclusion=="failure")|.name][0] // empty' 2>/dev/null | tr '\t\n' '  ')"
+  # A step that really failed is a break, whatever else GitHub noted about another job.
+  if [ -n "$step" ]; then printf 'BROKE\tfailed at the step "%s"\n' "${step%% }"; return 0; fi
+  case "$notes" in
+    *"exceeded the maximum execution time"*)
+      printf 'TIMEOUT\tran out of time%s before it finished\n' "$(sed -nE 's/.*maximum execution time of ([0-9hms]+).*/ (\1)/p' <<<"$notes" | head -1)" ;;
+    *"not acquired by Runner"*|*"lost communication with the server"*)
+      printf 'NO_MACHINE\tdid not run: GitHub had no machine for it, so nothing was tested\n' ;;
+    *"run was canceled by"*|*"higher priority waiting request"*)
+      printf 'STOPPED\twas stopped before it finished, so nothing was proven\n' ;;
+    *) printf 'UNKNOWN\tended %s; the reason could not be read\n' "$3" ;;
+  esac
+}
 
 # GitHub's run list is served from replicas that can lag: the SAME call, seconds
 # apart, returns an older snapshot missing the newest runs. Confirmed 2026-10-05:
@@ -590,6 +620,11 @@ for dir in "$GITHUB_DIR"/*/; do
         printf 'GREEN\t%s\t%s\t%s|%s|%s\trun #%s\n' "$repo" "$flow" "$repo" "$flow" "$concl" "$rid"
         ;;
       *)
+        cause="$(run_cause "$repo" "$rid" "$concl")"; words="${cause#*	}"; cause="${cause%%	*}"
+        case "$cause" in NO_MACHINE|STOPPED)
+          printf 'QUIET\t%s\t%s\t%s|%s|%s\trun #%s %s\n' "$repo" "$flow" "$repo" "$flow" "$cause" "$rid" "$words"
+          lanes=$((lanes-1)); continue ;;
+        esac
         # The failing JOB names go into the signature. Two failures of the same
         # workflow in different jobs are different problems; two failures in the
         # same job after a round of fixes is a lane that did not move, which is
@@ -597,8 +632,8 @@ for dir in "$GITHUB_DIR"/*/; do
         jobs="$(gh run view "$rid" --repo "$OWNER/$repo" --json jobs \
               --jq '[.jobs[]|select(.conclusion!="success" and .conclusion!="skipped")|.name]|sort|join(",")' 2>/dev/null || true)"
         [ -z "$jobs" ] && jobs="(jobs-unreadable)"
-        printf 'RED\t%s\t%s\t%s|%s|%s|%s\trun #%s concluded %s\n' \
-          "$repo" "$flow" "$repo" "$flow" "$concl" "$jobs" "$rid" "$concl"
+        printf 'RED\t%s\t%s\t%s|%s|%s|%s\trun #%s concluded %s: %s\n' \
+          "$repo" "$flow" "$repo" "$flow" "$concl" "$jobs" "$rid" "$concl" "$words"
         red=$((red+1))
         ;;
     esac

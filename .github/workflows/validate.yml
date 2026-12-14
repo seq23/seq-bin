@@ -269,7 +269,7 @@ jobs:
       - name: night-repair fixes the nightly check's notes to a green PR, never merges, and never calls a claim fixed
         run: ./tests/test-night-repair.sh
       - name: whats-broken lists what waits for the hand read, hands red PRs to the workers, starts no land (the real land-after in the loop), and its list never says green unread
-        run: ./tests/test-whats-broken.sh
+        run: ./tests/test-whats-broken.sh && ./tests/test-run-cause.sh
 
       # 28 Nov 2026 token cuts: one-line answers for agents. A red names its check and first failing line; a gh
       # outage, an empty or unknown check list is "couldn't check", never green; test-quiet keeps the exit code.

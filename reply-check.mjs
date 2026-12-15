@@ -168,9 +168,12 @@ export function sessionWorktrees(jsonl) {
   return names;
 }
 const touchedRecently = (d) => { const g = sh('git', ['rev-parse', '--absolute-git-dir'], d); try { return g && Date.now() - statSync(join(g, 'index')).mtimeMs < RECENT_MS; } catch { return false; } };
+// The shell's folder counts only when it is not another session's worktree: a read-only `cd` into one carries the
+// shell there, and its unsaved files then stopped every done reply (15 Dec 2026, .wt-wkys-three-strikes).
+export const cwdIsMine = (top, mine) => { const m = WT.exec(String(top || '') + '/'); return !m || !mine || mine.has(m[1]); };
 export function readState(cwd, mine = null) {
   const dirs = [];
-  if (cwd && sh('git', ['rev-parse', '--is-inside-work-tree'], cwd) === 'true') dirs.push(sh('git', ['rev-parse', '--show-toplevel'], cwd));
+  if (cwd && sh('git', ['rev-parse', '--is-inside-work-tree'], cwd) === 'true') { const top = sh('git', ['rev-parse', '--show-toplevel'], cwd); if (cwdIsMine(top, mine)) dirs.push(top); }
   const gh = join(homedir(), 'GitHub');
   try { for (const d of readdirSync(gh)) if (d.startsWith('.wt-') && (!mine || mine.has(d)) && touchedRecently(join(gh, d))) dirs.push(join(gh, d)); } catch {}
   const unsaved = [], red = [];
@@ -218,6 +221,7 @@ async function selfTest() {
     const mine = sessionWorktrees(tr);
     ok(mine.has('.wt-mine') && mine.has('.wt-edited'), 'a worktree this session created or edited a file in is its own');
     ok(!mine.has('.wt-theirs') && !mine.has('.wt-named') && !mine.has('.wt-looked'), "another session's worktree that this session only looked at or named never counts as its own"); }
+  ok(!cwdIsMine('/Users/q/GitHub/.wt-theirs', new Set(['.wt-mine'])) && cwdIsMine('/Users/q/GitHub/.wt-mine', new Set(['.wt-mine'])) && cwdIsMine('/Users/q/GitHub/boss-os', new Set()), "the shell's folder counts unless it is another session's worktree");
   ok(doneProblems('PR #9 landed. Still building: .wt-noelle-launch.\n✅ nothing needed from you', { unsaved: ['/Users/q/GitHub/.wt-noelle-launch', '/Users/q/GitHub/.wt-other'], red: [] })[0]?.includes('.wt-other'), 'an unnamed dirty worktree still stops the reply');
   // LIVE_CLAIM (her words 10 Dec 2026). A fixed map, proof list, clock and judge: no network, no model, no ~/GitHub.
   const list = [{ name: 'SPRY AI Blueprint', unit: 'we-keep-you-spry', aliases: ['WKYS', 'We Keep You Spry', 'SPRY AI Blueprint'] }, { name: 'KeepMyProof Plus', unit: 'keepmyproof', aliases: ['KeepMyProof', 'KMP'] }];
@@ -266,6 +270,12 @@ async function selfTest() {
   const given = (text, active) => execFileSync(process.execPath, [fileURLToPath(import.meta.url)], { input: JSON.stringify({ last_assistant_message: text, stop_hook_active: active, transcript_path: join(dir, 'none.jsonl') }), encoding: 'utf8', env: { ...process.env, QG_MAP: join(dir, 'map.json'), REPLY_CHECK_PROOFS: join(dir, 'proofs.json'), REPLY_CHECK_ANY_MODEL: join(dir, 'model.mjs') } });
   ok(/"decision":"block".*LIVE_CLAIM/.test(given('WKYS is live and taking payments.\n✅ nothing needed from you', true)), 'an answer handed as last_assistant_message (Codex, agy) is read: a live claim is refused');
   ok(/"decision":"block".*LAST_LINE/.test(given('Fixed the footer.', false)), '…and a soft problem sends it back once');
+  { // 15 Dec 2026: with the reply in the input, another session's dirty worktree must not stop a done reply.
+    const home = mkdtempSync(join(tmpdir(), 'rc-home-')); const wt = join(home, 'GitHub', '.wt-theirs'); mkdirSync(wt, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: wt }); writeFileSync(join(wt, 'x.txt'), 'unsaved'); execFileSync('git', ['add', 'x.txt'], { cwd: wt });
+    writeFileSync(join(home, 't.jsonl'), JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'cd ~/GitHub/.wt-theirs && git status' } }] } }));
+    const out = execFileSync(process.execPath, [fileURLToPath(import.meta.url)], { input: JSON.stringify({ last_assistant_message: 'Landed #1.\n✅ nothing needed from you', stop_hook_active: false, transcript_path: join(home, 't.jsonl') }), encoding: 'utf8', env: { ...process.env, HOME: home, QG_MAP: join(dir, 'map.json'), REPLY_CHECK_PROOFS: join(dir, 'proofs.json'), REPLY_CHECK_ANY_MODEL: join(dir, 'model.mjs') } });
+    ok(!out.includes('DONE_UNSAVED'), "a reply handed in the input still reads the transcript: another session's dirty worktree does not stop it"); }
   const hardOnly = (text) => execFileSync(process.execPath, [fileURLToPath(import.meta.url)], { input: JSON.stringify({ last_assistant_message: text, stop_hook_active: false }), encoding: 'utf8', env: { ...process.env, REPLY_CHECK_HARD_ONLY: '1', QG_MAP: join(dir, 'map.json'), REPLY_CHECK_PROOFS: join(dir, 'proofs.json'), REPLY_CHECK_ANY_MODEL: join(dir, 'model.mjs') } });
   ok(hardOnly('{"verdict":"PASS","agent":"a91840c52a5ea738d"}') === '', 'REPLY_CHECK_HARD_ONLY=1: a soft-only problem (no last line, an id) is let through untouched, first pass');
   ok(/"decision":"block".*LIVE_CLAIM/.test(hardOnly('WKYS is live and taking payments.')), 'REPLY_CHECK_HARD_ONLY=1: a live claim is still refused');
@@ -293,7 +303,10 @@ else {
   // Codex's Stop hook, and ai-run's agy bridge (ai-run-gates.mjs), hand the answer itself; Claude hands its transcript.
   let reply = typeof input.last_assistant_message === 'string' ? input.last_assistant_message : null;
   let tr = null;
-  if (reply === null) { try { tr = readFileSync(input.transcript_path, 'utf8'); } catch { process.exit(0); } reply = lastReply(tr); }
+  // Read the transcript even when the reply came in the input: without it every recent worktree, another session's
+  // included, counted as this session's (15 Dec 2026: Claude Code began sending last_assistant_message).
+  try { tr = readFileSync(input.transcript_path, 'utf8'); } catch { if (reply === null) process.exit(0); }
+  if (reply === null) reply = lastReply(tr);
   const live = await liveClaimProblems(reply);
   // soft: one send-back, then through (stop_hook_active). LIVE_CLAIM is hard: refused every time until fixed.
   // REPLY_CHECK_HARD_ONLY=1 (ai-run sets it on every model it starts): a job's answer is parsed by its caller (JSON, an

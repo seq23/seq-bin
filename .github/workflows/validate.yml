@@ -394,7 +394,9 @@ jobs:
 
   # The encrypted snapshot needs hdiutil, so its fixture run is on a macOS runner (no secrets, no network).
   mac-snapshot:
-    runs-on: macos-latest
+    # macos-latest (Apple chip) stood queued 15 min and was cancelled twice on 14 Dec 2026: GitHub annotated
+    # "capacity constraints" on macOS arm64. The Intel pool is separate; these tests need a Mac, not a chip.
+    runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

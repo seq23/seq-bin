@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 const STAFF = new Set("porter percy walker wren wynn parker preston wesley central".split(" "));
 let words;
 const known = (w) => {
-  words ??= new Set(readFileSync("/usr/share/dict/words", "utf8").split("\n").filter((x) => /^[a-z]/.test(x)));
+  words ??= new Set(readFileSync(process.env.WORD_LIST || "/usr/share/dict/words", "utf8").split("\n").filter((x) => /^[a-z]/.test(x)));
   const l = w.toLowerCase().replace(/['’](s|t|re|ve|ll|d|m)$/, "");
   return l.length < 3 || words.has(l) || ["s", "es", "ed", "d", "ing", "ly"].some((e) => l.endsWith(e) && (words.has(l.slice(0, -e.length)) || words.has(l.slice(0, -e.length) + "e")));
 };

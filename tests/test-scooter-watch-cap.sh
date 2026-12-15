@@ -40,8 +40,9 @@ for rc in 69 75 76 78; do echo "<m1@x>" > "$d/state/tailed-message-ids.txt"; run
 rm -f "$d/env.seen"; echo "<m1@x>" > "$d/state/tailed-message-ids.txt"; FAKE_WP_TOKEN="" run 0
 [ -f "$d/env.seen" ] && { echo "FAIL: with no West Peek token the agent ran on another account"; fail=1; }
 grep -qxF '<m1@x>' "$d/state/tailed-message-ids.txt" && { echo "FAIL: no token lost the email"; fail=1; }
-# The free reader sees no name, address, link or figure.
-masked="$(cd "$here" && node -e 'import("./scooter-watch-free-read.mjs").then((m) => console.log(m.maskNames("Hey Porter! Ask Jordan Blake at Acme Capital about the $250k note. jordan said yes. Send it to j@acme.com or voting.topbarz.xyz.")))')"
+# The free reader sees no name, address, link or figure. The Mac has a word list; a Linux runner gets a short one.
+wl=/usr/share/dict/words; [ -f "$wl" ] || { wl="$d/words"; printf '%s\n' hey ask at about the note said yes send it to or capital > "$wl"; }
+masked="$(cd "$here" && WORD_LIST="$wl" node -e 'import("./scooter-watch-free-read.mjs").then((m) => console.log(m.maskNames("Hey Porter! Ask Jordan Blake at Acme Capital about the $250k note. jordan said yes. Send it to j@acme.com or voting.topbarz.xyz.")))')"
 echo "$masked" | grep -qiE 'jordan|blake|acme|capital|250|topbarz' && { echo "FAIL: a name or figure reached the free model: $masked"; fail=1; }
 echo "$masked" | grep -q 'Ask .* about the .* note' || { echo "FAIL: masking ate the plain words: $masked"; fail=1; }
 [ $fail = 0 ] && echo "test-scooter-watch-cap: OK (6900 s cap, one retry, no loop)"; exit $fail

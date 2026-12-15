@@ -182,6 +182,10 @@ reset; list
 check "no night record: NOT READ, exit 3, never none or green" eval '[ "$LRC" -eq 3 ] && lhas "NOT READ" && ! lhas "none:" && grep -q "NOT READ" "$WHATS_BROKEN_HANDOFF"'
 reset; fleet; night; AT=$((NIGHT + 40 * 3600)) list
 check "a night record 40 h old: NOT READ, exit 3" eval '[ "$LRC" -eq 3 ] && lhas "it did not run last night"'
+# seq-bin 286: the 12 Dec night started, the Mac restarted at 22:57, only night.tmp was left; the list said "did not run last night"
+reset; fleet; night; mkdir -p "$W/logs/night/2026-12-09"; printf 'day=2026-12-09\nstarted=%s\nscan_rc=0\n' "$((NIGHT + 32 * 3600))" > "$W/logs/night/2026-12-09/night.tmp"
+AT=$((NIGHT + 40 * 3600)) list
+check "a night that started and left only night.tmp: NOT READ, and it says it started and ended without a verdict" eval '[ "$LRC" -eq 3 ] && lhas "2026-12-09 night DID start but has no finish record" && lhas "ended without a verdict"'
 reset; fleet; : > "$F/probe"; night; list
 check "a probe that read 0 repos: NOT READ, exit 3" eval '[ "$LRC" -eq 3 ] && lhas "read 0 repos"'
 

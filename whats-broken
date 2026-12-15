@@ -463,8 +463,16 @@ night() {
 }
 
 # --- the 06:25 list ---------------------------------------------------------------------------------------
+unfinished_night() { # a night that started and left only night.tmp (no night.txt): the Mac restarted or the run was killed (seq-bin 286: 12 Dec 22:57 reboot, read as "did not run")
+  local d t st day
+  for d in $(ls -dt "$LOGS"/night/*/ 2>/dev/null | head -3); do
+    t="${d%/}"; [ -f "$t/night.tmp" ] && [ ! -f "$t/night.txt" ] || continue
+    st="$(kv "$t/night.tmp" started)"; [[ "$st" =~ ^[0-9]+$ ]] && [ $(( NOW - st )) -lt $(( STALE_H * 3600 )) ] || continue
+    day="$(kv "$t/night.tmp" day)"; printf '; the %s night DID start but has no finish record, so it ended without a verdict (the Mac restarted or the run was killed; the next night run records it MAIN-RED-RECLAIMED)' "$day"; return
+  done
+}
 not_read() { # why -> the NOT READ block everywhere it is read, exit 3 (the repairs have their own record: still named first)
-  local stamp; stamp="$(ct %H:%M)"
+  local stamp why; stamp="$(ct %H:%M)"; why="$1$(unfinished_night)"; set -- "$why"
   printf '### What'"'"'s broken (06:25 list, %s CT)\n%s\n- **NOT READ** — %s. Nothing is known about mains or stuck PRs; this is not "all green".\n' "$stamp" "$REPAIRS" "$1" > "$LIST_OUT"
   cat "$LIST_OUT"; write_block "$WB_S" "$WB_E" < "$LIST_OUT" || say "the HANDOFF block could not be written either"
   "$NOTIFY" --banner "What's broken" "NOT READ" "$1" >/dev/null 2>&1 || say "the banner could not be shown"

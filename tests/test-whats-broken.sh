@@ -316,6 +316,16 @@ AT=$((NIGHT + 86400)) night
 check "Wednesday finishes Tuesday's cut-off sweep" eval 'has "2026-12-08 sweep was cut off" && grep -q "^sweep=CI-SWEEP-COMPLETE" "$W/logs/night/2026-12-09/night.txt"'
 AT=$((NIGHT + 2 * 86400)) night; check "and only once: Thursday skips it again" eval 'has "sweep skipped"'
 
+echo "=== the RUNBOOK names the log the nightly sweep really writes (14 Dec 2026: a live check read the retired folder and saw 0) ==="
+RB="$HERE/../RUNBOOK.md"
+REAL_DIR="$(grep -m1 '^LOGS=' "$WB" | sed -E 's/.*:-\$HOME\/([^}]*)}.*/\1/')"   # Library/Logs/whats-broken, read from whats-broken itself
+SWEEP_SUB="$(grep -m1 'CI_SWEEP_LOG_DIR="\$LOGS/' "$WB" | sed -E 's/.*CI_SWEEP_LOG_DIR="\$LOGS\/([^"]*)".*/\1/')"
+check "the real sweep folder is read from whats-broken, not typed here" [ "$REAL_DIR/$SWEEP_SUB" = "Library/Logs/whats-broken/sweep" ]
+TILDE='~'
+check "the RUNBOOK names that folder's latest.log" grep -qF "$TILDE/$REAL_DIR/$SWEEP_SUB/latest.log" "$RB"
+check "the RUNBOOK says the old ci-sweep folder is retired" eval 'grep -q "Logs/ci-sweep/.* retired" "$RB"'
+check "the folder the RUNBOOK names is not the retired default of ci-sweep.sh" eval '! grep -q "~/Library/Logs/ci-sweep/latest.log" "$RB"'
+
 echo
 echo "whats-broken: $pass passed, $failn failed"
 [ "$pass" -gt 0 ] || { echo "FAIL: zero checks ran"; exit 1; }

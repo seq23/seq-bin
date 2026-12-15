@@ -16,7 +16,7 @@
 // repo-library skill, then keeps the top maxCandidates by stars (release and skills updates first). A find is KNOWN only
 // once it is on that page copy (or in the library), never because a run carded it: a card from an earlier run that is not
 // on the page yet is listed again, as written then, in every new cards file until it is (seq-bin 317; a run used to mark
-// its finds seen before anyone published them, so a card nobody published was never seen again). ONE model run judges them all: `ai-run --role brain` with AI_RUN_BARE=1 (no tools: the
+// its finds seen before anyone published them, so a card nobody published was never seen again). The finds go to the model in batches of 20 (BATCH), one run each: a run that fails or an answer that does not complete is tried once more, then only its own batch is owed (named, its sources' cursors stay) and the other batches' cards stand. Each run is `ai-run --role brain` with AI_RUN_BARE=1 (no tools: the
 // READMEs it reads are untrusted text and it can do nothing but answer), AI_RUN_NO_CREDIT=1 (her plan only, never the
 // API key, never paid), no connectors, from an empty folder. CODE checks every card (one per find, verdict use / have /
 // watch / skip, every field filled) and writes them in the page's own card shape; the coordinator publishes them.
@@ -32,8 +32,9 @@
 // RULE 0. Today's report is deleted before the run (a cards file only when nothing in it still waits for the page). An
 // earlier cards file that cannot be read is named as a source not read, never "no cards waiting". A source that cannot be read is named in the report ("not read:
 // why"), keeps its cursor (the next run reads the gap) and makes the run exit 75; nothing read at all is exit 75. A run
-// whose answer lacks the completion line is exit 9 and moves no cursor. A find the answer left out (or carded
-// badly) is named, its source's cursor stays, and the run exits 75 so the next run judges it. 0 new finds with every source read
+// whose batch lacks the completion line twice is exit 9 (that batch's finds are owed; the other batches' cards and cursors stand); a runner that fails twice stops the remaining batches (exit 75). A find the answer left out (or carded
+// badly) is named, its source's cursor stays, and the run exits 75 so the next run judges it. New finds judged and not one good card is
+// ZERO_CARDS (75), never a quiet 0 (13 Dec 2026: 76 finds, 0 cards). The census adds up: examined = known + repeated + judged + under the bar + not judged. 0 new finds with every source read
 // is a real result: exit 0, "OUTPUT 0 cards", no model run. The Saved Links copy or repo library unreadable is exit 2
 // (no dedupe means duplicate cards, so nothing is judged).
 // FAILURE PATH. Any exit other than 0 files (or comments on) ONE issue on seq23/seq-bin, counts and source names only
@@ -234,6 +235,24 @@ function weeklyPrompt(cands, ctx) {
     `Then end with this line on its own: ${SENTINEL}: <number of cards> cards`,
   ].join("\n");
 }
+const BATCH = 20;
+// One batch of finds through the model: a run that fails or an answer that does not complete is tried once more. Returns
+// { good: Map id->card, bad: [problems] }, or { stop } (the runner failed twice) or { incomplete } (no completion line or card list, twice).
+function judgeBatch(batch, ctx) {
+  const ids = new Set(batch.map((c) => c.id));
+  let last = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const text = runModel(weeklyPrompt(batch, ctx), "claude-scout");
+      const ans = answerJson(text, "[");
+      if (!new RegExp(`^\\s*${SENTINEL}:\\s*(\\d+)`, "m").test(text) || !Array.isArray(ans)) { last = { incomplete: true }; continue; }
+      const good = new Map(), bad = [];
+      for (const c of ans) { const p = cardProblems(c, ids); if (p.length) bad.push(`${clip(c?.id, 60)}: ${p.join("; ")}`); else if (!good.has(c.id)) good.set(c.id, c); }
+      return { good, bad };
+    } catch (e) { if (!(e instanceof Stop)) throw e; last = { stop: e }; }
+  }
+  return last;
+}
 async function weekly() {
   let cfg; try { cfg = JSON.parse(fs.readFileSync(CONFIG, "utf8")); } catch (e) { throw new Stop(2, "CONFIG_UNREADABLE", `${CONFIG}: ${e.message}. Nothing was read.`); }
   const md = path.join(OUT, `${DAY}.md`), cardsFile = path.join(OUT, `${DAY}.cards.json`);
@@ -255,33 +274,29 @@ async function weekly() {
     sources.push({ id: "cards", label: `the earlier cards file, kept as ${aside}`, ok: false, why: `${before.why}; its unpublished cards are not listed here`, candidates: [] });
   }
   const unread = sources.filter((s) => !s.ok);
-  const all = new Map(); let dropped = 0;
+  const all = new Map(); let dropped = 0, repeats = 0;
   for (const s of sources) for (const c of s.candidates) {
-    if (waitingIds.has(slug(c.id))) continue; // listed again below, as it was carded
+    if (waitingIds.has(slug(c.id))) { repeats++; continue; } // listed again below, as it was carded
     if (published(slug(c.id), c.url, pageIds, repos)) { dropped++; continue; }
-    if (!all.has(c.id)) all.set(c.id, { ...c, source: s.id });
+    if (all.has(c.id)) repeats++; else all.set(c.id, { ...c, source: s.id });
   }
   const ranked = [...all.values()].sort((a, b) => b.stars - a.stars || a.title.localeCompare(b.title));
   const cands = ranked.slice(0, cfg.maxCandidates || 30), under = ranked.slice(cands.length);
   for (const c of cands) if (c.full) { try { c.text = clip(gh(`repos/${c.full}/readme`, true), 3500); } catch (e) { c.text = `README not read: ${clip(e.message, 120)}`; } }
   const examined = sources.reduce((n, s) => n + s.candidates.length, 0);
-  let cards = [], missing = [], incomplete = false, modelStop = null;
+  let cards = [], missing = [], incompleteN = 0, modelStop = null;
   if (cands.length) {
     const ctx = { tags: [...new Set(D.flatMap((d) => (Array.isArray(d[6]) ? d[6] : [])))].sort(), saved: D.map((d) => `${d[1]} (${d[2]})`).slice(0, 80),
       skills: (() => { try { return fs.readdirSync(SKILLS).filter((n) => fs.existsSync(path.join(SKILLS, n, "SKILL.md"))).sort(); } catch { return []; } })() };
-    try {
-      const text = runModel(weeklyPrompt(cands, ctx), "claude-scout");
-      const m = text.match(new RegExp(`^\\s*${SENTINEL}:\\s*(\\d+)`, "m"));
-      if (!m) incomplete = true;
-      const ans = answerJson(text, "[");
-      const ids = new Set(cands.map((c) => c.id)), good = new Map();
-      const bad = [];
-      if (!incomplete && Array.isArray(ans)) for (const c of ans) { const p = cardProblems(c, ids); if (p.length) bad.push(`${clip(c?.id, 60)}: ${p.join("; ")}`); else if (!good.has(c.id)) good.set(c.id, c); }
-      if (!incomplete && !Array.isArray(ans)) incomplete = true;
-      cards = cands.filter((c) => good.has(c.id)).map((c) => ({ cand: c, card: good.get(c.id) }));
-      missing = incomplete ? cands.map((c) => ({ id: c.id, why: "the answer did not complete" })) : cands.filter((c) => !good.has(c.id)).map((c) => ({ id: c.id, why: bad.find((b) => b.startsWith(c.id)) || "no card in the answer" }));
-      if (incomplete) cards = [];
-    } catch (e) { if (!(e instanceof Stop)) throw e; modelStop = e; missing = cands.map((c) => ({ id: c.id, why: "not judged: the model did not run" })); }
+    // BATCH finds per model run: an unfinished answer loses only its own batch (retried once, then named), never the others' cards.
+    for (let i = 0; i < cands.length; i += BATCH) {
+      const batch = cands.slice(i, i + BATCH), owe = (why) => missing.push(...batch.map((c) => ({ id: c.id, why })));
+      if (modelStop) { owe("not judged: the model did not run"); continue; } // a runner that is down fails every batch the same way: do not burn hours of timeouts
+      const r = judgeBatch(batch, ctx);
+      if (r.stop) { modelStop = r.stop; owe("not judged: the model did not run"); }
+      else if (r.incomplete) { incompleteN++; owe("the answer did not complete"); }
+      else for (const c of batch) { if (r.good.has(c.id)) cards.push({ cand: c, card: r.good.get(c.id) }); else missing.push({ id: c.id, why: r.bad.find((b) => b.startsWith(c.id)) || "no card in the answer" }); }
+    }
   }
   // The page's own card shape (index.html: [id, title, verdict, offers, why, apply, tags[], effort, status, sources, read]).
   const shaped = cards.map(({ cand, card }) => [slug(cand.id), clip(card.title, 160), card.verdict, clip(card.offers, 1200), clip(card.why, 1200), clip(card.apply, 1200),
@@ -289,26 +304,25 @@ async function weekly() {
   // Record: the cards first, with every earlier card still waiting for the page; then a source's cursor moves, only when
   // it was read and none of its finds is still owed. A cut between the two lists a find twice, never loses it.
   const owed = new Set(missing.map((x) => x.id)), listed = [...shaped, ...waiting];
-  if (!incomplete) {
-    if (listed.length) writeAtomic(cardsFile, `${JSON.stringify(listed, null, 1)}\n`); else fs.rmSync(cardsFile, { force: true });
-    for (const s of sources) if (s.ok && !s.candidates.some((c) => owed.has(c.id))) cursors[s.id] = started;
-    writeAtomic(cursorFile, JSON.stringify(cursors, null, 1));
-  }
+  if (listed.length) writeAtomic(cardsFile, `${JSON.stringify(listed, null, 1)}\n`); else fs.rmSync(cardsFile, { force: true });
+  for (const s of sources) if (s.ok && !s.candidates.some((c) => owed.has(c.id))) cursors[s.id] = started;
+  writeAtomic(cursorFile, JSON.stringify(cursors, null, 1));
   const again = waiting.length ? `, ${waiting.length} from earlier listed again (not on the page yet)` : "";
-  const census = `OUTPUT ${shaped.length} cards${again}: ${examined} finds examined, ${dropped} already known, ${cands.length} judged${under.length ? `, ${under.length} under the bar` : ""}, ${missing.length} not judged, ${unread.length} of ${sources.length} sources not read`;
-  const L = [`# Claude scout — ${DAY}`, "", `Result: ${!unread.length && !missing.length && !incomplete && !modelStop ? "complete" : "INCOMPLETE"} — ${census.replace(/^OUTPUT /, "")}.`,
-    `Cards for the Saved Links Review page: ${incomplete ? (waiting.length ? path.join(OUT, before.file) : "none") : listed.length ? cardsFile : "none"} (the page's card shape; the coordinator publishes them, each with its id unchanged: a card whose id or repo is not on ${SAVED} is listed again next run).`, "", "## Cards"];
+  const census = `OUTPUT ${shaped.length} cards${again}: ${examined} finds examined, ${dropped} already known${repeats ? `, ${repeats} repeated` : ""}, ${cands.length - missing.length} judged${under.length ? `, ${under.length} under the bar` : ""}, ${missing.length} not judged, ${unread.length} of ${sources.length} sources not read`;
+  const L = [`# Claude scout — ${DAY}`, "", `Result: ${!unread.length && !missing.length && !modelStop ? "complete" : "INCOMPLETE"} — ${census.replace(/^OUTPUT /, "")}.`,
+    `Cards for the Saved Links Review page: ${listed.length ? cardsFile : "none"} (the page's card shape; the coordinator publishes them, each with its id unchanged: a card whose id or repo is not on ${SAVED} is listed again next run).`, "", "## Cards"];
   L.push(...(cards.length ? cards.map(({ cand, card }) => `### ${card.title} — ${card.verdict.toUpperCase()}\n- Source: ${cand.url}\n- What it offers: ${card.offers}\n- Why: ${card.why}\n- How we apply it: ${card.apply}\n- Tags: ${card.tags.join(", ")} · Effort ${card.effort}`) : ["- none"]));
   if (waiting.length) L.push("", "## Listed again (carded by an earlier run, not on the page yet)", ...waiting.map((c) => `- ${c[1]} (${c[2]}) ${c[9]?.[0]?.[1] || ""} — id ${c[0]}`));
   L.push("", "## Sources", ...sources.map((s) => `- ${s.label}: ${s.ok ? `${s.candidates.length} find(s)` : `not read: ${s.why}`}`));
   if (missing.length) L.push("", "## Not judged (the next run judges these)", ...missing.map((x) => `- ${x.id}: ${x.why}`));
   if (under.length) L.push("", `## Under the bar (past the ${cands.length} with most stars; not carded)`, ...under.map((c) => `- ${c.title} (${c.stars}★) ${c.url}`));
-  L.push("", census, !unread.length && !missing.length && !incomplete && !modelStop ? `${SENTINEL}: ${shaped.length} cards` : `CLAUDE-SCOUT-INCOMPLETE: ${shaped.length} cards`, "");
+  L.push("", census, !unread.length && !missing.length && !modelStop ? `${SENTINEL}: ${shaped.length} cards` : `CLAUDE-SCOUT-INCOMPLETE: ${shaped.length} cards`, "");
   writeAtomic(md, L.join("\n"));
   console.log(census); console.log(`report: ${md}`);
   if (modelStop) throw Object.assign(modelStop, { report: md, census });
-  if (incomplete) throw Object.assign(new Stop(9, "SCOUT_DID_NOT_COMPLETE", `the model's answer had no ${SENTINEL} line or no card list; no cursor moved, the next run judges all ${cands.length} again`), { report: md, census });
+  if (incompleteN) throw Object.assign(new Stop(9, "SCOUT_DID_NOT_COMPLETE", `${incompleteN} batch(es) of ${Math.ceil(cands.length / BATCH)} had no ${SENTINEL} line or no card list, twice; ${missing.length} of ${cands.length} finds are not judged, their sources' cursors stay, the next run judges them`), { report: md, census });
   if (!examined && unread.length) throw Object.assign(new Stop(75, "NOTHING_READ", `none of the ${sources.length} sources could be read: ${unread.map((s) => s.label).join(", ")}`), { report: md, census });
+  if (cands.length && !shaped.length) throw Object.assign(new Stop(75, "ZERO_CARDS", `${cands.length} new finds were judged and not one came back as a good card (${missing.length} not carded); the next run judges them again`), { report: md, census });
   if (missing.length) throw Object.assign(new Stop(75, "CARDS_MISSING", `${missing.length} of ${cands.length} finds have no good card; the next run judges them`), { report: md, census });
   if (unread.length) throw Object.assign(new Stop(75, "SOURCES_UNREAD", `${unread.length} of ${sources.length} sources not read (${unread.map((s) => s.label).join(", ")}); their cursors stay, so the next run reads the gap`), { report: md, census });
   return 0;

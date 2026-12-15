@@ -145,15 +145,34 @@ export async function liveClaimProblems(text, { list = offers(), proofs = readPr
 
 const sh = (cmd, args, cwd) => { try { return execFileSync(cmd, args, { cwd, encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
 
-// The checkouts I work in: the session's own folder (when it is a git checkout) and each ~/GitHub/.wt-* worktree
-// touched in the last 12 hours (its git index changed), so an old worktree another session left never blocks this one.
+// The checkouts I work in: the session's own folder (when it is a git checkout) and each ~/GitHub/.wt-* worktree THIS
+// session worked in (one it created with git worktree add, or a file it edited or wrote there) that changed in the last 12 hours. Another
+// session's worktree never blocks this one, even when its name appears in this conversation (her catch 15 Dec 2026: three
+// other sessions' worktrees sent a WKYS reply back, and she saw the whole reply twice).
 const RECENT_MS = 12 * 3600e3;
+const WT = /\/GitHub\/(\.wt-[A-Za-z0-9._-]+)/;
+export function sessionWorktrees(jsonl) {
+  const names = new Set();
+  const add = (p) => { const m = WT.exec(String(p || '')); if (m) names.add(m[1]); };
+  for (const line of String(jsonl || '').split('\n')) {
+    let o; try { o = JSON.parse(line); } catch { continue; }
+    if (o.type !== 'assistant') continue;
+    for (const c of o.message?.content || []) {
+      if (c.type !== 'tool_use') continue;
+      if (/^(Edit|Write|NotebookEdit|MultiEdit)$/.test(c.name)) add(c.input?.file_path || c.input?.notebook_path);
+      // A folder it only cd'd into or read is not its own: an earlier read-only look at another session's worktree
+      // made that worktree look like this session's (15 Dec 2026).
+      if (c.name === 'Bash') for (const m of String(c.input?.command || '').matchAll(/git(?:\s+-C\s+\S+)?\s+worktree\s+add\s+(?:-\S+\s+)*(\S+)/g)) add(m[1].replace(/^~/, '/~'));
+    }
+  }
+  return names;
+}
 const touchedRecently = (d) => { const g = sh('git', ['rev-parse', '--absolute-git-dir'], d); try { return g && Date.now() - statSync(join(g, 'index')).mtimeMs < RECENT_MS; } catch { return false; } };
-export function readState(cwd) {
+export function readState(cwd, mine = null) {
   const dirs = [];
   if (cwd && sh('git', ['rev-parse', '--is-inside-work-tree'], cwd) === 'true') dirs.push(sh('git', ['rev-parse', '--show-toplevel'], cwd));
   const gh = join(homedir(), 'GitHub');
-  try { for (const d of readdirSync(gh)) if (d.startsWith('.wt-') && touchedRecently(join(gh, d))) dirs.push(join(gh, d)); } catch {}
+  try { for (const d of readdirSync(gh)) if (d.startsWith('.wt-') && (!mine || mine.has(d)) && touchedRecently(join(gh, d))) dirs.push(join(gh, d)); } catch {}
   const unsaved = [], red = [];
   for (const d of [...new Set(dirs.filter(Boolean))]) { const st = sh('git', ['status', '--short'], d); if (st) unsaved.push(d); }
   if (dirs[0] && cwd) {
@@ -195,6 +214,10 @@ async function selfTest() {
   ok(doneProblems('Reading now.\n✅ nothing needed from you', { unsaved: ['/x'], red: [] }).length === 0, 'the last-line ✅ alone is not a done claim');
   ok(doneProblems('PR #9 landed. Still building: .wt-noelle-launch (Noelle builder).\n✅ nothing needed from you', { unsaved: ['/Users/q/GitHub/.wt-noelle-launch'], red: [] }).length === 0, 'a dirty worktree the reply names is accounted for');
   ok(doneProblems('boss-os #852 landed.\n✅ nothing needed from you', { unsaved: ['/Users/q/GitHub/boss-os'], red: [] })[0]?.startsWith('DONE_UNSAVED'), 'a repo name in passing does not excuse its dirty main checkout');
+  { const tr = [JSON.stringify({ type: 'user', cwd: '/Users/q/GitHub/.wt-looked' }), JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'git fetch && git worktree add -q ~/GitHub/.wt-mine -b x origin/main' } }, { type: 'tool_use', name: 'Edit', input: { file_path: '/Users/q/GitHub/.wt-edited/a.js' } }, { type: 'tool_use', name: 'Bash', input: { command: 'git -C ~/GitHub/.wt-theirs status' } }, { type: 'text', text: '/Users/q/GitHub/.wt-named belongs to another session' }] } })].join('\n');
+    const mine = sessionWorktrees(tr);
+    ok(mine.has('.wt-mine') && mine.has('.wt-edited'), 'a worktree this session created or edited a file in is its own');
+    ok(!mine.has('.wt-theirs') && !mine.has('.wt-named') && !mine.has('.wt-looked'), "another session's worktree that this session only looked at or named never counts as its own"); }
   ok(doneProblems('PR #9 landed. Still building: .wt-noelle-launch.\n✅ nothing needed from you', { unsaved: ['/Users/q/GitHub/.wt-noelle-launch', '/Users/q/GitHub/.wt-other'], red: [] })[0]?.includes('.wt-other'), 'an unnamed dirty worktree still stops the reply');
   // LIVE_CLAIM (her words 10 Dec 2026). A fixed map, proof list, clock and judge: no network, no model, no ~/GitHub.
   const list = [{ name: 'SPRY AI Blueprint', unit: 'we-keep-you-spry', aliases: ['WKYS', 'We Keep You Spry', 'SPRY AI Blueprint'] }, { name: 'KeepMyProof Plus', unit: 'keepmyproof', aliases: ['KeepMyProof', 'KMP'] }];
@@ -269,15 +292,16 @@ else {
   if (input.agent_id || /(^|[\\/])subagents[\\/]/.test(String(input.transcript_path || ''))) process.exit(0);
   // Codex's Stop hook, and ai-run's agy bridge (ai-run-gates.mjs), hand the answer itself; Claude hands its transcript.
   let reply = typeof input.last_assistant_message === 'string' ? input.last_assistant_message : null;
-  if (reply === null) { let tr = ''; try { tr = readFileSync(input.transcript_path, 'utf8'); } catch { process.exit(0); } reply = lastReply(tr); }
+  let tr = null;
+  if (reply === null) { try { tr = readFileSync(input.transcript_path, 'utf8'); } catch { process.exit(0); } reply = lastReply(tr); }
   const live = await liveClaimProblems(reply);
   // soft: one send-back, then through (stop_hook_active). LIVE_CLAIM is hard: refused every time until fixed.
   // REPLY_CHECK_HARD_ONLY=1 (ai-run sets it on every model it starts): a job's answer is parsed by its caller (JSON, an
   // email body), so the soft checks on how a reply to HER reads (last line, ids, done-while-unsaved) never send it back;
   // the hard check (LIVE_CLAIM) still refuses (coordinator's review of seq-bin #310, 11 Dec 2026).
   const hardOnly = process.env.REPLY_CHECK_HARD_ONLY === '1';
-  const soft = input.stop_hook_active || hardOnly ? [] : [...problems(reply), ...(claimsDone(reply) ? doneProblems(reply, readState(input.cwd)) : []), ...live.soft];
+  const soft = input.stop_hook_active || hardOnly ? [] : [...problems(reply), ...(claimsDone(reply) ? doneProblems(reply, readState(input.cwd, tr === null ? null : sessionWorktrees(tr))) : []), ...live.soft];
   const p = [...live.hard, ...soft];
-  if (p.length) process.stdout.write(JSON.stringify({ decision: 'block', reason: `reply-check (rules registry${live.hard.length ? ', LIVE_CLAIM is hard' : ', soft'}): ${p.join(' ')} Fix the reply and send it again.` }));
+  if (p.length) process.stdout.write(JSON.stringify({ decision: 'block', reason: `reply-check (rules registry${live.hard.length ? ', LIVE_CLAIM is hard' : ', soft'}): ${p.join(' ')} ${live.hard.length ? 'Fix the reply and send it again.' : 'She has already seen the reply: send only the one or two lines that fix it, never the whole reply again.'}` }));
   process.exit(0);
 }

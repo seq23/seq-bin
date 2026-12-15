@@ -321,7 +321,8 @@ RB="$HERE/../RUNBOOK.md"
 REAL_DIR="$(grep -m1 '^LOGS=' "$WB" | sed -E 's/.*:-\$HOME\/([^}]*)}.*/\1/')"   # Library/Logs/whats-broken, read from whats-broken itself
 SWEEP_SUB="$(grep -m1 'CI_SWEEP_LOG_DIR="\$LOGS/' "$WB" | sed -E 's/.*CI_SWEEP_LOG_DIR="\$LOGS\/([^"]*)".*/\1/')"
 check "the real sweep folder is read from whats-broken, not typed here" [ "$REAL_DIR/$SWEEP_SUB" = "Library/Logs/whats-broken/sweep" ]
-check "the RUNBOOK names that folder's latest.log" grep -q "~/$REAL_DIR/$SWEEP_SUB/latest.log" "$RB"
+TILDE='~'
+check "the RUNBOOK names that folder's latest.log" grep -qF "$TILDE/$REAL_DIR/$SWEEP_SUB/latest.log" "$RB"
 check "the RUNBOOK says the old ci-sweep folder is retired" eval 'grep -q "Logs/ci-sweep/.* retired" "$RB"'
 check "the folder the RUNBOOK names is not the retired default of ci-sweep.sh" eval '! grep -q "~/Library/Logs/ci-sweep/latest.log" "$RB"'
 

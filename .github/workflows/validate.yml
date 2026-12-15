@@ -401,7 +401,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install rclone
-        run: command -v rclone >/dev/null || brew install rclone
+        # rclone's own build, not brew: on the Intel pool `brew install` ran past the 10-minute cap (14 Dec 2026).
+        run: |
+          command -v rclone >/dev/null && exit 0
+          arch=$([ "$(uname -m)" = arm64 ] && echo arm64 || echo amd64)
+          curl -fsSL "https://downloads.rclone.org/rclone-current-osx-$arch.zip" -o /tmp/rclone.zip
+          unzip -q /tmp/rclone.zip -d /tmp/rclone && sudo install -m 0755 /tmp/rclone/rclone-*/rclone /usr/local/bin/rclone
+          rclone version | head -1
       - name: mac-snapshot builds, verifies, restores and never logs a secret
         run: ./tests/test-mac-snapshot.sh
       - name: the monthly restore drill proves each backup reads, and names the one that does not

@@ -253,9 +253,15 @@ export const overlap = (line, pool) => { const t = [...new Set(toks(line))]; if 
 const humanText = (o) => {
   if (!o || o.type !== 'user' || !o.message || o.isMeta || o.isCompactSummary) return null;
   const c = o.message.content;
-  if (typeof c === 'string') return c;
-  if (Array.isArray(c) && c.some((x) => x && x.type === 'text') && !c.some((x) => x && x.type === 'tool_result')) return c.filter((x) => x.type === 'text').map((x) => x.text).join('\n');
-  return null;
+  let t = null;
+  if (typeof c === 'string') t = c;
+  else if (Array.isArray(c) && c.some((x) => x && x.type === 'text') && !c.some((x) => x && x.type === 'tool_result')) t = c.filter((x) => x.type === 'text').map((x) => x.text).join('\n');
+  if (t === null) return null;
+  // Harness entries are not her: background-task notices, slash-command echoes and their output, system reminders and
+  // interrupt marks. Counting them as her messages cut the look-back short and refused launches whose five lines were
+  // in chat (15 Dec 2026: "why dont u fix the builder set up bug and relaunch your help").
+  const left = t.replace(/<(task-notification|system-reminder|command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat)>[\s\S]*?<\/\1>/g, '').replace(/\[Request interrupted[^\]]*\]/g, '').trim();
+  return left ? t : null;
 };
 // The assistant's chat text since the second-to-last message she typed: this turn, and the one before it (so "here
 // are the five lines" → her "go" → the launch counts). null when the transcript cannot be read (never a pass).
@@ -456,6 +462,9 @@ const selfTest = () => {
   ok(chatProblem(brief, chat) === null, 'the lines shown in chat pass');
   ok(chatProblem(brief, 'Launching the builder now.') !== null, 'a chat without the lines is refused');
   ok(chatProblem(brief, null) !== null, 'an unread chat is refused, never passed');
+  ok(humanText({ type: 'user', message: { content: '<task-notification>\n<task-id>x</task-id>\n</task-notification>' } }) === null, 'a background-task notice is not her message');
+  ok(humanText({ type: 'user', message: { content: '<command-name>/compact</command-name>' } }) === null, 'a slash-command echo is not her message');
+  ok(humanText({ type: 'user', message: { content: [{ type: 'text', text: '<system-reminder>x</system-reminder>\ngo ahead' }] } }) !== null, 'her words beside a reminder still count');
   ok(chatProblem(brief, chat.replace('Entails: shared gate module; brief-gate changes; land reads.', '')) !== null, 'a chat missing ENTAILS is refused');
   ok(readsProblem('expert: one shared module holds every gate | buyer: she never asks whether the POVs ran | lawyer: n/a — internal tooling with no terms') === null, 'full reads pass');
   ok(readsProblem('expert: fine | buyer: ok | lawyer: n/a') !== null, 'thin reads refused');

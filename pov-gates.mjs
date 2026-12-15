@@ -267,10 +267,12 @@ const humanText = (o) => {
 // are the five lines" → her "go" → the launch counts). null when the transcript cannot be read (never a pass).
 export const chatText = (path) => {
   let raw; try { raw = readFileSync(path, 'utf8'); } catch { return null; }
-  const L = raw.split('\n'); const out = []; let humans = 0;
+  const L = raw.split('\n'); const out = []; let humans = 0; let seen = -1;
   for (let i = L.length - 1; i >= 0 && humans < 2; i--) {
     let o; try { o = JSON.parse(L[i]); } catch { continue; }
-    if (humanText(o) !== null) { humans++; continue; }
+    // Her messages back to back with no reply between ("ok ho", "*go", 15 Dec 2026) are one turn: count a message only
+    // when some reply text came after it (or it is the newest), so a split message never hides the reply that showed the lines.
+    if (humanText(o) !== null) { if (humans === 0 || out.length > seen) { humans++; seen = out.length; } continue; }
     if (o.type === 'assistant' && o.message && Array.isArray(o.message.content)) for (const x of o.message.content) if (x && x.type === 'text') out.unshift(x.text);
   }
   return out.join('\n');

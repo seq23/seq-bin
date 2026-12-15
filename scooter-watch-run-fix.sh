@@ -2,12 +2,11 @@
 # Runs the partner-tail agent for one event, emails her the report, then releases the fix lock.
 # Launched detached (nohup, disowned) by scooter-watch.sh so a long tail never blocks a tick.
 #
-# 3 Nov 2026 (owner ruling: Codex does the hands-on work, Claude only the brains): the agent is
-# `~/bin/ai-run --role worker` (Codex) in west-peek-os with network on; the state dir is writable to
-# it for the report and fix-log. Its pid goes in $FIXLOCK/claude_pid (the name the watchdog reads);
-# ai-run passes a kill on to Codex. A Codex limit (exit 75) or a Codex that cannot run (69) WAITS:
-# the events are un-tailed so a later tick retries them, $STATE_DIR/codex-wait pauses dispatch for
-# an hour at a time, and she gets ONE email for the wait — never a Claude fallback.
+# 14 Dec 2026, her words: "scooter watch agent should only be using the westpeek login since its for westpeek os and it
+# can always use free models just mask names". The agent is Claude on the West Peek plan token (from West Peek's own
+# vault), no other account and no paid credit. Any named stop (69, 75, 76, 78) WAITS: the events are un-tailed so a
+# later tick retries them, $STATE_DIR/codex-wait pauses dispatch for an hour at a time, and she gets ONE email for the
+# wait, with the partner's asks as a free model read them, names masked (scooter-watch-free-read.mjs).
 #
 # 6 Oct 2026: claude now runs as a background child whose PID is recorded in $FIXLOCK/claude_pid,
 # because the watchdog used to kill THIS wrapper's PID and leave claude running orphaned. The
@@ -20,7 +19,6 @@ FIXLOG="$STATE_DIR/fix-log.md"
 REPO="$HOME/GitHub/west-peek-os"
 REPORT_LOG="$STATE_DIR/report.log"
 
-# 6 Nov 2026, her words: "A partner tail is a Claude Job" — the tail runs on Claude, never Codex.
 # NO BACKGROUND WAITS IN A HEADLESS TAIL (17 Nov 2026, tail-20261117T193151Z, issue west-peek-os#494): the
 # agent backgrounded its build wait, ended its turn on "the background wait will wake me", and idled
 # to the 2h cap with its fix landed but no report, issue or fix-log entry. With background tasks off,
@@ -28,21 +26,25 @@ REPORT_LOG="$STATE_DIR/report.log"
 # 27 Nov 2026 (tail-20261127T222243Z): ai-run's own default cap (3600 s) stopped the tail at 1 h, under
 # the 2 h watchdog it was designed for, with no report. The run gets the watchdog's budget less 5 min,
 # so ai-run stops it cleanly (rc 124) before the watchdog's hard kill.
-# 14 Dec 2026 (her go on all 5 efficiency fixes): dropped AI_RUN_WORKER=claude so partner tails use the
-# normal worker chain (Codex low -> AGY carbon with 30% reserve) instead of draining her Claude seat and paid
-# credit (344 min in 7 days). Capped at 4 runs/day with AI_RUN_NO_CREDIT=1 by default.
 TAIL_SECS="${SCOOTER_WATCH_FIX_CAP:-7200}"; TAIL_SECS=$(( TAIL_SECS > 600 ? TAIL_SECS - 300 : TAIL_SECS ))
-CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 AI_RUN_MAX_SECS="$TAIL_SECS" AI_RUN_MAX_RUNS="${SCOOTER_WATCH_MAX_RUNS:-4}" AI_RUN_NO_CREDIT="${SCOOTER_WATCH_NO_CREDIT:-1}" AI_RUN_ADD_DIRS="$STATE_DIR" AI_RUN_CALLER="scooter-watch-run-fix.sh" \
-  "$AI_RUN" --role worker --cwd "$REPO" --network --out "$TAIL_LOG" -- "$(cat "$PROMPT_FILE")" \
+WP_TOKEN="$(cd "$REPO" 2>/dev/null && node scripts/vault/vault.mjs run -- node -e 'process.stdout.write(process.env.WP_CLAUDE_CODE_OAUTH_TOKEN||"")' 2>/dev/null)"
+if [ -z "$WP_TOKEN" ]; then
+  echo "NAMED STOP [WP_SEAT_TOKEN_MISSING] West Peek's vault gave no Claude plan token; no other account is used" > "$TAIL_LOG"
+  RC=75
+else
+CLAUDE_CODE_OAUTH_TOKEN="$WP_TOKEN" CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 AI_RUN_MAX_SECS="$TAIL_SECS" AI_RUN_MAX_RUNS="${SCOOTER_WATCH_MAX_RUNS:-4}" AI_RUN_NO_CREDIT="${SCOOTER_WATCH_NO_CREDIT:-1}" AI_RUN_ADD_DIRS="$STATE_DIR" AI_RUN_CALLER="scooter-watch-run-fix.sh" \
+  "$AI_RUN" --role brain --cwd "$REPO" --network --out "$TAIL_LOG" -- "$(cat "$PROMPT_FILE")" \
   < /dev/null > /dev/null 2>&1 &
 echo $! > "$FIXLOCK/claude_pid"
 wait $! ; RC=$?
+fi
+unset WP_TOKEN
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) agent exited rc=$RC log=$TAIL_LOG" >> "$REPORT_LOG"
 
 CODEX_WAIT="$STATE_DIR/codex-wait"
-if [ "$RC" -eq 75 ] || [ "$RC" -eq 69 ]; then
+if [ "$RC" -eq 69 ] || [ "$RC" -eq 75 ] || [ "$RC" -eq 76 ] || [ "$RC" -eq 78 ]; then
   STOPLINE="$(grep -o 'NAMED STOP \[[A-Z_]*\].*' "$TAIL_LOG" | tail -1)"
-  [ -n "$STOPLINE" ] || STOPLINE="NAMED STOP [CODEX_UNAVAILABLE] ai-run exited $RC"
+  [ -n "$STOPLINE" ] || STOPLINE="NAMED STOP [TAIL_UNAVAILABLE] ai-run exited $RC"
   FIRST_WAIT=1; [ -f "$CODEX_WAIT" ] && FIRST_WAIT=0
   echo "$STOPLINE" > "$CODEX_WAIT"
   TAILED_FILE="$STATE_DIR/tailed-message-ids.txt"
@@ -52,12 +54,13 @@ if [ "$RC" -eq 75 ] || [ "$RC" -eq 69 ]; then
   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $STOPLINE — events re-queued; dispatch waits" >> "$REPORT_LOG"
   if [ "$FIRST_WAIT" -eq 1 ] && [ -n "$REPORT_FILE" ]; then
     { echo "${SUBJECT:-partner email}"; echo
-      echo "WAITING: Codex could not take this tail — $STOPLINE."
-      echo "Nothing was changed. The email stays queued and is tailed automatically once Codex is back;"
-      echo "it is never handed to Claude. You hear from me again only with the real report."
+      echo "WAITING: the West Peek Claude login could not take this one: $STOPLINE."
+      echo "Nothing was changed. The email stays queued, is tried again every hour, and you hear from me next with the real report."
+      echo; echo "What was asked, as a free model read it with names masked:"
+      (cd "$REPO" 2>/dev/null && node scripts/vault/vault.mjs run -- node "$HOME/bin/scooter-watch-free-read.mjs" "$PROMPT_FILE" 2>/dev/null) || echo "(not read)"
       echo; echo "FRICTION_FIXED: 0"; } > "$REPORT_FILE"
   else
-    REPORT_FILE=""   # told once already; the real report follows when Codex is back
+    REPORT_FILE=""   # told once already; the real report follows when the login is back
   fi
 else
   rm -f "$CODEX_WAIT"
@@ -93,7 +96,7 @@ if [ -n "$REPORT_FILE" ]; then
   fi
   N="$(grep -oE '^FRICTION_FIXED: *[0-9]+' "$REPORT_FILE" | tail -1 | grep -oE '[0-9]+' || true)"
   SUBJ="Partner tail: ${SUBJECT:-partner email} — ${N:-0} fixed"
-  grep -q "^WAITING: Codex" "$REPORT_FILE" && SUBJ="Partner tail: ${SUBJECT:-partner email} — waiting for Codex"
+  grep -q "^WAITING: " "$REPORT_FILE" && SUBJ="Partner tail: ${SUBJECT:-partner email} — waiting for the West Peek login"
   grep -q "INCOMPLETE" "$REPORT_FILE" && SUBJ="Partner tail: ${SUBJECT:-partner email} — INCOMPLETE (killed at the 2h cap)"
   if OUT="$(cd "$REPO" && node scripts/vault/vault.mjs run -- node "$HOME/bin/scooter-watch-report.mjs" "$REPORT_FILE" "$SUBJ" 2>&1)"; then
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $OUT" >> "$REPORT_LOG"

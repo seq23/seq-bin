@@ -50,14 +50,14 @@ the same file. Claude runs are also capped: `AI_RUN_MAX_SECS` (default 3600) and
 - **Codex missing, logged out, or logged in with an API key** (which bills per token — there is no paid OpenAI API, that is money) is `NAMED STOP [CODEX_UNAVAILABLE]`, exit 69.
 - **`--out FILE`** is appended to as the engine prints, so a run a cap kills still leaves its transcript; a kill sent to `ai-run` reaches the engine. Without `--out`, the output is printed when the run ends.
 - **Every run appends one line** to `~/Library/Logs/ai-run.log`: time, role, engine, caller, exit (and the stop, if any). A run that moved to the free API credit appends two: the plan's (`stop=CLAUDE_LIMIT_TO_CREDIT`) and the credit run's (`engine=claude-credit`, with `cost_usd` and `key_source` when it answered; `credit=<why>` when it did not, plus `cost_usd` if claude had started on the key, as the number it reported or `unknown`).
-- **`AI_RUN_WORKER=claude`** runs the worker role on Claude. Besides her manual use, only the partner tail (`scooter-watch-run-fix.sh`) sets it; `tests/test-ai-run.sh` fails if any other tracked file does.
+- **`AI_RUN_WORKER=claude`** runs the worker role on Claude. It is for her manual use only; `tests/test-ai-run.sh` fails if any other tracked file does.
 - **The interface is shared**: boss-os and west-peek-os call `~/bin/ai-run` with exactly these flags. Change them only in all three repos together.
 - **Sentinels are read at line start.** `codex exec` echoes its prompt into the log, and a prompt's sentinel templates are indented, so `grep '^SENTINEL:'` never mistakes the echo for a result.
 
 | Caller | Role | Why |
 |---|---|---|
 | `ci-sweep.sh` | worker (`--cwd ~/GitHub --network`) | Fixes red CI; one Codex run per round, the repos one at a time. |
-| `scooter-watch.sh` → `scooter-watch-run-fix.sh` | worker (`--cwd west-peek-os --network`) | Root-causes and fixes partner friction. |
+| `scooter-watch.sh` → `scooter-watch-run-fix.sh` | brain, on the West Peek plan token only (`--cwd west-peek-os --network`) | Root-causes and fixes partner friction. |
 | `shorts-arm.sh` | worker, then brain | Codex arms the lane; Claude emails her the result (her Gmail is a claude.ai connector Codex cannot reach). |
 | `pnp-listings.sh` | brain — **named exception** | Drives her own Chrome through Claude in Chrome, which only Claude can reach. |
 | `lessons-pass` | brain, bare (`AI_RUN_BARE=1`: no tools), Haiku, 300 s, at most 2 runs a day | Sorts the day's failure lines it is handed and drafts one check line per group; text in, text out, nothing it could write with. |

@@ -228,6 +228,11 @@ reset
 env PATH="$BIN:$PATH" AI_RUN_CREDIT_NOW=1 AI_RUN_CALLER=nightly-job "$ROOT/ai-run" --role brain -- "x" > "$TMP/so" 2>&1; rc=$?
 check "AI_RUN_CREDIT_NOW for any other caller: exit 64 (rc=$rc)" [ "$rc" -eq 64 ]
 check "…and nothing ran" [ "$(calls claude)$(calls npm)" = 00 ]
+reset
+env PATH="$BIN:$PATH" AI_RUN_CREDIT_NOW=1 AI_RUN_NO_CREDIT=1 AI_RUN_CALLER=simone-api "$ROOT/ai-run" --role brain -- "x" > "$TMP/so" 2>&1; rc=$?
+absent "Simone's last step passes the caller gate (not refused as another caller)" grep -qF "for her talk command only" "$TMP/so"
+check "…but still needs the credit allowed: exit 64 (rc=$rc)" [ "$rc" -eq 64 ]
+check "…and nothing ran" [ "$(calls claude)$(calls npm)" = 00 ]
 setters="$(cd "$ROOT" && git ls-files 2>/dev/null | grep -vxE 'ai-run|talk|tests/test-talk.sh|README.md|docs/.*' | while IFS= read -r f; do [ -f "$f" ] && grep -lE 'AI_RUN_CREDIT_NOW=' "$f"; done)"
 check "no tracked job sets AI_RUN_CREDIT_NOW (found: ${setters:-none})" [ -z "$setters" ]
 

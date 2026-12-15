@@ -116,7 +116,9 @@
 #   AI_RUN_TEST_PLAN_LIMITED=1   TEST ONLY: the plan is not asked and is treated as limited, so the
 #                          credit path runs. Refused (exit 64, NAMED STOP [TEST_ONLY]) unless AI_RUN_CALLER
 #                          starts with `test-`.
-#   AI_RUN_CREDIT_NOW=1    HER `talk` command only (AI_RUN_CALLER=talk, or test-*): the plan is not asked; the
+#   AI_RUN_CREDIT_NOW=1    HER `talk` command, and Simone's last step (AI_RUN_CALLER=simone-api: her ruling 14 Dec 2026,
+#                          "claude agy cdx gemini free cloudflare openrouter claude api", reached only after Simone's
+#                          own walk of every plan and free lane failed), or test-*: the plan is not asked; the
 #                          prompt runs once on the free API credit. When it does not answer: exit 76 and
 #                          NAMED STOP [CREDIT_STOP] the free API credit did not answer: <why>. Any other caller: exit 64.
 #   AI_RUN_LIVE=<file>     with AI_RUN_CREDIT_NOW: the credit run's event stream, the key's value replaced, is
@@ -439,7 +441,7 @@ fi
 CREDIT_NOW=0 LIVE=""
 if [ -n "${AI_RUN_CREDIT_NOW:-}" ]; then
   case "${AI_RUN_CALLER:-}" in
-    talk|test-*) CREDIT_NOW=1 ;;
+    talk|simone-api|test-*) CREDIT_NOW=1 ;;
     *) echo "NAMED STOP [CREDIT_NOW_ONLY] AI_RUN_CREDIT_NOW is for her talk command only (AI_RUN_CALLER=talk); nothing ran."
        log_line 64 CREDIT_NOW_ONLY; exit 64 ;;
   esac

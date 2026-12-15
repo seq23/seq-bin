@@ -10,7 +10,7 @@
 # left out or a model limit is 75, an unread input is named, one issue is filed every quarter, and no skill file changes.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"; CS="${CS_UNDER_TEST:-$HERE/claude-scout}"
-W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
+W="${KEEP_W:-$(mktemp -d)}"; [ -n "${KEEP_W:-}" ] || trap 'rm -rf "$W"' EXIT
 fails=0; passes=0
 check() { local label="$1"; shift; if "$@"; then passes=$((passes+1)); else echo "  FAIL $label"; fails=$((fails+1)); fi; }
 has() { grep -qF -- "$2" "$1"; }
@@ -79,6 +79,8 @@ cat > "$W/bin/ai-run" <<'A'
 const fs = require("fs"), S = process.env.FAKE_STORE, mode = process.env.FAKE_AI || "ok";
 const prompt = fs.readFileSync(0, "utf8"); fs.writeFileSync(S + "/prompt", prompt); fs.appendFileSync(S + "/calls", "x\n");
 fs.appendFileSync(S + "/how", `args=${process.argv.slice(2).join(" ")} caller=${process.env.AI_RUN_CALLER} bare=${process.env.AI_RUN_BARE} nocredit=${process.env.AI_RUN_NO_CREDIT} mcp=${process.env.AI_RUN_MCP} key=${process.env.ANTHROPIC_API_KEY || ""} cl=${process.env.AI_RUN_CLAUDE_ARGS || ""} cwd=${process.cwd()}\n`);
+const nth = fs.readFileSync(S + "/calls", "utf8").split("\n").filter(Boolean).length; // which model run this is: 1, 2, 3 ...
+if (mode === "b2limit" && nth >= 2) { console.log("NAMED STOP [CLAUDE_LIMIT] resets 9pm"); process.exit(76); }
 if (mode === "fail") { console.log("NAMED STOP [CLAUDE_LIMIT] resets 9pm"); process.exit(76); }
 if (/OUR SKILLS/.test(prompt)) {
   const names = [...prompt.matchAll(/^- ([a-z-]+) \(/gm)].map((m) => m[1]);
@@ -92,8 +94,10 @@ const finds = JSON.parse(prompt.match(/```json\n([\s\S]*?)```/)[1]);
 let cards = finds.map((f) => ({ id: f.id, title: "T " + f.title, verdict: "watch", offers: "offers a useful thing for agents", why: "why it matters to us is clear", apply: "applies to Boss OS and the agents", tags: ["Agents"], effort: "S" }));
 if (mode === "drop1") cards = cards.slice(1);
 if (mode === "badverdict") cards[0].verdict = "adopt";
+if (mode === "wrongids") cards = cards.map((c) => ({ ...c, id: "not-a-find-" + c.id }));
+const noEnd = (mode === "b2fail" && (nth === 2 || nth === 3)) || (mode === "b2retry" && nth === 2);
 console.log("Here are the cards.\n```json\n" + JSON.stringify(cards) + "\n```");
-if (mode !== "nosentinel") console.log(`CLAUDE-SCOUT-COMPLETE: ${cards.length} cards`);
+if (mode !== "nosentinel" && !noEnd) console.log(`CLAUDE-SCOUT-COMPLETE: ${cards.length} cards`);
 A
 chmod +x "$W/bin/gh" "$W/bin/ai-run"
 
@@ -215,7 +219,8 @@ FAKE_AI=nosentinel scout nosent
 check "no completion line is exit 9" eq "$(rc nosent)" 9
 check "named SCOUT_DID_NOT_COMPLETE" has "$W/nosent.out" "NAMED STOP [SCOUT_DID_NOT_COMPLETE]"
 check "no cards file from an incomplete answer" test ! -f "$W/out-nosent/$DAY.cards.json"
-check "no cursor moved" test ! -f "$W/state-nosent/cursors.json"
+check "no cursor moved" eq "$(cat "$W/state-nosent/cursors.json" | tr -d ' \n')" "{}"
+check "an answer with no completion line is tried once more, then named (2 runs for 1 batch)" eq "$(calls nosent)" 2
 
 # --- the model is out (plan limit): 75, never 0 ---
 FAKE_AI=fail scout limit
@@ -243,6 +248,34 @@ sed 's/"maxCandidates": 30/"maxCandidates": 4/' "$W/config.json" > "$W/config4.j
 CFG="$W/config4.json" scout bar
 check "past maxCandidates is listed under the bar, not carded" has "$W/out-bar/$DAY.md" "## Under the bar"
 check "4 cards at a bar of 4" eq "$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).length)' "$W/out-bar/$DAY.cards.json")" 4
+
+# --- batches: 50 new finds at a bar of 60 go to the model 20, 20, 10 at a time; one lost batch never loses the others' cards ---
+{ printf '{"total_count":48,"items":[%s,%s' "$(repo known/saved 900 dup)" "$(repo anthropics/new-kit 40 'A new kit')"; for i in $(seq 1 46); do printf ','; repo "many/pack$i" $((1000 - i)) "pack $i"; done; printf ']}'; } > "$W/fx/search.big"
+cp "$W/fx/search.json" "$W/fx/search.small"; cp "$W/fx/search.big" "$W/fx/search.json"
+sed 's/"maxCandidates": 30/"maxCandidates": 60/' "$W/config.json" > "$W/config60.json"
+prompt_finds() { node -e 'const p=require("fs").readFileSync(process.argv[1],"utf8");console.log(JSON.parse(p.match(/```json\n([\s\S]*?)```/)[1]).length)' "$1"; }
+CFG="$W/config60.json" scout big
+check "50 new finds: 3 model runs (20, 20, 10), exit 0" eq "$(rc big):$(calls big)" "0:3"
+check "every find has a card: 50 cards" eq "$(ncards "$W/out-big/$DAY.cards.json")" 50
+check "the last batch is the remainder (10 finds)" eq "$(prompt_finds "$W/big/prompt")" 10
+check "counts add up: examined = known + repeated + judged + under the bar + not judged, and cards = judged" eq "$(node -e 'const t=require("fs").readFileSync(process.argv[1],"utf8");const n=(re)=>+((t.match(re)||[0,0])[1]);const ex=n(/(\d+) finds examined/),k=n(/(\d+) already known/),rp=n(/(\d+) repeated/),j=n(/(\d+) judged/),u=n(/(\d+) under the bar/),m=n(/(\d+) not judged/),c=n(/OUTPUT (\d+) cards/);console.log(ex===k+rp+j+u+m&&c===j&&ex>0?"ok":"bad:"+ex+"="+k+"+"+rp+"+"+j+"+"+u+"+"+m)' "$W/big.out")" ok
+check "a find that two sources report is counted once and named repeated" has "$W/big.out" "repeated"
+CFG="$W/config60.json" FAKE_AI=b2fail scout b2fail
+check "batch 2 never completes (tried twice): its 20 finds are owed, the other 30 keep their cards, exit 9" eq "$(rc b2fail):$(calls b2fail):$(ncards "$W/out-b2fail/$DAY.cards.json")" "9:4:30"
+check "named SCOUT_DID_NOT_COMPLETE with the owed count" has "$W/b2fail.out" "1 batch(es) of 3 had no CLAUDE-SCOUT-COMPLETE line"
+check "the report names each owed find with its reason" eq "$(grep -c ': the answer did not complete' "$W/out-b2fail/$DAY.md")" 20
+check "census: 30 judged, 20 not judged" has "$W/b2fail.out" "30 judged, 20 not judged"
+check "sources whose finds are owed keep their cursor" eq "$(grep -c 'search:claude skills' "$W/state-b2fail/cursors.json")" 0
+CFG="$W/config60.json" FAKE_AI=b2retry scout b2retry
+check "an unfinished batch that finishes on its one retry costs nothing: 50 cards, exit 0, 4 runs" eq "$(rc b2retry):$(calls b2retry):$(ncards "$W/out-b2retry/$DAY.cards.json")" "0:4:50"
+CFG="$W/config60.json" FAKE_AI=b2limit scout b2limit
+check "the plan runs out in batch 2: batch 1's 20 cards kept, exit 75, no run for batch 3 (3 runs)" eq "$(rc b2limit):$(calls b2limit):$(ncards "$W/out-b2limit/$DAY.cards.json")" "75:3:20"
+check "named MODEL_UNAVAILABLE and the 30 owed finds are in the report" eq "$(grep -c 'NAMED STOP \[MODEL_UNAVAILABLE\]' "$W/b2limit.out"):$(grep -c ': not judged: the model did not run' "$W/out-b2limit/$DAY.md")" "1:30"
+# 13 Dec 2026: 76 finds, 0 cards. Finds went to the model and not one came back as a card: a named stop, never a quiet 0.
+CFG="$W/config60.json" FAKE_AI=wrongids scout zero
+check "finds judged and 0 cards is exit 75 ZERO_CARDS" eq "$(rc zero):$(grep -c 'NAMED STOP \[ZERO_CARDS\]' "$W/zero.out")" "75:1"
+check "ZERO_CARDS files an issue" has "$W/zero/gh.issues" "ZERO_CARDS"
+cp "$W/fx/search.small" "$W/fx/search.json"
 
 # --- quarterly ---
 before="$(find "$W/skills" -type f -exec shasum {} + | sort | shasum)"

@@ -168,9 +168,12 @@ export function sessionWorktrees(jsonl) {
   return names;
 }
 const touchedRecently = (d) => { const g = sh('git', ['rev-parse', '--absolute-git-dir'], d); try { return g && Date.now() - statSync(join(g, 'index')).mtimeMs < RECENT_MS; } catch { return false; } };
+// The shell's folder counts only when it is not another session's worktree: a read-only `cd` into one carries the
+// shell there, and its unsaved files then stopped every done reply (15 Dec 2026, .wt-wkys-three-strikes).
+export const cwdIsMine = (top, mine) => { const m = WT.exec(String(top || '') + '/'); return !m || !mine || mine.has(m[1]); };
 export function readState(cwd, mine = null) {
   const dirs = [];
-  if (cwd && sh('git', ['rev-parse', '--is-inside-work-tree'], cwd) === 'true') dirs.push(sh('git', ['rev-parse', '--show-toplevel'], cwd));
+  if (cwd && sh('git', ['rev-parse', '--is-inside-work-tree'], cwd) === 'true') { const top = sh('git', ['rev-parse', '--show-toplevel'], cwd); if (cwdIsMine(top, mine)) dirs.push(top); }
   const gh = join(homedir(), 'GitHub');
   try { for (const d of readdirSync(gh)) if (d.startsWith('.wt-') && (!mine || mine.has(d)) && touchedRecently(join(gh, d))) dirs.push(join(gh, d)); } catch {}
   const unsaved = [], red = [];
@@ -218,6 +221,7 @@ async function selfTest() {
     const mine = sessionWorktrees(tr);
     ok(mine.has('.wt-mine') && mine.has('.wt-edited'), 'a worktree this session created or edited a file in is its own');
     ok(!mine.has('.wt-theirs') && !mine.has('.wt-named') && !mine.has('.wt-looked'), "another session's worktree that this session only looked at or named never counts as its own"); }
+  ok(!cwdIsMine('/Users/q/GitHub/.wt-theirs', new Set(['.wt-mine'])) && cwdIsMine('/Users/q/GitHub/.wt-mine', new Set(['.wt-mine'])) && cwdIsMine('/Users/q/GitHub/boss-os', new Set()), "the shell's folder counts unless it is another session's worktree");
   ok(doneProblems('PR #9 landed. Still building: .wt-noelle-launch.\n✅ nothing needed from you', { unsaved: ['/Users/q/GitHub/.wt-noelle-launch', '/Users/q/GitHub/.wt-other'], red: [] })[0]?.includes('.wt-other'), 'an unnamed dirty worktree still stops the reply');
   // LIVE_CLAIM (her words 10 Dec 2026). A fixed map, proof list, clock and judge: no network, no model, no ~/GitHub.
   const list = [{ name: 'SPRY AI Blueprint', unit: 'we-keep-you-spry', aliases: ['WKYS', 'We Keep You Spry', 'SPRY AI Blueprint'] }, { name: 'KeepMyProof Plus', unit: 'keepmyproof', aliases: ['KeepMyProof', 'KMP'] }];

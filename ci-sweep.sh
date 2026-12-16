@@ -12,11 +12,11 @@
 #     hands its carryover (state/carryover-next.md) to the next night's run. A run the Mac's sleep cut off is
 #     MAIN-RED-INTERRUPTED and is likewise picked up the next night (resume-on-wake was retired 4 Dec 2026;
 #     CI_SWEEP_RESUME_FROM below is kept only as an engine input with no scheduled caller).
-#   · CODEX DOES THE FIXING (owner ruling, 3 Nov 2026: "after today we need to default
-#     OpenAI and Claude just be the brains"). Every round is ONE `~/bin/ai-run --role
+#   · ONE WORKER DOES THE FIXING, CLAUDE FIRST (her rulings 15 and 16 Dec 2026: Claude before Codex for builds;
+#     no coding job defaults to Codex). Every round is ONE `~/bin/ai-run --role
 #     worker --routine --cwd ~/GitHub --network` run. ai-run walks her model plan (boss-os chains.json, kind 2
-#     "hard but internal"; the log's "worker:" line prints it, every fall logged); as a routine run it
-#     waits for a Codex reset due within 24 hours instead of spending Claude. This script has no hand-off of
+#     "hard but internal": Claude's plan seat, then Codex, then agy; the log's "worker:" line prints it, every fall
+#     logged). The routine wait for a Codex reset only bites where a plan puts Codex ahead of Claude. This script has no hand-off of
 #     its own. No lane able to work ends the run MAIN-RED-UNFINISHED with ai-run's NAMED STOP.
 #   · A repo only she can unblock (a credential, an account setting, a genuine
 #     product decision) is PARKED — for that repo only. The run keeps going on
@@ -25,7 +25,7 @@
 #     progress: a red lane went away, or a red lane's failure signature changed (a
 #     new root cause surfaced). The run stops when the fleet is green, after
 #     NO_PROGRESS_LIMIT consecutive rounds that moved nothing (STUCK), or at the
-#     3h30 budget. Each round is a fresh Codex run, briefed by the carryover (the
+#     3h30 budget. Each round is a fresh worker run, briefed by the carryover (the
 #     red lanes from GitHub, what was landed by hand, what waits, what is parked) — the brief is the memory.
 #   · THE SWEEP MERGES NOTHING (13 Dec 2026, seq-bin 304). `land` needs the written
 #     reads of a person who read the diff (11 Dec 2026), so every land this script
@@ -1386,7 +1386,7 @@ Skip these repos before any repo-specific read, dispatch, or worktree creation, 
 $ROUND_PROMPT"
   fi
 
-  # ONE CODEX RUN PER ROUND, through ai-run (owner ruling 3 Nov 2026). --out writes the
+  # ONE WORKER RUN PER ROUND, through ai-run (Claude first since 15 Dec 2026). --out writes the
   # round log line by line as it happens, so a capped round still leaves its transcript
   # (2026-09-20: two capped rounds once left two 0-byte logs). GNU timeout puts itself in
   # a NEW process group, so killing the body's group never reached a round (26 Sep 2026);

@@ -13,8 +13,8 @@ wrote a note for every problem (~/Work/tasks/engfix-*.md, livefix-*.md) and noth
 ONE NIGHT. 1. Read the open notes: a live failure first, then an engineering FAIL, then a proof nobody could read; newest
 first in each. Left alone, and counted: a repo in night-repair.json skip_repos, a business the map says is paused or
 parked, a note someone is on (line 1 no longer STATUS: TODO), a note an open PR already names.
-2. Each note gets its own worktree and ONE worker: `ai-run --role worker` on the model plan's worker lanes, Codex then
-Antigravity (AI_RUN_NO_CLAUDE_SEAT=1: never her Claude seat or the API credit; Antigravity keeps the plan's 30% weekly reserve). It rechecks the finding first, then fixes it and commits.
+2. Each note gets its own worktree and ONE worker: `ai-run --role worker` on the model plan's worker lanes in the plan's own order,
+minus her Claude seat (AI_RUN_NO_CLAUDE_SEAT=1: never her Claude seat or the API credit; Antigravity keeps the plan's 30% weekly reserve). It rechecks the finding first, then fixes it and commits.
 3. This script, never the worker, pushes and opens the PR, reads its checks, and gives a red PR one more worker round.
 IT NEVER MERGES: a green PR waits for the hand read.
 

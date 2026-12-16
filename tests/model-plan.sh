@@ -11,3 +11,17 @@ model_plan() { # model_plan <temp dir>
       { echo "NAMED STOP [NO_PLAN] boss-os main's $f could not be downloaded."; exit 3; }
   done
 }
+# model_plan_codex_first <temp dir>: run after model_plan. boss-os #952 (her ruling 15 Dec 2026: "claude can be before codex
+# for builds") put Claude's plan seat first in kind 2, so a worker run reaches Codex only when Claude is out. Tests that prove
+# Codex's own lane (or a wrapper's own decisions around a Codex round) run on the live plan with kind 2 ROTATED to start at
+# Codex: the lanes before codex_seat move to just before the credit, which stays last. Nothing is typed: every lane and model
+# still comes from boss-os. LIVE_CHAINS_MJS keeps the live plan for the checks that read it as it is.
+model_plan_codex_first() {
+  export LIVE_CHAINS_MJS="$AI_RUN_CHAINS_MJS"; local d="$1/plan-codex-first"; mkdir -p "$d"; cp "$LIVE_CHAINS_MJS" "$d/chains.mjs"
+  node -e 'const fs = require("fs"); const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); const o = c.kinds["2"].order;
+    const i = o.findIndex((s) => s.lane === "codex_seat"); if (i < 0) { console.log("NAMED STOP [NO_CODEX_LANE] kind 2 has no codex_seat"); process.exit(3); }
+    const rest = o.slice(i), api = rest[rest.length - 1].lane === "claude_api" ? [rest.pop()] : [];
+    c.kinds["2"].order = [...rest, ...o.slice(0, i), ...api]; fs.writeFileSync(process.argv[2], JSON.stringify(c));' \
+    "$(dirname "$LIVE_CHAINS_MJS")/chains.json" "$d/chains.json" || exit 3
+  export AI_RUN_CHAINS_MJS="$d/chains.mjs"
+}

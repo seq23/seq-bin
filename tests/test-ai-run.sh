@@ -192,6 +192,9 @@ export TMPDIR="$TMP/tmp"   # ai-run's own temp files land inside what the key se
 . "$ROOT/tests/model-plan.sh"; model_plan "$TMP"
 [ -f "$AI_RUN_CHAINS_MJS" ] && [ -f "$(dirname "$AI_RUN_CHAINS_MJS")/chains.json" ] ||
   { echo "NAMED STOP [NO_PLAN] $AI_RUN_CHAINS_MJS (boss-os chains.mjs + chains.json) is missing."; exit 3; }
+# The Codex-lane sections below run on the Codex-first walk (model_plan_codex_first, tests/model-plan.sh); section 21
+# reads the live plan as it is, and proves a worker walks it from its first lane.
+model_plan_codex_first "$TMP"; CODEX_FIRST="$AI_RUN_CHAINS_MJS"
 # plan_lanes <kind> [mjs]: the kind's ai-run lanes straight from the plan file (the test's own reading, not ai-run's).
 plan_lanes() { node --input-type=module -e '
   const [f, k] = process.argv.slice(-2); const { pathToFileURL } = await import("node:url");
@@ -1002,6 +1005,7 @@ check "--routine with Codex logged out (no reset to wait for): Claude (rc=$rc)" 
 rm -f "$TMP/codex-login"
 
 echo "=== 21. --kind reads boss-os chains.json: no order and no model id is typed in ai-run ==="
+export AI_RUN_CHAINS_MJS="$LIVE_CHAINS_MJS"   # this section reads the live plan as it is (no rotation)
 spent() { echo limit > "$TMP/codex-mode"; echo limit > "$TMP/codex-brain-mode"; echo 0 > "$TMP/agy-usage-gemini"; echo 0 > "$TMP/agy-usage-claude"
   echo weekly0 > "$TMP/claude-mode"; echo open > "$TMP/vault-mode"; }
 absent "ai-run types no model id and no order of its own" grep -nE 'gemini-[0-9]|claude-(opus|sonnet|haiku)-[0-9]|_CHAIN="(codex|claude)' "$AI"
@@ -1045,9 +1049,16 @@ reset; out="$(run "$AI" --kind wpos_lp -- "lp" 2>&1)"; rc=$?
 check "--kind wpos_lp is refused: real LP data runs only in West Peek OS (rc=$rc)" [ "$rc|$(codex_calls)$(claude_calls)$(calls agy)" = "64|000" ] && grep -q WPOS_LP_ONLY <<<"$out"
 reset; run "$AI" --kind 9 -- "x" >/dev/null 2>&1; rc=$?
 check "--kind 9 (no such kind) is a usage error, no engine (rc=$rc)" [ "$rc|$(codex_calls)$(claude_calls)$(calls agy)" = "64|000" ]
+# Her ruling 15 Dec 2026 as the live plan holds it: a worker run with every lane free is answered by kind 2's FIRST lane, and
+# nothing after it runs (today Claude's seat, ahead of Codex; whatever the plan says first, read from the file).
+reset; : > "$AI_RUN_LOG"; echo ok > "$TMP/codex-mode"; echo 1 > "$TMP/agy-usage-gemini"; echo 1 > "$TMP/agy-usage-claude"
+first="$(plan_lanes 2 | cut -d' ' -f1)"
+AI_RUN_CALLER=test-kind run "$AI" --role worker -- "fix" </dev/null >/dev/null 2>&1; rc=$?
+check "--role worker on the live plan: kind 2's first lane ($first) answers and nothing after it runs (rc=$rc, $(order))" [ "$rc|$(order)" = "0|$first" ]
 reset; run "$AI" -- "x" >/dev/null 2>&1; rc=$?
 check "neither --kind nor --role is a usage error (rc=$rc)" [ "$rc" = 64 ]
 
+export AI_RUN_CHAINS_MJS="$CODEX_FIRST"   # back to the Codex-first walk for the sections that follow
 echo "=== stream-json weekly limit detection (>600 chars, Simone Dec 8 regression) ==="
 STREAM_PAD="$(head -c 5500 /dev/zero | tr '\0' 'x')"
 STREAM_LIMIT="$(printf '{"type":"system","subtype":"init","pad":"%s"}\n{"type":"result","is_error":true,"result":"You\x27ve hit your weekly limit · resets Dec 11 at 7am (America/Chicago)"}\n' "$STREAM_PAD")"

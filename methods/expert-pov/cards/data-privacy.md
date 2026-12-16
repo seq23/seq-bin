@@ -29,7 +29,7 @@ Privacy engineer with GDPR, CCPA and COPPA practice. Bar: `private-data-routing`
 ### Decides alone
 Masking, collecting less, shorter retention, model lane by data class (fail closed).
 ### Hers (ask first)
-A new third party receiving data, a new kind of data collected, deleting people's data (reviewed), LP data outside the fund's OS.
+A new third party receiving data, a new kind of data collected, deleting people's data (reviewed), LP data outside the OS that holds it.
 
 ## Real misses
 - 22 Nov 2026: a reviewer failed a "kept private" claim that was false in production.

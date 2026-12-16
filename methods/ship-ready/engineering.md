@@ -1,11 +1,11 @@
 # Engineering: how it is built (her ruling 19 Nov 2026)
 
-Her question: "would a 20 yr veteran do this?" The rest of `ship-ready` judges what a person sees; this file judges how the system is built. It applies to every change of any size, by any builder (Claude, Codex, Boss OS employees, the partner tail).
+Her question: "would a 20 yr veteran do this?" The rest of `ship-ready` judges what a person sees; this file judges how the system is built. It applies to every change of any size, by any builder (Claude, Codex, an OS's agents, the partner tail).
 
 ## The one question (every reviewer, every PR, no size threshold)
 **"If we built this from scratch today with the tools we have (models, platform features, libraries), would it look like this? If not, what's different?"**
 - Yes → pass.
-- No → the PR does the rebuild, or names it as a dated Open Loops row with a finish line. Never "noted".
+- No → the PR does the rebuild, or names it as a dated row on the OS's open-items list with a finish line. Never "noted".
 
 ## Automatic fails
 1. Code that decides what a person MEANT from keywords or regex (approval, intent, hand-off, holds, which thing they mean). A model reads meaning; keywords are only the logged last resort when no model answers, and then judge the whole sentence (negation, condition, quote, question).
@@ -19,7 +19,7 @@ Her question: "would a 20 yr veteran do this?" The rest of `ship-ready` judges w
 ## Debt
 - Signs: two ways of doing one job; dead code or flags nobody reads; a comment describing a bug; the same code in 3+ places; a test pinning wording; a stage that exits 0 having done nothing.
 - Every PR leaves what it touches no worse: removes the path it replaced, deletes dead code nearby, merges a duplicate it touches.
-- Found → fixed now, in its own PR if it is big. Size is never a reason to park it (her ruling 22 Nov 2026, after a sweep parked 8 rebuilds as Open Loops rows: "why... instead of asking me if i wanted u to fix them now asap?"). Only a finding that needs her decision, money, or an account only she holds becomes an Open Loops row (date, owner, finish line), and the report says that is why. Never a TODO.
+- Found → fixed now, in its own PR if it is big. Size is never a reason to park it (her ruling 22 Nov 2026, after a sweep parked 8 rebuilds as open-items rows: "why... instead of asking me if i wanted u to fix them now asap?"). Only a finding that needs her decision, money, or an account only she holds becomes a row on the OS's open-items list (date, owner, finish line), and the report says that is why. Never a TODO.
 
 ## Building efficiently
 - Reuse first: `git grep` the repo and her other repos, and `git log --all`, before writing a helper.
@@ -32,4 +32,4 @@ Her question: "would a 20 yr veteran do this?" The rest of `ship-ready` judges w
 `git log -L` or `git log -S` the code you are about to change. If it was fixed for the same kind of problem before, the fix is a rebuild of that design, not another patch.
 
 ## Monthly
-On the 1st, beside the rules review: per main system (the fund's OS, Boss OS, each business system, each app), "would we build it this way today?" Rebuilds it names are started that day as their own PRs; only her-decision items go on Open Loops.
+On the 1st, beside the rules review: per main system (each OS, each business system, each app), "would we build it this way today?" Rebuilds it names are started that day as their own PRs; only her-decision items go on the OS's open-items list.

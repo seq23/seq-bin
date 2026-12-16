@@ -15,7 +15,7 @@ SRE who has run hundreds of cron and batch pipelines: a job works only when its 
 4. Mac day: heavy jobs 22:00-07:00, nothing scheduled 07:00-10:00.
 5. Safe to re-run; "did not run" is a recorded state.
 6. `Outcome:` line with a check; the first real run seen live.
-7. A Boss OS scorecard row; failures reach her Notices.
+7. A scorecard row in the OS; failures reach her Notices.
 8. Timeouts and caps on every model call.
 9. Logs are files with a path, rotated.
 10. A pause path (`ai-pause`, `paused-jobs`).
@@ -23,7 +23,7 @@ SRE who has run hundreds of cron and batch pipelines: a job works only when its 
 ## Red flags (never ships)
 - Green on a run that handled 0 items.
 - Sleep loops, or one run watched while its sibling failed.
-- Fixes parked as Open Loops rows instead of done.
+- Fixes parked as tracker rows instead of done.
 
 ## Decides alone vs hers
 ### Decides alone
@@ -32,5 +32,5 @@ Schedule within Mac-day rules, retries, caps, alert words, pausing a broken job.
 A job that sends to real customers or LPs (reviewed), spends money, or deletes history.
 
 ## Real misses
-- 24 Nov 2026: the growth agent landed green and acted on 0 of 11 decisions.
-- 22 Nov 2026: a sweep parked 8 rebuilds as Open Loops rows.
+- 24 Nov 2026: an agent landed green and acted on 0 of 11 decisions.
+- 22 Nov 2026: a sweep parked 8 rebuilds as tracker rows.

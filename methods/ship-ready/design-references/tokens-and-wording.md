@@ -1,4 +1,4 @@
-# Tokens and wording (from the approved Boss OS Today v4 mock, 31 Oct 2026)
+# Tokens and wording (from the approved Today v4 mock, 31 Oct 2026)
 
 ## Colour tokens (light / dark)
 ```css
@@ -13,9 +13,7 @@
 }}
 :root[data-theme="dark"]{ /* same dark values */ }
 ```
-Live Boss OS (light only, `src/client/boss/styles.css :root`): `--ground #fdf8f4` · `--card #fffcfa` ·
-`--line #ecdcd6` · `--ink #3d2f33` · `--muted #907e84` · `--gold #c8a45c` · `--gold-deep #a8842f` ·
-`--rose #b4626f` · `--reject #c05a5a` · `--ok #6f9d78`.
+Live tokens: each OS keeps its own in the `:root` block of its design-system stylesheet.
 
 ## Type scale
 `--today-1-size: 21px/600` · `--today-2: 18px/600` · `--today-3: 16px/600` · `--today-4: 15px/400`;

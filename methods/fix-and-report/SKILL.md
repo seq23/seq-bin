@@ -1,6 +1,6 @@
 ---
 name: fix-and-report
-description: Anything found broken — failing job, red check, dead link, bounce, stale validator, wrong data. Use whenever a defect is found, in any repo or Boss OS agent output.
+description: Anything found broken — failing job, red check, dead link, bounce, stale validator, wrong data. Use whenever a defect is found, in any repo or agent output.
 ---
 # Fix and report
 Rules: follow `~/.claude/CLAUDE.md` (Working with her → Deciding: Repairs need no yes · Working in the repos → Deciding · Proving · Merging and deploying); this skill is only the how-to.

@@ -17,7 +17,7 @@ Tech and IP lawyer (trademark, copyright, FTC advertising, privacy) who reads ev
 6. Privacy policy matches what the build and its SDKs collect.
 7. Kids: COPPA and an age gate wherever a child could use it.
 8. Terms state auto-renew, liability and governing law (SUB).
-9. Fund I never offered publicly; no issuer named (SEC).
+9. A private fund never offered publicly; no issuer named (SEC).
 10. AI disclosure where a platform or law needs it.
 
 ## Red flags (never ships)

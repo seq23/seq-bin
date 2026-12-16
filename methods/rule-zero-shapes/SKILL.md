@@ -6,8 +6,7 @@ description: Code shapes that make a script, scheduled job, validator, report li
 # Rule 0 shapes
 
 Rules: follow `~/.claude/CLAUDE.md` (Proving: Rule 0 · Deciding: a stop the next run retries is a note); this skill is only the how-to.
-Spread on origin/main: boss-os ~930 `NAMED STOP|Rule 0` hits, how-we-know ~370, the site repos
-~255, p-n-p ~215, west-peek-os ~190.
+Spread on origin/main: each OS's add-on gives its repos' counts of `NAMED STOP|Rule 0` hits.
 
 ## 1. Named stops and exit codes
 - **Format**: `NAMED STOP [UPPER_SNAKE_CODE] <what happened, and what a person does next>`, to stderr.
@@ -26,7 +25,7 @@ throw Object.assign(new Error("NAMED STOP [NOT_RECORDED] the scoreboard row was 
 // entry point
 main().catch(e => { console.error(e.message); process.exit(e.code ?? 1); });
 ```
-- **Python**: how-we-know `auth/youtube_auth.py named_stop()`.
+- **Python**: the same shape from a `named_stop()` helper (example in the OS's add-on).
 - **The stop says the next step in words**, so the person reading it needs nothing else.
 
 ## 2. Validators that prove themselves
@@ -42,7 +41,7 @@ const missed = BROKEN.filter(([, f]) => f().length === 0).map(([n]) => n);
 if (missed.length) { console.error(`NAMED STOP [SELF_TEST_BLIND] not caught: ${missed.join(", ")}`); process.exit(1); }
 console.log(`SELF-TEST OK — ${BROKEN.length} broken shapes caught`);
 ```
-- **Mutate the real source with `.replace()` to prove the guard reads the code it governs**, not a copy. Example: boss-os `scripts/validate/brains.mjs:134-159`.
+- **Mutate the real source with `.replace()` to prove the guard reads the code it governs**, not a copy.
 - **Hard-fail on zero items examined**: a site repo's `validation_shards.mjs` ("examined zero items"); an admin repo's `validate_admin_inventory.mjs` ("fewer than 60 checks … is a failure").
 
 ## 3. Sentinels for LLM and batch runs
@@ -51,7 +50,6 @@ console.log(`SELF-TEST OK — ${BROKEN.length} broken shapes caught`);
 - **The wrapper greps the log for it; absent → `NAMED STOP [SWEEP_DID_NOT_COMPLETE]`, exit 9.** WHY: "silence is not evidence".
 - **The reporter refuses a findings file older than the run.**
 - **Chain follow-up steps with `;` and their own exit code**, so a report failure never masks a completed sweep (or the reverse).
-- Example: boss-os `scripts/ops/mailbox-sweep.sh:85-115`, `scripts/ops/mailbox-sweep-prompt.md:146`.
 ```sh
 rm -f "$OUT"
 claude -p "$(cat "$PROMPT")" >"$LOG" 2>&1 || true
@@ -66,14 +64,13 @@ exit $REPORT
 - **The reader returns null for last week's record** — never reads it as this week's.
 - **The line builder says so**: null → "the Mac's weekly check did not run this week, so … went unchecked"; each `unchecked[]` entry → "X could not be checked".
 - **"All clear" only when problems is empty AND nothing is unchecked.**
-- Example: boss-os `brain.mjs cohesionCheckLine` (~529), `src/worker/boss/brains/store.ts` `currentCohesion` / `macCohesionThisWeek` (~191-210), `scripts/brains/cohesion-check.mjs` (zero repos or skills examined → `unchecked`).
 
 ## 5. Honest cells
 - **A metric whose source fails writes `not read: <reason>` in its cell**, never 0 and never the old value.
 - **A missing value on a screen is named** ("not tracked yet"); a non-string is never stringified.
 
 ## 6. Minimum row counts on every compare
-- **Any diff or comparison asserts a floor before comparing.** WHY: dailystory #137 — a CI DB reapply diff used `rg` (absent on runners) and compared two empty outputs from #130 until found; fix = `grep` + "refuses fewer than 10 rows" + a guard pinning both.
+- **Any diff or comparison asserts a floor before comparing.** WHY: a CI DB reapply diff once used `rg` (absent on runners) and compared two empty outputs until found; fix = `grep` + "refuses fewer than 10 rows" + a guard pinning both.
 ```sh
 n=$(wc -l <"$A"); [ "$n" -ge 10 ] || { echo "NAMED STOP [COMPARE_TOO_SMALL] $A has $n rows (<10)" >&2; exit 2; }
 diff -u "$A" "$B"

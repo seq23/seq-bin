@@ -5,7 +5,7 @@ description: Patterns for a console a non-technical operator runs every day (boo
 
 # Operator console
 
-Learned on the party-rental /admin console (p-n-p PRs #88–#165, `docs/admin-console.md`): an operator about
+Learned on a party-rental /admin console: an operator about
 60, on an iPhone, opening it from a Home Screen icon. Every rule below is a correction she had to ask
 for. make-it-calm holds the look (colour, type, nav); this holds the working parts.
 Rules: follow `~/.claude/CLAUDE.md` (Merging and deploying: live records) and the business brain's Voice + Settled decisions; this skill is only the how-to.

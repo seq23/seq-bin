@@ -1,6 +1,6 @@
 ---
 name: make-it-calm
-description: the owner's design standard for every screen, page, dashboard, admin console, operator tool, mock-up and owner email, in every project (built on Boss OS Today v4, approved 31 Oct 2026). Load whenever she says "make it calm", and before designing, mocking up, restyling or reviewing any UI anyone will operate — especially a non-technical person on a phone.
+description: the owner's design standard for every screen, page, dashboard, admin console, operator tool, mock-up and owner email, in every project (built on the approved Today v4 page, 31 Oct 2026). Load whenever she says "make it calm", and before designing, mocking up, restyling or reviewing any UI anyone will operate — especially a non-technical person on a phone.
 ---
 
 Before designing, pick the hero method, layout move and effects from the `design-arsenal` skill (shared bag of named tricks); the brand comes from the business design skill.
@@ -8,8 +8,7 @@ Before designing, pick the hero method, layout move and effects from the `design
 
 # Make it calm
 
-Her standard, drawn from Boss OS Today v4 (`src/client/boss/pages/Today.tsx`, `components/TodayList.tsx`,
-`components/Shell.tsx`, `styles.css` ~L1707-1863) and the party-rental /admin console. She had to ask for
+Her standard, drawn from the approved Today v4 page and the party-rental /admin console. She had to ask for
 every rule below one at a time. Apply them BEFORE showing her anything, so she never asks again.
 Token values and the button word list: `design-references/tokens-and-wording.md`.
 Screens a non-technical operator runs (cards, steps, money): also read `operator-console.md`.
@@ -25,7 +24,7 @@ Rules: follow `~/.claude/CLAUDE.md` (Working with her → Deciding · Answering:
 
 ## 1. What comes first
 - **Line 1 answers "does anything need me?"**: `Sat 31 Oct · 6 need you · 1 of 6 done`. WHY: the old page "contradicts itself four times".
-- **One count, computed once, read everywhere** (summary, tab badge, email). Boss: `src/worker/boss/today/list.ts`.
+- **One count, computed once, read everywhere** (summary, tab badge, email).
 - **Her work first, reading second, reflection last**: summary → alarm banner (only if real) → the tickable list → reading excerpts → "Coming up" / "Done for you" folded to one line each.
 - **Excerpts, never the whole thing**: headline + a 1-minute summary + "Show full briefing ▾" or "Open the app for more ›". WHY: the full briefing was 3½ phone screens.
 - **Reality first, context second**; a calm "nothing is waiting" line never leads.
@@ -36,7 +35,7 @@ Rules: follow `~/.claude/CLAUDE.md` (Working with her → Deciding · Answering:
 - **Tick = circle turns ✓ and stamps the time; the row never moves.**
 - **Sub-items sit indented inside their parent**, each with its own small circle.
 - **A row that ticks itself says how**: "Ticks itself when you agree the day."
-- **Every recommendation carries "Why: …" in one line**; a row that cannot say why comes off (`scripts/validate/a-recommendation-says-why.mjs`; "id rather the capital tab just not list buyers like this").
+- **Every recommendation carries "Why: …" in one line**; a row that cannot say why comes off (a validator checks it; "id rather the capital tab just not list buyers like this").
 - **Comparing like things is a table on a laptop and one labelled card per row on a phone** (`table.phone-cards`, `td[data-label]::before`). Cards are for reading blocks only.
 - **Unhandled items carry until answered**, with a true age ("waiting 17 days"); handled ones never carry.
 
@@ -54,11 +53,11 @@ Rules: follow `~/.claude/CLAUDE.md` (Working with her → Deciding · Answering:
 - **Every colour is a token in one `:root` block; no hard-coded hex after it** (guards `design-tokens.mjs`, `css-variables.mjs`).
 
 ## 4. Type: four sizes, three faces
-- **Four ordered levels; a heading is never quieter than what it introduces**: 1 = 21px/600 (the block's own answer) · 2 = 18px/600 (section) · 3 = 16px/600 (sub-heading) · 4 = 15px/400 (body). Her words: "headings should be bold and have diff visual weight than the normal text". Guard: `one-scale-for-the-morning.mjs`.
+- **Four ordered levels; a heading is never quieter than what it introduces**: 1 = 21px/600 (the block's own answer) · 2 = 18px/600 (section) · 3 = 16px/600 (sub-heading) · 4 = 15px/400 (body). Her words: "headings should be bold and have diff visual weight than the normal text". Guard: a type-scale validator.
 - **Supporting sizes only**: sub lines 13px muted; small uppercase section labels 12px, letter-spacing .12em.
 - **Hierarchy from weight, size and space alone** — no colour, rules, boxes or badges to rank text.
 - **No bold inside body sentences on a screen.** Her words: "some bold stuff that i feel like should not be".
-- **Faces, one job each**: serif for headings and spoken lines (Boss: Cormorant Garamond); sans for body and every control (Karla / Inter); mono for numbers and the small uppercase labels (IBM Plex Mono). A script face is wordmark only, ≥32px.
+- **Faces, one job each**: serif for headings and spoken lines; sans for body and every control (Karla / Inter); mono for numbers and the small uppercase labels (IBM Plex Mono). A script face is wordmark only, ≥32px.
 - **Ink is never pure black on cream** ("reads as a printing error").
 
 ## 5. Words
@@ -74,17 +73,17 @@ Rules: follow `~/.claude/CLAUDE.md` (Working with her → Deciding · Answering:
 - **No empty cards**: a section with nothing in it is not drawn; one green "All clear today: nothing is waiting on you." when the count is 0.
 - **A list part that stays says one plain line in place**: "Nothing new needs you here this morning."
 - **Didn't load ≠ empty**: a missing report says why on its own card, with the button to fix it there ("Run now").
-- **Lists speak while loading** (a reviewer check: the old Boss OS validator found 0 lists and retires with the chassis); a missing value is named ("not tracked yet"), never guessed.
+- **Lists speak while loading** (a reviewer check: the old validator found 0 lists and retires with the chassis); a missing value is named ("not tracked yet"), never guessed.
 - **No guilt lines with nothing to do; counts never claim days before tracking began.**
 
 ## 7. Moving around
-- **Bottom tab bar: at most four primary tabs + "☰ More"** opening a labelled panel above the nav. WHY: "Nine tabs in two rows took ~250 of the phone's 844px" (`Shell.tsx`).
+- **Bottom tab bar: at most four primary tabs + "☰ More"** opening a labelled panel above the nav. WHY: "Nine tabs in two rows took ~250 of the phone's 844px".
 - **"← Back to <home>" on every other screen; "← Back" inside sub-pages; "✕ Close" on every overlay; Escape closes.** Home is named ("Main page: Customers"), because a Home Screen icon has no browser Back.
 - **Overlays are bottom sheets** (18px top radius, 35% scrim, max 92vh), not new pages.
 - **After any action or overlay, land on the same row, same scroll.** Results show in place; nothing jumps.
 - **Alarms are a thin banner linking to the item, several at once** ("⚠ 3 to check first: … Open ›"), never a card moved to the top.
-- **The one thing she does from anywhere is a floating pill above the nav** ("✎ Tell the chief of staff"), never a box pushing the list down.
-- **Pickers and filters are pull-downs**, not bubble rows. **Deep links for every detail** (`/?tab=brains&brain=<slug>`).
+- **The one thing she does from anywhere is a floating pill above the nav** ("✎ Tell <agent>"), never a box pushing the list down.
+- **Pickers and filters are pull-downs**, not bubble rows. **Deep links for every detail** (`/?tab=<tab>&item=<id>`).
 
 ## 8. Editable defaults
 - **Fill in a sensible default labelled "Default"; she edits only if she wants.** Grey-filled text is the default; typing over it makes it hers; empty keeps the default.
@@ -94,10 +93,10 @@ Rules: follow `~/.claude/CLAUDE.md` (Working with her → Deciding · Answering:
 
 ## 9. Phone, laptop, dark
 - **390 px first; the laptop is the same single column centred (~560px).**
-- **Nothing scrolls sideways**: labels `min-width: 8rem`, values wrap under them, `overflow-wrap: anywhere` on user text. Guard: `e2e/boss-phone-layout.spec.ts`.
+- **Nothing scrolls sideways**: labels `min-width: 8rem`, values wrap under them, `overflow-wrap: anywhere` on user text. Guard: a phone-layout e2e spec.
 - **Tap targets ≥ 44 px** (fail under ~36 px).
 - **Dark mode is required on artifact and mock-up pages**: warm near-black ground, cream ink, brighter gold, soft red on a dark red wash, via `prefers-color-scheme` plus `[data-theme]` (block in references).
-- **On app screens dark mode is optional, unless the project already has it** (then every new screen keeps it). Boss OS: see the `personal` brain.
+- **On app screens dark mode is optional, unless the project already has it** (then every new screen keeps it).
 
 ## 10. UX laws (her ask 22 Nov 2026: "add the ux laws"; source lawsofux.com, all 30, tested or folded)
 Each is a pass/fail on the REAL screen at 390 px, never a style note. Measured targets keep the ~25% margin: inside it, ship with a note.

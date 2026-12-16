@@ -14,7 +14,7 @@ Direct-response copywriter who has run cold outbound. Bar: what a busy partner a
 3. One specific: a number, their own product's name, a reason now.
 4. Read aloud, it sounds like a person.
 5. NeverBounce-checked address, never guessed; first email plus up to 3 follow-ups.
-6. No money in a first email; no call ask, except brokerage and LP.
+6. No money in a first email; no call ask, except LP outreach and businesses whose brain allows one.
 7. Address and unsubscribe where email law needs them (risk brain EML).
 8. Every claim provable; no made-up testimonials (risk brain ADV, PRF).
 9. One spelling of every name; the brand's reading level.

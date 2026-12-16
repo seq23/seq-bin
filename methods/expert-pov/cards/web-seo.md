@@ -33,4 +33,4 @@ Buying a domain or paid tool; changing a site's main domain; a new public site's
 ## Real misses
 - 21 Nov 2026: an app's TikTok bio had no domain.
 - 22 Nov 2026: selling pages with no single clear call to action.
-- 9 Dec 2026: the paid-report product shipped without a market-comparison HTML `<table>` on `/` & `/pricing`, without `FAQPage` JSON-LD on `/faq`, without `alternateName` (`the app studio`) in `Organization` schema, without customer-hub metro pages for national remote-first local search, and without a B2B directory kit (Clutch/G2/GoodFirms/DesignRush/TechBehemoths) + `sameAs` plan. All 6 are now mandatory in `ship-ready/search.md`.
+- 9 Dec 2026: the paid-report product shipped without a market-comparison HTML `<table>` on `/` & `/pricing`, without `FAQPage` JSON-LD on `/faq`, without `alternateName` in `Organization` schema, without customer-hub metro pages for national remote-first local search, and without a B2B directory kit (Clutch/G2/GoodFirms/DesignRush/TechBehemoths) + `sameAs` plan. All 6 are now mandatory in `ship-ready/search.md`.

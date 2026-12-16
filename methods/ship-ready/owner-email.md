@@ -1,22 +1,21 @@
 ---
 name: owner-email
-description: How to build any email sent to the owner or to an operator by a job, agent or app (morning emails, weekly roundups, problem/repair reports, decision cards, operator to-do lists). Use when writing, changing or reviewing a sender, its template, subject, layout, size, plain-text part or dedupe — in boss-os, west-peek-os, p-n-p or any repo. Not for outreach to outsiders (that is outreach-voice).
+description: How to build any email sent to the owner or to an operator by a job, agent or app (morning emails, weekly roundups, problem/repair reports, decision cards, operator to-do lists). Use when writing, changing or reviewing a sender, its template, subject, layout, size, plain-text part or dedupe — in any repo. Not for outreach to outsiders (that is outreach-voice).
 ---
 
 # Owner email
 
-Origin, her words (22 Oct 2026): "U need to fix the massive problem of all the emails from the boss OS
+Origin, her words (22 Oct 2026): "U need to fix the massive problem of all the emails from the [OS]
 agents being confusing hard to read hard to understand. Lots of jargon not formatted well." Nine emails
 in two days: raw Gmail ids, shell commands, /api paths, PR numbers, UTC times, "Needs a look" next to
 "Nothing needed", one bounce line three times, a "Stopped" email three hours after the fix.
 
-The one layout and gate: boss-os `src/shared/boss/mail/plain.mjs`. The morning email:
-`scripts/ops/your-day.mjs` + `src/shared/boss/mail/morning.mjs`. Operator example: p-n-p
-`functions/_lib/todo-email.mjs`. Approving by reply: load `reply-to-approve`.
+The one layout and gate: one shared mail module per OS, used by the morning email and every operator
+email. Approving by reply: load `reply-to-approve`.
 Rules: follow `~/.claude/CLAUDE.md` (Proving: Rule 0) and the `personal` brain's Voice + Settled decisions; this skill is only the how-to.
 
 ## One email per rhythm
-- **Write a section into the existing rhythm email; never start a new email.** WHY: "ONE morning email from the chief of staff (06:40)". Mondays add "This week" to the same email.
+- **Write a section into the existing rhythm email; never start a new email.** WHY: "ONE morning email from the [agent] (06:40)". Mondays add "This week" to the same email.
 - **Section files**: one JSON per section in the morning folder on the Mac = `{ section, at, decide[], rows[], lines[], link, credits }`. A stale (`STALE_MS`) or unparsable file is skipped AND named in the run log, never shown half-read.
 - **Problem and repair news is one line in "Done for you"**, not its own email, unless she alone can act.
 
@@ -37,11 +36,11 @@ Rules: follow `~/.claude/CLAUDE.md` (Proving: Rule 0) and the `personal` brain's
 - **If the post fails, open a fix job** ("The morning email's screens were not saved"); never send dead links.
 
 ## Size: the 80 KB cap
-- **Budget 80,000 bytes of HTML** (`EMAIL_HTML_BUDGET`, pinned by `tests/yourDaySize.test.ts`). WHY: Gmail clips at ~102 KB and hides the bottom half ("never risk the size limit", 24 Oct).
+- **Budget 80,000 bytes of HTML** (`EMAIL_HTML_BUDGET`, pinned by a test). WHY: Gmail clips at ~102 KB and hides the bottom half ("never risk the size limit", 24 Oct).
 - **Long reads show a top five and a link**: "Read the full briefing →". Long lists cap (deals 10, found 8) with "See all N on <screen> →".
 - **Over budget, cut in a fixed `CUT_ORDER`** (prospect email words → helper lines to three → deal rows to five). Decisions are never cut.
 - **Styles go on the wrapper, not on every `<p>` and `<a>`** (bytes).
-- **Comparable things are one grid** (Company | From → To | Fit | Open ›), best first, capped, "(+N more)". A ⭐ only when every star test in `scripts/ops/interest-grid.mjs STAR` holds.
+- **Comparable things are one grid** (Company | From → To | Fit | Open ›), best first, capped, "(+N more)". A ⭐ only when every star test in the grid's `STAR` list holds.
 
 ## Plain text and HTML
 - **Every email sends HTML and a real plain-text part.** Phone width ≤ 600 px, single column, no JavaScript (Gmail strips it).
@@ -50,11 +49,11 @@ Rules: follow `~/.claude/CLAUDE.md` (Proving: Rule 0) and the `personal` brain's
 - **Operator mail shows first name + last initial; a phone number only inside a Call/Text link.**
 
 ## No code words
-- **One jargon list (`JARGON` in plain.mjs, each entry `ban`, `plain`, `sample`) and one gate for every sender, Mac or Worker.** Refused: Gmail ids/hex, commands, `/api/` links, PR numbers, `#tags`, UTC times, "I could not read", 3+ bare links.
+- **One jargon list (`JARGON`, each entry `ban`, `plain`, `sample`) and one gate for every sender, Mac or Worker.** Refused: Gmail ids/hex, commands, `/api/` links, PR numbers, `#tags`, UTC times, "I could not read", 3+ bare links.
 - **Times in her clock**: "9:05 am".
-- **Job codes ride in the `X-Boss-Ref` header**, recorded against the Message-ID her reply quotes; never in visible text.
+- **Job codes ride in a custom `X-…-Ref` header**, recorded against the Message-ID her reply quotes; never in visible text.
 - **"Open the email itself" = a Gmail search link for its subject** (`gmailSearchLink`), never a bare id.
-- **A held email becomes a fix job, never a send.** Guard: `npm run validate:email-plain` runs blurred copies of the bad emails (each must fail) and a sample of every sender (each must pass).
+- **A held email becomes a fix job, never a send.** Guard: the email-plain validator runs blurred copies of the bad emails (each must fail) and a sample of every sender (each must pass).
 
 ## Problem emails
 - **Three labelled parts: "What happened:" (repairs: "What broke:") · "What we did:" · "Status:".** The gate holds one missing a part (`PROBLEM_PARTS`).
@@ -69,7 +68,7 @@ Rules: follow `~/.claude/CLAUDE.md` (Proving: Rule 0) and the `personal` brain's
 - **A send failure is a named stop**: `NAMED STOP [SEND_REFUSED] "<subject>" was not sent: …`, exit 9.
 
 ## Told once
-- **Keep a memory of keys and first-shown day** (`src/shared/boss/mail/morningMemory.mjs`, pinned by `tests/morningMemory.test.ts`).
+- **Keep a memory of keys and first-shown day** (pinned by a test).
 - **Done for you: shown once ever, one sentence each, max three, then "+N more on Today ›".** Her words: "no need to repeat ever and do not use a lot of space i wont focus on that as much".
 - **A decision already shown becomes one thin line, kept until answered and not recounted in the subject**: "Still yours to answer: <name> · 4 days · Open ›". Her words: "should be a thin line not taking up much space after the first time".
 - **Send once per day**: a `sent-<day>` marker, or claim the day atomically before sending (`ON CONFLICT … WHERE value <> excluded.value`) and release it if the send fails.
@@ -85,7 +84,7 @@ Rules: follow `~/.claude/CLAUDE.md` (Proving: Rule 0) and the `personal` brain's
 - [ ] Subject is a count summary that passes the gate
 - [ ] HTML + plain text; every button (tel:/sms: too) in the text; ≤ 600 px; no JS
 - [ ] Under 80 KB with a cut order that never cuts decisions; long lists end "See all N →"
-- [ ] Passes `validate:email-plain`; a held email opens a fix job
+- [ ] Passes the email-plain validator; a held email opens a fix job
 - [ ] Told once: FYI once ever, seen decisions as a thin line, one send per day
 - [ ] A failed source is one plain line + fix job; "All clear" only from loaded, empty data; a send failure is a named stop
 - [ ] Problem email: What happened / What we did / Status, sent once the fix is running

@@ -2,9 +2,9 @@
 
 Her words: "i really dont want to give my opiion i want an expert POV for all constitutents to tell me". Then: "ok yes build it".
 
-Her words that night, on a sold product: "ur supposed to have an expert POV aobut blue print design from someone from each buyer industry and buyer type....like hostile reviews from each of these 11 + how ever many industries we are going after".
+Her words that night, on a sold product: "ur supposed to have an expert POV aobut [the product's] design from someone from each buyer industry and buyer type....like hostile reviews from each of these 11 + how ever many industries we are going after".
 
-Why: the paid-report product Blueprint intake was designed, and nearly built, with only one-line EXPERT POV and CUSTOMER POV lines that the designer wrote and graded itself. Nobody independent read it from every buyer type, and nobody checked it against what the live system already did. The panel that ran afterwards claimed there was "no retention period" and proposed 24 months, while the live system already deletes intake answers at 90 days.
+Why: the paid-report product's intake was designed, and nearly built, with only one-line EXPERT POV and CUSTOMER POV lines that the designer wrote and graded itself. Nobody independent read it from every buyer type, and nobody checked it against what the live system already did. The panel that ran afterwards claimed there was "no retention period" and proposed 24 months, while the live system already deletes intake answers at 90 days.
 
 **Rule:** before any NEW page, feature, product, app screen or paid deliverable is built, an independent panel agent writes a panel file. The builder brief names that file with `PANEL: <absolute path>`, and the brief gate (`~/bin/brief-gate.mjs`) reads it. It refuses the brief with `PANEL_MISSING` (no file) or `PANEL_INCOMPLETE` (the refusal names each missing part). A repair or small fix to something that already exists needs no panel: the brief says `NEW: no — <why>`.
 
@@ -19,7 +19,7 @@ The gate goes by what the brief declares. It never guesses from the prose:
 - **The brief starts with** `PANEL REVIEW: <the thing, in one line>`, then gives:
   - the design, or the plan, to judge;
   - the business's brain (`~/Brains/<slug>.md`, Settled decisions first);
-  - the offer's buyer types, copied from `business-map.json` `offers[].buyers`;
+  - the offer's buyer types, copied from the business map's `offers[].buyers`;
   - for a sold product, its target industries: `offers[].industries` on the map, or else the "Target industries:" line in the brain;
   - the repo paths and live URLs that exist today.
 - **Its orders:**

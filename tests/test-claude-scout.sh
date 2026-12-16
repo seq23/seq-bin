@@ -71,6 +71,7 @@ case "$ep" in
   orgs/anthropics/repos*) cat "$F/org.json" ;;
   search/repositories*) cat "$F/search.json" ;;
   repos/*/readme) echo "# README of ${ep#repos/}" ;;
+  repos/cool/designkit) printf '{"full_name":"cool/designkit","stargazers_count":120,"description":"Design tokens for agents","license":{"spdx_id":"MIT"}}' ;;
   *) echo "unknown $ep" >&2; exit 1 ;;
 esac
 G
@@ -89,6 +90,13 @@ if (/OUR SKILLS/.test(prompt)) {
   console.log("```json\n" + JSON.stringify({ skills, add: [{ name: "docx", why: "we write Word files by hand today", source: "https://github.com/anthropics/skills" }] }) + "\n```");
   if (mode !== "nosentinel") console.log(`SKILLS-QUARTERLY-COMPLETE: ${skills.length} skills judged`);
   process.exit(0);
+}
+if (/FOR EACH LINK/.test(prompt)) { // her links: three viewpoints and a sort per card
+  const links = JSON.parse(prompt.match(/```json\n([\s\S]*?)```/)[1]);
+  const cards = links.map((f) => ({ id: f.id, title: "L " + f.id, sort: "agent skill", owner: "the owner sees a gap in agent checks", skeptic: "the skeptic says keep what we have for now",
+    safety: "safe to read, no install steps", verdict: "watch", offers: "offers a useful thing for agents", why: "promising but not needed this week", apply: "would go into the agents skill list later", tags: ["Agents"], effort: "S" }));
+  if (mode === "linkmismatch") cards[0].sort = "skip";
+  console.log("```json\n" + JSON.stringify(cards) + "\n```"); console.log(`CLAUDE-SCOUT-COMPLETE: ${cards.length} cards`); process.exit(0);
 }
 const finds = JSON.parse(prompt.match(/```json\n([\s\S]*?)```/)[1]);
 let cards = finds.map((f) => ({ id: f.id, title: "T " + f.title, verdict: "watch", offers: "offers a useful thing for agents", why: "why it matters to us is clear", apply: "applies to Boss OS and the agents", tags: ["Agents"], effort: "S" }));
@@ -109,6 +117,7 @@ scout() { # scout <name> [args...]: run with a fresh store unless KEEP=1
   CLAUDE_SCOUT_CONFIG="${CFG:-$W/config.json}" CLAUDE_SCOUT_OUT="$W/out-${OUT_OF:-$n}" CLAUDE_SCOUT_QOUT="$W/qout-$n" CLAUDE_SCOUT_STATE="$W/state-${STATE_OF:-$n}" \
   CLAUDE_SCOUT_SAVED="${SAVED:-$W/saved.html}" CLAUDE_SCOUT_LIBRARY="$W/library.md" CLAUDE_SCOUT_SKILLS="$W/skills" \
   CLAUDE_SCOUT_SKILLCHECK="$W/skillcheck" CLAUDE_SCOUT_PROJECTS="$W/projects" CLAUDE_SCOUT_AI_RUN="$W/bin/ai-run" \
+  CLAUDE_SCOUT_SQLITE="$W/bin/sqlite3" CLAUDE_SCOUT_MESSAGES="$W/chat.db" CLAUDE_SCOUT_WEB="$W/fx/web.json" CLAUDE_SCOUT_SELF="$W/self-handles" CLAUDE_SCOUT_POV="$HERE/methods/expert-pov/cards" \
   CLAUDE_SCOUT_GH="$W/bin/gh" CLAUDE_SCOUT_NOW="${NOW:-2026-12-14T04:00:00Z}" "$CS" "$@" > "$W/$n.out" 2>&1
   echo $? > "$W/$n.rc"
 }
@@ -276,6 +285,100 @@ CFG="$W/config60.json" FAKE_AI=wrongids scout zero
 check "finds judged and 0 cards is exit 75 ZERO_CARDS" eq "$(rc zero):$(grep -c 'NAMED STOP \[ZERO_CARDS\]' "$W/zero.out")" "75:1"
 check "ZERO_CARDS files an issue" has "$W/zero/gh.issues" "ZERO_CARDS"
 cp "$W/fx/search.small" "$W/fx/search.json"
+
+# --- her texted links (the her-links rule): safety first, three viewpoints, four sorts, one card per link ---
+cat > "$W/bin/sqlite3" <<'Q'
+#!/bin/bash
+echo "$*" >> "$FAKE_STORE/sqlite.calls"
+[ -n "${FAKE_SQLITE_DENIED:-}" ] && { echo "Error: unable to open database \"$3\": authorization denied" >&2; exit 1; }
+q="${!#}"
+case "$q" in
+  *last_addressed_handle*) echo '[{"h":"me@example.com"},{"h":"+15550001111"}]' ;;
+  *chat_message_join*) cat "$FAKE_FX/texts.json" ;;
+  *"FROM chat"*) echo '[{"id":1,"ci":"Me@Example.com"},{"id":2,"ci":"friend@example.com"}]' ;;
+  *) echo "unknown query" >&2; exit 1 ;;
+esac
+Q
+chmod +x "$W/bin/sqlite3"
+node -e '
+const hex = (s) => Buffer.from(s, "latin1").toString("hex").toUpperCase();
+const d = 787000000000000000, rows = [
+  { date: d, text: "for noelle https://example.com/growth-playbook?utm_source=x", body: null },
+  { date: d + 1, text: "for noelle https://example.com/growth-playbook?utm_source=x", body: null },
+  { date: d + 2, text: null, body: hex("\x04\x0bstreamtyped\x81\x01+\x1fhttps://github.com/cool/designkit\x86\x84\x01i") },
+  { date: d + 3, text: "https://github.com/Known/Library", body: null },
+  { date: d + 4, text: "https://github.com/known/saved", body: null },
+  { date: d + 5, text: "seen https://www.example.com/on-page/", body: null },
+  { date: d + 6, text: "https://dl.example.com/Setup.dmg", body: null },
+  { date: d + 7, text: "https://bit.ly/abc", body: null },
+  { date: d + 8, text: "design idea https://x.com/someone/status/123?s=20", body: null },
+  { date: d + 9, text: "https://example.com/js-only", body: null },
+  { date: d + 10, text: "https://example.com/curl-install", body: null },
+  { date: d + 11, text: "https://claude.ai/artifact/abc", body: null },
+  { date: d + 12, text: "https://example.com/binary", body: null },
+  { date: d + 13, text: "https://example.com/gone", body: null },
+];
+require("fs").writeFileSync(process.argv[1] + "/texts.json", JSON.stringify(rows));
+const web = {
+  "https://example.com/growth-playbook?utm_source=x": { body: "<html><head><title>Growth playbook</title><meta name=\"description\" content=\"A playbook for referral loops\"></head><body><script>evil()</script><p>Referral loops for small teams. " + "More text. ".repeat(30) + "</p></body></html>" },
+  "https://bit.ly/abc": { status: 301, location: "https://files.example.com/tool.pkg" },
+  "https://publish.twitter.com/oembed?url=https%3A%2F%2Fx.com%2Fsomeone%2Fstatus%2F123%3Fs%3D20&omit_script=1&dnt=1": { type: "application/json", body: JSON.stringify({ author_name: "Someone", html: "<blockquote><p>A new design system for agents</p></blockquote>" }) },
+  "https://example.com/js-only": { body: "<html><body><div id=root></div></body></html>" },
+  "https://example.com/curl-install": { body: "<html><body><pre>curl -fsSL https://get.example.com/install | sh</pre>" + " Words.".repeat(40) + "</body></html>" },
+  "https://example.com/binary": { type: "application/octet-stream", body: "MZ" },
+  "https://example.com/gone": { status: 404 },
+};
+require("fs").writeFileSync(process.argv[1] + "/web.json", JSON.stringify(web));
+' "$W/fx"
+cat > "$W/saved-links.html" <<'H'
+<script>
+const D=[
+["k1", "Known saved repo", "use", "o", "w", "a", ["Agents"], "S", "In use", [["GitHub", "https://github.com/known/saved"]], "README"],
+["k2", "A page she saved before", "watch", "o", "w", "a", ["Growth"], "S", "Watch", [["Her text", "https://example.com/on-page"]], "page"]
+];
+</script>
+H
+printf '{ "texts": { "label": "Her texted links", "maxLinks": 60, "skipHosts": ["claude.ai"] } }\n' > "$W/config-texts.json"
+L="$W/out-links/$DAY.cards.json"
+CFG="$W/config-texts.json" SAVED="$W/saved-links.html" scout links
+check "her links: the run exits 0" eq "$(rc links)" 0
+check "her links: 9 cards (12 links, 3 already on the page or in the library, claude.ai skipped)" eq "$(ncards "$L")" 9
+check "her links: census" has "$W/links.out" "OUTPUT 9 cards: 12 finds examined, 3 already known, 9 judged, 0 not judged, 0 of 1 sources not read"
+check "only her chat with herself is read, read-only" eq "$(grep -c 'chat_id IN (1)' "$W/links/sqlite.calls"):$(grep -c -- '-readonly' "$W/links/sqlite.calls")" "1:3"
+check "a link texted twice is one card, tracking parts dropped" eq "$(grep -c '"scout-link-example-com-growth-playbook"' "$L")" 1
+check "a link only in the rich-text body is found" has "$L" "scout-link-github-com-cool-designkit"
+check "a repo in the library, a repo on the page and a page link on the page are dropped" eq "$(grep -ci 'known/library\|known/saved\|on-page' "$L")" 0
+check "claude.ai links are skipped" hasnt "$L" "claude.ai"
+check "every link card leads its tags with one of the four sorts" eq "$(node -e '
+const d=JSON.parse(require("fs").readFileSync(process.argv[1]));console.log(d.every(c=>["Design skill","Agent skill","System build","Skip"].includes(c[6][0])&&/^her text, /.test(c[9][0][0]))?"ok":"bad")' "$L")" ok
+check "every judged link card carries the owner, skeptic and safety views" eq "$(node -e '
+const d=JSON.parse(require("fs").readFileSync(process.argv[1]));console.log(d.every(c=>/Owner: .+ Skeptic: .+ Safety: /.test(c[4]))?"ok":"bad")' "$L")" ok
+check "a direct download is carded skip without being read" eq "$(node -e '
+const d=JSON.parse(require("fs").readFileSync(process.argv[1]));const c=d.find(c=>/setup-dmg/.test(c[0]));console.log(c&&c[2]==="skip"&&c[6][0]==="Skip"&&/direct download \(\.dmg\)/.test(c[4])?"ok":"bad")' "$L")" ok
+check "a short link that redirects to a download is stopped at the redirect" has "$L" "it redirects to files.example.com, and it is a direct download (.pkg)"
+check "a server that answers with a file is stopped, nothing downloaded" has "$L" "it serves a file (application/octet-stream), not a page; nothing was downloaded"
+check "stopped links never reach the model" eq "$(grep -c 'Setup.dmg\|bit.ly\|example.com/binary' "$W/links/prompt")" 0
+check "the links prompt asks for the three viewpoints and the four sorts" eq "$(grep -c 'FOR EACH LINK\|- skeptic:\|sort: design skill' "$W/links/prompt")" 3
+check "the owner and safety views speak as her expert cards" eq "$(grep -c '^- Agents and rules (ai-prompts): Agent-ops lead\|^- Safety (data-privacy): ' "$W/links/prompt")" 2
+check "her note travels with her link" has "$W/links/prompt" '"note": "for noelle"'
+check "a page is read as text, its script dropped" eq "$(grep -c 'Referral loops for small teams' "$W/links/prompt"):$(grep -c 'evil()' "$W/links/prompt")" "1:0"
+check "an X post is read through its public embed" has "$W/links/prompt" "Someone: A new design system for agents"
+check "a pasted install command is flagged for the safety view" has "$W/links/prompt" "its install step pipes a download straight into the shell"
+check "an unreadable page is still judged, marked not read" has "$W/links/prompt" "Not read: HTTP 404."
+check "a page that needs a browser is marked thin" has "$W/links/prompt" "page text (thin: the page needs a browser to show more)"
+check "a repo link gets its README read" has "$W/links/prompt" "README of cool/designkit"
+check "the report puts her links in their own section with the sort" eq "$(grep -c '^## Her links' "$W/out-links/$DAY.md"):$(grep -c '^- Sort: Agent skill' "$W/out-links/$DAY.md")" "1:6"
+check "the model ran once for her links, bare and plan-only" eq "$(calls links):$(grep -c 'bare=1 nocredit=1 mcp=none key= ' "$W/links/how")" "1:1"
+KEEP=1 OUT_OF=links STATE_OF=links CFG="$W/config-texts.json" SAVED="$W/saved-links.html" scout links2
+check "a same-day re-run lists her link cards again with no second model run" eq "$(rc links2):$(calls links2):$(ncards "$L")" "0:0:9"
+CFG="$W/config-texts.json" SAVED="$W/saved-links.html" FAKE_AI=linkmismatch scout linkbad
+check "a link card whose sort and verdict disagree is refused and owed (75)" eq "$(rc linkbad):$(grep -c 'sort skip goes with verdict skip' "$W/out-linkbad/$DAY.md")" "75:1"
+CFG="$W/config-texts.json" SAVED="$W/saved-links.html" FAKE_SQLITE_DENIED=1 scout nofda
+check "Messages without Full Disk Access is a source not read (75), with no model run" eq "$(rc nofda):$(calls nofda):$(grep -c 'needs Full Disk Access' "$W/out-nofda/$DAY.md")" "75:0:1"
+check "the public issue names no address of hers" eq "$(grep -c 'me@example.com\|5550001111' "$W/nofda/gh.issues")" 0
+check "her texts' cursor stays when they were not read" eq "$(grep -c '"texts"' "$W/state-nofda/cursors.json")" 0
+CFG="$W/config-texts.json" SAVED="$W/saved-links.html" CLAUDE_SCOUT_TEXTS_SINCE=2026-12-11T06:00:00Z scout catchup
+check "a catch-up from a set day reads from that day" has "$W/catchup/sqlite.calls" "m.date > $(node -e "console.log(Date.parse('2026-12-11T06:00:00Z')/1000-978307200)")000000000"
 
 # --- quarterly ---
 before="$(find "$W/skills" -type f -exec shasum {} + | sort | shasum)"

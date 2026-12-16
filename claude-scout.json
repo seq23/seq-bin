@@ -9,5 +9,6 @@
   "searches": ["claude skills", "claude code agent", "topic:claude-skills", "topic:agent-skills", "topic:claude-code"],
   "minStars": 25,
   "maxCandidates": 60,
-  "lookbackDays": 8
+  "lookbackDays": 8,
+  "texts": { "label": "Her texted links", "maxLinks": 60, "skipHosts": ["claude.ai"], "_what": "The links she texts herself (the her-links rule), read on the Mac from her chat with herself in Messages, read-only. Each link gets the safety check first, then the owner, skeptic and safety views and a sort: design skill, agent skill, system build or skip. Needs Full Disk Access for the Sunday job; her own address is never written here (an optional private list goes in ~/.config/claude-scout/self-handles)." }
 }

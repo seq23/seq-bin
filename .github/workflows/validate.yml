@@ -223,6 +223,10 @@ jobs:
       # will pay for it"): land --reads, the customer-read panel, the agent test sets and the buyer-reads fix list.
       - name: land needs the expert, buyer and lawyer reads; the customer read never passes on an outage; Noelle and Simone score 5/5
         run: bash tests/test-pov-gates.sh
+      # 16 Dec 2026 (her words: "i just need something thta contains it all b/c its too overwhelming i need to know the
+      # system handles it correctly"): the five lines at merge, read from every PR description by five-lines.yml.
+      - name: the merge check refuses a PR description missing any of the five lines, and never reds a PR opened before it
+        run: bash tests/test-pr-lines.sh
       # 10 Dec 2026: the Asked-for and Buyer read gates, and the her-words cache they read (it lost all but one day's lines
       # and land refused her true quotes); this file had no step, so it guarded nothing in CI.
       - name: quality gates read her real words from a cache that never loses them

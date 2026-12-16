@@ -7,6 +7,11 @@
 Review class: none — <why this is in no review class, 3+ words>
 Review class: <money | private-data | delete | store | launch | outreach> — <why>
 
+<!-- five-lines (16 Dec 2026) — never delete. The merge check every repo runs (seq-bin five-lines.yml, `pov-gates.mjs pr-lines`) reads these three lines, the Review class line above and a quoted row under "## Asked for → done". The same lines as the brief: EXPERT POV names a role and its field, 4+ words; CUSTOMER POV a real person in a real moment, or none — <why, 4+ words>; ENTAILS 2+ parts split by ; -->
+EXPERT POV: <the veteran this work is judged by, a role and its field, 4+ words>
+CUSTOMER POV: <a real person in a real moment, 4+ words> (or: CUSTOMER POV: none — <why no customer sees this, 4+ words>)
+ENTAILS: <every part the ask really includes, as that expert sees it; 2+ parts split by ;>
+
 <!-- land:FORMS_UNDECLARED — keep ONE of the two lines. Delete both if the diff touches no form page and no form server path. -->
 Forms: none — <why no form page or server path is touched, 3+ words>
 Forms: <which form(s)> — preview: <the marked TEST submission you made on the preview and what received it>

@@ -25,6 +25,9 @@
 //               expert, quality, buyer, legal; stops at the first that does not pass. exit 0 PASS, 1 HELD, 75 UNKNOWN (held too)
 //       pov-gates.mjs send-gates-check --file <post.json> --record <record.json> → exit 0 only when that record passed
 //               all four gates for exactly this text, photo and place; anything else is exit 1 with the reason
+//       pov-gates.mjs pr-lines --body-file F [--created ISO] [--author LOGIN] [--draft]
+//             → the five lines at merge (five-lines.yml): exit 0 PASS / NOTE (opened before FIVE_LINES_FROM) / SKIPPED
+//               (a draft or a bot), 1 MISSING (each problem with its fix), 75 the body could not be read
 //       pov-gates.mjs score <test-set.json>             → a scored agent test set ("noelle: 5/5"); exit 0 only at 100%
 //       pov-gates.mjs --self-test
 import { readFileSync, readdirSync, existsSync, appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, openSync, closeSync, statSync, renameSync } from 'node:fs';
@@ -527,6 +530,52 @@ export const score = (file) => {
 };
 
 // ---- self-test ----
+// ---- THE FIVE LINES AT MERGE (her words 16 Dec 2026: "i just need something thta contains it all b/c its too
+// overwhelming i need to know the system handles it correctly"). brief-gate, ask-hook and land --reads hold the five
+// lines on her Mac only; a cloud session, a direct edit with no builder agent, or a PR from any other machine never
+// met them. This is the one check every PR meets wherever it was built: the reusable workflow five-lines.yml runs it
+// on the PR body in every repo that calls it. The five lines, in the forms pr-body-template.md carries:
+//   1 ASKED FOR — a "## Asked for → done" row with her words in quotes (or n/a — <why, 4+ words> for a repair or a
+//     machine PR nobody asked for); land still checks the words against her real messages on the Mac.
+//   2 EXPERT POV, 3 CUSTOMER POV, 4 ENTAILS — the same functions brief-gate uses, never a copy.
+//   5 Review class — the scope line land reads.
+// A draft is not at merge yet (build-phases opens drafts and waits on green), a bot's PR has no ask behind it, and a
+// PR opened before FIVE_LINES_FROM gets a NOTE, never a red: nothing already open goes red overnight.
+export const FIVE_LINES_FROM = process.env.FIVE_LINES_FROM || '2026-12-17T06:00:00Z'; // midnight 17 Dec, her time
+const bodyText = (b) => String(b || '').replace(/\r/g, '').replace(/<!--[\s\S]*?-->/g, '').replace(/^```[\s\S]*?^```/gm, '')
+  .split('\n').filter((l) => !/<[^<>\n]{4,}>/.test(l)).join('\n'); // a line still holding a <placeholder> is missing
+export const askedForProblem = (body) => {
+  const m = bodyText(body).match(/^##\s*Asked for\b[^\n]*\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/m);
+  if (!m) return 'no "## Asked for → done" section';
+  const sec = m[1];
+  const na = sec.match(/^\s*n\/a\s*(?:—|–|--|-|:)\s*(.+)$/im);
+  if (na && words(na[1]).length >= 4) return null;
+  const rows = sec.split('\n').filter((l) => /^\s*\|/.test(l) && !/^\s*\|[\s|:-]+\|\s*$/.test(l) && !/her words/i.test(l));
+  const quoted = rows.map((l) => (l.split('|')[1] || '').match(/["“]([^"”]+)["”]/)).filter((q) => q && words(q[1]).length >= 2);
+  if (quoted.length) return null;
+  return na ? `"Asked for" says n/a with a reason of ${words(na[1]).length} word(s); give why nobody asked, 4+ words` : '"## Asked for → done" has no row with her words in quotes';
+};
+export const ASKED_FIX = 'Under "## Asked for → done", one row per part of her request: | "<her exact words>" | ✅ | <where> |, or for a PR nobody asked for: n/a — <why, 4+ words> (pr-body-template.md).';
+export const reviewClassProblem = (body) => {
+  const m = bodyText(body).match(/^Review class:\s*(none|money|private-data|delete|store|launch|outreach)\b\s*(?:—|–|--|-|:)\s*(.*)$/im);
+  if (!m) return 'no "Review class:" line';
+  return words(m[2]).length >= 3 ? null : `"Review class: ${m[1]}" gives ${words(m[2]).length} word(s) of why, needs 3+`;
+};
+export const RC_FIX = 'Add one line: "Review class: none — <why, 3+ words>" or "Review class: <money | private-data | delete | store | launch | outreach> — <why>" (pr-body-template.md).';
+export const prLines = (body, { created = '', author = '', draft = false } = {}) => {
+  if (/\[bot\]$/i.test(author)) return { verdict: 'SKIPPED', why: `${author} is a bot: no ask behind it`, problems: [] };
+  if (draft) return { verdict: 'SKIPPED', why: 'a draft is not at merge yet; the lines are checked when it is marked ready', problems: [] };
+  const t = bodyText(body);
+  const problems = [
+    [askedForProblem(body), ASKED_FIX], [povProblem(t), POV_FIX], [customerPovProblem(t), CPOV_FIX],
+    [entailsProblem(t), ENTAILS_FIX], [reviewClassProblem(body), RC_FIX],
+  ].filter(([p]) => p).map(([p, fix]) => `${p}. ${fix}`);
+  if (!problems.length) return { verdict: 'PASS', why: 'all five lines are in the description', problems };
+  const old = created && Date.parse(created) < Date.parse(FIVE_LINES_FROM);
+  return old ? { verdict: 'NOTE', why: `opened before ${FIVE_LINES_FROM}, so a note, not a stop`, problems }
+    : { verdict: 'MISSING', why: `${problems.length} of the five lines missing`, problems };
+};
+
 const selfTest = () => {
   let bad = 0; const ok = (c, m) => { if (!c) { bad++; console.log('FAIL ' + m); } };
   const chat = 'Her words: "make sure u do the POVs". Expert: process-control engineer, one module, hard stops. Customer: Sequoia never asks whether POVs were done. Entails: shared gate module; brief-gate changes; land reads.';
@@ -549,6 +598,26 @@ const selfTest = () => {
   ok(docsProblem('SCOPE: x') !== null, 'no DOCS line refused');
   ok(docsProblem('DOCS: n/a') !== null, 'DOCS n/a with no reason refused');
   ok(docsProblem('DOCS: the Stripe docs') !== null, 'DOCS naming no openable doc refused');
+  { // the five lines at merge (16 Dec 2026)
+    const good = ['## What changed', 'Adds the merge check.', 'Review class: none — a check only, no money or data',
+      'EXPERT POV: Staff release engineer who owns merge gates for a small team',
+      'CUSTOMER POV: none — only her own repos and agents ever see this check',
+      'ENTAILS: a check on every PR body; a workflow each repo calls; a note for PRs already open',
+      '## Asked for → done', '| Her words | Done? | Where |', '|---|---|---|', '| "i need to know the system handles it correctly" | ✅ | five-lines.yml |', '## Not built', 'Nothing cut.'].join('\n');
+    const late = { created: '2027-01-02T00:00:00Z' };
+    ok(prLines(good, late).verdict === 'PASS', 'a body with all five lines passes');
+    ok(prLines(good.replace(/^EXPERT POV:.*$/m, ''), late).verdict === 'MISSING', 'no EXPERT POV is missing');
+    ok(prLines(good.replace(/^ENTAILS:.*$/m, 'ENTAILS: the check'), late).verdict === 'MISSING', 'a one-part ENTAILS is missing');
+    ok(prLines(good.replace(/^CUSTOMER POV:.*$/m, 'CUSTOMER POV: users'), late).verdict === 'MISSING', 'a generic CUSTOMER POV is missing');
+    ok(prLines(good.replace(/^Review class:.*$/m, ''), late).verdict === 'MISSING', 'no Review class is missing');
+    ok(prLines(good.replace(/^\| "i need.*$/m, '| <her exact words, part 1> | ✅ | x |'), late).verdict === 'MISSING', 'a placeholder row is not her words');
+    ok(prLines(good.replace(/^\| "i need.*$/m, 'n/a — a repeated failure from the lessons log'), late).verdict === 'PASS', 'n/a with a 4+ word reason passes');
+    ok(prLines(good.replace(/^\| "i need.*$/m, 'n/a — repair'), late).verdict === 'MISSING', 'n/a with a thin reason is missing');
+    ok(prLines('EXPERT POV: <the veteran this work is judged by, 4+ words>', late).problems.length === 5, 'the untouched template passes nothing');
+    ok(prLines('<!-- EXPERT POV: Staff release engineer who owns merge gates -->', late).problems.some((x) => x.startsWith('no EXPERT POV')), 'a line inside a comment does not count');
+    ok(prLines('', { created: '2026-12-10T00:00:00Z' }).verdict === 'NOTE', 'a PR opened before the date gets a note');
+    ok(prLines('', { ...late, draft: true }).verdict === 'SKIPPED' && prLines('', { ...late, author: 'dependabot[bot]' }).verdict === 'SKIPPED', 'drafts and bots are skipped');
+  }
   console.log(bad ? `pov-gates self-test: ${bad} failed` : 'pov-gates self-test: all ok'); process.exit(bad ? 1 : 0);
 };
 
@@ -584,9 +653,15 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     if (process.argv.includes('--json')) console.log(JSON.stringify(r));
     else { for (const g of r.gates) console.log(`- ${g.gate}: ${g.verdict} — ${g.why}`); console.log(`SEND GATES: ${r.verdict} — ${r.why}`); }
     process.exit({ PASS: 0, HELD: 1 }[r.verdict] ?? 75);
+  } else if (cmd === 'pr-lines') {
+    let body; try { body = readFileSync(arg('--body-file'), 'utf8'); } catch { console.log('FIVE LINES: UNKNOWN — the PR body could not be read'); process.exit(75); }
+    const r = prLines(body, { created: arg('--created') || '', author: arg('--author') || '', draft: process.argv.includes('--draft') });
+    for (const p of r.problems) console.log(`- ${p}`);
+    console.log(`FIVE LINES: ${r.verdict} — ${r.why}`);
+    process.exit(r.verdict === 'MISSING' ? 1 : 0);
   } else if (cmd === 'score') {
     let s; try { s = score(process.argv[3]); } catch (e) { console.log(`SCORE UNKNOWN: ${process.argv[3]} could not be read (${e.message})`); process.exit(75); }
     for (const r of s.rows) console.log(`${r.ok ? 'ok  ' : 'MISS'} ${r.panel}: ${r.name} — want ${r.expect}, got ${r.got}${r.why && !r.ok ? ` (${r.why.slice(0, 120)})` : ''}`);
     console.log(`${s.agent}: ${s.ok}/${s.total}`); process.exit(s.ok === s.total && s.total > 0 ? 0 : 1);
-  } else { console.error('usage: pov-gates.mjs deliverable|reads|customer-read|send-gates|send-gates-check|score|--self-test'); process.exit(64); }
+  } else { console.error('usage: pov-gates.mjs deliverable|reads|customer-read|send-gates|send-gates-check|pr-lines|score|--self-test'); process.exit(64); }
 }

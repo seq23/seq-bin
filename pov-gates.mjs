@@ -27,7 +27,7 @@
 //               all four gates for exactly this text, photo and place; anything else is exit 1 with the reason
 //       pov-gates.mjs score <test-set.json>             → a scored agent test set ("noelle: 5/5"); exit 0 only at 100%
 //       pov-gates.mjs --self-test
-import { readFileSync, readdirSync, existsSync, appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, openSync, closeSync, statSync, renameSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -122,6 +122,76 @@ export const cardProblem = (txt, dir = CARDS()) => {
   const bad = asked.filter((n) => !names.includes(n));
   return bad.length ? `CARD names no card that exists (${bad.join(', ')}); ${list}` : null;
 };
+
+// ---- VIEWS: the views this kind of job needs, saved per kind (her plan, 15 Dec 2026) ----
+// One line, VIEWS: <kind of job> — <card>, <card>. It names which expert-pov views the task needs. It never replaces a
+// required check: EXPERT POV, CUSTOMER POV, ENTAILS, DOCS and CARD still run on every builder brief, whatever VIEWS says.
+// The views are saved per kind of job (QG_VIEWS_FILE, default ~/.claude/pov-views.json) the first time a kind passes, so
+// the next run of that kind gets the same views: a later brief may add a view, never drop a saved one.
+const VIEWS_FILE = () => process.env.QG_VIEWS_FILE || join(homedir(), '.claude', 'pov-views.json');
+const kindName = (s) => String(s).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+export const savedViews = (file = VIEWS_FILE()) => {
+  if (!existsSync(file)) return {};
+  try { const j = JSON.parse(readFileSync(file, 'utf8')); return j && typeof j === 'object' && !Array.isArray(j) ? j : null; } catch { return null; }
+};
+export const viewsLine = (txt) => {
+  const [line] = field(txt, 'VIEWS');
+  if (line === undefined || !line.trim()) return null;
+  const m = line.match(/^(.+?)\s+(?:—|–|--|-)\s+(.+)$/);
+  if (!m) return { kind: '', views: [] };
+  const views = m[2].split(/[,;+&]|\band\b/).map((x) => x.trim().toLowerCase().replace(/\.md$/, '').replace(/^cards\//, '').split(/\s/)[0]).filter(Boolean);
+  return { kind: kindName(m[1]), views: [...new Set(views)] };
+};
+export const viewsProblem = (txt, dir = CARDS(), file = VIEWS_FILE()) => {
+  const v = viewsLine(txt);
+  const names = cardNames(dir);
+  const list = names && names.length ? `valid views: ${names.join(', ')}` : 'the expert-pov cards could not be read';
+  if (!v) return `no VIEWS: <kind of job> — <card>, <card> line (${list})`;
+  if (!v.kind || !v.views.length) return `VIEWS names no kind of job or no view; write it as VIEWS: <kind of job> — <card>, <card> (${list})`;
+  if (!names || !names.length) return `VIEWS unknown: the expert-pov cards (${dir}) could not be read, so no view can be checked`;
+  const bad = v.views.filter((n) => !names.includes(n));
+  if (bad.length) return `VIEWS names a view with no card (${bad.join(', ')}); ${list}`;
+  const saved = savedViews(file);
+  if (saved === null) return `VIEWS unknown: the saved views (${file}) could not be read, so whether this kind dropped a view is unknown`;
+  const keep = Array.isArray(saved[v.kind]) ? saved[v.kind] : [];
+  const dropped = keep.filter((n) => !v.views.includes(n));
+  return dropped.length ? `VIEWS for ${v.kind} drops saved view(s) ${dropped.join(', ')}; this kind of job always has ${keep.join(', ')} (add views, never drop one)` : null;
+};
+// Saves the brief's views under its kind (a union with what was saved, so a kind only ever grows). Returns null when
+// saved, or why it could not be saved (the launch goes on; the caller shows it as a warning).
+// Launches can overlap, so the read, merge and write happen under a lock file (created exclusively, so only one hook
+// holds it; one left by a killed hook is taken over after VIEWS_LOCK_STALE_MS), and the file is replaced by a rename,
+// so a reader never sees half a write (Codex review of #363: 12 parallel saves kept only one kind).
+const VIEWS_LOCK_WAIT_MS = 5000, VIEWS_LOCK_STALE_MS = 10000;
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const withLock = (file, fn) => {
+  const lock = file + '.lock'; const until = Date.now() + VIEWS_LOCK_WAIT_MS;
+  mkdirSync(dirname(file), { recursive: true });
+  for (;;) {
+    try { closeSync(openSync(lock, 'wx')); break; } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try { if (Date.now() - statSync(lock).mtimeMs > VIEWS_LOCK_STALE_MS) { rmSync(lock, { force: true }); continue; } } catch { continue; }
+      if (Date.now() > until) { const err = new Error(`another launch held ${lock} for ${VIEWS_LOCK_WAIT_MS / 1000}s`); err.code = 'LOCK_BUSY'; throw err; }
+      pause(25);
+    }
+  }
+  try { return fn(); } finally { rmSync(lock, { force: true }); }
+};
+export const saveViews = (txt, file = VIEWS_FILE()) => {
+  const v = viewsLine(txt); if (!v || !v.kind || !v.views.length) return null;
+  try {
+    return withLock(file, () => {
+      const saved = savedViews(file); if (saved === null) return `the saved views (${file}) could not be read`;
+      const keep = Array.isArray(saved[v.kind]) ? [...saved[v.kind]].sort() : [];
+      const next = [...new Set([...keep, ...v.views])].sort();
+      if (next.length === keep.length && next.every((n, k) => n === keep[k])) return null;
+      const tmp = `${file}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ ...saved, [v.kind]: next }, null, 2) + '\n'); renameSync(tmp, file);
+      return null;
+    });
+  } catch (e) { return `the views for ${v.kind} could not be saved to ${file} (${e.code || e.message})`; }
+};
+export const VIEWS_FIX = 'Add one line, VIEWS: <kind of job> — <the expert-pov cards this task needs>, e.g. "VIEWS: store listing — store-aso, copy-outreach, legal-ip". The views are saved per kind of job, so the next run of that kind gets the same ones; the required POV checks (EXPERT POV, CUSTOMER POV, CARD) still run whatever it says.';
 
 // ---- WILL PAY + SAMPLE: a sold product (BUYER BAR with a $ price) (item 8) ----
 export const soldPrice = (txt) => { const [bb] = field(txt, 'BUYER BAR'); return bb && !/^n\/?a\b/i.test(bb) && /\$\s?\d/.test(bb) ? (bb.match(/\$\s?[\d,.]+/) || [''])[0] : null; };

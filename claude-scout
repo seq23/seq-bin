@@ -233,6 +233,12 @@ function githubRepo(u) {
   const m = String(u).match(/^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/i);
   return m && !GH_NOT_REPO.has(m[1].toLowerCase()) ? `${m[1]}/${m[2].replace(/\.git$/i, "")}` : null;
 }
+// The part of a GitHub link past owner/repo ("blob/main/x.md", "issues/4"), or "" for the repo itself.
+function githubRest(u) {
+  if (!githubRepo(u)) return null;
+  try { return new URL(String(u)).pathname.split("/").filter(Boolean).slice(2).join("/"); } catch { return null; }
+}
+const githubRoot = (u) => (githubRest(u) === "" ? githubRepo(u) : null);
 // A link that fails here is never read: hard reasons only.
 const DOWNLOAD = /\.(dmg|pkg|mpkg|app|exe|msi|bat|cmd|scr|ps1|vbs|jar|apk|ipa|deb|rpm|sh|command|tool|scpt|workflow|zip|7z|rar|tar|gz|tgz|bz2|xz|iso|img|bin|dll|dylib)$/i;
 function urlHardFlag(u) {
@@ -243,7 +249,7 @@ function urlHardFlag(u) {
   if (/^\d+\.\d+\.\d+\.\d+$/.test(h) || h.startsWith("[")) return "it points at a bare IP address, not a named site";
   if (h === "localhost" || /\.(local|internal|lan|home|localhost)$/.test(h) || !h.includes(".")) return "it points at a private or local address";
   if (h.split(".").some((p) => p.startsWith("xn--"))) return "its site name uses look-alike letters (punycode)";
-  const repoRoot = githubRepo(u) && x.pathname.split("/").filter(Boolean).length === 2;
+  const repoRoot = Boolean(githubRoot(u));
   if (!repoRoot && DOWNLOAD.test(x.pathname)) return `it is a direct download (${x.pathname.match(DOWNLOAD)[0].toLowerCase()})`;
   return null;
 }
@@ -303,7 +309,7 @@ function readTexts(since, cfg) {
 }
 function linkKnown(c, pageIds, repos, pageUrls) {
   if (pageIds.has(slug(c.id)) || pageUrls.has(normUrl(c.url))) return true;
-  const r = githubRepo(c.url); return r !== null && repos.has(repoKey(r));
+  const r = githubRoot(c.url); return r !== null && repos.has(repoKey(r)); // a file or issue inside a known repo is still new
 }
 
 async function httpGet(u) {
@@ -351,11 +357,17 @@ async function readLink(c) {
   const hard = urlHardFlag(c.url);
   if (hard) { c.blocked = hard; return; }
   c.flags = urlSoftFlags(c.url);
-  const repo = githubRepo(c.url);
+  const repo = githubRoot(c.url), deep = !repo && githubRepo(c.url), rest = deep ? githubRest(c.url).split("/") : [];
   try {
     if (repo) { // the README is read with the other repo finds
       const r = gh(`repos/${repo}`);
       Object.assign(c, { full: r.full_name || repo, stars: r.stargazers_count || 0, license: r.license?.spdx_id || "none", description: clip(r.description || "", 300), read: "description + README" });
+    } else if (deep && rest[0] === "blob" && rest.length > 2) { // the file she linked, not the repo's README
+      const file = rest.slice(2).map(decodeURIComponent).join("/");
+      c.text = clip(`File ${file} in ${deep}:\n${gh(`repos/${deep}/contents/${rest.slice(2).join("/")}?ref=${encodeURIComponent(decodeURIComponent(rest[1]))}`, true)}`, 3500); c.read = "the linked file";
+    } else if (deep && /^(issues|pull)$/.test(rest[0]) && /^\d+$/.test(rest[1] || "")) { // the issue or pull request she linked
+      const i = gh(`repos/${deep}/issues/${rest[1]}`);
+      c.text = clip(`${rest[0] === "pull" ? "Pull request" : "Issue"} #${rest[1]} in ${deep}: ${i.title || ""}\n${i.body || ""}`, 3500); c.read = rest[0] === "pull" ? "the linked pull request" : "the linked issue";
     } else if (hostOf(c.url).replace(/^(mobile\.|m\.)/, "").match(/^(x|twitter)\.com$/) && /\/status\/\d+/.test(c.url)) {
       const p = await fetchText(`https://publish.twitter.com/oembed?url=${encodeURIComponent(c.url)}&omit_script=1&dnt=1`);
       if (p.blocked || p.unread) throw new Error(p.blocked || p.unread);
@@ -557,7 +569,8 @@ async function weekly() {
     card.tags.slice(0, 5).map((t) => clip(t, 40)), card.effort, `Scout ${DAY}: not yet on the page`, [[cand.mine ? `her text, ${new Date(cand.at).toLocaleDateString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric" })}` : `${cand.kind}${Number.isFinite(cand.stars) ? `, ${cand.stars}★` : ""}`, cand.url]], cand.read]);
   // Record: the cards first, with every earlier card still waiting for the page; then a source's cursor moves, only when
   // it was read and none of its finds is still owed. A cut between the two lists a find twice, never loses it.
-  const owed = new Set(missing.map((x) => x.id)), listed = [...shaped, ...waiting];
+  // Her links past the cap are owed too: her texts' cursor stays, so the next run reads them again instead of losing them.
+  const herWaiting = under.filter((c) => c.mine), owed = new Set([...missing.map((x) => x.id), ...herWaiting.map((c) => c.id)]), listed = [...shaped, ...waiting];
   if (listed.length) writeAtomic(cardsFile, `${JSON.stringify(listed, null, 1)}\n`); else fs.rmSync(cardsFile, { force: true });
   for (const s of sources) if (s.ok && !s.candidates.some((c) => owed.has(c.id))) cursors[s.id] = started;
   writeAtomic(cursorFile, JSON.stringify(cursors, null, 1));
@@ -572,7 +585,9 @@ async function weekly() {
   if (waiting.length) L.push("", "## Listed again (carded by an earlier run, not on the page yet)", ...waiting.map((c) => `- ${c[1]} (${c[2]}) ${c[9]?.[0]?.[1] || ""} — id ${c[0]}`));
   L.push("", "## Sources", ...sources.map((s) => `- ${s.label}: ${s.ok ? `${s.candidates.length} find(s)` : `not read: ${s.why}`}`));
   if (missing.length) L.push("", "## Not judged (the next run judges these)", ...missing.map((x) => `- ${x.id}: ${x.why}`));
-  if (under.length) L.push("", `## Under the bar (past the ${cands.length} with most stars; not carded)`, ...under.map((c) => `- ${c.title} (${c.stars}★) ${c.url}`));
+  if (herWaiting.length) L.push("", `## Her links waiting (past this run's cap of ${cfg.texts?.maxLinks || 60}; her texts' cursor stays, so the next run cards them)`, ...herWaiting.map((c) => `- ${c.url}`));
+  const findsUnder = under.filter((c) => !c.mine);
+  if (findsUnder.length) L.push("", `## Under the bar (past the ${cands.filter((c) => !c.mine).length} with most stars; not carded)`, ...findsUnder.map((c) => `- ${c.title} (${c.stars}★) ${c.url}`));
   L.push("", census, !unread.length && !missing.length && !modelStop ? `${SENTINEL}: ${shaped.length} cards` : `CLAUDE-SCOUT-INCOMPLETE: ${shaped.length} cards`, "");
   writeAtomic(md, L.join("\n"));
   console.log(census); console.log(`report: ${md}`);

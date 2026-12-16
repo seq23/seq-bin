@@ -1,0 +1,17 @@
+# Hosts a method may link to: public documentation only. Never a host that serves your own sites, dashboards,
+# documents or mail. Add a host in the same PR as the method that needs it, so a reviewer sees it.
+developers.cloudflare.com
+docs.anthropic.com
+docs.claude.com
+code.claude.com
+developer.mozilla.org
+web.dev
+nodejs.org
+playwright.dev
+vitejs.dev
+vite.dev
+react.dev
+www.typescriptlang.org
+schema.org
+www.w3.org
+docs.github.com

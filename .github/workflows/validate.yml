@@ -190,6 +190,11 @@ jobs:
       - name: pov prints the expert card for a kind, and --check names any card missing one of the five parts
         run: ./tests/test-pov.sh
 
+      # 16 Dec 2026 (her ask: "i likle the idea of a shared methods repo but cgant we use the bin repo?"): methods/ is
+      # public and copied into West Peek OS and Boss OS, so it holds plain method text only, by allowlist.
+      - name: methods/ holds plain method text only (allowlist), and the check and the Mac import prove what they catch
+        run: ./methods-check && ./methods-check --self-test && ./methods-import --self-test
+
       - name: the dangerous-command guard refuses each irreversible command and lets a harmless one through
         run: ./tests/test-command-guard.sh
       - name: a PR that patches a fix of the last 30 days is refused at gh pr create until it says why patch, not rebuild

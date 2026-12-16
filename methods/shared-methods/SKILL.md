@@ -10,17 +10,17 @@ of plain method text that more than one system uses. Each one ends with an add-o
 
 ## Tell them apart
 
-- A shared method's `SKILL.md` starts with a line that says it is generated from the methods library. Everything
-  above the add-on marker is the shared method. Everything below it is this repo's add-on.
-- A skill without that line belongs to this repo only. Edit it here as usual.
+- A shared method's `SKILL.md` has a note right under its front matter that says it was copied from the methods
+  library. Everything above the add-on marker is the shared method. Everything below it is this repo's add-on.
+- A skill without that note belongs to this repo only. Edit it here as usual.
 
 ## Where each change goes
 
 1. **A fact, a name, a client, a voice or a rule for this repo only:** write it in this repo's add-on file, named in
-   the generated skill's first line. Never in the shared method.
+   the note under the copied skill's front matter. Never in the shared method.
 2. **A better way of working that every system should use:** change the method in the library itself, by a PR
    there. Then run this repo's sync to copy the new version in.
-3. **Never edit a generated skill by hand.** The next sync overwrites it, and this repo's check fails until the
+3. **Never edit a copied skill by hand.** The next sync overwrites it, and this repo's check fails until the
    copy matches the library again.
 
 ## What the library refuses

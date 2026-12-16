@@ -94,6 +94,7 @@ Nothing new posts, deploys, submits or sends until its launch record passes. Pos
 - Custom 404 and error pages on brand with a way back; favicon set, touch icon, manifest where needed.
 - Link-share image and text on every page (checked as iMessage, Slack, LinkedIn, X would show it).
 - Header/footer: logo, menu, contact, privacy, terms, disclaimer where needed, current year.
+- **Legal basics before launch** (from the saved-links sweep, 16 Dec 2026; the checks are `expert-pov` → `legal-counsel-panel`, items 2–4): an age check where a child could sign up; auto-renewal price, term and how to cancel shown next to the pay button; session recording or replay disclosed before it starts; unsubscribe link and postal address in every commercial email; where users can upload or post, a copyright (DMCA) agent registered with the US Copyright Office and named on the site. The registration is a filing, so it is hers. Fail: any of these missing on a site that needs it.
 - Contact route tested end to end (the reply really arrives).
 - Analytics recording real visits; Search Console verified; sitemap and robots; IndexNow.
 - www → bare domain, http → https, old addresses redirected, no loops.

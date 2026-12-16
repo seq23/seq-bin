@@ -11,9 +11,12 @@ printf 'STATUS: PASS seq23/boss-os#540 abc 2026-11-22\n' > "$T/tasks/ok.md"
 # chat transcript (withchat), with a CARD, so each case fails or passes for the reason it names; the CARD and chat
 # cases near the end run without that help. QG_NO_MODEL: the WILL PAY warning's model read is not run here.
 mkdir -p "$T/cards"; : > "$T/cards/sre-jobs.md"; : > "$T/cards/backend.md"; export QG_CARDS_DIR="$T/cards" QG_NO_MODEL=1
+# VIEWS (her plan, 15 Dec 2026): withchat adds one too, and the saved views live in the fixture folder, never ~/.claude.
+export QG_VIEWS_FILE="$T/views.json"
 withchat(){ T="$T" node -e '
 const fs=require("fs");let j;try{j=JSON.parse(fs.readFileSync(0,"utf8"))}catch{process.stdout.write("not json");process.exit(0)}
 const i=j.tool_input||{};if(typeof i.prompt==="string"&&!process.env.NOCARD&&!/CARD:/.test(i.prompt))i.prompt+=" CARD: sre-jobs";
+if(typeof i.prompt==="string"&&!process.env.NOVIEWS&&!/VIEWS:/.test(i.prompt))i.prompt+=" VIEWS: gate fixtures — sre-jobs";
 if(typeof i.prompt==="string"&&!process.env.NODOCS&&!/DOCS:/.test(i.prompt))i.prompt+=" DOCS: none — gate fixtures call no library.";
 if(!process.env.NOCHAT&&!j.transcript_path){const f=process.env.T+"/chat-"+process.pid+".jsonl";
 fs.writeFileSync(f,[{type:"user",message:{content:"build it"}},{type:"assistant",message:{content:[{type:"text",text:process.env.CHAT??(i.prompt||"")}]}}].map(JSON.stringify).join("\n")+"\n");j.transcript_path=f}
@@ -290,6 +293,31 @@ NODOCS=1 run 2 "$(b "$min DOCS: the Stripe docs from memory")" "DOCS naming no d
 NODOCS=1 run 0 "$(b "DOCS: https://hono.dev/docs/api/routing $min")" "DOCS ends at the next label, then the brief passes"
 dm="$(NODOCS=1 rmsg "$(b "$min")")"; case "$dm" in *"DOCS:"*"URL"*) ;; *) echo "FAIL the DOCS refusal does not say the fix ($dm)"; fail=1;; esac
 NODOCS=1 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"helper","prompt":"look up a thing"}}' "a helper brief needs no DOCS line"
+# VIEWS (her plan, 15 Dec 2026): the views a task needs, saved per kind of job; the required POV checks still run.
+vf="$T/views-case.json"; rm -f "$vf"
+vr(){ QG_VIEWS_FILE="$vf" NOVIEWS=1 run "$@"; }
+# shellcheck disable=SC2069  # stderr only: the refusal text, stdout dropped
+vmsg(){ b "$good CARD: sre-jobs $1" | NOVIEWS=1 NOCARD=1 withchat | QG_VIEWS_FILE="$vf" node brief-gate.mjs 2>&1 >/dev/null; }
+vr 2 "$(b "$min")" "a builder brief with no VIEWS line is refused"
+vm="$(vmsg '')"; case "$vm" in *"VIEWS: <kind of job>"*"valid views: backend, sre-jobs"*) ;; *) echo "FAIL the VIEWS refusal does not say the fix and the valid views ($vm)"; fail=1;; esac
+vr 2 "$(b "$min VIEWS: sre-jobs")" "VIEWS with no kind of job is refused"
+vr 2 "$(b "$min VIEWS: batch jobs — engineering")" "a VIEWS naming a view with no card is refused"
+[ ! -e "$vf" ] || { echo "FAIL a refused brief saved views"; fail=1; }
+vr 0 "$(b "$min VIEWS: batch jobs — sre-jobs, backend")" "VIEWS naming a kind and two cards that exist passes"
+[ "$(node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))["batch-jobs"]))' "$vf")" = '["backend","sre-jobs"]' ] || { echo "FAIL the passing brief's views were not saved under its kind ($(cat "$vf" 2>&1))"; fail=1; }
+vr 2 "$(b "$min VIEWS: batch jobs — sre-jobs")" "a later brief of the same kind that drops a saved view is refused"
+vm="$(vmsg 'VIEWS: Batch Jobs — sre-jobs')"; case "$vm" in *"drops saved view(s) backend"*) ;; *) echo "FAIL dropping a saved view is not named (same kind, other case) ($vm)"; fail=1;; esac
+vr 0 "$(b "$min VIEWS: batch jobs — backend, sre-jobs")" "the same kind with the same views passes"
+vr 0 "$(b "$min VIEWS: other work — sre-jobs")" "another kind keeps its own views"
+printf 'not json' > "$T/views-bad.json"
+QG_VIEWS_FILE="$T/views-bad.json" NOVIEWS=1 run 2 "$(b "$min VIEWS: batch jobs — sre-jobs")" "unreadable saved views refuse (never a pass on unknown)"
+# The required POV checks still run whatever VIEWS says.
+vm="$(vmsg 'VIEWS: batch jobs — sre-jobs, backend' )"; [ -z "$vm" ] || { echo "FAIL the full brief with VIEWS is refused ($vm)"; fail=1; }
+nox="${good/EXPERT POV: Senior SRE who runs batch jobs /}"; [ "$nox" != "$good" ] || { echo "FAIL fixture: no EXPERT POV to take out"; fail=1; }
+# shellcheck disable=SC2069  # stderr only: the refusal text, stdout dropped
+vm="$(b "$nox CARD: sre-jobs VIEWS: batch jobs — sre-jobs, backend" | NOVIEWS=1 NOCARD=1 withchat | QG_VIEWS_FILE="$vf" node brief-gate.mjs 2>&1 >/dev/null)"; [ $? = 2 ] && grep -q 'EXPERT POV' <<<"$vm" || { echo "FAIL a VIEWS line replaced EXPERT POV ($vm)"; fail=1; }
+QG_VIEWS_FILE="$vf" NOVIEWS=1 NOCARD=1 run 2 "$(b "$min VIEWS: batch jobs — sre-jobs, backend")" "a VIEWS line never replaces CARD"
+NOVIEWS=1 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"helper","prompt":"look up a thing"}}' "a helper brief needs no VIEWS line"
 node pov-gates.mjs --self-test >/dev/null || { echo "FAIL pov-gates self-test"; fail=1; }
 # The ask and reply checkpoints of the rules registry run with the brief gate (same CI step).
 "$(dirname "$0")/test-rules-checkpoints.sh" || fail=$((fail+1))

@@ -14,12 +14,15 @@
 //     HER YES: "<her words>" naming it. build-phases runs the same.
 //  3. DOCS (task 30, her go 12 Dec 2026): a builder brief names the current docs it read for each library the build codes
 //     against (a URL, a file path or `<cli> --help`), or says `DOCS: n/a — <why, 4+ words>` (pov-gates.mjs docsProblem).
+//  4. VIEWS (her plan, 15 Dec 2026): `VIEWS: <kind of job> — <card>, <card>` names the views the task needs. The required
+//     POV checks still run whatever it says; the views are saved per kind of job (pov-gates.mjs saveViews) once every
+//     check passes, and a later brief of that kind may add a view, never drop one (viewsProblem).
 // No limit on how many agents run (her words 22 Nov 2026: "i dont want to cap the agents. i just want to make them work efficiently").
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { buyerBarProblem, BUYER_BAR_FIX, MUST_FIND_FIX, dropWorktreeNames } from './quality-gates.mjs';
-import { povProblem, POV_FIX, customerPovProblem, CPOV_FIX, entailsProblem, ENTAILS_FIX, cardProblem, willPayProblems, WILL_PAY_FIX, willPayVague, chatText, chatProblem, CHAT_FIX, panelProblem, PANEL_FIX, docsProblem, DOCS_FIX } from './pov-gates.mjs';
+import { povProblem, POV_FIX, customerPovProblem, CPOV_FIX, entailsProblem, ENTAILS_FIX, cardProblem, willPayProblems, WILL_PAY_FIX, willPayVague, chatText, chatProblem, CHAT_FIX, panelProblem, PANEL_FIX, docsProblem, DOCS_FIX, viewsProblem, VIEWS_FIX, saveViews } from './pov-gates.mjs';
 export { povProblem, customerPovProblem, entailsProblem };
 
 // PARKED STAYS PARKED (her words 11 Dec 2026: "i told u that my YT channels were getting an overhaul and those are all
@@ -140,9 +143,11 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     const bb=buyerBarProblem(i.prompt||'');if(bb)need.push(bb+'. '+(/^MUST FIND/.test(bb)?MUST_FIND_FIX:BUYER_BAR_FIX));
     // CARD (item 7, 11 Dec 2026): the expert-pov card the work is judged by, and it must exist.
     const card=cardProblem(i.prompt||'');if(card)need.push(card);
+    // VIEWS (her plan, 15 Dec 2026): the views this kind of job needs, saved per kind; it adds to the checks above, never replaces one.
+    const views=viewsProblem(i.prompt||'');if(views)need.push(views+'. '+VIEWS_FIX);
     // WILL PAY + SAMPLE (item 8): a sold product (BUYER BAR with a $ price) carries the buyer's own reason to pay.
     const wp=willPayProblems(i.prompt||'');if(wp.length)need.push(wp.join('; ')+'. '+WILL_PAY_FIX);
-    if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV, entails, docs, card); the agent-brief skill has the rest as advice.');process.exit(2);}
+    if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV, entails, docs, card, views); the agent-brief skill has the rest as advice.');process.exit(2);}
     // PANEL (her words 11 Dec 2026): a brief for something NEW names an independent panel's file, and the file is read.
     const panel=panelProblem(i.prompt||'');if(panel){console.error(`${panel.stop}: ${panel.why}. ${PANEL_FIX}`);process.exit(2);}
     const parked=parkedProblem(i.prompt||'');if(parked){console.error(parked);process.exit(2);}
@@ -153,7 +158,11 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     const ask=askFirst(i.prompt||'');
     if(ask.length){console.error(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business, and any build that follows a "discuss" or a diagnosis, is HER call (CLAUDE.md ask-first list, her yes to the redo plan 4 Dec 2026, after the 5 seats nobody asked for). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation (a negation the gate misread), reword it.`);process.exit(2);}
     // A WILL PAY a cheap read finds vague is a warning only (item 8): the launch goes on, the warning shows in chat.
-    const vague=willPayVague(i.prompt||'');if(vague)process.stdout.write(JSON.stringify({systemMessage:`WILL_PAY_WEAK (warning, the launch goes on): ${vague}`}));
+    const warn=[];
+    const vague=willPayVague(i.prompt||'');if(vague)warn.push(`WILL_PAY_WEAK (warning, the launch goes on): ${vague}`);
+    // Every check passed: the views are saved under this kind of job, so its next run gets the same ones.
+    const unsaved=saveViews(i.prompt||'');if(unsaved)warn.push(`VIEWS_NOT_SAVED (warning, the launch goes on): ${unsaved}`);
+    if(warn.length)process.stdout.write(JSON.stringify({systemMessage:warn.join(' ')}));
   }
   process.exit(0);
 });

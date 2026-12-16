@@ -307,6 +307,17 @@ function readTexts(since, cfg) {
   }
   return [...seen.entries()].map(([key, v]) => ({ id: `link:${key}`, kind: "her text", mine: true, title: clip(key, 120), url: v.url, stars: 0, read: "not read", note: v.note, at: v.at }));
 }
+// --links: her texted links since CLAUDE_SCOUT_TEXTS_SINCE (default 7 days), one per line, oldest first. No model, no
+// state, no cursor: a list she can hand to Claude when her plan's model is out, so the sweep still happens.
+function listLinks() {
+  let cfg; try { cfg = JSON.parse(fs.readFileSync(CONFIG, "utf8")); } catch (e) { console.error(`NAMED STOP [CONFIG_UNREADABLE] ${CONFIG}: ${e.message}`); return 2; }
+  if (!cfg.texts) { console.error("NAMED STOP [NO_TEXTS_SOURCE] the config has no texts source"); return 2; }
+  const since = E.CLAUDE_SCOUT_TEXTS_SINCE ? new Date(E.CLAUDE_SCOUT_TEXTS_SINCE) : new Date(now.getTime() - 7 * 86400000);
+  let links; try { links = readTexts(since, cfg.texts); } catch (e) { console.error(`NAMED STOP [TEXTS_UNREAD] ${e.message}`); return 3; }
+  for (const l of links) console.log(`${new Date(l.at).toLocaleDateString("en-US", { timeZone: "America/Chicago" })}  ${l.url}`);
+  console.error(`OUTPUT ${links.length} links since ${since.toISOString().slice(0, 10)}`);
+  return 0;
+}
 function linkKnown(c, pageIds, repos, pageUrls) {
   if (pageIds.has(slug(c.id)) || pageUrls.has(normUrl(c.url))) return true;
   const r = githubRoot(c.url); return r !== null && repos.has(repoKey(r)); // a file or issue inside a known repo is still new
@@ -749,9 +760,10 @@ function selfTest() {
 module.exports = { cardProblems, proposalProblems, savedCards, repoKeys, slug, linkProblems, urlHardFlag, normUrl, linksIn, htmlText };
 if (require.main === module) {
   const a = process.argv.slice(2);
-  const mode = a.length === 0 ? "weekly" : a.length === 1 && a[0] === "--quarterly" ? "quarterly" : a.length === 1 && a[0] === "--self-test" ? "self-test" : null;
-  if (!mode) { console.error("usage: claude-scout [--quarterly | --self-test]"); process.exit(64); }
+  const mode = a.length === 0 ? "weekly" : a.length === 1 && ["--quarterly", "--self-test", "--links"].includes(a[0]) ? a[0].slice(2) : null;
+  if (!mode) { console.error("usage: claude-scout [--quarterly | --self-test | --links]"); process.exit(64); }
   if (mode === "self-test") process.exit(selfTest());
+  if (mode === "links") process.exit(listLinks());
   (mode === "weekly" ? weekly() : quarterly()).then((c) => process.exit(c), (e) => {
     console.error(e.message);
     if (mode === "weekly") console.log(issue(`claude-scout ${DAY}: ${e.reason || "FAILED"}`, `${e.census || "OUTPUT 0 cards"}\n\n${clip(e.message, 600)}\n\nReport (on the Mac): ${e.report || path.join(OUT, `${DAY}.md`)}\nThe next Sunday run retries; \`claude-scout\` by hand re-runs it now.`));

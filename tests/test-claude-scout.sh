@@ -404,6 +404,15 @@ check "an issue link reads the issue" has "$W/deep/prompt" "Issue #7 in known/sa
 check "no README is read for a deep link" eq "$(grep -c 'readme' "$W/deep/gh.calls")" 0
 mv "$W/fx/texts.keep" "$W/fx/texts.json"
 
+# --- her links, listed with no model (her plan's limit) ---
+CFG="$W/config-texts.json" SAVED="$W/saved-links.html" CLAUDE_SCOUT_TEXTS_SINCE=2026-12-01 scout listed --links
+check "--links exits 0" eq "$(rc listed)" 0
+check "--links calls no model" eq "$(calls listed)" 0
+check "--links prints her links, one per line" has "$W/listed.out" "https://example.com/growth-playbook"
+check "--links prints the census" has "$W/listed.out" "OUTPUT "
+check "--links writes no state" test ! -d "$W/state-listed"
+check "--links skips claude.ai" hasnt "$W/listed.out" "claude.ai"
+
 # --- quarterly ---
 before="$(find "$W/skills" -type f -exec shasum {} + | sort | shasum)"
 scout q --quarterly

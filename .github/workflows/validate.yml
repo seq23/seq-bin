@@ -192,8 +192,11 @@ jobs:
 
       # 16 Dec 2026 (her ask: "i likle the idea of a shared methods repo but cgant we use the bin repo?"): methods/ is
       # public and copied into West Peek OS and Boss OS, so it holds plain method text only, by allowlist.
-      - name: methods/ holds plain method text only (allowlist), and the check and the Mac import prove what they catch
-        run: ./methods-check && ./methods-check --self-test && ./methods-import --self-test
+      # 15 Dec 2026 (her words: "why is there a petty check like that anyway?"): names are checked against the real
+      # list, kept off this public repo and off its CI (no secrets here, tests/validation-only.sh): CI runs every other
+      # rule with --no-names and says so; the names rule runs on the Mac in methods-import before anything is copied.
+      - name: methods/ holds plain method text only (no real names, allowlisted links and paths), and the check and the Mac import prove what they catch
+        run: ./methods-check --no-names && ./methods-check --self-test && ./methods-import --self-test
 
       - name: the dangerous-command guard refuses each irreversible command and lets a harmless one through
         run: ./tests/test-command-guard.sh

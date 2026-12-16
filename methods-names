@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+// methods-names — builds the private names list that methods-check fails on (15 Dec 2026, replacing the capital-word
+// allow list; her words: "why is there a petty check like that anyway?"). This file is public, so it holds NO names:
+// it reads them on the Mac and writes them OFF the repo, to ~/.boss-os/methods-names.txt (mode 600).
+//
+// SOURCES (all on the Mac): the People and Who does what sections of every ~/Brains/<slug>.md, each brain's title
+// (the business names), the whole of ~/Brains/team.md (staff and agents), and the name / firm / company fields of
+// the contact and LP lists under ~/.boss-os/. A one-word token is kept only if it is not an ordinary English word
+// (its lower-case form is not in /usr/share/dict/words), so "Grace" or "Hope" alone never fails a method; a full
+// name of two to four words is always kept as a phrase, so "Grace Hopewell" still does. Days, months, common
+// acronyms and public products (the PUBLIC list) are never names.
+//
+//   methods-names              write the list and print how many names, never the names
+//
+// RULE 0. Fewer than 50 names means a source was not read: NAMED STOP [NAMES_TOO_FEW] (exit 2), nothing written.
+"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+
+const HOME = os.homedir();
+const OUT = path.join(HOME, ".boss-os", "methods-names.txt");
+const BRAINS = path.join(HOME, "Brains");
+const JSONS = ["contacts/MAP.json", "lp/positive.json", "lp/outcomes.json", "lp/prospect-leads.json"].map((f) => path.join(HOME, ".boss-os", f));
+const NAME_KEYS = new Set(["name", "firm", "company"]);
+
+const dict = new Set(fs.readFileSync("/usr/share/dict/words", "utf8").split("\n").filter((w) => /^[a-z]/.test(w)));
+// Public words that are not anyone's private name: days, months, common acronyms, and public products and vendors
+// a method may name. Listing them here is safe because they are public.
+const PUBLIC = new Set(`Jan Feb Mar Apr Jun Jul Aug Sep Sept Oct Nov Dec Mon Tue Wed Thu Fri Sat Sun
+Monday Tuesday Wednesday Thursday Friday Saturday Sunday Mondays Fridays
+Claude Anthropic OpenAI ChatGPT Gemini Codex GitHub Google Gmail YouTube Cloudflare Pinterest Supabase LinkedIn Facebook
+Instagram TikTok Reddit Quora Threads Amazon Apple Android Stripe Netlify Vercel Wrangler Playwright Chrome Safari
+NeverBounce Shopify Etsy Canva Figma Notion Slack Zoom Calendly Substack Medium Kindle KDP Etsy Microsoft Bing
+SEO AEO GEO FTC SEC FINRA CAN-SPAM README CLAUDE AGENTS EMAIL DMARC SPF DKIM LLC LLCs LP LPs GP GPs API APIs CI PR PRs
+UI UX URL URLs HTML CSS JSON YAML SQL PDF PDFs CSV DNS SSL TLS JWT OAuth SSO MCP LLM LLMs AI ASO CTA CTAs KPI KPIs ID IDs
+REQUIRED TODO FAQ FAQs USA US UK EU GDPR CCPA COPPA Email Emails Blog Blogs Inbox Online Website Websites Login Podcast Podcasts Startup Startups Fintech Webinar Dashboard Workflow Workflows Admin App Apps`.split(/\s+/));
+const singles = new Set(), phrases = new Set();
+// an inflected ordinary word (Rules, Writes, Approving, Scheduled) is still ordinary
+const ordinary = (w) => {
+  const l = w.toLowerCase();
+  if (PUBLIC.has(w) || dict.has(l)) return true;
+  if (w === w.toUpperCase() && !/^[A-Z]{3,5}$/.test(w)) return true; // long all-caps words are shouting, not names
+  for (const [suf, rep] of [["ies", "y"], ["es", ""], ["s", ""], ["ing", ""], ["ing", "e"], ["ed", ""], ["ed", "e"], ["d", ""]]) {
+    if (l.endsWith(suf) && dict.has(l.slice(0, -suf.length) + rep)) return true;
+  }
+  return false;
+};
+const census = {};
+const TOKEN = /\b[A-Z][a-zA-Z'’-]{2,}\b/g;
+
+function addText(text) {
+  for (const m of text.matchAll(TOKEN)) {
+    const w = m[0].replace(/['’]s$/, "").replace(/[-'’]+$/, "");
+    if (w.length >= 3 && !ordinary(w)) singles.add(w);
+  }
+}
+function addName(v) {
+  const s = String(v).replace(/<[^>]*>|\([^)]*\)|"/g, " ").replace(/\s+/g, " ").trim();
+  if (!s || /@|\d{3}/.test(s)) return;
+  addText(s);
+  const words = s.split(" ");
+  if (words.length >= 2 && words.length <= 4 && words.every((w) => /^[A-Z][\w.'’&-]*$|^&$/.test(w))) phrases.add(s);
+}
+
+let brains = 0;
+for (const f of fs.existsSync(BRAINS) ? fs.readdirSync(BRAINS) : []) {
+  if (!f.endsWith(".md")) continue;
+  const md = fs.readFileSync(path.join(BRAINS, f), "utf8");
+  brains += 1;
+  if (f === "team.md") {
+    addText(md);
+    // a staff or agent name is a name even when it is also a word (a bird, a trade): bold names in the team tables
+    for (const m of md.matchAll(/\*\*([A-Z][a-z]+)\*\*/g)) singles.add(m[1]);
+    for (const m of md.matchAll(/\b([A-Z][a-z]+)['’]s Chief of Staff/g)) singles.add(m[1]); // a partner named only by their chief of staff
+    for (const m of md.matchAll(/Retired[^|]*\|\s*([^|(]+)/g)) for (const w of m[1].match(/[A-Z][a-z]+/g) || []) singles.add(w);
+    continue;
+  }
+  const title = md.match(/^# (.+)$/m);
+  if (title) addName(title[1].replace(/\s+[—–-].*$/, "").replace(/\b(brain|Brain)\b/, "").trim());
+  for (const sec of md.split(/^## /m)) if (/^(People|Who does what)\b/.test(sec)) {
+    addText(sec);
+  }
+}
+census.brains = brains;
+for (const f of JSONS) {
+  if (!fs.existsSync(f)) { census[path.basename(f)] = "not read"; continue; }
+  let n = 0;
+  const walk = (o) => {
+    if (Array.isArray(o)) o.forEach(walk);
+    else if (o && typeof o === "object") for (const [k, v] of Object.entries(o)) {
+      if (typeof v === "string" && NAME_KEYS.has(k)) { addName(v); n += 1; } else if (typeof v === "object") walk(v);
+    }
+  };
+  walk(JSON.parse(fs.readFileSync(f, "utf8")));
+  census[path.basename(f)] = n;
+}
+const total = singles.size + phrases.size;
+console.log(`methods-names: read ${Object.entries(census).map(([k, v]) => `${k} ${v}`).join(", ")}`);
+if (total < 50) { console.log(`NAMED STOP [NAMES_TOO_FEW] ${total} names: a source was not read; nothing written`); process.exit(2); }
+const body = "# methods-check names list, built by methods-names. Private: never commit.\n" +
+  [...singles].sort().join("\n") + "\n" + [...phrases].sort().join("\n") + "\n";
+fs.writeFileSync(OUT, body, { mode: 0o600 });
+console.log(`methods-names: ${singles.size} single names, ${phrases.size} full names -> ${OUT.replace(HOME, "~")}`);

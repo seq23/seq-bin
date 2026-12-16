@@ -147,18 +147,22 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     const views=viewsProblem(i.prompt||'');if(views)need.push(views+'. '+VIEWS_FIX);
     // WILL PAY + SAMPLE (item 8): a sold product (BUYER BAR with a $ price) carries the buyer's own reason to pay.
     const wp=willPayProblems(i.prompt||'');if(wp.length)need.push(wp.join('; ')+'. '+WILL_PAY_FIX);
-    if(need.length){console.error('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV, entails, docs, card, views); the agent-brief skill has the rest as advice.');process.exit(2);}
+    // ONE TRY (her words 16 Dec 2026: "launching a builder should not take this many triees", "whatver rules u ned to
+    // reverse --do it"): every stop is gathered and named in ONE refusal, never one stop per launch attempt.
+    const stops=[];
+    if(need.length)stops.push('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV, entails, docs, card, views); the agent-brief skill has the rest as advice.');
     // PANEL (her words 11 Dec 2026): a brief for something NEW names an independent panel's file, and the file is read.
-    const panel=panelProblem(i.prompt||'');if(panel){console.error(`${panel.stop}: ${panel.why}. ${PANEL_FIX}`);process.exit(2);}
-    const parked=parkedProblem(i.prompt||'');if(parked){console.error(parked);process.exit(2);}
-    // SHOWN IN CHAT FIRST (item 6): the five lines were in the chat she saw before this launch, matching the brief by
-    // meaning. The transcript unread is unknown, so refused (never a pass on nothing read).
-    const chat=chatProblem(i.prompt||'',j.transcript_path?chatText(j.transcript_path):null);
-    if(chat){console.error(`FIVE_LINES_NOT_SHOWN: ${chat}. ${CHAT_FIX}`);process.exit(2);}
+    const panel=panelProblem(i.prompt||'');if(panel)stops.push(`${panel.stop}: ${panel.why}. ${PANEL_FIX}`);
+    const parked=parkedProblem(i.prompt||'');if(parked)stops.push(parked);
     const ask=askFirst(i.prompt||'');
-    if(ask.length){console.error(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business, and any build that follows a "discuss" or a diagnosis, is HER call (CLAUDE.md ask-first list, her yes to the redo plan 4 Dec 2026, after the 5 seats nobody asked for). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation (a negation the gate misread), reword it.`);process.exit(2);}
-    // A WILL PAY a cheap read finds vague is a warning only (item 8): the launch goes on, the warning shows in chat.
+    if(ask.length)stops.push(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business, and any build that follows a "discuss" or a diagnosis, is HER call (CLAUDE.md ask-first list, her yes to the redo plan 4 Dec 2026, after the 5 seats nobody asked for). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation (a negation the gate misread), reword it.`);
+    if(stops.length){console.error(stops.length>1?`${stops.length} things to fix, all listed at once:\n- `+stops.join('\n- '):stops[0]);process.exit(2);}
     const warn=[];
+    // SHOWN IN CHAT FIRST (item 6) is a WARNING since 16 Dec 2026 (her words above): it was the stop that came last and
+    // cost a whole extra launch; the launch goes on and the warning shows in chat.
+    const chat=chatProblem(i.prompt||'',j.transcript_path?chatText(j.transcript_path):null);
+    if(chat)warn.push(`FIVE_LINES_NOT_SHOWN (warning, the launch goes on): ${chat}. ${CHAT_FIX}`);
+    // A WILL PAY a cheap read finds vague is a warning only (item 8): the launch goes on, the warning shows in chat.
     const vague=willPayVague(i.prompt||'');if(vague)warn.push(`WILL_PAY_WEAK (warning, the launch goes on): ${vague}`);
     // Every check passed: the views are saved under this kind of job, so its next run gets the same ones.
     const unsaved=saveViews(i.prompt||'');if(unsaved)warn.push(`VIEWS_NOT_SAVED (warning, the launch goes on): ${unsaved}`);

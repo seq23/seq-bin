@@ -160,16 +160,17 @@ cg 'CARD: sre-jobs, backend' >/dev/null || { echo "FAIL two CARDs that exist are
 msg="$(cg 'CARD: engineering')"; [ $? = 2 ] && grep -q 'valid cards: backend, sre-jobs' <<<"$msg" || { echo "FAIL a CARD that does not exist is not refused with the valid names ($msg)"; fail=1; }
 cg '' >/dev/null; [ $? = 2 ] || { echo "FAIL a brief with no CARD passes"; fail=1; }
 msg="$(b "$good CARD: sre-jobs" | NOCARD=1 withchat | QG_CARDS_DIR="$T/no-cards" node brief-gate.mjs 2>&1 >/dev/null)"; [ $? = 2 ] && grep -q 'CARD unknown' <<<"$msg" || { echo "FAIL an unreadable cards folder passes"; fail=1; }
-# SHOWN IN CHAT FIRST (item 6): the five lines must be in the chat before the launch, by meaning, ~25% margin.
+# SHOWN IN CHAT FIRST (item 6), a WARNING since 16 Dec 2026 (her words: "launching a builder should not take this many triees"):
+# the lines are still checked by meaning and the warning names what is missing, but the launch goes on (exit 0).
 five="$good CARD: sre-jobs"
 # shellcheck disable=SC2069  # stderr only: the refusal text, stdout dropped
-ch(){ b "$five" | CHAT="$1" withchat | node brief-gate.mjs 2>&1 >/dev/null; }
+ch(){ b "$five" | CHAT="$1" withchat | node brief-gate.mjs 2>/dev/null; }
 ch "$five" >/dev/null || { echo "FAIL the five lines shown word for word are refused"; fail=1; }
 ch 'Here is the plan. Her words: yes to all the plan changes. Expert: a senior SRE running batch jobs. Customer: none, these are gate fixtures no buyer ever sees. It entails the map entry and its test. Scope: the business map; review class none.' >/dev/null || { echo "FAIL the five lines in other words (same meaning) are refused"; fail=1; }
-msg="$(ch 'Launching the builder now.')"; [ $? = 2 ] && grep -q 'FIVE_LINES_NOT_SHOWN.*show her the five lines in chat first' <<<"$msg" || { echo "FAIL a launch with no lines in chat is not refused with the fix ($msg)"; fail=1; }
-msg="$(ch 'Her words: yes to all plan changes. Expert: senior SRE who runs batch jobs. Customer: none — gate fixtures that no buyer sees.')"; [ $? = 2 ] && grep -q 'ENTAILS' <<<"$msg" || { echo "FAIL a chat missing only ENTAILS is not refused naming it ($msg)"; fail=1; }
-b "$five" | NOCHAT=1 withchat | node brief-gate.mjs >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL a launch with no transcript passes (unknown must refuse)"; fail=1; }
-tp(){ b "$five" | NOCHAT=1 withchat | sed "s#}\$#,\"transcript_path\":\"$1\"}#" | node brief-gate.mjs >/dev/null 2>&1; }
+msg="$(ch 'Launching the builder now.')"; [ $? = 0 ] && grep -q 'FIVE_LINES_NOT_SHOWN (warning, the launch goes on).*show her the five lines in chat first' <<<"$msg" || { echo "FAIL a launch with no lines in chat is not a warning naming the fix ($msg)"; fail=1; }
+msg="$(ch 'Her words: yes to all plan changes. Expert: senior SRE who runs batch jobs. Customer: none — gate fixtures that no buyer sees.')"; [ $? = 0 ] && grep -q 'ENTAILS' <<<"$msg" || { echo "FAIL a chat missing only ENTAILS does not warn naming it ($msg)"; fail=1; }
+b "$five" | NOCHAT=1 withchat | node brief-gate.mjs 2>/dev/null | grep -q FIVE_LINES_NOT_SHOWN || { echo "FAIL a launch with no transcript does not warn (unknown is never a silent pass)"; fail=1; }
+tp(){ b "$five" | NOCHAT=1 withchat | sed "s#}\$#,\"transcript_path\":\"$1\"}#" | node brief-gate.mjs 2>/dev/null | grep -q FIVE_LINES_NOT_SHOWN && return 2; return 0; }
 tp "$T/gone.jsonl"; [ $? = 2 ] || { echo "FAIL an unreadable transcript passes"; fail=1; }
 # The chat window is this turn and the one before: lines shown, her "go", then the launch passes; two turns back does not.
 fivetxt="$(b "$five" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).tool_input.prompt)')"
@@ -182,6 +183,8 @@ tp "$T/old.jsonl"; [ $? = 2 ] || { echo "FAIL lines shown two turns back pass"; 
 # A tool result is not her message: the window does not close on it.
 { usr 'plan it'; asst "$fivetxt"; usr 'go'; node -e 'console.log(JSON.stringify({type:"user",message:{content:[{type:"tool_result",content:"ok"}]}}))'; asst 'launching'; } > "$T/tool.jsonl"
 tp "$T/tool.jsonl" || { echo "FAIL a tool result closed the chat window"; fail=1; }
+# ONE TRY (her words 16 Dec 2026): a brief with several problems names them all in one refusal.
+msg="$(b 'NEW: yes — a brand new intake screen. Build: add a seat called Juniper.' | withchat | node brief-gate.mjs 2>&1 >/dev/null)"; [ $? = 2 ] && grep -q 'all listed at once' <<<"$msg" && grep -q 'BRIEF_INCOMPLETE' <<<"$msg" && grep -q 'PANEL_MISSING' <<<"$msg" || { echo "FAIL several stops are not named in one refusal ($msg)"; fail=1; }
 # PARKED STAYS PARKED (her words 11 Dec 2026): a brief that builds for a paused business is refused; her quoted go passes;
 # a paused name only in the context lines (not ASKED FOR, SCOPE or ENTAILS) passes.
 run 2 "$(b "${min/SCOPE: 1. the business map/SCOPE: 1. how-we-know repo Shorts}")" "a brief whose SCOPE names a paused business is refused"

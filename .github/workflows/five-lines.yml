@@ -1,0 +1,40 @@
+# The five lines at merge (her words 16 Dec 2026: "i just need something thta contains it all b/c its too overwhelming
+# i need to know the system handles it correctly"). On her Mac, brief-gate, ask-hook and land --reads hold the five
+# lines; work built anywhere else (a cloud session, a direct edit, another machine) never met them. This is the one
+# check every PR meets wherever it was built. Other repos call it:
+#
+#   on: { pull_request: { types: [opened, edited, synchronize, reopened, ready_for_review] } }
+#   jobs: { five-lines: { uses: seq23/seq-bin/.github/workflows/five-lines.yml@main } }
+#
+# It reads only the PR's own description (no token, no write) and runs `pov-gates.mjs pr-lines` from this repo.
+# A draft or a bot's PR is skipped; a PR opened before pov-gates' FIVE_LINES_FROM gets a note, never a red.
+name: five lines
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  five-lines:
+    name: the five lines are in the description
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: seq23/seq-bin
+          # in seq-bin itself, the PR's own code (a change to the check is tested by itself); everywhere else, main
+          ref: ${{ github.repository == 'seq23/seq-bin' && github.event.pull_request.head.sha || 'main' }}
+          path: seq-bin
+          persist-credentials: false
+      - name: read the five lines from the PR description
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+          CREATED: ${{ github.event.pull_request.created_at }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          printf '%s' "$BODY" > "$RUNNER_TEMP/pr-body.md"
+          draft=""; [ "$DRAFT" = "true" ] && draft="--draft"
+          node seq-bin/pov-gates.mjs pr-lines --body-file "$RUNNER_TEMP/pr-body.md" --created "$CREATED" --author "$AUTHOR" $draft

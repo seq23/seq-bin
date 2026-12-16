@@ -2467,6 +2467,10 @@ while :; do
     grep -qi 'no checks reported' <<<"$(gh_err)" && no_checks_stop
     unverified "$(gh_kind "$(gh_err)")" "the checks on PR #$PR could not be read: $(gh_err)"
   fi
+  # NETLIFY IS DROPPED (15 Dec 2026, her words: "netlify can be dropped nothing there matters to me"). Sites run
+  # on Cloudflare; a leftover Netlify link only posted previews that hung pending or failed header rules and held
+  # merges. Its checks (their links point at app.netlify.com) are not read as checks at all.
+  CHECKS="$(jq -c '[.[] | select((.link // "") | test("^https://app\\.netlify\\.com/") | not)]' <<<"$CHECKS")"
   PENDING="$(jq -r '.[] | select(.bucket == "pending") | .name' <<<"$CHECKS")"
   [ -n "$PENDING" ] || break
   jq -e 'any(.[]; .bucket == "fail" or .bucket == "cancel")' <<<"$CHECKS" >/dev/null && break

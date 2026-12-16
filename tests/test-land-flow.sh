@@ -113,7 +113,7 @@ case "$a" in
       [ "$n" = forever ] || echo $((n - 1)) > "$FAKE_DIR/pending-reads"
       echo "[{\"name\":\"test\",\"bucket\":\"pending\",\"link\":\"https://github.com/o/r/actions/runs/555/job/1\"}$(cat "$FAKE_DIR/pending-also" 2>/dev/null)]"; exit 0
     fi
-    answer checks "[{\"name\":\"test\",\"bucket\":\"pass\",\"link\":\"https://github.com/o/r/actions/runs/555/job/1\"},{\"name\":\"Cloudflare Pages\",\"bucket\":\"pass\",\"link\":\"https://dash.cloudflare.com/x/fe13d725-4827-bc619\"}]" ;;
+    answer checks "[{\"name\":\"test\",\"bucket\":\"pass\",\"link\":\"https://github.com/o/r/actions/runs/555/job/1\"},{\"name\":\"Cloudflare Pages\",\"bucket\":\"pass\",\"link\":\"https://dash.cloudflare.com/x/fe13d725-4827-bc619\"}$(cat "$FAKE_DIR/netlify-also" 2>/dev/null)]" ;;
   "pr view "*baseRefName*) answer base main ;;
   # the allowance GitHub reports (land reads it with --jq): spent, back in 3 s.
   "api rate_limit"*) echo $(( $(date +%s) + 3 )); exit 0 ;;
@@ -545,6 +545,13 @@ check "exit 1" [ "$RC" -eq 1 ]
 check "says not green — test: fail" has "not green — test: fail"
 check "a single read, no retry of a real answer" [ "$(grep -c '^pr checks' "$FAKE/calls")" -eq 1 ]
 check "not merged" eval '! merge_called'
+
+echo "=== 10a. Netlify checks are not checks (15 Dec 2026: Netlify dropped; its preview hung pending and held a merge) ==="
+fixture approvalprep
+echo ',{"name":"netlify/site/deploy-preview","bucket":"pending","link":"https://app.netlify.com/projects/site/deploys/1"},{"name":"Header rules - site","bucket":"fail","link":"https://app.netlify.com/projects/site/deploys/1"}' > "$FAKE/netlify-also"
+run_land approvalprep
+check "a pending and a failing Netlify check beside green CI: rc 0, merged" eval '[ "$RC" -eq 0 ] && merge_called'
+check "…with no wait: the checks read once" [ "$(grep -c '^pr checks' "$FAKE/calls")" -eq 1 ]
 
 echo "=== 10b. pending checks are waited for, bounded (22 Nov 2026: land stopped at once on a queued check) ==="
 fixture approvalprep; echo 2 > "$FAKE/pending-reads"

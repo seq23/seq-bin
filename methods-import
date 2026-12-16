@@ -1,0 +1,151 @@
+#!/usr/bin/env node
+// methods-import — copies skills you have marked shared from the Mac's skills folder into methods/, the shared methods
+// library, and keeps each one only if methods-check passes it. Her rule, 16 Dec 2026: "for files off mac i want u to
+// keeep te orignal copy on mac and just have a copy off mac". So this COPIES: it never moves, edits or deletes
+// anything in the skills folder it reads from, and scripts that read ~/.claude/skills keep working unchanged.
+//
+//   methods-import <name> [<name> …]            copy each named skill in, if it passes the check
+//   methods-import --refresh <name> [<name> …]  replace a method already in methods/ with the Mac's current copy
+//   methods-import --from <dir> <name> …         read from <dir> instead of ~/.claude/skills
+//   methods-import --self-test                   prove it copies, refuses, and never touches the source
+//
+// WHAT COMES ACROSS. Only .md files: a method is plain text. A script, a JSON file or a picture inside a skill
+// stays on the Mac only, and is listed so nothing is dropped silently.
+//
+// WHAT IS REFUSED. A skill that fails methods-check is not copied at all, and each problem is printed with
+// file:line. Fix the wording on the Mac copy (or add a truly generic word to methods/allowed-terms.txt) and run
+// it again. A name already in methods/ is refused unless --refresh.
+//
+// RULE 0. No names given, or nothing copied and nothing refused, is never a success.
+//
+// Exit: 0 every named skill copied · 1 one or more refused or missing · 2 nothing done · 64 usage.
+// After a clean run it prints the git steps for the PR. It commits and pushes nothing itself.
+"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const { checkMethods } = require("./methods-check");
+
+function mdFiles(dir) {
+  const out = { md: [], other: [] };
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile() && e.name.endsWith(".md")) out.md.push(path.relative(dir, p));
+      else out.other.push(path.relative(dir, p));
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+function importSkills({ names, from, methodsDir, refresh }) {
+  const report = { copied: [], refused: [], missing: [], exists: [], leftOnMac: [] };
+  for (const name of names) {
+    const src = path.join(from, name);
+    if (!fs.existsSync(path.join(src, "SKILL.md"))) { report.missing.push(name); continue; }
+    const dest = path.join(methodsDir, name);
+    if (fs.existsSync(dest) && !refresh) { report.exists.push(name); continue; }
+    // Stage a methods folder holding the allow lists and this one skill, and check it there first.
+    const stage = fs.mkdtempSync(path.join(os.tmpdir(), "methods-import-"));
+    for (const f of ["allowed-hosts.txt", "allowed-paths.txt", "allowed-terms.txt"]) {
+      if (fs.existsSync(path.join(methodsDir, f))) fs.copyFileSync(path.join(methodsDir, f), path.join(stage, f));
+    }
+    const files = mdFiles(src);
+    for (const rel of files.md) {
+      fs.mkdirSync(path.dirname(path.join(stage, name, rel)), { recursive: true });
+      fs.copyFileSync(path.join(src, rel), path.join(stage, name, rel));
+    }
+    const r = checkMethods(stage);
+    if (r.stop || r.problems.length) {
+      report.refused.push({ name, problems: r.stop ? [r.stop] : r.problems });
+    } else {
+      fs.rmSync(dest, { recursive: true, force: true });
+      fs.cpSync(path.join(stage, name), dest, { recursive: true });
+      report.copied.push(name);
+      for (const o of files.other) report.leftOnMac.push(`${name}/${o}`);
+    }
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
+  return report;
+}
+
+function print(report) {
+  for (const n of report.copied) console.log(`  copied   ${n}`);
+  for (const n of report.exists) console.log(`  skipped  ${n}: already in methods/ (use --refresh to replace it)`);
+  for (const n of report.missing) console.log(`  missing  ${n}: no SKILL.md in the skills folder`);
+  for (const r of report.refused) {
+    console.log(`  refused  ${r.name}: ${r.problems.length} problem(s), nothing copied`);
+    for (const p of r.problems) console.log(`             ${p}`);
+  }
+  for (const o of report.leftOnMac) console.log(`  on Mac   ${o} (not plain text, so it stays on the Mac only)`);
+}
+
+function main(argv) {
+  let refresh = false, from = path.join(os.homedir(), ".claude/skills");
+  const names = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === "--refresh") refresh = true;
+    else if (argv[i] === "--from") from = argv[++i];
+    else if (argv[i].startsWith("-")) { console.log(`usage: methods-import [--refresh] [--from <dir>] <name>…`); return 64; }
+    else names.push(argv[i]);
+  }
+  if (!names.length) { console.log("NAMED STOP [NO_NAMES] name the skills to copy; nothing was done."); return 2; }
+  const methodsDir = path.join(__dirname, "methods");
+  const report = importSkills({ names, from, methodsDir, refresh });
+  print(report);
+  const done = report.copied.length, notDone = report.refused.length + report.missing.length + report.exists.length;
+  console.log(`methods-import: ${done} copied, ${notDone} not copied. The skills folder was only read, never changed.`);
+  if (done) {
+    console.log("Next: ./methods-check && git checkout -b methods-import && git add methods && git commit -m 'methods: import shared skills' && git push -u origin HEAD && gh pr create --fill");
+  }
+  if (!done && !notDone) return 2;
+  return notDone ? 1 : 0;
+}
+
+function selfTest() {
+  const T = fs.mkdtempSync(path.join(os.tmpdir(), "methods-import-test-"));
+  let n = 0, bad = 0;
+  const ok = (c, w) => { n += 1; if (c) console.log(`  ok   ${w}`); else { bad += 1; console.log(`  FAIL ${w}`); } };
+  const from = path.join(T, "skills"), methodsDir = path.join(T, "methods");
+  fs.mkdirSync(methodsDir, { recursive: true });
+  fs.writeFileSync(path.join(methodsDir, "allowed-hosts.txt"), "");
+  fs.writeFileSync(path.join(methodsDir, "allowed-paths.txt"), "");
+  fs.writeFileSync(path.join(methodsDir, "allowed-terms.txt"), "PR\n");
+  const skill = (name, body, extra = {}) => {
+    fs.mkdirSync(path.join(from, name), { recursive: true });
+    fs.writeFileSync(path.join(from, name, "SKILL.md"), `---\nname: ${name}\ndescription: Use when a PR needs a tidy check.\n---\n\n${body}\n`);
+    for (const [f, b] of Object.entries(extra)) {
+      fs.mkdirSync(path.dirname(path.join(from, name, f)), { recursive: true });
+      fs.writeFileSync(path.join(from, name, f), b);
+    }
+  };
+  skill("tidy", "Check the PR before it lands.", { "notes/more.md": "More steps.\n", "run.sh": "echo hi\n" });
+  skill("leaky", "Send the PR to Scooter first.");
+  const before = JSON.stringify(fs.readdirSync(from, { recursive: true }).sort());
+  const srcBody = fs.readFileSync(path.join(from, "tidy", "SKILL.md"), "utf8");
+
+  let r = importSkills({ names: ["tidy", "leaky", "absent"], from, methodsDir, refresh: false });
+  ok(r.copied.includes("tidy") && fs.existsSync(path.join(methodsDir, "tidy", "notes", "more.md")), "a clean skill is copied, nested .md files too");
+  ok(!fs.existsSync(path.join(methodsDir, "tidy", "run.sh")) && r.leftOnMac.includes("tidy/run.sh"), "a non-.md file stays on the Mac and is listed");
+  ok(r.refused.some((x) => x.name === "leaky") && !fs.existsSync(path.join(methodsDir, "leaky")), "a skill with a name in it is refused whole");
+  ok(r.missing.includes("absent"), "a name with no skill is reported missing");
+  ok(JSON.stringify(fs.readdirSync(from, { recursive: true }).sort()) === before
+    && fs.readFileSync(path.join(from, "tidy", "SKILL.md"), "utf8") === srcBody, "the source folder is unchanged: copy, never move");
+  r = importSkills({ names: ["tidy"], from, methodsDir, refresh: false });
+  ok(r.exists.includes("tidy"), "an existing method is not overwritten without --refresh");
+  fs.writeFileSync(path.join(from, "tidy", "SKILL.md"), srcBody.replace("Check the PR", "Check the PR twice"));
+  r = importSkills({ names: ["tidy"], from, methodsDir, refresh: true });
+  ok(r.copied.includes("tidy") && /twice/.test(fs.readFileSync(path.join(methodsDir, "tidy", "SKILL.md"), "utf8")), "--refresh replaces it with the current copy");
+  ok(main([]) === 2, "no names is NAMED STOP, never a success (Rule 0)");
+  fs.rmSync(T, { recursive: true, force: true });
+  console.log(`methods-import --self-test: ${n - bad}/${n} ok`);
+  return bad ? 1 : 0;
+}
+
+if (require.main === module) {
+  const argv = process.argv.slice(2);
+  process.exit(argv[0] === "--self-test" ? selfTest() : main(argv));
+}
+module.exports = { importSkills };

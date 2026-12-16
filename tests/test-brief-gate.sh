@@ -318,6 +318,11 @@ nox="${good/EXPERT POV: Senior SRE who runs batch jobs /}"; [ "$nox" != "$good" 
 vm="$(b "$nox CARD: sre-jobs VIEWS: batch jobs — sre-jobs, backend" | NOVIEWS=1 NOCARD=1 withchat | QG_VIEWS_FILE="$vf" node brief-gate.mjs 2>&1 >/dev/null)"; [ $? = 2 ] && grep -q 'EXPERT POV' <<<"$vm" || { echo "FAIL a VIEWS line replaced EXPERT POV ($vm)"; fail=1; }
 QG_VIEWS_FILE="$vf" NOVIEWS=1 NOCARD=1 run 2 "$(b "$min VIEWS: batch jobs — sre-jobs, backend")" "a VIEWS line never replaces CARD"
 NOVIEWS=1 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"helper","prompt":"look up a thing"}}' "a helper brief needs no VIEWS line"
+# Overlapping launches each keep their kind (Codex review of #363): 12 saves at once, 12 kinds kept, no lock left behind.
+pf="$T/views-par.json"
+for k in $(seq 1 12); do node --input-type=module -e "import { saveViews } from './pov-gates.mjs'; const r = saveViews('VIEWS: kind $k — sre-jobs', process.argv[1]); if (r) { console.error(r); process.exit(1); }" "$pf" & done; wait
+[ "$(node -e 'console.log(Object.keys(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))).length)' "$pf" 2>&1)" = 12 ] || { echo "FAIL overlapping saves lost a kind ($(cat "$pf" 2>&1))"; fail=1; }
+[ ! -e "$pf.lock" ] || { echo "FAIL a save left its lock behind"; fail=1; }
 node pov-gates.mjs --self-test >/dev/null || { echo "FAIL pov-gates self-test"; fail=1; }
 # The ask and reply checkpoints of the rules registry run with the brief gate (same CI step).
 "$(dirname "$0")/test-rules-checkpoints.sh" || fail=$((fail+1))

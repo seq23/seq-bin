@@ -27,7 +27,7 @@
 //               all four gates for exactly this text, photo and place; anything else is exit 1 with the reason
 //       pov-gates.mjs score <test-set.json>             → a scored agent test set ("noelle: 5/5"); exit 0 only at 100%
 //       pov-gates.mjs --self-test
-import { readFileSync, readdirSync, existsSync, appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, openSync, closeSync, statSync, renameSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -159,13 +159,37 @@ export const viewsProblem = (txt, dir = CARDS(), file = VIEWS_FILE()) => {
 };
 // Saves the brief's views under its kind (a union with what was saved, so a kind only ever grows). Returns null when
 // saved, or why it could not be saved (the launch goes on; the caller shows it as a warning).
+// Launches can overlap, so the read, merge and write happen under a lock file (created exclusively, so only one hook
+// holds it; one left by a killed hook is taken over after VIEWS_LOCK_STALE_MS), and the file is replaced by a rename,
+// so a reader never sees half a write (Codex review of #363: 12 parallel saves kept only one kind).
+const VIEWS_LOCK_WAIT_MS = 5000, VIEWS_LOCK_STALE_MS = 10000;
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const withLock = (file, fn) => {
+  const lock = file + '.lock'; const until = Date.now() + VIEWS_LOCK_WAIT_MS;
+  mkdirSync(dirname(file), { recursive: true });
+  for (;;) {
+    try { closeSync(openSync(lock, 'wx')); break; } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try { if (Date.now() - statSync(lock).mtimeMs > VIEWS_LOCK_STALE_MS) { rmSync(lock, { force: true }); continue; } } catch { continue; }
+      if (Date.now() > until) { const err = new Error(`another launch held ${lock} for ${VIEWS_LOCK_WAIT_MS / 1000}s`); err.code = 'LOCK_BUSY'; throw err; }
+      pause(25);
+    }
+  }
+  try { return fn(); } finally { rmSync(lock, { force: true }); }
+};
 export const saveViews = (txt, file = VIEWS_FILE()) => {
   const v = viewsLine(txt); if (!v || !v.kind || !v.views.length) return null;
-  const saved = savedViews(file); if (saved === null) return `the saved views (${file}) could not be read`;
-  const keep = Array.isArray(saved[v.kind]) ? saved[v.kind] : [];
-  const next = [...new Set([...keep, ...v.views])].sort();
-  if (next.length === keep.length && next.every((n, k) => n === [...keep].sort()[k])) return null;
-  try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify({ ...saved, [v.kind]: next }, null, 2) + '\n'); return null; } catch (e) { return `the views for ${v.kind} could not be saved to ${file} (${e.code || e.message})`; }
+  try {
+    return withLock(file, () => {
+      const saved = savedViews(file); if (saved === null) return `the saved views (${file}) could not be read`;
+      const keep = Array.isArray(saved[v.kind]) ? [...saved[v.kind]].sort() : [];
+      const next = [...new Set([...keep, ...v.views])].sort();
+      if (next.length === keep.length && next.every((n, k) => n === keep[k])) return null;
+      const tmp = `${file}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ ...saved, [v.kind]: next }, null, 2) + '\n'); renameSync(tmp, file);
+      return null;
+    });
+  } catch (e) { return `the views for ${v.kind} could not be saved to ${file} (${e.code || e.message})`; }
 };
 export const VIEWS_FIX = 'Add one line, VIEWS: <kind of job> — <the expert-pov cards this task needs>, e.g. "VIEWS: store listing — store-aso, copy-outreach, legal-ip". The views are saved per kind of job, so the next run of that kind gets the same ones; the required POV checks (EXPERT POV, CUSTOMER POV, CARD) still run whatever it says.';
 

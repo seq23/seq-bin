@@ -2,3 +2,10 @@
 # vaults or task sheets ties a method to one person's machine.
 ~/bin/
 ~/.claude/skills/
+# Added 15 Dec 2026 with the shared skills: standard places every agent on the Mac reads, holding no private facts in
+# the path itself. ~/.boss-os/, ~/Library/ and other ~/Work/ folders stay refused.
+~/.claude/
+~/Brains/
+~/GitHub/
+~/Work/tasks/
+~/HANDOFF.md

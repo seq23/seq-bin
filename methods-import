@@ -13,8 +13,8 @@
 // stays on the Mac only, and is listed so nothing is dropped silently.
 //
 // WHAT IS REFUSED. A skill that fails methods-check is not copied at all, and each problem is printed with
-// file:line. Fix the wording on the Mac copy (or add a truly generic word to methods/allowed-terms.txt) and run
-// it again. A name already in methods/ is refused unless --refresh.
+// file:line. Fix the wording on the Mac copy (rewrite a real name out; facts belong in each OS's add-on) and
+// run it again. The names come from ~/.boss-os/methods-names.txt (./methods-names builds it). A name already in methods/ is refused unless --refresh.
 //
 // RULE 0. No names given, or nothing copied and nothing refused, is never a success.
 //
@@ -49,7 +49,7 @@ function importSkills({ names, from, methodsDir, refresh }) {
     if (fs.existsSync(dest) && !refresh) { report.exists.push(name); continue; }
     // Stage a methods folder holding the allow lists and this one skill, and check it there first.
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), "methods-import-"));
-    for (const f of ["allowed-hosts.txt", "allowed-paths.txt", "allowed-terms.txt"]) {
+    for (const f of ["allowed-hosts.txt", "allowed-paths.txt"]) {
       if (fs.existsSync(path.join(methodsDir, f))) fs.copyFileSync(path.join(methodsDir, f), path.join(stage, f));
     }
     const files = mdFiles(src);
@@ -112,7 +112,7 @@ function selfTest() {
   fs.mkdirSync(methodsDir, { recursive: true });
   fs.writeFileSync(path.join(methodsDir, "allowed-hosts.txt"), "");
   fs.writeFileSync(path.join(methodsDir, "allowed-paths.txt"), "");
-  fs.writeFileSync(path.join(methodsDir, "allowed-terms.txt"), "PR\n");
+  process.env.METHODS_NAMES = "Zorblatt\n"; // a synthetic name: this file is public
   const skill = (name, body, extra = {}) => {
     fs.mkdirSync(path.join(from, name), { recursive: true });
     fs.writeFileSync(path.join(from, name, "SKILL.md"), `---\nname: ${name}\ndescription: Use when a PR needs a tidy check.\n---\n\n${body}\n`);
@@ -122,7 +122,7 @@ function selfTest() {
     }
   };
   skill("tidy", "Check the PR before it lands.", { "notes/more.md": "More steps.\n", "run.sh": "echo hi\n" });
-  skill("leaky", "Send the PR to Scooter first.");
+  skill("leaky", "Send the PR to Zorblatt first.");
   const before = JSON.stringify(fs.readdirSync(from, { recursive: true }).sort());
   const srcBody = fs.readFileSync(path.join(from, "tidy", "SKILL.md"), "utf8");
 

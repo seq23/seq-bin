@@ -4,22 +4,24 @@
 // methods/, so a method must be plain method text and nothing else: no names, no deal facts, no LP details, no keys and
 // no links into private systems.
 //
-// AN ALLOWLIST, NOT A HUNT. A list of business words to catch would always be one name short. So this check allows
-// only what is known to be safe and fails everything else:
+// Links, paths and files are judged by allowlist; names by the real list of names. This check fails:
 //   · files       methods/<name>/SKILL.md, plus more .md files under that folder. Any other kind of file fails.
 //   · front       SKILL.md opens with front matter whose `name:` is the folder name and has a `description:`.
 //   · links       every http(s) link's host is in methods/allowed-hosts.txt (public docs only).
 //   · paths       a home or user path (~/, /Users/, /home/) is allowed only under a prefix in methods/allowed-paths.txt.
-//   · words       a capitalised word in running text (not the first word of a line or a sentence) must be in
-//                 methods/allowed-terms.txt. A person's, client's or company's name is capitalised, so it fails until
-//                 someone adds it to that list on purpose, in a diff a reviewer reads. Code (`…` and fenced blocks) is
-//                 exempt from this one rule only.
+//   · names       a real name (a person, client, LP, fund, company or one of her businesses or agents), anywhere,
+//                 code included. The names come from a list kept OFF this public repo: the METHODS_NAMES secret in CI,
+//                 ~/.boss-os/methods-names.txt on the Mac (built by ./methods-names from her brains and contact lists).
+//                 A problem line gives the file, line and column, never the name, so a CI log leaks nothing. Ordinary
+//                 words pass, capitalised or not (15 Dec 2026: the old rule failed every capitalised word not on a hand
+//                 list, "Also" and "This" included, 13,088 refusals for 33 skills; her words: "why is there a petty
+//                 check like that anyway?").
 //   · never       an email address, a phone number, a money amount ($, USD, EUR, GBP) or a key-shaped string, anywhere,
 //                 code included. These have no allowlist.
 //   · size        each file stays under 64 KB.
 //
-// RULE 0. A methods/ folder with no method in it is NAMED STOP [NO_METHODS] (exit 2), never a pass: a check that read
-// nothing has proven nothing.
+// RULE 0. A methods/ folder with no method in it is NAMED STOP [NO_METHODS] (exit 2), and no names list, or an empty
+// one, is NAMED STOP [NO_NAMES_LIST] (exit 2), never a pass: a check that read nothing has proven nothing.
 //
 //   methods-check                  check every method under methods/
 //   methods-check <dir>            check the methods/ folder at <dir> (the import on the Mac checks its copy here)
@@ -53,85 +55,78 @@ const NEVER = [
 const URL_RE = /\bhttps?:\/\/([^\s/)>\]"'`]+)/gi;
 const PATH_RE = /(?:^|[\s(`"'=])((?:~|\$HOME)\/[^\s)`"']*|\/(?:Users|home)\/[^\s)`"']*)/g;
 
-// A capitalised word: starts with an upper-case letter. Words joined by - or . are taken whole (Next.js, Boss-OS).
-const WORD_RE = /[A-Za-z][A-Za-z0-9]*(?:[.'’-][A-Za-z0-9]+)*/g;
+const WORD_RE = /[A-Za-z][A-Za-z0-9]*(?:['’-][A-Za-z0-9]+)*/g;
+
+// The names list: one name per line. A line of one word is matched as a whole word with its own capitals; a line of
+// several words is matched as that phrase. # starts a comment.
+function parseNames(text) {
+  const singles = new Set(), phrases = [];
+  for (const l of text.split("\n").map((x) => x.replace(/#.*$/, "").trim()).filter(Boolean)) {
+    if (/\s/.test(l)) phrases.push(l.replace(/\s+/g, " ")); else singles.add(l);
+  }
+  return { singles, phrases, size: singles.size + phrases.length };
+}
+
+const NAMES_FILE = path.join(os.homedir(), ".boss-os", "methods-names.txt");
+function loadNames() {
+  if (process.env.METHODS_NAMES) return parseNames(process.env.METHODS_NAMES);
+  const f = process.env.METHODS_NAMES_FILE || NAMES_FILE;
+  return fs.existsSync(f) ? parseNames(fs.readFileSync(f, "utf8")) : parseNames("");
+}
 
 function checkText(rel, text, lists, problems) {
-  const lines = text.split("\n");
-  let inFence = false;
-  let inFront = false;
-  let inDesc = false; // inside a description: value that runs on over indented lines (> or | block, or a wrapped value)
-  let prevEnded = true; // the last prose line ended a sentence, or a new block starts here
-  lines.forEach((raw, i) => {
+  text.split("\n").forEach((raw, i) => {
     const at = `${rel}:${i + 1}`;
-    if (i === 0 && raw.trim() === "---") { inFront = true; prevEnded = true; }
-    else if (inFront && raw.trim() === "---") { inFront = false; inDesc = false; prevEnded = true; }
-    // never rules and links and paths: everywhere, code too
     for (const [code, re] of NEVER) if (re.test(raw)) problems.push(`${at} ${code}: ${raw.trim().slice(0, 120)}`);
     for (const m of raw.matchAll(URL_RE)) {
-      const host = m[1].toLowerCase().replace(/:\d+$/, "");
+      const host = m[1].toLowerCase().replace(/:(?:\d+|<[^>]*>?)$/, ""); // a port, or a placeholder port
+      if (/^[<{$]/.test(host)) continue; // a placeholder (https://<page>, https://${host}), not a host
       if (!lists.hosts.has(host)) problems.push(`${at} LINK: ${host} is not in methods/allowed-hosts.txt`);
     }
     for (const m of raw.matchAll(PATH_RE)) {
       // normalised first, so ~/bin/../Work is judged as ~/Work, never as a path under ~/bin/
-      const p = path.posix.normalize(m[1].replace(/^\$HOME/, "~"));
+      const p = path.posix.normalize(m[1].replace(/^\$HOME/, "~").replace(/[.,;:]+$/, "")); // "~/bin," ends at the comma
       if (![...lists.paths].some((pre) => p === pre.replace(/\/$/, "") || p.startsWith(pre))) {
         problems.push(`${at} PATH: ${p} is not under a prefix in methods/allowed-paths.txt`);
       }
     }
-    if (/^\s*(```|~~~)/.test(raw)) { inFence = !inFence; prevEnded = true; return; }
-    if (inFence) return;
-    // words: running text only
-    let line = raw.replace(/`[^`]*`/g, " ");
-    if (inFront) {
-      // front matter: the value of description: is prose, every line of it, including the indented lines of a
-      // > or | block; keys and other values are not checked for words
-      const d = line.match(/^\s*description:\s*(.*)$/);
-      if (d) { inDesc = true; prevEnded = true; line = d[1].replace(/^[>|][-+]?\s*$/, ""); }
-      else if (inDesc && /^\s+\S/.test(line)) { /* a continuation line of the description */ }
-      else { inDesc = false; return; }
+    // names: the column only, never the name, so a public CI log carries none
+    for (const m of raw.matchAll(WORD_RE)) {
+      const w = m[0], bare = w.replace(/['’]s$/, "");
+      if (lists.names.singles.has(w) || lists.names.singles.has(bare)) problems.push(`${at}:${m.index + 1} NAME: a real name; rewrite it out (the OS add-on holds facts)`);
     }
-    if (line.trim() === "") { prevEnded = true; return; }
-    line = line.replace(URL_RE, " ").replace(PATH_RE, " ");
-    // strip markdown markers that open a line, so the first real word counts as a line start
-    const marker = line.match(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+|\|\s*)*/)[0];
-    const lineOpensBlock = prevEnded || marker.trim() !== "";
-    prevEnded = /[.!?:]["'”’)*_]*\s*$/.test(line) || /^\s*#{1,6}\s/.test(line);
-    line = line.slice(marker.length);
-    for (const m of line.matchAll(WORD_RE)) {
-      const w = m[0];
-      if (!/^[A-Z]/.test(w)) continue;
-      const before = line.slice(0, m.index).replace(/[\s*_"'“‘(\[]+$/, "");
-      // the first word of a sentence is allowed; a line's first word only when that line starts a sentence or a
-      // block, so a name that wraps onto the start of a line is still caught
-      const starts = (before === "" && lineOpensBlock) || /[.!?:|]$/.test(before);
-      const bare = w.replace(/['’]s$/, "");
-      if (lists.terms.has(bare) || lists.terms.has(w)) continue;
-      if (starts && (bare.match(/[A-Z]/g) || []).length < 2) continue; // a sentence's first word, not an acronym or CamelCase
-      problems.push(`${at} WORD: "${bare}" is not in methods/allowed-terms.txt`);
+    const flat = raw.replace(/\s+/g, " ");
+    for (const ph of lists.names.phrases) {
+      const j = flat.indexOf(ph);
+      if (j >= 0 && !/[A-Za-z0-9]/.test(flat[j - 1] || "") && !/[A-Za-z0-9]/.test(flat[j + ph.length] || "")) {
+        problems.push(`${at}:${j + 1} NAME: a real name; rewrite it out (the OS add-on holds facts)`);
+      }
     }
   });
 }
 
-function checkMethods(dir) {
+function checkMethods(dir, names = loadNames()) {
   const problems = [];
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return { stop: `NAMED STOP [NO_METHODS] ${dir} is not a folder` };
+  if (!names || names.size === 0) {
+    return { stop: "NAMED STOP [NO_NAMES_LIST] no names list (METHODS_NAMES secret, or ~/.boss-os/methods-names.txt from ./methods-names): a names check with no names proves nothing" };
+  }
   const lists = {
     hosts: readList(path.join(dir, "allowed-hosts.txt")),
     paths: readList(path.join(dir, "allowed-paths.txt")),
-    terms: readList(path.join(dir, "allowed-terms.txt")),
+    names,
   };
-  const ownFiles = new Set(["README.md", "allowed-hosts.txt", "allowed-paths.txt", "allowed-terms.txt"]);
+  const ownFiles = new Set(["README.md", "allowed-hosts.txt", "allowed-paths.txt"]);
   const methods = [];
   let filesRead = 0;
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
     if (ent.isFile()) {
-      if (!ownFiles.has(ent.name)) problems.push(`methods/${ent.name} FILE: only method folders and the three allow lists live at the top`);
+      if (!ownFiles.has(ent.name)) problems.push(`methods/${ent.name} FILE: only method folders, the README and the two allow lists live at the top`);
       continue;
     }
     if (!ent.isDirectory()) { problems.push(`methods/${ent.name} FILE: not a plain file or folder`); continue; }
     const name = ent.name;
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) problems.push(`methods/${name} NAME: a method folder is lower-case words joined by -`);
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) problems.push(`methods/${name} FOLDER: a method folder is lower-case words joined by -`);
     const skill = path.join(dir, name, "SKILL.md");
     if (!fs.existsSync(skill)) { problems.push(`methods/${name} FILE: no SKILL.md`); continue; }
     methods.push(name);
@@ -163,13 +158,13 @@ function checkMethods(dir) {
   return { methods, filesRead, problems };
 }
 
-function run(dir) {
-  const r = checkMethods(dir);
+function run(dir, names) {
+  const r = checkMethods(dir, names);
   if (r.stop) { console.log(r.stop); return 2; }
   if (r.problems.length) {
     console.log(`methods-check: ${r.problems.length} problem(s) in ${r.methods.length} method(s), ${r.filesRead} file(s):`);
     for (const p of r.problems) console.log(`  x ${p}`);
-    console.log("Fix the text, or, for a word, host or path that is truly generic, add it to its allow list in the same PR.");
+    console.log("Fix the text (rewrite a name out), or, for a host or path that is truly public, add it to its allow list in the same PR.");
     return 1;
   }
   console.log(`methods-check: ${r.methods.length} method(s), ${r.filesRead} file(s), all plain method text.`);
@@ -181,11 +176,12 @@ function selfTest() {
   const T = fs.mkdtempSync(path.join(os.tmpdir(), "methods-check-"));
   let n = 0, bad = 0;
   const ok = (cond, what) => { n += 1; if (cond) console.log(`  ok   ${what}`); else { bad += 1; console.log(`  FAIL ${what}`); } };
+  // synthetic names only: this file is public
+  const NAMES = parseNames("Zorblatt\nQuindle Ventures\nVexwick\n");
   const setup = (files) => {
     const d = fs.mkdtempSync(path.join(T, "m-"));
     fs.writeFileSync(path.join(d, "allowed-hosts.txt"), "developers.cloudflare.com\n");
     fs.writeFileSync(path.join(d, "allowed-paths.txt"), "~/bin/\n");
-    fs.writeFileSync(path.join(d, "allowed-terms.txt"), "Cloudflare\nWorkers\nI\nPR\n");
     for (const [f, body] of Object.entries(files)) {
       fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true });
       fs.writeFileSync(path.join(d, f), body);
@@ -194,54 +190,52 @@ function selfTest() {
   };
   const clean = "---\nname: tidy\ndescription: Use when a Workers change needs a check before a PR.\n---\n\n# Tidy\n\n" +
     "Read the docs at https://developers.cloudflare.com/workers/ first. Run `~/bin/land 12` when green.\n" +
-    "- Open a PR on Cloudflare Workers.\n```\nconst Client = new Thing(); // code is exempt from the word rule\n```\n";
-  const codes = (d) => { const r = checkMethods(d); return r.stop ? ["STOP"] : r.problems.map((p) => p.split(" ")[1].replace(/:$/, "")); };
-  const has = (d, code) => codes(d).includes(code);
+    "- Open a PR on Cloudflare Workers.\n```\nconst Client = new Thing();\n```\n";
+  const codes = (d, names = NAMES) => { const r = checkMethods(d, names); return r.stop ? ["STOP"] : r.problems.map((p) => p.split(" ")[1].replace(/:$/, "")); };
+  const has = (d, code, names) => codes(d, names).includes(code);
 
   ok(codes(setup({ "tidy/SKILL.md": clean })).length === 0, "a clean method passes");
   ok(has(setup({}), "STOP"), "an empty methods folder is NAMED STOP, never a pass (Rule 0)");
-  ok(has(setup({ "tidy/SKILL.md": clean + "Ask Scooter before you send.\n" }), "WORD"), "a person's name mid-sentence fails");
-  ok(has(setup({ "tidy/SKILL.md": clean + "Pitch the brand to Acme Corp next.\n" }), "WORD"), "a company's name fails");
-  ok(has(setup({ "tidy/SKILL.md": clean + "Then ask. Acme will answer.\nAcme answers.\n" }), "WORD") === false,
-    "a capitalised first word of a sentence is allowed (the trade-off, named here)");
-  ok(has(setup({ "tidy/SKILL.md": clean + "Send it to the LPAC first.\n" }), "WORD"), "an acronym not on the list fails, even first in a line");
+  ok(has(setup({ "tidy/SKILL.md": clean }), "STOP", parseNames("")), "no names list is NAMED STOP, never a pass (Rule 0)");
+  ok(has(setup({ "tidy/SKILL.md": clean + "Also, This step uses REST and an ID. In Nov, Then and When are fine.\nAcme answers. Ask the Team Lead.\n" }), "NAME") === false,
+    "ordinary words pass, capitalised mid-sentence or not (the old rule failed these)");
+  ok(has(setup({ "tidy/SKILL.md": clean + "Ask Zorblatt before you send.\n" }), "NAME"), "a person's name from the list fails");
+  ok(has(setup({ "tidy/SKILL.md": clean + "Zorblatt's notes come first.\n" }), "NAME"), "a name with 's fails");
+  ok(has(setup({ "tidy/SKILL.md": clean + "Pitch the brand to Quindle  Ventures next.\n" }), "NAME"), "a several-word name fails, spacing aside");
+  ok(has(setup({ "tidy/SKILL.md": clean + "Pitch the brand to Quindle next.\n" }), "NAME") === false, "one word of a several-word name alone passes");
+  ok(has(setup({ "tidy/SKILL.md": clean + "```\nconst owner = 'Vexwick';\n```\n" }), "NAME"), "a name inside code fails too");
+  ok(has(setup({ "tidy/SKILL.md": clean.replace("description: Use when", "description: Use when Zorblatt asks, when") }), "NAME"),
+    "a name in the description fails");
+  ok(has(setup({ "tidy/SKILL.md": clean, "tidy/more/notes.md": "Ask Zorblatt.\n" }), "NAME"), "a nested .md file is read too");
+  const leak = checkMethods(setup({ "tidy/SKILL.md": clean + "Ask Zorblatt.\n" }), NAMES).problems.join("\n");
+  ok(!/Zorblatt/.test(leak) && /:\d+:\d+ NAME/.test(leak), "a NAME problem gives file:line:column, never the name (CI logs are public)");
   ok(has(setup({ "tidy/SKILL.md": clean + "Write to ops@example.com.\n" }), "EMAIL"), "an email address fails");
   ok(has(setup({ "tidy/SKILL.md": clean + "Call 312-555-0142.\n" }), "PHONE"), "a phone number fails");
   ok(has(setup({ "tidy/SKILL.md": clean + "The sponsor pays $7,500.\n" }), "MONEY"), "a money amount fails");
   ok(has(setup({ "tidy/SKILL.md": clean + "```\nprice = 40000 USD\n```\n" }), "MONEY"), "a money amount in code fails too");
   ok(has(setup({ "tidy/SKILL.md": clean + "token ghp_abcdefghijklmnopqrstuvwxyz0123\n" }), "KEY"), "a key-shaped string fails");
   ok(has(setup({ "tidy/SKILL.md": clean + "See https://dash.example.workers.dev/admin\n" }), "LINK"), "a link to a host not on the list fails");
+  ok(has(setup({ "tidy/SKILL.md": clean + "Open https://<page>/ then https://${host}/x\n" }), "LINK") === false, "a placeholder link (https://<page>) is not a host");
+  ok(has(setup({ "tidy/SKILL.md": clean + "Open https://a<b.example.com/\n" }), "LINK"), "a real host with a < inside still fails");
   ok(has(setup({ "tidy/SKILL.md": clean + "Notes live in ~/Work/notes.md\n" }), "PATH"), "a home path outside the allowed prefixes fails");
   ok(has(setup({ "tidy/SKILL.md": clean + "Or /Users/someone/Brains\n" }), "PATH"), "a /Users path fails");
+  ok(has(setup({ "tidy/SKILL.md": clean + "Scripts live in ~/bin, and more in ~/bin.\n" }), "PATH") === false, "a path ending a clause (~/bin,) is read without its comma");
+  ok(has(setup({ "tidy/SKILL.md": clean + "Notes live in ~/bin/../Work/private.md\n" }), "PATH"), "a path that climbs out of an allowed prefix with .. fails");
   ok(has(setup({ "tidy/SKILL.md": clean, "tidy/data.json": "{}" }), "FILE"), "a file that is not .md fails");
   ok(has(setup({ "tidy/SKILL.md": clean, "stray.txt": "x" }), "FILE"), "a loose file at the top fails");
   ok(has(setup({ "tidy/SKILL.md": clean.replace("name: tidy", "name: other") }), "FRONT"), "front matter naming another method fails");
   ok(has(setup({ "tidy/SKILL.md": "# Tidy\n\nNo front matter.\n" }), "FRONT"), "a SKILL.md with no front matter fails");
-  ok(has(setup({ "Tidy_One/SKILL.md": clean.replace("name: tidy", "name: Tidy_One") }), "NAME"), "a folder name that is not lower-case-with-dashes fails");
-  ok(has(setup({ "tidy/SKILL.md": clean, "tidy/more/notes.md": "Ask Scooter.\n" }), "WORD"), "a nested .md file is read too");
-  ok(has(setup({ "tidy/SKILL.md": clean.replace("description: Use when", "description: Use when Scooter asks, when") }), "WORD"),
-    "the description in front matter is read as prose");
+  ok(has(setup({ "Tidy_One/SKILL.md": clean.replace("name: tidy", "name: Tidy_One") }), "FOLDER"), "a folder name that is not lower-case-with-dashes fails");
   ok(has(setup({ "tidy/SKILL.md": clean + "x".repeat(MAX_BYTES) }), "SIZE"), "a file over 64 KB fails");
-  ok(has(setup({ "tidy/SKILL.md": clean.replace("description: Use when a Workers change needs a check before a PR.",
-    "description: >\n  Use when a Workers change\n  needs a check, and when Scooter needs a check.") }), "WORD"),
-    "every line of a > block description is read as prose");
-  ok(has(setup({ "tidy/SKILL.md": clean.replace("description: Use when a Workers change needs a check before a PR.",
-    "description: |\n  Use when a check is due\n  Scooter needs a check.") }), "WORD"),
-    "a name opening a wrapped line of a | block description fails");
-  ok(has(setup({ "tidy/SKILL.md": clean + "Notes live in ~/bin/../Work/private.md\n" }), "PATH"),
-    "a path that climbs out of an allowed prefix with .. fails");
-  ok(has(setup({ "tidy/SKILL.md": clean + "Send the draft to\nScooter before it goes out.\n" }), "WORD"),
-    "a name that wraps onto the start of a line mid-sentence fails");
-  ok(has(setup({ "tidy/SKILL.md": clean + "Send the draft.\nThen wait.\n\nAfter that, wait.\n" }), "WORD") === false,
-    "a line that starts a new sentence or paragraph may open with a capital");
   const real = path.join(HERE, "methods");
-  if (fs.existsSync(real)) ok(run(real) === 0, "the real methods/ folder passes (it is read, not skipped)");
+  // the real folder, against the real names when this machine or CI has them
+  if (fs.existsSync(real) && loadNames().size) ok(run(real) === 0, "the real methods/ folder passes against the real names (it is read, not skipped)");
   fs.rmSync(T, { recursive: true, force: true });
   console.log(`methods-check --self-test: ${n - bad}/${n} ok`);
   return bad === 0 ? 0 : 1;
 }
 
-module.exports = { checkMethods };
+module.exports = { checkMethods, parseNames, loadNames };
 
 if (require.main === module) {
   const args = process.argv.slice(2);

@@ -71,6 +71,8 @@ case "$ep" in
   orgs/anthropics/repos*) cat "$F/org.json" ;;
   search/repositories*) cat "$F/search.json" ;;
   repos/*/readme) echo "# README of ${ep#repos/}" ;;
+  repos/known/saved/contents/skills/pdf/SKILL.md?ref=main) echo "# The pdf skill file" ;;
+  repos/known/saved/issues/7) printf '{"title":"Hooks break on Windows","body":"Steps to reproduce the hook bug"}' ;;
   repos/cool/designkit) printf '{"full_name":"cool/designkit","stargazers_count":120,"description":"Design tokens for agents","license":{"spdx_id":"MIT"}}' ;;
   *) echo "unknown $ep" >&2; exit 1 ;;
 esac
@@ -379,6 +381,37 @@ check "the public issue names no address of hers" eq "$(grep -c 'me@example.com\
 check "her texts' cursor stays when they were not read" eq "$(grep -c '"texts"' "$W/state-nofda/cursors.json")" 0
 CFG="$W/config-texts.json" SAVED="$W/saved-links.html" CLAUDE_SCOUT_TEXTS_SINCE=2026-12-11T06:00:00Z scout catchup
 check "a catch-up from a set day reads from that day" has "$W/catchup/sqlite.calls" "m.date > $(node -e "console.log(Date.parse('2026-12-11T06:00:00Z')/1000-978307200)")000000000"
+
+# her links past the cap stay owed: the texts cursor holds, so the next run cards them (Codex, seq-bin #368)
+printf '{ "texts": { "label": "Her texted links", "maxLinks": 2, "skipHosts": ["claude.ai"] } }\n' > "$W/config-cap.json"
+CFG="$W/config-cap.json" SAVED="$W/saved-links.html" scout capped
+check "a capped run cards only its cap of her links" eq "$(rc capped):$(ncards "$W/out-capped/$DAY.cards.json")" "0:2"
+check "the links past the cap are listed as waiting, not under the bar" eq "$(grep -c '^## Her links waiting' "$W/out-capped/$DAY.md"):$(grep -c '^## Under the bar' "$W/out-capped/$DAY.md")" "1:0"
+check "her texts' cursor stays while links past the cap are owed" eq "$(grep -c '"texts"' "$W/state-capped/cursors.json")" 0
+KEEP=1 OUT_OF=capped STATE_OF=capped CFG="$W/config-texts.json" SAVED="$W/saved-links.html" scout capped2
+check "the next run cards the links the capped run left, and then the cursor moves" eq "$(rc capped2):$(ncards "$W/out-capped/$DAY.cards.json"):$(grep -c '"texts"' "$W/state-capped/cursors.json")" "0:9:1"
+
+# a GitHub link to a file or an issue reads that, not the README, even inside a known repo (Codex, seq-bin #368)
+cp "$W/fx/texts.json" "$W/fx/texts.keep"
+node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify([
+  { date: 787000000000000000, text: "https://github.com/known/saved/blob/main/skills/pdf/SKILL.md", body: null },
+  { date: 787000000000000001, text: "https://github.com/known/saved/issues/7", body: null },
+  { date: 787000000000000002, text: "https://github.com/known/saved", body: null }]))' "$W/fx/texts.json"
+CFG="$W/config-texts.json" SAVED="$W/saved-links.html" scout deep
+check "a file and an issue in a known repo are new; the repo itself is known" eq "$(rc deep):$(ncards "$W/out-deep/$DAY.cards.json")" "0:2"
+check "a file link reads the file" has "$W/deep/prompt" "# The pdf skill file"
+check "an issue link reads the issue" has "$W/deep/prompt" "Issue #7 in known/saved: Hooks break on Windows"
+check "no README is read for a deep link" eq "$(grep -c 'readme' "$W/deep/gh.calls")" 0
+mv "$W/fx/texts.keep" "$W/fx/texts.json"
+
+# --- her links, listed with no model (her plan's limit) ---
+CFG="$W/config-texts.json" SAVED="$W/saved-links.html" CLAUDE_SCOUT_TEXTS_SINCE=2026-12-01 scout listed --links
+check "--links exits 0" eq "$(rc listed)" 0
+check "--links calls no model" eq "$(calls listed)" 0
+check "--links prints her links, one per line" has "$W/listed.out" "https://example.com/growth-playbook"
+check "--links prints the census" has "$W/listed.out" "OUTPUT "
+check "--links writes no state" test ! -d "$W/state-listed"
+check "--links skips claude.ai" hasnt "$W/listed.out" "claude.ai"
 
 # --- quarterly ---
 before="$(find "$W/skills" -type f -exec shasum {} + | sort | shasum)"

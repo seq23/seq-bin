@@ -665,8 +665,11 @@ wait_child() { # waits for $CHILD to end, through any trap; sets RC, and CAPPED 
   case "$ENGINE_KIND" in claude) cap="$MAX_SECS" ;; agy) cap="$AGY_SECS" ;; esac
   if [ "$cap" -gt 0 ]; then
     marker="$(mktemp "${TMPDIR:-/tmp}/ai-run-cap.XXXXXX")"; rm -f "$marker"
-    ( sleep "$cap" & SL=$!; trap 'kill $SL 2>/dev/null; exit 0' TERM; wait $SL
-      kill -0 "$CHILD" 2>/dev/null && { : > "$marker"; forward; } ) &
+    # The trap is set BEFORE the sleep starts, and the watchdog holds none of our output: an engine that ends at once
+    # (16 Dec 2026, Linux) sent TERM before the trap existed, the sleep lived on holding the caller's $(...) pipe, and
+    # the caller hung for the whole cap.
+    ( SL=""; trap '[ -n "$SL" ] && kill $SL 2>/dev/null; exit 0' TERM; sleep "$cap" & SL=$!; wait $SL
+      kill -0 "$CHILD" 2>/dev/null && { : > "$marker"; forward; } ) </dev/null >/dev/null 2>&1 &
     watch=$!
   fi
   wait "$CHILD"; RC=$?

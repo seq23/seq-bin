@@ -55,6 +55,7 @@ command -v timeout >/dev/null 2>&1 || { echo "NAMED STOP [NO_TIMEOUT] GNU timeou
 
 TMP="$(mktemp -d)"
 . "$ROOT/tests/model-plan.sh"; model_plan "$TMP"   # the real ai-run reads boss-os chains.json
+model_plan_codex_first "$TMP"   # every round here is a fake Codex round: kind 2 walked from Codex (see model-plan.sh)
 # Scenario 8 backgrounds a real sweep run and only reaps it on the success
 # path (after the sentry announces itself and `wait "$SWEEP_PID"` returns).
 # When the sentry never announces itself, the `bad` branch used to fall

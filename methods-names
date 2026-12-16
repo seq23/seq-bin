@@ -11,14 +11,12 @@
 // acronyms and public products (the PUBLIC list) are never names.
 //
 //   methods-names              write the list and print how many names, never the names
-//   methods-names --secret     also store it as seq-bin's METHODS_NAMES secret (gh reads it from stdin, never argv)
 //
 // RULE 0. Fewer than 50 names means a source was not read: NAMED STOP [NAMES_TOO_FEW] (exit 2), nothing written.
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { spawnSync } = require("node:child_process");
 
 const HOME = os.homedir();
 const OUT = path.join(HOME, ".boss-os", "methods-names.txt");
@@ -104,8 +102,3 @@ const body = "# methods-check names list, built by methods-names. Private: never
   [...singles].sort().join("\n") + "\n" + [...phrases].sort().join("\n") + "\n";
 fs.writeFileSync(OUT, body, { mode: 0o600 });
 console.log(`methods-names: ${singles.size} single names, ${phrases.size} full names -> ${OUT.replace(HOME, "~")}`);
-if (process.argv.includes("--secret")) {
-  const r = spawnSync("gh", ["secret", "set", "METHODS_NAMES", "-R", "seq23/seq-bin"], { input: body, stdio: ["pipe", "inherit", "inherit"] });
-  if (r.status !== 0) { console.log("NAMED STOP [SECRET_NOT_SET] gh secret set failed"); process.exit(1); }
-  console.log("methods-names: stored as seq-bin secret METHODS_NAMES");
-}

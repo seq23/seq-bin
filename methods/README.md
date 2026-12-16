@@ -13,8 +13,8 @@ skill never reaches West Peek OS.
 
 This repo is public. `methods-check` (CI on every PR) allows only plain method text and fails everything else:
 a real name (a person, client, LP, fund or company, or one of her businesses or agents, checked against a list kept
-off this repo: the `METHODS_NAMES` secret in CI, `~/.boss-os/methods-names.txt` on the Mac, built by
-`./methods-names`), a link to a host that is not public docs, a home path outside the listed prefixes, an email, a phone number, a money amount, a
+off this repo and its CI: `~/.boss-os/methods-names.txt` on the Mac, built by `./methods-names`; CI runs every
+other rule with `--no-names` and says so, and `methods-import` runs the names rule before it copies), a link to a host that is not public docs, a home path outside the listed prefixes, an email, a phone number, a money amount, a
 key, or any file that is not `.md`. Facts, names, clients, data and voice go in each OS's own add-on instead.
 
 ## How a method gets here

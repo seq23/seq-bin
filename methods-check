@@ -10,8 +10,10 @@
 //   · links       every http(s) link's host is in methods/allowed-hosts.txt (public docs only).
 //   · paths       a home or user path (~/, /Users/, /home/) is allowed only under a prefix in methods/allowed-paths.txt.
 //   · names       a real name (a person, client, LP, fund, company or one of her businesses or agents), anywhere,
-//                 code included. The names come from a list kept OFF this public repo: the METHODS_NAMES secret in CI,
-//                 ~/.boss-os/methods-names.txt on the Mac (built by ./methods-names from her brains and contact lists).
+//                 code included. The names come from a list kept OFF this public repo, on the Mac only:
+//                 ~/.boss-os/methods-names.txt (built by ./methods-names from her brains and contact lists). This repo's
+//                 CI may hold no secret at all (tests/validation-only.sh), so CI runs `--no-names`: every other rule,
+//                 and a printed line saying the names rule ran on the Mac instead. methods-import runs it before copying.
 //                 A problem line gives the file, line and column, never the name, so a CI log leaks nothing. Ordinary
 //                 words pass, capitalised or not (15 Dec 2026: the old rule failed every capitalised word not on a hand
 //                 list, "Also" and "This" included, 13,088 refusals for 33 skills; her words: "why is there a petty
@@ -25,6 +27,7 @@
 //
 //   methods-check                  check every method under methods/
 //   methods-check <dir>            check the methods/ folder at <dir> (the import on the Mac checks its copy here)
+//   methods-check --no-names       CI only: every rule but names, said out loud (no list may live in this repo's CI)
 //   methods-check --self-test      prove every rule catches what it exists to catch, and passes a clean method
 //
 // Exit: 0 all clean · 1 problems, each named with file:line · 2 nothing to check · 64 usage.
@@ -108,13 +111,13 @@ function checkText(rel, text, lists, problems) {
 function checkMethods(dir, names = loadNames()) {
   const problems = [];
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return { stop: `NAMED STOP [NO_METHODS] ${dir} is not a folder` };
-  if (!names || names.size === 0) {
-    return { stop: "NAMED STOP [NO_NAMES_LIST] no names list (METHODS_NAMES secret, or ~/.boss-os/methods-names.txt from ./methods-names): a names check with no names proves nothing" };
+  if (names !== false && (!names || names.size === 0)) {
+    return { stop: "NAMED STOP [NO_NAMES_LIST] no names list (~/.boss-os/methods-names.txt from ./methods-names; CI uses --no-names): a names check with no names proves nothing" };
   }
   const lists = {
     hosts: readList(path.join(dir, "allowed-hosts.txt")),
     paths: readList(path.join(dir, "allowed-paths.txt")),
-    names,
+    names: names === false ? parseNames("") : names,
   };
   const ownFiles = new Set(["README.md", "allowed-hosts.txt", "allowed-paths.txt"]);
   const methods = [];
@@ -168,6 +171,7 @@ function run(dir, names) {
     return 1;
   }
   console.log(`methods-check: ${r.methods.length} method(s), ${r.filesRead} file(s), all plain method text.`);
+  if (names === false) console.log("methods-check: names rule NOT run here (--no-names: this repo's CI holds no secret); it runs on the Mac in methods-import and a plain ./methods-check.");
   return 0;
 }
 
@@ -197,6 +201,8 @@ function selfTest() {
   ok(codes(setup({ "tidy/SKILL.md": clean })).length === 0, "a clean method passes");
   ok(has(setup({}), "STOP"), "an empty methods folder is NAMED STOP, never a pass (Rule 0)");
   ok(has(setup({ "tidy/SKILL.md": clean }), "STOP", parseNames("")), "no names list is NAMED STOP, never a pass (Rule 0)");
+  ok(codes(setup({ "tidy/SKILL.md": clean }), false).length === 0, "--no-names (CI) passes a clean method instead of stopping");
+  ok(has(setup({ "tidy/SKILL.md": clean + "Email a@b.co first.\n" }), "EMAIL", false), "--no-names still runs every other rule (an email fails)");
   ok(has(setup({ "tidy/SKILL.md": clean + "Also, This step uses REST and an ID. In Nov, Then and When are fine.\nAcme answers. Ask the Team Lead.\n" }), "NAME") === false,
     "ordinary words pass, capitalised mid-sentence or not (the old rule failed these)");
   ok(has(setup({ "tidy/SKILL.md": clean + "Ask Zorblatt before you send.\n" }), "NAME"), "a person's name from the list fails");
@@ -240,6 +246,8 @@ module.exports = { checkMethods, parseNames, loadNames };
 if (require.main === module) {
   const args = process.argv.slice(2);
   if (args[0] === "--self-test") process.exit(selfTest());
-  if (args.length > 1 || (args[0] && args[0].startsWith("-"))) { console.log("usage: methods-check [<methods dir>] | --self-test"); process.exit(64); }
-  process.exit(run(args[0] ? path.resolve(args[0]) : path.join(HERE, "methods")));
+  const noNames = args[0] === "--no-names";
+  if (noNames) args.shift();
+  if (args.length > 1 || (args[0] && args[0].startsWith("-"))) { console.log("usage: methods-check [--no-names] [<methods dir>] | --self-test"); process.exit(64); }
+  process.exit(run(args[0] ? path.resolve(args[0]) : path.join(HERE, "methods"), noNames ? false : undefined));
 }

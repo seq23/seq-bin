@@ -2,7 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <!-- claude-scout (task 31, her go 12 Dec 2026): every Sunday 22:00 Central, reads the public Claude release notes,
-     Anthropic's release and skills repos and new community Claude skill and agent repos, drops what Saved Links Review,
+     Anthropic's release and skills repos and new community Claude skill and agent repos, and the links she texted herself
+     (her chat with herself in Messages, read-only: Full Disk Access for this job; safety check first), drops what Saved Links Review,
      the repo library or an earlier run already has, and writes one card per new find (bare, plan-only model run; never
      the API key) to ~/Work/tasks/logs/claude-scout/<Central date>.md and .cards.json for the coordinator to publish.
      Any stop files one seq-bin issue. HEAVY class (an ai-run job, inside the Mac's 22:00-07:00 window, never 07:00-09:59):

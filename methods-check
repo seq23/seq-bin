@@ -60,10 +60,12 @@ function checkText(rel, text, lists, problems) {
   const lines = text.split("\n");
   let inFence = false;
   let inFront = false;
+  let inDesc = false; // inside a description: value that runs on over indented lines (> or | block, or a wrapped value)
+  let prevEnded = true; // the last prose line ended a sentence, or a new block starts here
   lines.forEach((raw, i) => {
     const at = `${rel}:${i + 1}`;
-    if (i === 0 && raw.trim() === "---") { inFront = true; }
-    else if (inFront && raw.trim() === "---") { inFront = false; }
+    if (i === 0 && raw.trim() === "---") { inFront = true; prevEnded = true; }
+    else if (inFront && raw.trim() === "---") { inFront = false; inDesc = false; prevEnded = true; }
     // never rules and links and paths: everywhere, code too
     for (const [code, re] of NEVER) if (re.test(raw)) problems.push(`${at} ${code}: ${raw.trim().slice(0, 120)}`);
     for (const m of raw.matchAll(URL_RE)) {
@@ -71,29 +73,38 @@ function checkText(rel, text, lists, problems) {
       if (!lists.hosts.has(host)) problems.push(`${at} LINK: ${host} is not in methods/allowed-hosts.txt`);
     }
     for (const m of raw.matchAll(PATH_RE)) {
-      const p = m[1].replace(/^\$HOME/, "~");
+      // normalised first, so ~/bin/../Work is judged as ~/Work, never as a path under ~/bin/
+      const p = path.posix.normalize(m[1].replace(/^\$HOME/, "~"));
       if (![...lists.paths].some((pre) => p === pre.replace(/\/$/, "") || p.startsWith(pre))) {
         problems.push(`${at} PATH: ${p} is not under a prefix in methods/allowed-paths.txt`);
       }
     }
-    if (/^\s*(```|~~~)/.test(raw)) { inFence = !inFence; return; }
+    if (/^\s*(```|~~~)/.test(raw)) { inFence = !inFence; prevEnded = true; return; }
     if (inFence) return;
     // words: running text only
     let line = raw.replace(/`[^`]*`/g, " ");
     if (inFront) {
-      // front matter: only the value of description: is prose; keys and other values are not checked for words
+      // front matter: the value of description: is prose, every line of it, including the indented lines of a
+      // > or | block; keys and other values are not checked for words
       const d = line.match(/^\s*description:\s*(.*)$/);
-      if (!d) return;
-      line = d[1];
+      if (d) { inDesc = true; prevEnded = true; line = d[1].replace(/^[>|][-+]?\s*$/, ""); }
+      else if (inDesc && /^\s+\S/.test(line)) { /* a continuation line of the description */ }
+      else { inDesc = false; return; }
     }
+    if (line.trim() === "") { prevEnded = true; return; }
     line = line.replace(URL_RE, " ").replace(PATH_RE, " ");
     // strip markdown markers that open a line, so the first real word counts as a line start
-    line = line.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+|\|\s*)*/, "");
+    const marker = line.match(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+|\|\s*)*/)[0];
+    const lineOpensBlock = prevEnded || marker.trim() !== "";
+    prevEnded = /[.!?:]["'”’)*_]*\s*$/.test(line) || /^\s*#{1,6}\s/.test(line);
+    line = line.slice(marker.length);
     for (const m of line.matchAll(WORD_RE)) {
       const w = m[0];
       if (!/^[A-Z]/.test(w)) continue;
       const before = line.slice(0, m.index).replace(/[\s*_"'“‘(\[]+$/, "");
-      const starts = before === "" || /[.!?:|]$/.test(before);
+      // the first word of a sentence is allowed; a line's first word only when that line starts a sentence or a
+      // block, so a name that wraps onto the start of a line is still caught
+      const starts = (before === "" && lineOpensBlock) || /[.!?:|]$/.test(before);
       const bare = w.replace(/['’]s$/, "");
       if (lists.terms.has(bare) || lists.terms.has(w)) continue;
       if (starts && (bare.match(/[A-Z]/g) || []).length < 2) continue; // a sentence's first word, not an acronym or CamelCase
@@ -192,7 +203,7 @@ function selfTest() {
   ok(has(setup({ "tidy/SKILL.md": clean + "Ask Scooter before you send.\n" }), "WORD"), "a person's name mid-sentence fails");
   ok(has(setup({ "tidy/SKILL.md": clean + "Pitch the brand to Acme Corp next.\n" }), "WORD"), "a company's name fails");
   ok(has(setup({ "tidy/SKILL.md": clean + "Then ask. Acme will answer.\nAcme answers.\n" }), "WORD") === false,
-    "a capitalised first word of a sentence or line is allowed (the trade-off, named here)");
+    "a capitalised first word of a sentence is allowed (the trade-off, named here)");
   ok(has(setup({ "tidy/SKILL.md": clean + "Send it to the LPAC first.\n" }), "WORD"), "an acronym not on the list fails, even first in a line");
   ok(has(setup({ "tidy/SKILL.md": clean + "Write to ops@example.com.\n" }), "EMAIL"), "an email address fails");
   ok(has(setup({ "tidy/SKILL.md": clean + "Call 312-555-0142.\n" }), "PHONE"), "a phone number fails");
@@ -211,6 +222,18 @@ function selfTest() {
   ok(has(setup({ "tidy/SKILL.md": clean.replace("description: Use when", "description: Use when Scooter asks, when") }), "WORD"),
     "the description in front matter is read as prose");
   ok(has(setup({ "tidy/SKILL.md": clean + "x".repeat(MAX_BYTES) }), "SIZE"), "a file over 64 KB fails");
+  ok(has(setup({ "tidy/SKILL.md": clean.replace("description: Use when a Workers change needs a check before a PR.",
+    "description: >\n  Use when a Workers change\n  needs a check, and when Scooter needs a check.") }), "WORD"),
+    "every line of a > block description is read as prose");
+  ok(has(setup({ "tidy/SKILL.md": clean.replace("description: Use when a Workers change needs a check before a PR.",
+    "description: |\n  Use when a check is due\n  Scooter needs a check.") }), "WORD"),
+    "a name opening a wrapped line of a | block description fails");
+  ok(has(setup({ "tidy/SKILL.md": clean + "Notes live in ~/bin/../Work/private.md\n" }), "PATH"),
+    "a path that climbs out of an allowed prefix with .. fails");
+  ok(has(setup({ "tidy/SKILL.md": clean + "Send the draft to\nScooter before it goes out.\n" }), "WORD"),
+    "a name that wraps onto the start of a line mid-sentence fails");
+  ok(has(setup({ "tidy/SKILL.md": clean + "Send the draft.\nThen wait.\n\nAfter that, wait.\n" }), "WORD") === false,
+    "a line that starts a new sentence or paragraph may open with a capital");
   const real = path.join(HERE, "methods");
   if (fs.existsSync(real)) ok(run(real) === 0, "the real methods/ folder passes (it is read, not skipped)");
   fs.rmSync(T, { recursive: true, force: true });

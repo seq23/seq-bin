@@ -3,7 +3,7 @@ name: private-data-routing
 description: Keeping confidential text away from model routes that may train on it — LP names, deal terms, investor names, children's names and writing, private brain sections. Use when building or changing anything that sends text to an LLM (router, provider row, new model, fallback chain, prompt builder, dispatch) or any document with private parts, in any repo.
 ---
 
-> **ONLY THE DATA AN OS'S ONE ORDER FILE MARKS AS LIMITED IS LIMITED.** Each OS keeps one order file for every model call; its add-on below names that file, its limited row and the data it covers. Everything else uses the ordinary kinds unmasked. Everything below applies to the limited data only.
+> **PRIVATE MAIL.** LP search and brokerage mail stay on paid models only (her words 17 Dec 2026: "for LP search and brokerage i do care and want private"). Her other private mail, calendar and chat follow the OS's one model order file for every model call (its add-on below names the file); read the order there, never retype it here. The data that order file marks as limited also gets everything below (masking, the door, confidential spans).
 
 # Private-data routing
 
@@ -18,7 +18,7 @@ Rules: follow the repo's `AGENTS.md` and the OS's own rules file (credentials an
 ## 2. Remove routes, not words
 - **Choose routes by the provider's recorded `data_use`.** Training-permitting or unknown = training.
 - **A limited row's order lives in the OS's one order file (named in its add-on below)**: free models run ONLY on masked text. Masking (section 4) swaps every known name from the stored lists (contacts, children, clients and any list the add-on names), and masks deal amounts and totals; if it cannot run or is unsure, the turn skips the masked-only routes (fail closed).
-- **The private-only check is the FIRST stage of route choice and cannot be overridden** (`approvable: false`; no approval card lifts it — training is permanent).
+- **The private-only check is the FIRST stage of route choice**, and no later stage (least of all cost) reconsiders it. Only her approved routing card can lift it, where the OS's router offers one (read the router's `approvable` before you say either way); a training route stays training once text has gone to it.
 - **Masking is list-driven, not guessed**: names come from the stored lists (LP table, contacts, children, clients), never a model or regex deciding what is a name; a turn naming someone not on a list fails closed (no Gemini).
 - **A cheaper route is never chosen silently**; cost never outranks the lane.
 
@@ -68,7 +68,7 @@ For confidential spans: the cut at every exit, each mutation caught by `--self-t
 3. If it should serve a private lane, it needs a no-training, zero-retention setting in the request body and an entry in the allow-list and policy file — and the guard tests above pass.
 
 ## Confidential LP and deal text
-- **Names of committed LPs and deal terms are confidential**: never to a free or training-permitting route or any repo, whatever the cost; Claude first, and Codex on her ChatGPT plan (never an API key) is the one allowed backup (her call 13 Nov 2026); enforced at the router, unknown terms = training, fail closed. LP prospects (outreach, intro emails, prep, research on them) may use free models (her call 4 Nov 2026); their names still never go in a repo.
+- **Names of committed LPs and deal terms are confidential**: never to a free or training-permitting route or any repo, whatever the cost; which paid models read it, and in what order, is the OS's one model order file, never typed here (her call 13 Nov 2026: Codex reads it only on her ChatGPT plan, never an API key); enforced at the router, unknown terms = training, fail closed. LP prospects (LP search, outreach, intro emails, prep, research on them) stay on paid models only (her words 17 Dec 2026, above); replies in outreach threads are read on the capped Claude API only (her answer 16 Dec 2026: "ok keep this to paid models then sinc its important"). Their names still never go in a repo.
 
 ## Working rules
 The working rules (her rulings) live in ONE place: the OS's own rules file, named in its add-on below. This skill holds only its own craft. The text that used to be copied here is archived in `~/.claude/skills-archive/2026-12-06/`.

@@ -1084,7 +1084,7 @@ export PLC_RC=0   # exported: it is read inside the eval of the check below
 PATH="$BIN:$PATH" POST_LAND_DUE_FILE="$LAND_DUE_FILE" POST_LAND_AI_RUN="$W/hh/ai-stub" POST_LAND_LOG="$W/hh/plc.log" POST_LAND_LOCKS="$W/hh/plc-locks" \
   POST_LAND_NOTIFY=true POST_LAND_NOTICE=true POST_LAND_SYNC=true POST_LAND_TASKS="$W/hh/plc-tasks" POST_LAND_SKIP="$W/hh/no-skip" \
   bash "$HERE/../post-land-check" </dev/null >"$W/hh/plc-out" 2>&1 || PLC_RC=$?
-check "…post-land-check reads land's line from the list: its engineering run names this PR and merge sha" eval 'grep -q -- "- seq23/approvalprep#7 (merge $MERGESHA): landed under her bypass" "$W/hh/ai-calls"'
+check "…post-land-check reads land's line from the list: its engineering run names this PR and merge sha" eval 'grep -q -- "- seq23/approvalprep#7 (merge $MERGESHA): landed under her bypass" && grep -q -- "--role brain --network --cwd $W/hh --out $W/hh/plc.log" "$W/hh/ai-calls" "$W/hh/ai-calls"'
 check "…with no verdict it exits 1 and the line stays DUE in the list (never DONE on silence)" eval '[ "$PLC_RC" -eq 1 ] && [ "$(due_lines)" -eq 1 ]'
 # The real PreCompact hook rewrites Today on every compaction: the list is not its to rewrite, and Today names it.
 printf '#!/bin/bash\necho "land-after: no open task sheets"\n' > "$W/hh/la-stub"; chmod +x "$W/hh/la-stub"

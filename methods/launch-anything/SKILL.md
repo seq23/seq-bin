@@ -4,7 +4,7 @@ description: The one playbook for starting anything new, in the order the work h
 ---
 # Launch anything
 
-Rules: follow `~/.claude/CLAUDE.md` and the OS's own rules file; this skill is only the order of work. Enforcement lives
+Rules: follow the repo's `AGENTS.md` and the OS's own rules file; this skill is only the order of work. Enforcement lives
 in code: the five lines are checked on every PR by seq-bin's `five-lines.yml` (`pov-gates.mjs pr-lines`), and each
 OS's scorecard test refuses a job that is in no scorecard row and not exempt with a reason. WHY: the steps for a new
 thing lived in four skills, so each launch picked its own and some skipped the brief, the owner or the scorecard row.

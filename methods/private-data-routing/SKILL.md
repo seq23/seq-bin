@@ -7,7 +7,7 @@ description: Keeping confidential text away from model routes that may train on 
 
 # Private-data routing
 
-Rules: follow `~/.claude/CLAUDE.md` (Credentials and confidential data: LP names and deal terms; every repo is public) and the business's brain's Settled decisions (children's names and writing); this skill is only the how-to.
+Rules: follow the repo's `AGENTS.md` and the OS's own rules file (credentials and confidential data: LP names and deal terms; every repo is public) and the business's brain's Settled decisions (children's names and writing); this skill is only the how-to.
 
 ## 1. Decide the lane from the database, and fail closed
 - **The lane comes from the server's own lookup, never from the client.**

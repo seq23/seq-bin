@@ -5,7 +5,7 @@ description: Recipes shared across her repos — reading or updating a company b
 
 # Repo conventions
 
-Rules: follow `~/.claude/CLAUDE.md` (Brains · Merging and deploying: `land`, live records, additive migrations · Waiting is a script's job); this skill is only the how-to.
+Rules: follow the repo's `AGENTS.md` and the OS's own rules file (brains; merging and deploying: `land`, live records, additive migrations; waiting is a script's job); this skill is only the how-to.
 
 ## Company brains
 - **`~/Brains/<slug>.md`** header says `Source: <OS> · pulled <ts> · edit in <OS>, not here`, naming the OS that holds the brain (see its add-on).

@@ -3,7 +3,7 @@ name: outreach-voice
 description: Any outbound email for the owner's businesses — prospects, LPs, sellers, brands, offices, partners. Use when drafting, templating or reviewing outreach or follow-ups.
 ---
 # Outreach voice
-Rules: follow `~/.claude/CLAUDE.md` (Credentials and confidential data: NeverBounce + Outreach defaults) and the business brain's Voice + Settled decisions (`~/Brains/<slug>.md`); this skill is only the how-to.
+Rules: follow the repo's `AGENTS.md` and the OS's own rules file (credentials and confidential data, NeverBounce and outreach defaults) and the business brain's Voice + Settled decisions (`~/Brains/<slug>.md`); this skill is only the how-to.
 - Where each voice lives: the brain of the business the email is for, as the OS's add-on below maps it.
 - Draft order: read that brain's Voice and Settled decisions → draft → check every line against them → NeverBounce the address → show her the exact words before any first send.
 - Close on a soft, human line; signature per the brain's sign-off ruling.

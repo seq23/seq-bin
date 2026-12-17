@@ -12,7 +12,7 @@ in two days: raw Gmail ids, shell commands, /api paths, PR numbers, UTC times, "
 
 The one layout and gate: one shared mail module per OS, used by the morning email and every operator
 email. Approving by reply: load `reply-to-approve`.
-Rules: follow `~/.claude/CLAUDE.md` (Proving: Rule 0) and the `personal` brain's Voice + Settled decisions; this skill is only the how-to.
+Rules: follow the repo's `AGENTS.md` and the OS's own rules file (proving: Rule 0) and the `personal` brain's Voice + Settled decisions; this skill is only the how-to.
 
 ## One email per rhythm
 - **Write a section into the existing rhythm email; never start a new email.** WHY: "ONE morning email from the [agent] (06:40)". Mondays add "This week" to the same email.

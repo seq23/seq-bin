@@ -8,7 +8,7 @@ description: Patterns for a console a non-technical operator runs every day (boo
 Learned on a party-rental /admin console: an operator about
 60, on an iPhone, opening it from a Home Screen icon. Every rule below is a correction she had to ask
 for. make-it-calm holds the look (colour, type, nav); this holds the working parts.
-Rules: follow `~/.claude/CLAUDE.md` (Merging and deploying: live records) and the business brain's Voice + Settled decisions; this skill is only the how-to.
+Rules: follow the repo's `AGENTS.md` and the OS's own rules file (merging and deploying: live records) and the business brain's Voice + Settled decisions; this skill is only the how-to.
 
 ## Mock-ups: "Now vs Reimagined"
 - **Two phone columns at 390 px: "Now (what <operator> sees)" with red margin notes on the pain, and "Reimagined".** WHY: she approves differences, not designs.

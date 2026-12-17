@@ -65,6 +65,18 @@ talk='ASKED FOR: “lets discuss noelle and really spend time on this” SCOPE: 
 run 2 "$(b "$talk")" "a build on her discuss words with no separate yes refused"
 run 0 "$(b "$talk HER YES: “ok build it now”")" "a separate yes to build passes"
 run 2 "$(b "$min 3. build everything from the diagnosis.")" "a build from the diagnosis with no separate yes refused"
+# TALK OR BUILD, model first (her pick 17 Dec 2026: "Build check only"): the model's read of her words decides; the word
+# list above is the fallback, used only when the model gives no read.
+printf '%s\n' 'echo "{\"verdict\":\"build\",\"why\":\"she asks for the agent to be built\"}"' > "$T/build.sh"
+printf '%s\n' 'echo "{\"verdict\":\"talk\",\"why\":\"she asks only to look into it\"}"' > "$T/talk.sh"
+runm(){ addpov "$3" | withchat | QG_NO_MODEL='' QG_MODEL_CMD="$1" QG_MODEL_PRIVATE_OK=1 TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$2" ] || { echo "FAIL want $2 got $got: $4"; fail=1; }; }
+runm "sh $T/build.sh" 0 "$(b "$talk")" "the model reads her words as a build: a discuss word alone does not stop it"
+research='ASKED FOR: “research the best directories and add the site to them” SCOPE: add the site to directories REVIEW CLASS: none — x'
+runm "sh $T/build.sh" 0 "$(b "$research")" "research-and-add read as a build passes"
+runm "sh $T/talk.sh" 2 "$(b "$research")" "the model reads her words as talk: refused with no separate yes"
+runm "sh $T/talk.sh" 0 "$(b "$research HER YES: “ok build it now”")" "talk read with a separate yes to build passes"
+runm 'exit 3' 2 "$(b "$talk")" "the model gives no read: the word list stops a build on her discuss words"
+runm 'exit 3' 0 "$(b "$min fix the footer")" "the model gives no read and the word list finds no talk: passes"
 # Review of #245, fail 1: "Build" is a creating verb, a negation holds only in its own clause, singular per-business,
 # a yes must affirm the thing, and every agent type with all tools is screened.
 run 2 "$(b "$min Build: a new seat for West Peek leads.")" "a Build: header item creating a new seat refused"

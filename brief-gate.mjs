@@ -26,6 +26,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { buyerBarProblem, BUYER_BAR_FIX, MUST_FIND_FIX, dropWorktreeNames } from './quality-gates.mjs';
+import { askModel, PRIVATE as PRIVATE_TEXT } from './pov-gates.mjs';
 import { povProblem, POV_FIX, customerPovProblem, CPOV_FIX, entailsProblem, ENTAILS_FIX, cardProblem, willPayProblems, WILL_PAY_FIX, willPayVague, chatText, chatProblem, CHAT_FIX, panelProblem, PANEL_FIX, docsProblem, DOCS_FIX, viewsProblem, VIEWS_FIX, saveViews } from './pov-gates.mjs';
 export { povProblem, customerPovProblem, entailsProblem };
 // Reviewer agents run again from this moment (midnight 2 Jan 2027 Central = 06:00 UTC). The env override is for tests.
@@ -77,6 +78,18 @@ const negated=(before)=>NEGATED.test(String(before).split(/,|\s[—–]\s|\b(?:a
 const affirms=(q,w)=>{for(let i=q.indexOf(w);i>=0;i=q.indexOf(w,i+1))if(!negated(q.slice(0,i)))return true;return false};
 // "a brief creating a new seat ... is refused" describes a brief or a check; it creates nothing.
 const DESCRIBES=/\b(briefs?|PRs?|tests?|gates?|checks?|launchers?)\s+(that\s+|which\s+)?$/i;
+// TALK OR BUILD (her words 16 Dec 2026: "regex code word lists ... it causes a lot of problems, it can be a fallback but
+// first priority is to use intelligent contextual ai"; 17 Dec 2026 she picked "Build check only"): a model reads her own
+// quoted words first and says whether they ask for a build now or only to discuss, research or diagnose first. The word
+// list below (AFTER_TALK) is the fallback, used only when the model does not answer or QG_NO_MODEL=1. The model is the
+// paid Claude route only (askModel: bare, no tools, no credit); LP, deal or children's text is marked private.
+export const talkRead=(asked)=>{
+  if(process.env.QG_NO_MODEL==='1'||!asked.length)return null;
+  const words=asked.map(a=>`- "${a.replace(/"/g,"'")}"`).join('\n');
+  const a=askModel(`You read the quoted words of Sequoia, the owner, from a brief for a build. Decide whether her words ask for something to be built or changed now (BUILD), or only ask to discuss, research, diagnose, explore or hear thoughts before anything is built (TALK). Judge what she means in context, not single words: "research the best sites and add them" asks for a build; "lets discuss noelle" does not.\nHer words:\n${words}\nAnswer JSON only: {"verdict":"build"|"talk","why":"<one short sentence>"}`,{priv:PRIVATE_TEXT.test(asked.join(' ')),secs:Number(process.env.QG_TALK_SECS||120)});
+  if(!a.ok)return null;
+  const m=String(a.text).match(/\{[\s\S]*\}/);let j=null;try{j=m&&JSON.parse(m[0])}catch{j=null}
+  return j&&(j.verdict==='build'||j.verdict==='talk')?{verdict:j.verdict,why:String(j.why||'').slice(0,160)}:null};
 const AFTER_TALK=/\b(discuss(?:ion|ed|ing)?|diagnos(?:is|e|ed|ing)|discovery|research|let'?s talk|what do you think|thoughts on)\b/i;
 const quotes=(txt,label)=>[...txt.matchAll(new RegExp(`${label}:\\s*["“]([^"”]+)["”]`,'gi'))].map(m=>m[1]);
 export const askFirst=(txt,{talk=true}={})=>{
@@ -91,9 +104,12 @@ export const askFirst=(txt,{talk=true}={})=>{
     const stem=kind.split(' ').pop().slice(0,5);
     const covered=yes.some(q=>affirms(q,stem)||(name&&affirms(q,name)));
     if(!covered)out.push(`the brief creates a new ${kind}${name?` ("${name}")`:''} ("${m[0].trim().slice(0,80)}") with no HER YES: "<her words>" naming it`);}
-  if(talk&&(asked.some(a=>AFTER_TALK.test(a))||/\b(from|after|per|on) (the|this|her|my|our|today'?s) (discussion|diagnosis|discovery)\b/i.test(plan))){
+  if(talk){
+    // The model's read of her words comes first; the word list only when the model gave no read.
+    const read=talkRead(asked);
+    const isTalk=read?read.verdict==='talk':(asked.some(a=>AFTER_TALK.test(a))||/\b(from|after|per|on) (the|this|her|my|our|today'?s) (discussion|diagnosis|discovery)\b/i.test(plan));
     const fresh=yes.filter(q=>!asked.some(a=>a.toLowerCase()===q));
-    if(!fresh.length)out.push('her words ask to discuss, research or diagnose, and a build needs her separate yes to build it ("i like this" on a diagnosis is a yes to the diagnosis): no HER YES: "<her words>" beyond the ASKED FOR quote');}
+    if(isTalk&&!fresh.length)out.push(`her words ask to discuss, research or diagnose${read?` (model read: ${read.why||'talk'})`:' (word-list fallback: the model gave no read)'}, and a build needs her separate yes to build it ("i like this" on a diagnosis is a yes to the diagnosis): no HER YES: "<her words>" beyond the ASKED FOR quote`);}
   return out};
 // The Codex launcher (build-phases) runs the same screen on its brief file: `node brief-gate.mjs --ask-first <file>`
 // prints each hit and exits 2, or exits 0; an unreadable file exits 2 (never a pass on nothing read).

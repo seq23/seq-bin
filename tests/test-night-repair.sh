@@ -37,19 +37,21 @@ esac
 SH
 cat > "$W/bin/ai-run" <<'SH'
 #!/bin/bash
-while [ $# -gt 0 ]; do case "$1" in --cwd) cd "$2"; shift ;; --out) out="$2"; shift ;; --) break ;; esac; shift; done
+overnight=0; while [ $# -gt 0 ]; do case "$1" in --overnight-build) overnight=1 ;; --cwd) cd "$2"; shift ;; --out) out="$2"; shift ;; --) break ;; esac; shift; done
 slug="$(basename "$PWD")"; slug="${slug#.wt-}"; box="$AI_RUN_ADD_DIRS"; FAKE="$(cat "$(dirname "$0")/../fake-path")"
 echo "$slug" >> "$FAKE/worker-log"; env > "$FAKE/env-$slug"
+[ "$overnight" = 1 ] || exit 64
 mode="$(cat "$FAKE/mode-$slug" 2>/dev/null || echo fixed)"
-say() { printf '{"result":"%s","title":"Fix it","summary":"%s","proof":%s}' "$1" "$2" "$3" > "$box/result.json"; echo "## What changed" > "$box/pr-body.md"; }
-save() { echo "${1:-x}" >> fix.txt; git add fix.txt; git commit -qm fix; }
+say() { printf '{"result":"%s","title":"Fix it","summary":"%s","proof":%s,"paths":%s}' "$1" "$2" "$3" "${4:-[]}" > "$box/result.json"; echo "## What changed" > "$box/pr-body.md"; }
+save() { echo "${1:-x}" >> fix.txt; }
 case "$mode" in
-  fixed) save; say fixed "The page works again." '["npm test -> 3 passed"]' ;;
+  fixed) save; say fixed "The page works again." '["npm test -> 3 passed"]' '["fix.txt"]' ;;
+  extra) save; echo unrelated >> a.txt; say fixed "Done." '[]' '["fix.txt"]' ;;
   empty) say fixed "All done." '["x -> y"]' ;;
   cannot) say cannot "It needs a price change, which is hers." '[]' ;;
   clear) say clear "It was fixed last week." '["curl -> 200"]' ;;
   clear-noproof) say clear "Looks fine." '[]' ;;
-  leak) save "write to real.person@gmail.com"; say fixed "Done." '[]' ;;
+  leak) save "write to real.person@gmail.com"; say fixed "Done." '[]' '["fix.txt"]' ;;
   settings) git config core.hooksPath /tmp/evil; save; say fixed "Done." '[]' ;;
   silent) save ;;
   hang) save; sleep 60 & echo $! > "$FAKE/child"; touch "$FAKE/hanging"; wait ;;
@@ -105,13 +107,12 @@ check "unread proofs are named apart, never counted as broken" eval 'has "1 prob
 
 echo "one fixed"; one; night
 check "a green PR waits for the hand read" eval 'rc 0 && state livefix-shop-1 ready && has "1 fixed tonight, 1 wait for the hand read, 0 still broken"'
-check "the commit really is at the remote" eval '[ "$(remote log --format=%s --all | grep -cx fix)" -ge 1 ]'
+check "the commit really is at the remote" eval '[ "$(remote log --format=%s --all | grep -cx "Fix it")" -ge 1 ]'
 check "main is untouched: it never merges" eval '[ "$(remote log --format=%s main)" = a ] && [ ! -e "$FAKE/forbidden" ]'
 check "the worker got none of her logins" eval '! grep -qE "her-login|her-cloud" "$FAKE/env-livefix-shop-1" && ! grep -qx "HOME=$HOME" "$FAKE/env-livefix-shop-1"'
 check "never the credit" eval 'grep -qx AI_RUN_NO_CREDIT=1 "$FAKE/env-livefix-shop-1"'
-# Her words 17 Dec 2026 ("i dont want codex to be the hard rule default"): the worker walks the kind 2 order, Claude first,
-# so nothing keeps it off her Claude seat; Claude runs inside the fence, and ai-run can reach the vault for its token.
-check "the worker walks kind 2 with Claude first: no switch keeps it off her Claude seat" eval '! grep -q "^AI_RUN_NO_CLAUDE_SEAT=" "$FAKE/env-livefix-shop-1" && ! grep -q "^AI_RUN_NO_CLAUDE_FALLBACK=" "$FAKE/env-livefix-shop-1"'
+# Her words 17 Dec 2026 ("i dont want codex to be the hard rule default"): the overnight worker prefers Codex. Claude remains available in the fence.
+check "no switch removes Claude from the overnight fallback" eval '! grep -q "^AI_RUN_NO_CLAUDE_SEAT=" "$FAKE/env-livefix-shop-1" && ! grep -q "^AI_RUN_NO_CLAUDE_FALLBACK=" "$FAKE/env-livefix-shop-1"'
 check "Claude runs inside the fence" eval 'grep -qx "AI_RUN_CLAUDE_BIN=$NIGHT_REPAIR_DIR/work/livefix-shop-1/claude" "$FAKE/env-livefix-shop-1" && grep -q "^AI_RUN_VAULT_REPO=" "$FAKE/env-livefix-shop-1"'
 check "its worktree is gone" [ ! -e "$C/github/.wt-livefix-shop-1" ]
 morning; check "the list names the fix first, with its link" eval 'rc 0 && head -1 "$W/out" | grep -q "1 problems open, 1 fixed overnight, 1 waiting" && has "pull/901"'
@@ -137,6 +138,9 @@ night $NEXT; check "tried and unchanged: no worker the next night" workers 6
 echo more >> "$C/tasks/livefix-shop-1.md"; mode 1 fixed; night 2026-12-15T23:30
 check "a changed note is taken again" eval 'workers 7 && state livefix-shop-1 ready'
 
+echo "the worktree contains an unrelated edit"; one; mode 1 extra; night
+check "only a fully accounted tracked diff can be sent" eval 'state livefix-shop-1 held && has "tracked changes outside its list" && ! grep -q "pr create" "$FAKE/gh-log"'
+
 echo "the PR's checks"; one; echo 1 > "$FAKE/ci"; night
 check "red gets one more worker, then is still broken, never fixed" eval 'workers 2 && state livefix-shop-1 red && has "0 fixed tonight"'
 one; echo 75 > "$FAKE/ci"; night; check "checks nobody can read: couldn't check, never fixed" eval 'rc 2 && has "0 fixed tonight" && has "1 couldn"'
@@ -152,6 +156,16 @@ one; echo yes > "$FAKE/create-down"; night; check "the PR could not be opened: k
 echo no > "$FAKE/create-down"; night $NEXT; check "the next night opens it without a new worker" eval 'workers 1 && state livefix-shop-1 ready'
 one; map '{"businesses":[]}'; night
 check "which businesses are paused is unknown: no worker, a named stop" eval 'rc 3 && workers 0 && has "NAMED STOP [BUSINESS_MAP_UNREADABLE]"'
+
+echo "live repair routing"; one; note livefix-shop-2 shop 2 "12 Dec"; note livefix-shop-3 shop 3 "12 Dec"
+printf '%s\n' \
+  '- OUTCOME-CHECK FAIL seq23/shop#1 aabbcc1 — fixture → https://github.com/seq23/shop/pull/1#issuecomment-1' \
+  '- OUTCOME-CHECK FAIL seq23/shop#2 aabbcc2 — fixture → https://github.com/seq23/shop/pull/2#issuecomment-2' \
+  > "$NIGHT_REPAIR_TASKS/post-land-checks-archive.md"
+printf '%s\n' '- OUTCOME-CHECK DUE seq23/shop#3 aabbcc3 — fixture → https://github.com/seq23/shop/pull/3#issuecomment-1' \
+  > "$NIGHT_REPAIR_TASKS/post-land-checks.md"
+night; morning
+check "an accepted receipt for the exact live verdict starts no duplicate worker" eval 'workers 2 && ! grep -qx livefix-shop-1 "$FAKE/worker-log" && has "live verdict already handed to Boss OS"'
 
 echo "the check itself failed"; fresh; night 2026-12-13T23:30 2; morning
 check "never 'nothing to fix': the list says the check failed and new problems are unknown" eval 'rc 2 && has "the nightly check itself failed" && has "unknown"'

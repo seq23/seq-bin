@@ -172,13 +172,13 @@ plan_read() { # plan_read <kind>: prints "<kind id> <lane>..." (claude/<model>, 
   local node; node="$(command -v node || echo /opt/homebrew/bin/node)"
   [ -x "$node" ] && [ -f "$CHAINS_MJS" ] || return 1
   "$node" --input-type=module -e '
-    const [file, kind] = process.argv.slice(-2);
+    const [file, kind, overnight] = process.argv.slice(-3);
     const { pathToFileURL } = await import("node:url");
     const { chainFor, normalizeKind } = await import(pathToFileURL(file).href);
     const id = normalizeKind(kind);
     if (!id || kind === "") process.exit(2);
     if (id === "wpos_lp") process.exit(3);
-    const lanes = chainFor(id).flatMap((s) => {
+    const lanes = chainFor(id, { overnight: overnight === "1" }).flatMap((s) => {
       switch (s.lane) {
         case "claude_seat": return s.modelId ? [`claude/${s.modelId}`] : [];
         case "claude_api": return s.modelId ? [`credit/${s.modelId}`] : [];
@@ -189,7 +189,7 @@ plan_read() { # plan_read <kind>: prints "<kind id> <lane>..." (claude/<model>, 
     });
     if (!lanes.length) process.exit(4);
     console.log([id, ...lanes].join(" "));
-  ' "$CHAINS_MJS" "$1" 2>/dev/null
+  ' "$CHAINS_MJS" "$1" "$OVERNIGHT" 2>/dev/null
 }
 # Antigravity at 0% would otherwise spend her Google AI credits ("useG1Credits": true in her agy settings; measured
 # 4 Dec 2026: a run at 0% answered, the same run with this setting was refused "Individual quota reached"). Never saved.
@@ -288,12 +288,12 @@ if [ "${1:-}" = --signin-child ]; then
 fi
 
 usage() {
-  echo 'usage: ai-run --kind 1-5|--role worker|brain [--cwd DIR] [--network] [--routine] [--out FILE] -- "<prompt>"   (or the prompt on stdin); --print-chain prints the lanes and runs nothing' >&2
+  echo 'usage: ai-run --kind 1-5|--role worker|brain [--cwd DIR] [--network] [--routine] [--overnight-build] [--out FILE] -- "<prompt>"   (or the prompt on stdin); --print-chain prints the lanes and runs nothing' >&2
   exit "${1:-64}"
 }
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"   # absolute: vault:run starts it from boss-os
-ROLE="" KIND="" CWD="" NETWORK=0 OUT="" PROMPT="" HAVE_PROMPT=0 ROUTINE=0 PRINT_CHAIN=0 DELIVERABLE="${AI_RUN_DELIVERABLE:-}"
+ROLE="" KIND="" CWD="" NETWORK=0 OUT="" PROMPT="" HAVE_PROMPT=0 ROUTINE=0 OVERNIGHT=0 PRINT_CHAIN=0 DELIVERABLE="${AI_RUN_DELIVERABLE:-}"
 [ "${AI_RUN_ROUTINE:-}" = 1 ] && ROUTINE=1   # the same as --routine, for a caller that can only set its environment
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -307,6 +307,7 @@ while [ $# -gt 0 ]; do
     --out=*)   OUT="${1#*=}"; shift ;;
     --network) NETWORK=1; shift ;;
     --routine) ROUTINE=1; shift ;;
+    --overnight-build) OVERNIGHT=1; shift ;;
     --print-chain) PRINT_CHAIN=1; shift ;;
     --deliverable) [ $# -ge 2 ] || usage; DELIVERABLE="$2"; shift 2 ;;
     --deliverable=*) DELIVERABLE="${1#*=}"; shift ;;
@@ -318,6 +319,10 @@ done
 case "$ROLE" in worker|brain) ;; "") [ -n "$KIND" ] || { echo "ai-run: give --kind <1-5> or --role worker|brain" >&2; usage; } ;;
   *) echo "ai-run: --role must be worker or brain (got '${ROLE}')" >&2; usage ;; esac
 [ -n "$KIND" ] || { [ "$ROLE" = worker ] && KIND=2 || KIND=1; }   # worker = kind 2 (hard but internal), brain = kind 1
+if [ "$OVERNIGHT" -eq 1 ] && { [ "$ROLE" != worker ] || [ "$KIND" != 2 ]; }; then
+  echo 'ai-run: --overnight-build requires --role worker, kind 2' >&2
+  usage
+fi
 PLAN="$(plan_read "$KIND")"; PLAN_RC=$?
 case "$PLAN_RC" in
   0) ;;

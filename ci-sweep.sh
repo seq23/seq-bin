@@ -859,7 +859,7 @@ probe_main() {
 if [ -n "${CI_SWEEP_DRY_RUN:-}" ]; then
   load_business_scope || exit $?
   echo "[dry-run] schedule: nightly 22:00 CT through whats-broken night (launchd com.seq.whats-broken-night); never retries itself"
-  echo "[dry-run] engine: every round runs ai-run --role worker --routine, whose lanes come from boss-os chains.json: $("$AI_RUN" --role worker --print-chain 2>&1 | head -1); Codex back within 24h with both agy lanes out waits (WAIT_FOR_CODEX_RESET) instead of using Claude; every lane out is a named stop"
+  echo "[dry-run] engine: every round runs ai-run --role worker --routine --overnight-build, whose lanes come from boss-os chains.json: $("$AI_RUN" --role worker --overnight-build --print-chain 2>&1 | head -1); Codex back within 24h with both agy lanes out waits (WAIT_FOR_CODEX_RESET) instead of using Claude; every lane out is a named stop"
   echo "[dry-run] budget: ${DEADLINE_MIN} min convergence, hard kill at ${HARD_KILL_MIN} awake min; round 1 cap ${ROUND1_CAP_MIN} min, later rounds ${ROUNDN_CAP_MIN} min"
   echo "[dry-run] rounds continue while a round makes progress; STUCK after ${NO_PROGRESS_LIMIT} consecutive rounds without"
   [ -x "$PROBE" ] || { echo "[dry-run] NAMED STOP [NO_PROBE] $PROBE"; exit 13; }
@@ -1104,7 +1104,7 @@ cd "$GITHUB_DIR" || { say "NAMED STOP [NO_GITHUB_DIR] $GITHUB_DIR"; exit 8; }
 
 say "=== CI sweep starting ($STAMP) ==="
 # The order is read from the one plan (boss-os chains.json, through ai-run), never typed here (10 Dec 2026).
-say "worker: $AI_RUN --role worker --routine — lanes from boss-os chains.json: $("$AI_RUN" --role worker --print-chain 2>&1 | head -1); a Codex reset within 24h is waited for, not spent on Claude; every lane out -> named stop"
+say "worker: $AI_RUN --role worker --routine --overnight-build — lanes from boss-os chains.json: $("$AI_RUN" --role worker --overnight-build --print-chain 2>&1 | head -1); a Codex reset within 24h is waited for, not spent on Claude; every lane out -> named stop"
 say "budget: ${DEADLINE_MIN} min (stop by $(at_time "$DEADLINE_AT" +%H:%M)); rounds while progress, STUCK after ${NO_PROGRESS_LIMIT} without"
 say "work dir: $WORK"
 
@@ -1303,10 +1303,6 @@ while :; do
       echo "on GitHub: read each repo's open fix PRs and branches before you start, and continue"
       echo "them rather than opening a second PR for the same lane."
       echo
-      echo "## Red lanes to work, straight from GitHub (not from anyone's report)"
-      echo '```'
-      printf '%s\n' "$RED_LINES"
-      echo '```'
       if [ -s "$WORK/parked-repos.tsv" ]; then
         echo
         echo "## PARKED — do NOT work these repos again this run; they wait on her"
@@ -1374,8 +1370,11 @@ while :; do
   ROUND_LOG="$WORK/round-$round.log"
   ROUND_START_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   say "=== round $round — cap ${CAP} min, ${LEFT} min left in budget ==="
+  say "worker scope: $RED_COUNT assigned red or silent lanes"
 
   ROUND_PROMPT="$(cat "$PROMPT_FILE")"
+  ROUND_PROMPT="$(printf '%s\n\n%s\n%s\n%s\n%s' "$ROUND_PROMPT" \
+    "## Current assigned lanes (from the wrapper's GitHub probe)" '```' "$RED_LINES" '```')"
   [ -s "$CARRY" ] && ROUND_PROMPT="$ROUND_PROMPT
 
 $(cat "$CARRY")"
@@ -1401,7 +1400,7 @@ $ROUND_PROMPT"
   ROUND_ENGINE_SECS=$(( CAP * 60 - 120 )); [ "$ROUND_ENGINE_SECS" -lt 60 ] && ROUND_ENGINE_SECS=60
   AI_RUN_MAX_SECS="$ROUND_ENGINE_SECS" AI_RUN_AGY_MAX_SECS="$ROUND_ENGINE_SECS" \
   timeout --signal=TERM --kill-after=60 "${CAP}m" \
-    "$AI_RUN" --role worker --routine --cwd "$GITHUB_DIR" --network --out "$ROUND_LOG" -- "$ROUND_PROMPT" \
+    "$AI_RUN" --role worker --routine --overnight-build --cwd "$GITHUB_DIR" --network --out "$ROUND_LOG" -- "$ROUND_PROMPT" \
     < /dev/null > /dev/null 2>&1 &
   tpid=$!; echo "$tpid" >> "$WORK/child-pgids"; wait "$tpid"; RC=$?; forget_pgid "$tpid"
   if [ "${CI_SWEEP_NEW_FAILURES_ONLY:-0}" = 1 ] && [ "$RC" -eq 0 ] && [ -s "$ROUND_LOG" ]; then

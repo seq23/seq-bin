@@ -108,7 +108,11 @@ check "a green PR waits for the hand read" eval 'rc 0 && state livefix-shop-1 re
 check "the commit really is at the remote" eval '[ "$(remote log --format=%s --all | grep -cx fix)" -ge 1 ]'
 check "main is untouched: it never merges" eval '[ "$(remote log --format=%s main)" = a ] && [ ! -e "$FAKE/forbidden" ]'
 check "the worker got none of her logins" eval '! grep -qE "her-login|her-cloud" "$FAKE/env-livefix-shop-1" && ! grep -qx "HOME=$HOME" "$FAKE/env-livefix-shop-1"'
-check "nor her Claude seat or the credit" eval 'grep -qx AI_RUN_NO_CLAUDE_SEAT=1 "$FAKE/env-livefix-shop-1" && grep -qx AI_RUN_NO_CREDIT=1 "$FAKE/env-livefix-shop-1"'
+check "never the credit" eval 'grep -qx AI_RUN_NO_CREDIT=1 "$FAKE/env-livefix-shop-1"'
+# Her words 17 Dec 2026 ("i dont want codex to be the hard rule default"): the worker walks the kind 2 order, Claude first,
+# so nothing keeps it off her Claude seat; Claude runs inside the fence, and ai-run can reach the vault for its token.
+check "the worker walks kind 2 with Claude first: no switch keeps it off her Claude seat" eval '! grep -q "^AI_RUN_NO_CLAUDE_SEAT=" "$FAKE/env-livefix-shop-1" && ! grep -q "^AI_RUN_NO_CLAUDE_FALLBACK=" "$FAKE/env-livefix-shop-1"'
+check "Claude runs inside the fence" eval 'grep -qx "AI_RUN_CLAUDE_BIN=$NIGHT_REPAIR_DIR/work/livefix-shop-1/claude" "$FAKE/env-livefix-shop-1" && grep -q "^AI_RUN_VAULT_REPO=" "$FAKE/env-livefix-shop-1"'
 check "its worktree is gone" [ ! -e "$C/github/.wt-livefix-shop-1" ]
 morning; check "the list names the fix first, with its link" eval 'rc 0 && head -1 "$W/out" | grep -q "1 problems open, 1 fixed overnight, 1 waiting" && has "pull/901"'
 night $NEXT; check "the next night does not take it again" workers 1
@@ -169,6 +173,7 @@ check "the window's stop ends its worker too and is recorded" eval 'rc 75 && ! k
 
 echo "the fence"; one; night   # the last rule that matches wins, so the deny must come after the allow
 check "a worker cannot leave a git hook that would run later with her logins" grep -qE 'allow file-write\*.*deny file-write\* \(subpath "[^"]*/shop/\.git/hooks"\)' "$NIGHT_REPAIR_DIR/work/livefix-shop-1/agy"
+check "Claude gets the same fence: no hook, and her login folders unreadable" eval 'grep -qE "allow file-write\\*.*deny file-write\\* \\(subpath \"[^\"]*/shop/\\.git/hooks\"\\)" "$NIGHT_REPAIR_DIR/work/livefix-shop-1/claude" && grep -q "deny file-read\\*.*/\\.ssh" "$NIGHT_REPAIR_DIR/work/livefix-shop-1/claude"'
 
 echo "OUTPUT test-night-repair: $pass passed, $failn failed"
 [ "$failn" -eq 0 ] && [ "$pass" -ge 40 ]

@@ -2,7 +2,7 @@
 # Behaviour test for housekeeping.sh against a fake HOME and a stub Open Loops intake (no Boss OS, no
 # vault). Proves: an old unsaved edit opens a row with paths and counts only; a clean checkout closes
 # its row; a running agent's worktree is left alone; a held-back backup folder is her row; a backup
-# stop in today's log is Claude's row; a 2,001-word CLAUDE.md opens the monthly rules row once; a
+# stop in today's log is Claude's row; a 3,001-word CLAUDE.md opens the monthly rules row once (3,000 does not); a
 # failed post or a missing token is a named stop with a non-zero exit.
 set -u
 S="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/housekeeping.sh"

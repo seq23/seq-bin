@@ -4,7 +4,7 @@ description: The one playbook for starting anything new, in the order the work h
 ---
 # Launch anything
 
-Rules: follow `~/.claude/CLAUDE.md` and the OS's own rules file; this skill is only the order of work. Enforcement lives
+Rules: follow the repo's `AGENTS.md` and the OS's own rules file; this skill is only the order of work. Enforcement lives
 in code: the five lines are checked on every PR by seq-bin's `five-lines.yml` (`pov-gates.mjs pr-lines`), and each
 OS's scorecard test refuses a job that is in no scorecard row and not exempt with a reason. WHY: the steps for a new
 thing lived in four skills, so each launch picked its own and some skipped the brief, the owner or the scorecard row.
@@ -25,10 +25,12 @@ thing lived in four skills, so each launch picked its own and some skipped the b
    OS's scorecard test fails the build otherwise.
 5. **Every job it adds is on the Schedule**, born by the `new-job` checklist (floor, census line, named stop, failure
    path, first-run check, one real output read).
-6. **The rule after launch is the scorecard's own**, never a new one: a first miss switches to version B and restarts
-   the clock; a second miss pauses it through its own switch, never a deletion, with a one-tap restart; a number
-   that cannot be read, or has not moved in 3 weeks, is broken, never fine. Paused is retired: code, data and
-   access stay, and it comes back in one step.
+6. **The rule after launch is the scorecard's own**, never a new one: a miss asks the owner for version B (her, when
+   B changes a price, a free limit, a paid service or who is contacted), and B's clock starts only once B is live.
+   If version B misses too, a pause is proposed with an expert review, and nothing is switched off until she taps
+   "Pause it" ("Keep running" keeps it). A pause goes through the job's own switch, never a deletion, with a one-tap
+   restart. A number that cannot be read, or has not moved in 3 weeks, is broken, never fine. Paused is retired:
+   code, data and access stay, and it comes back in one step.
 7. **Ship as a PR with the five lines**, previews before anything public, and the launch review for a first public
    surface (`ship-ready`).
 

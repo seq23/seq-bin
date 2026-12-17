@@ -5,7 +5,7 @@ description: Code shapes that make a script, scheduled job, validator, report li
 
 # Rule 0 shapes
 
-Rules: follow `~/.claude/CLAUDE.md` (Proving: Rule 0 · Deciding: a stop the next run retries is a note); this skill is only the how-to.
+Rules: follow the repo's `AGENTS.md` and the OS's own rules file (proving: Rule 0; a stop the next run retries is a note); this skill is only the how-to.
 Spread on origin/main: each OS's add-on gives its repos' counts of `NAMED STOP|Rule 0` hits.
 
 ## 1. Named stops and exit codes

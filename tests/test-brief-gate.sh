@@ -65,6 +65,18 @@ talk='ASKED FOR: “lets discuss noelle and really spend time on this” SCOPE: 
 run 2 "$(b "$talk")" "a build on her discuss words with no separate yes refused"
 run 0 "$(b "$talk HER YES: “ok build it now”")" "a separate yes to build passes"
 run 2 "$(b "$min 3. build everything from the diagnosis.")" "a build from the diagnosis with no separate yes refused"
+# TALK OR BUILD, model first (her pick 17 Dec 2026: "Build check only"): the model's read of her words decides; the word
+# list above is the fallback, used only when the model gives no read.
+printf '%s\n' 'echo "{\"verdict\":\"build\",\"why\":\"she asks for the agent to be built\"}"' > "$T/build.sh"
+printf '%s\n' 'echo "{\"verdict\":\"talk\",\"why\":\"she asks only to look into it\"}"' > "$T/talk.sh"
+runm(){ addpov "$3" | withchat | QG_NO_MODEL='' QG_MODEL_CMD="$1" QG_MODEL_PRIVATE_OK=1 TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$2" ] || { echo "FAIL want $2 got $got: $4"; fail=1; }; }
+runm "sh $T/build.sh" 0 "$(b "$talk")" "the model reads her words as a build: a discuss word alone does not stop it"
+research='ASKED FOR: “research the best directories and add the site to them” SCOPE: add the site to directories REVIEW CLASS: none — x'
+runm "sh $T/build.sh" 0 "$(b "$research")" "research-and-add read as a build passes"
+runm "sh $T/talk.sh" 2 "$(b "$research")" "the model reads her words as talk: refused with no separate yes"
+runm "sh $T/talk.sh" 0 "$(b "$research HER YES: “ok build it now”")" "talk read with a separate yes to build passes"
+runm 'exit 3' 2 "$(b "$talk")" "the model gives no read: the word list stops a build on her discuss words"
+runm 'exit 3' 0 "$(b "$min fix the footer")" "the model gives no read and the word list finds no talk: passes"
 # Review of #245, fail 1: "Build" is a creating verb, a negation holds only in its own clause, singular per-business,
 # a yes must affirm the thing, and every agent type with all tools is screened.
 run 2 "$(b "$min Build: a new seat for West Peek leads.")" "a Build: header item creating a new seat refused"
@@ -85,13 +97,22 @@ printf 'SCOPE: create a new agent named Ruth\n' > "$T/brief.md"; printf 'SCOPE: 
 node brief-gate.mjs --ask-first "$T/brief.md" </dev/null >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL the launcher (build-phases) check passes a new agent"; fail=1; }
 node brief-gate.mjs --ask-first "$T/ok.md" </dev/null >/dev/null 2>&1 || { echo "FAIL the launcher check refuses a plain brief"; fail=1; }
 node brief-gate.mjs --ask-first "$T/missing.md" </dev/null >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL an unreadable brief file passes the launcher check"; fail=1; }
-# NO REVIEWER AGENTS (her ruling 10 Dec 2026: "no separate reviewers needed going forward, just hand review them yourself
-# and land fast"): every reviewer launch is refused, whatever it carries, naming the hand review and land --owner.
+# NO REVIEWER AGENTS UNTIL 1 JAN 2027 (her ruling 10 Dec 2026: "no separate reviewers needed going forward, just hand
+# review them yourself and land fast"): every PR reviewer launch before REVIEWERS_FROM is refused, whatever it carries,
+# naming the hand review and land --owner. The cases pin the day, so they do not change meaning on 2 Jan.
+export REVIEWERS_FROM=2099-01-01T06:00:00Z
 rmsg(){ addpov "$1" | withchat | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs 3>&1 1>/dev/null 2>&3; }
 run 2 "$(rev 540)" "a reviewer brief on a PASSed PR with a proven Self-review is refused"
 run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 F2 on seq23/boss-os#539"}}' "a reviewer recheck is refused"
 run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"hostile-review this brief file"}}' "a reviewer brief naming no PR is refused"
 rmsg "$(rev 540)" | grep -q 'AGENT_TYPE_REFUSED: no reviewer agents.*hand.*land <pr> --owner=' || { echo "FAIL the reviewer refusal does not name the hand review and land --owner"; fail=1; }
+rmsg "$(rev 540)" | grep -q 'run again from 2 Jan 2027' || { echo "FAIL the reviewer refusal does not say when reviewers come back"; fail=1; }
+# FROM 2 JAN 2027 (her words 17 Dec 2026: "i want reviewer agents back after jan 1"): a PR reviewer runs; it still gets
+# the creation screen (a reviewer never creates a seat or business).
+REVIEWERS_FROM=2000-01-01T00:00:00Z run 0 "$(rev 540)" "from REVIEWERS_FROM a PR reviewer runs"
+REVIEWERS_FROM=2000-01-01T00:00:00Z run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 F2 on seq23/boss-os#539"}}' "from REVIEWERS_FROM a reviewer recheck runs"
+REVIEWERS_FROM=2000-01-01T00:00:00Z run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os#540, then create a new seat named Ruth for it"}}' "from REVIEWERS_FROM a reviewer brief that creates a seat is still refused"
+REVIEWERS_FROM='' node -e 'import("./brief-gate.mjs").then(m=>process.exit(m.REVIEWERS_FROM==="2027-01-02T06:00:00Z"&&!m.reviewersBack(Date.parse("2027-01-02T05:59:00Z"))&&m.reviewersBack(Date.parse("2027-01-02T06:00:00Z"))?0:1))' </dev/null || { echo "FAIL the default return day is not midnight 2 Jan 2027 Central"; fail=1; }
 run 0 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"helper\",\"prompt\":\"x\"},\"transcript_path\":\"$T/s.jsonl\"}" "no limit on how many agents run"
 # EXPERT POV, builder briefs (her ask 4 Dec 2026): run raw, so the POV in each case is the only one.
 pov(){ echo "$2" | withchat | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }

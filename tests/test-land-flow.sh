@@ -119,6 +119,8 @@ case "$a" in
   "api rate_limit"*) echo $(( $(date +%s) + 3 )); exit 0 ;;
   # pr-meta = the PR's files/body/comments JSON (case 1d); absent = one non-screen file, no body.
   # --owner reads the body and writes the override line back into pr-meta's body (her bypass, 21 Nov 2026).
+  "pr view "*"--json title,body"*) echo '{"title":"fixture PR","body":"fixture PR body"}'; exit 0 ;;
+  "pr diff "*) echo 'fixture PR diff'; exit 0 ;;
   "pr view "*"--json body "*) jq -r '.body // ""' "$FAKE_DIR/pr-meta" 2>/dev/null; exit 0 ;;
   "pr edit "*"--body-file -"*) b="$(cat)"; jq --arg b "$b" '.body = $b' "$FAKE_DIR/pr-meta" > "$FAKE_DIR/pr-meta.new" && mv "$FAKE_DIR/pr-meta.new" "$FAKE_DIR/pr-meta"; exit 0 ;;
   # The PR's repo is its url (o/r, on the fixture live-repos.json unless a case says otherwise); no-url = GitHub left it out.
@@ -1084,7 +1086,7 @@ export PLC_RC=0   # exported: it is read inside the eval of the check below
 PATH="$BIN:$PATH" POST_LAND_DUE_FILE="$LAND_DUE_FILE" POST_LAND_AI_RUN="$W/hh/ai-stub" POST_LAND_LOG="$W/hh/plc.log" POST_LAND_LOCKS="$W/hh/plc-locks" \
   POST_LAND_NOTIFY=true POST_LAND_NOTICE=true POST_LAND_SYNC=true POST_LAND_TASKS="$W/hh/plc-tasks" POST_LAND_SKIP="$W/hh/no-skip" \
   bash "$HERE/../post-land-check" </dev/null >"$W/hh/plc-out" 2>&1 || PLC_RC=$?
-check "…post-land-check reads land's line from the list: its engineering run names this PR and merge sha" eval 'grep -q -- "- seq23/approvalprep#7 (merge $MERGESHA): landed under her bypass" && grep -q -- "--role brain --network --cwd $W/hh --out $W/hh/plc.log" "$W/hh/ai-calls" "$W/hh/ai-calls"'
+check "…post-land-check reads land's line from the list: its engineering run names this PR and merge sha" eval 'grep -q -- "- seq23/approvalprep#7 (merge $MERGESHA): landed under her bypass" "$W/hh/ai-calls" && grep -q -- "--role brain --network --cwd $HOME --out $W/hh/plc.log" "$W/hh/ai-calls"'
 check "…with no verdict it exits 1 and the line stays DUE in the list (never DONE on silence)" eval '[ "$PLC_RC" -eq 1 ] && [ "$(due_lines)" -eq 1 ]'
 # The real PreCompact hook rewrites Today on every compaction: the list is not its to rewrite, and Today names it.
 printf '#!/bin/bash\necho "land-after: no open task sheets"\n' > "$W/hh/la-stub"; chmod +x "$W/hh/la-stub"

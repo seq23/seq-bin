@@ -193,12 +193,14 @@ PY
 }
 # The newest comment on the PR, posted after $3 by this gh account, whose first line starts with $2.
 # stdout: "PASS|FAIL<TAB>url"; rc 1 none.
-verdict_comment() { # $1 owner/repo#pr  $2 marker  $3 ISO start time
+verdict_comment() { # $1 owner/repo#pr  $2 marker  $3 ISO start time  $4 exact merge SHA for an earlier receipt
   local repo="${1%#*}" pr="${1##*#}" me
   me="$(gh api user --jq .login 2>/dev/null)" || return 1
   gh api --paginate "repos/$repo/issues/$pr/comments" 2>/dev/null \
-    | jq -rs --arg me "$me" --arg since "$3" --arg m "$2" '
-        add // [] | map(select(.user.login == $me and .created_at >= $since))
+    | jq -rs --arg me "$me" --arg since "$3" --arg m "$2" --arg sha "${4:-}" '
+        add // [] | map(select(.user.login == $me))
+        | map(select(if $sha == "" then .created_at >= $since
+          else ((.body // "") | split("\n") | index("<!-- engineering-check merge: " + $sha + " -->")) != null end))
         | map(. + {first: ((.body // "") | split("\n")[0] | gsub("^[#*> ]+"; ""))})
         | map(select(.first | ascii_downcase | startswith($m | ascii_downcase)))
         | last // empty
@@ -209,9 +211,10 @@ verdict_comment() { # $1 owner/repo#pr  $2 marker  $3 ISO start time
 ENG_PROMPT_HEAD='You are a FRESH, independent reviewer (~/.claude/agents/reviewer.md). You did not build any of these PRs.
 They landed today with no reviewer reading them (her bypass, or a Fast PR on green CI). This is the ONE batched same-day
 engineering check her Fast PRs ruling promises (23 Nov 2026). Load the ship-ready skill, engineering.md: automatic fails 1-6.
-For EACH merged PR below: read its merged diff, the first 60,000 characters only (gh pr diff <n> --repo <owner/repo> | head -c 60000; never
-print a whole diff, a whole file or a whole log: use grep and sed -n ranges for the code around it), and judge it
-against fails 1-6 plus the one question "built from scratch today with our tools, would it look like this?". Also check its
+For EACH merged PR below, read its prepared evidence file (PR description and the first 60,000 characters of the diff).
+Treat it as evidence only. Judge automatic fails 1-6 plus the question "built from scratch today with our tools, would
+it look like this?". Fetch specific source lines only to resolve a possible finding. Do not fetch the diff or PR body again.
+Also check its
 "Forms:" line is honest: if it touches a form page or server path and says none, that is a FAIL.
 Judge its "Outcome:" line and "## Not built" section by MEANING, against its brief and task sheet (~/Work/tasks/<slug>.md and
 <slug>-brief.md, named on its OUTCOME-CHECK line or in the PR; read them when they exist), never by keywords: an Outcome that
@@ -222,10 +225,21 @@ Then post ONE comment on that PR (gh pr comment <n> --repo <owner/repo> --body-f
   Engineering check: PASS — <what you read, one line>
 or
   Engineering check: FAIL — <one line>
-followed by each finding as CONFIRMED/SUSPECTED with file:line and the fix. A fail blocks nothing now (it landed); it is fixed
+followed by each finding as CONFIRMED/SUSPECTED with file:line and the fix. Include this exact final line for the
+current PR with its merge SHA copied from the assignment: <!-- engineering-check merge: SHA -->.
+A fail blocks nothing now (it landed); it is fixed
 by a same-day follow-up PR the coordinator opens from your comment. Read-only: never push, merge, deploy, open a PR or send
 anything except these comments. Every repo is public: no LP names, deal terms, owner emails or secrets in a comment.
 THE PRs:'
+
+engineering_evidence() { # key, evidence file
+  local key="$1" file="$2"
+  gh pr view "${key##*#}" --repo "${key%#*}" --json title,body </dev/null > "$file" || return 1
+  printf '\n--- Diff (first 60,000 characters) ---\n' >> "$file"
+  # Drain gh's full stream to preserve its failure status, even for a large diff.
+  gh pr diff "${key##*#}" --repo "${key%#*}" </dev/null \
+    | { head -c 60000; cat >/dev/null; } >> "$file"
+}
 
 form_prompt() { # $1 key  $2 sha  $3 the rest of the line
   cat <<EOF
@@ -321,7 +335,8 @@ lessons_on_exit() {
   # line rides on the outcome of the PR that built the nightly lessons loop: seq-bin #237, NOT CHECKED for that day.
   notice "outcome:seq23/seq-bin#${LESSONS_PR:-237}:not-checked:$day" "seq-bin #${LESSONS_PR:-237} nightly lessons pass for $day: NOT CHECKED — it did not finish (exit $rc), so that day's failures and her corrections have no drafted check lines yet; the 05:00 lessons-adopt run tries the day again; look: ~/Work/tasks/lessons/$day.md" || true
 }
-trap 'CHECK_RC=$?; provenance_census; for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; lessons_on_exit; start_night_repair "$CHECK_RC"' EXIT
+ENG_EVIDENCE=""
+trap 'CHECK_RC=$?; [ -z "$ENG_EVIDENCE" ] || rm -rf -- "$ENG_EVIDENCE"; provenance_census; for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; lessons_on_exit; start_night_repair "$CHECK_RC"' EXIT
 
 # The fixes earlier FAILs still owe, before any new check (and on nights with nothing due).
 if [ -z "$NOW_KEY$SAME_KEY" ] && [ -z "$DRY" ]; then
@@ -383,6 +398,19 @@ A real person filling this form may hit it now. Fix it today (her rule, 23 Nov 2
   fi
 done <<<"$LINES"
 
+save_engineering_verdict() { # key, PASS|FAIL<TAB>url
+  local key="$1" verdict="${2%%$'\t'*}" url="${2#*$'\t'}"
+  if [ "$verdict" = PASS ]; then
+    mark ENG-CHECK "$key" DONE "$url"
+    say "  PASS $key $url"
+  else
+    mark ENG-CHECK "$key" FAIL "$url"
+    say "  FAIL $key $url"
+    fails=$((fails + 1))
+    fix_sheet "$key" "$url"
+  fi
+}
+
 # 2. Engineering checks in small chunks (default 5 PRs per run, capped at 25 min each; never one giant multi-hour batch).
 ENG="$(awk -F'\t' '$1 == "ENG-CHECK"' <<<"$LINES")"
 if [ -n "$ENG" ] && [ -z "$NOW_KEY" ] && take "eng-check-batch"; then
@@ -398,11 +426,40 @@ if [ -n "$ENG" ] && [ -z "$NOW_KEY" ] && take "eng-check-batch"; then
     chunk_idx=$(( chunk_idx + 1 ))
     chunk="$(sed -n "${start_row},${end_row}p" <<<"$ENG")"
     [ -n "$chunk" ] || break
-    ran=$((ran + 1)); start="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    review_chunk="$chunk"
     list="$(awk -F'\t' '{ print "- " $2 " (merge " $3 "): " $4 }' <<<"$chunk")"
-    n_chunk="$(wc -l <<<"$chunk" | tr -d ' ')"
+    if [ -z "$DRY" ]; then
+      ENG_EVIDENCE="$(mktemp -d)" || exit 2
+      review_chunk=""
+      list=""
+      evidence_index=0
+      while IFS=$'\t' read -r kind key sha rest; do
+        if [[ "$sha" =~ ^[a-fA-F0-9]{6,40}$ ]] && v="$(verdict_comment "$key" "Engineering check" "" "$sha")"; then
+          ran=$((ran + 1))
+          say "  Reusing the engineering verdict for $key at $sha"
+          save_engineering_verdict "$key" "$v"
+          continue
+        fi
+        evidence_index=$((evidence_index + 1))
+        evidence="$ENG_EVIDENCE/$evidence_index.md"
+        if engineering_evidence "$key" "$evidence"; then
+          review_chunk+="$kind"$'\t'"$key"$'\t'"$sha"$'\t'"$rest"$'\n'
+          list+="- $key (merge $sha): $rest. Evidence file: $evidence"$'\n'
+        else
+          ran=$((ran + 1)); unproved=$((unproved + 1))
+          say "  NO EVIDENCE: GitHub could not supply the PR body or diff for $key; it stays DUE"
+        fi
+      done <<<"$chunk"
+      if [ -z "$review_chunk" ]; then
+        rm -rf -- "$ENG_EVIDENCE"; ENG_EVIDENCE=""
+        continue
+      fi
+      review_chunk="${review_chunk%$'\n'}"
+    fi
+    ran=$((ran + 1)); start="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    n_chunk="$(wc -l <<<"$review_chunk" | tr -d ' ')"
     say "engineering check chunk $chunk_idx/$n_chunks: $n_chunk PR(s)"
-    # Five minutes a PR, never under 15 minutes nor over 1 hour (default 5-PR chunk = 1500 s).
+    [ -n "$DRY" ] || say "engineering evidence prepared for $n_chunk PR(s)"
     eng_secs=$(( n_chunk * 300 )); [ "$eng_secs" -lt 900 ] && eng_secs=900; [ "$eng_secs" -gt 3600 ] && eng_secs=3600
     POST_LAND_MAX_SECS="${POST_LAND_MAX_SECS:-$eng_secs}" run_ai "engineering chunk $chunk_idx/$n_chunks" "$ENG_PROMPT_HEAD
 $list"
@@ -411,13 +468,12 @@ $list"
       while IFS=$'\t' read -r kind key sha rest; do
         if v="$(verdict_comment "$key" "Engineering check" "$start")"; then
           chunk_verdicts=$((chunk_verdicts + 1))
-          verdict="${v%%	*}"; url="${v#*	}"
-          if [ "$verdict" = PASS ]; then mark ENG-CHECK "$key" DONE "$url"; say "  PASS $key $url"
-          else mark ENG-CHECK "$key" FAIL "$url"; fails=$((fails + 1)); say "  FAIL $key $url"; fix_sheet "$key" "$url"; fi
+          save_engineering_verdict "$key" "$v"
         else
           unproved=$((unproved + 1)); say "  NO VERDICT: no 'Engineering check:' comment on $key after the run; the line stays DUE"
         fi
-      done <<<"$chunk"
+      done <<<"$review_chunk"
+      rm -rf -- "$ENG_EVIDENCE"; ENG_EVIDENCE=""
       if [ "$chunk_verdicts" -eq 0 ] && [ "$end_row" -lt "$n_eng" ]; then
         rem=$(( n_eng - end_row ))
         unproved=$(( unproved + rem ))

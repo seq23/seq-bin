@@ -2,74 +2,23 @@ The CI repair sweep — run by `whats-broken night` (launchd com.seq.whats-broke
 convergence budget 3h30. Goal: every repo's `main` green, and every stuck PR green and ready for the hand read, or closed. Find every red GitHub
 Actions run across Sequoia's repos and FIX them at the root. She should not be getting daily failure notifications.
 
-**You do the fixing yourself.** You run through `~/bin/ai-run --role worker --routine` in `~/GitHub` with network on;
+**You do the fixing yourself.** You run through `~/bin/ai-run --role worker --routine --overnight-build` in `~/GitHub` with network on;
 ai-run picked you from her model plan (boss-os `src/shared/models/chains.json`, kind 2). You have no sub-agents: work
 the red repos ONE AT A TIME, each in its own worktree
 (`git -C ~/GitHub/<repo> worktree add ~/GitHub/.wt-sweep-<repo> -b <branch> origin/main`), never in `~/GitHub/<repo>`
 itself. **Never start another model yourself** — no `claude -p`, no `codex exec`, no `agy`, no `AI_RUN_WORKER`. If your
 usage runs out, stop: ai-run records the stop and the work waits for the reset.
 
-## Finding the failures — do NOT use the unread-only default
+## Use the assigned lanes
 
-`gh api notifications` returns ONLY UNREAD items and silently undercounts. Always use both sources and take the UNION:
+The wrapper already checked GitHub for failing and silent CI, security findings and stuck PRs. Work only on the
+current lanes appended below. Open GitHub logs and existing fix PRs for those lanes as needed. Do not scan
+notifications, re-list workflows across the fleet, or recheck repositories outside the current assignments.
+The wrapper will pick up new findings on its next probe. Missing access means unknown.
 
-    gh api "notifications?all=true&since=$(date -u -v-98H +%Y-%m-%dT%H:%M:%SZ)" --paginate \
-      -q '.[] | select(.reason=="ci_activity") | "\(.repository.full_name)\t\(.subject.title)"'
-
-    gh run list --repo seq23/<name> --status failure --limit 5 --json name,createdAt,databaseId
-
-Sweep all in-scope repos, including those absent from notifications. Apply the business map
-exclusions at the top of this brief before checking any repo.
-
-## Then
-
-- If everything is green, print exactly one line saying so and stop. Do not invent work.
-- Otherwise work the affected repos one at a time, the reddest first. Several failures in
-  one repo are one piece of work, fixed together. Before starting a repo, look for an open
-  fix PR or branch of the sweep's (`gh pr list --repo seq23/<name> --author @me`) and
-  continue it instead of opening a sibling.
-
-## Silent repos — a repo with NO runs is worse than a red one
-
-**A red run is visible. A repo that stopped running CI entirely is not.** On
-2026-09-03 `west-peek-os` — the fund's own operating system — was found to have had
-**zero CI runs for three weeks**: `.github/workflows/deploy.yml` had been deleted as
-collateral in a large sync commit on 14 Aug. `gh workflow list` returned nothing.
-Production silently stopped deploying too, so a merged commit never shipped and the
-live site sat degraded. **Nothing was red, because nothing ran.**
-
-So after the failure sweep, run a SILENCE sweep. For every repo with commits since
-the last sweep, check it produced at least one CI run:
-
-    WINDOW=$(date -u -v-98H +%Y-%m-%dT%H:%M:%SZ)   # the longest gap between runs (Tue->Sat, 96h), plus slack
-
-    # commits in the window vs runs in the window
-    gh api "repos/seq23/<name>/commits?since=$WINDOW" -q 'length'
-    gh run list --repo seq23/<name> --limit 20 --json createdAt \
-      -q "[.[]|select(.createdAt>\"$WINDOW\")]|length"
-
-**Commits > 0 and runs == 0 is a finding.** Treat it exactly like a red repo:
-establish why and restore CI at the root.
-
-Also check the repo has any workflows at all:
-
-    gh workflow list --repo seq23/<name>
-
-**An empty list is the strongest form of this defect** and must never be read as
-"nothing to do".
-
-Two things to hold to, both learned from that incident:
-
-- **Do not restore a deleted deploy workflow as-is.** The one deleted from
-  `west-peek-os` auto-deployed with a bare `wrangler deploy` on every push — the exact
-  trap that repo's own docs warn against — and never ran migrations. Auto-deploy had
-  ALSO been switched off deliberately days earlier. **Restore validation, not
-  deployment**, unless the repo's own docs say otherwise. A production credential
-  sitting in CI is real blast radius.
-- **Once CI runs again, expect it to fail**, and that is the point: it is finding
-  things that were never checked. In that repo it immediately caught a
-  timezone-dependent fixture and a control silently defaulting for most users, plus
-  **five of eight validators passing while examining ZERO items**.
+Group lanes in the same repository and fix related failures together. Continue the existing fix PR or branch
+when one is open. For a SILENT lane, use the assigned finding to confirm which trigger or workflow is missing.
+Restore validation according to the repository's current docs. Never restore a deleted deployment workflow as-is.
 
 ## Every fix must meet
 
@@ -290,14 +239,8 @@ reviewed a fix PR in, or investigated a red lane of), exactly this form, own lin
 
     CI-SWEEP-WORKED: <repo>
 
-Include the repos you were briefed as red AND any repo that turned red while you were
-working (a lane you found red yourself). The wrapper's PR pass only considers PRs in
-repos it knows this run worked; a repo that turned red mid-round and is not named here
-is left out of this round's pass (26 Oct 2026: sprylabs-hpc-site#161 sat green and
-unlisted a whole extra round). The wrapper admits a named repo only if its main is not
-green when it checks, so naming a repo you did not work does not make someone else's PR
-yours. A round that ends `fixed` with no CI-SWEEP-WORKED line is logged as
-SWEEP_ROUND_WORK_UNNAMED and costs a fleet-wide re-probe.
+Include only the assigned repos you actually worked. The wrapper uses these lines to find the fix PRs.
+A round that ends `fixed` with no CI-SWEEP-WORKED line is logged as SWEEP_ROUND_WORK_UNNAMED.
 
 ## Required final line
 

@@ -98,6 +98,7 @@ args=("$@"); unset 'args[${#args[@]}-1]'
 echo "${args[*]}" >> "$FAKE_DIR/codex-args.log"
 echo "${AI_RUN_MAX_SECS:-unset} ${AI_RUN_AGY_MAX_SECS:-unset}" >> "$FAKE_DIR/round-engine-caps.log"
 # Like the real `codex exec`, echo the prompt into the output first (its templates included).
+printf '%s\n' "${!#}" > "$FAKE_DIR/codex-prompt-$(wc -l < "$FAKE_DIR/codex-args.log" | tr -d ' ')"
 echo "user"; printf '%s\n' "${!#}"; echo "codex"
 case "$(cat "$FAKE_DIR/codex-mode" 2>/dev/null)" in
   sleep) echo "round started; working..."; sleep 300 ;;
@@ -290,6 +291,7 @@ echo "=== scheduled repair investigates a failure once ==="
 setup red-a1
 sweep run-new-failure CI_SWEEP_NEW_FAILURES_ONLY=1
 check "new failure reaches Codex only once" [ "$(rounds)" -eq 1 ]
+check "round 1 already supplies the exact red lane" grep -qE $'^RED\talpha\tbuild' "$TMP/codex-prompt-1"
 setup red-a1
 sweep run-seen-failure CI_SWEEP_NEW_FAILURES_ONLY=1
 check "unchanged failure stays visible without a Codex call" eval '[ "$(rounds)" -eq 0 ] && grep -q "Previously investigated failures" "$LOGS/run-seen-failure.log"'
@@ -307,7 +309,7 @@ check "beta was parked with its reason" grep -q 'PARKED beta on her decision: ro
 check "a park for a repo the round did not have is ignored" grep -q 'ignoring CI-SWEEP-PARKED for zeta' "$LOGS/run-park.log"
 check "the run CONTINUED: round 2 ran after the park" [ "$(rounds)" -eq 2 ]
 check "round 2's brief lists beta as PARKED, not to be worked" grep -q 'PARKED — do NOT work' "$LOGS/run-park.d/carryover-2.md"
-work_block() { awk '/^## Red lanes to work/{f=1; next} /^## /{f=0} f' "$LOGS/run-park.d/carryover-2.md"; }
+work_block() { awk '/^## Current assigned lanes/{f=1; next} f && /^```$/ { if (++delimiters == 2) exit; next } f' "$TMP/codex-prompt-2"; }
 check "round 2's work list holds alpha" grep -qE $'^RED\talpha' <(work_block)
 absent "…and not beta's lanes" grep -qE $'^RED\tbeta' <(work_block)
 check "alpha#7 (checks green, read by the sweep) is listed as waiting for the hand read" grep -q 'alpha#7: checks green (gh pr checks) — waiting for the hand read' "$LOGS/run-park.log"
@@ -500,7 +502,7 @@ out="$(env PATH="$BIN:$PATH" CI_SWEEP_DRY_RUN=1 CI_SWEEP_LOG_DIR="$LOGS" CI_SWEE
         CI_SWEEP_AI_RUN_BIN="$ROOT/ai-run" CI_SWEEP_LAND_BIN="$TMP/land" CI_SWEEP_GITHUB_DIR="$TMP/github" "$SWEEP" 2>&1)"; rc=$?
 check "dry run exits 0 (rc=$rc)" [ "$rc" -eq 0 ]
 check "it names the schedule and the model" grep -q 'nightly 22:00 CT through whats-broken night.*never retries itself' <<<"$out"
-check "…the engine (her model plan, routine), its lanes read from chains.json" grep -qE 'engine: every round runs ai-run --role worker --routine, whose lanes come from boss-os chains.json: kind 2: codex agy:' <<<"$out"
+check "…the engine (her model plan, routine), its lanes read from chains.json" grep -qE 'engine: every round runs ai-run --role worker --routine --overnight-build, whose lanes come from boss-os chains.json: kind 2: codex agy:' <<<"$out"
 check "…and the repos round 1 would dispatch to, and whether land can land them" grep -q 'beta — build — land route: none' <<<"$out"
 check "no round was run" [ "$(rounds)" -eq 0 ]
 check "no lock was taken" [ ! -d "$LOGS/.lock" ]

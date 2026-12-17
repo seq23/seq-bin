@@ -18,7 +18,7 @@ case "$1 $2" in
   "api --paginate") f="$S/$(echo "$3" | tr '/' '_').json"; [ -f "$f" ] && cat "$f" || echo '[]';;
   "issue create") echo "$*" >> "$S/issues";;
   "pr view") printf 'A title\n\nPR body text\n';;
-  "pr diff") printf 'THE DIFF LINE\n';;
+  "pr diff") [ "$3" != "${NO_DIFF_PR:-}" ] || exit 1; printf 'THE DIFF LINE\n';;
   "pr comment") [ -z "${GH_COMMENT_FAIL:-}" ] || exit 1   # pr comment <n> --repo <r> --body-file <f>: appended to that PR's comments, as this account
     f="$S/$(echo "repos/$5/issues/$3/comments" | tr '/' '_').json"; [ -f "$f" ] || echo '[]' > "$f"
     jq --rawfile b "$7" --arg u "${FAKE_ME:-me}" --arg t "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --arg url "https://github.com/$5/pull/$3#code" \
@@ -36,6 +36,9 @@ echo "model=${AI_RUN_CLAUDE_MODEL:-} mcp=${AI_RUN_MCP:-} bare=${AI_RUN_BARE:-} s
 echo "agy_gemini=${AI_RUN_AGY_GEMINI_MODEL:-}" >> "$S/ai-agy-env"
 prompt="${@: -1}"; printf '%s\n' "$prompt" > "$S/ai-prompt"; printf '%s\n' "$prompt" > "$S/ai-prompt-$n"
 out=""; net=0; cwd=""; a=("$@"); for ((i = 0; i < ${#a[@]}; i++)); do case "${a[i]}" in --out) out="${a[i+1]}";; --network) net=1;; --cwd) cwd="${a[i+1]}";; esac; done
+while IFS= read -r packet; do
+  [ -f "$packet" ] && cat "$packet" >> "$S/engineering-evidence"
+done < <(sed -n 's/^.*Evidence file: //p' <<<"$prompt")
 # Swallow stdin like claude -p would (bounded, so a mutation fails the test instead of hanging it).
 timeout 5 cat >/dev/null 2>&1 || true
 if [ -n "${AI_RUN_BARE:-}" ]; then
@@ -153,6 +156,22 @@ mkdir -p "$W/tasks/done"; mv "$W/tasks/engfix-app-3.md" "$W/tasks/done/"; rm -f 
 due_list "- ENG-CHECK DUE o/app#3 0a0b0c — again"; run >/dev/null
 check "a landed fix (sheet in done/) ends the banner" bash -c '! grep -q "still open" "$1" 2>/dev/null' _ "$W/store/banners"
 check "…and a repeat FAIL never reopens a done fix" [ ! -e "$W/tasks/engfix-app-3.md" ]
+
+reset; due_list "$E2
+$E3"; export VERDICT_2="Engineering check: PASS — read the diff" VERDICT_3="Engineering check: PASS — read the diff"
+check "one unread diff leaves only that PR due" eval '[ "$(NO_DIFF_PR=2 run)" = 1 ] && grep -q "^\- ENG-CHECK DUE o/app#2 " "$POST_LAND_DUE_FILE" && grep -q "^\- ENG-CHECK DONE o/app#3 " "$POST_LAND_DUE_FILE"'
+check "the review batch starts with the available PR body and diff" eval 'grep -q "PR body text" "$W/store/engineering-evidence" && grep -q "THE DIFF LINE" "$W/store/engineering-evidence"'
+
+reset; due_list "$E2
+$E3"; export VERDICT_3="Engineering check: PASS — reviewed anew"
+jq -n '[{user:{login:"me"},body:"Engineering check: PASS — previous run\n<!-- engineering-check merge: def456 -->",created_at:"2026-11-23T00:00:00Z",html_url:"https://github.com/o/app/pull/2#receipt"}]' \
+  > "$PLC_STORE/repos_o_app_issues_2_comments.json"
+jq -n '[{user:{login:"me"},body:"Engineering check: PASS — unrelated merge\n<!-- engineering-check merge: 111111 -->",created_at:"2026-11-23T00:00:00Z",html_url:"https://github.com/o/app/pull/3#wrong"}]' \
+  > "$PLC_STORE/repos_o_app_issues_3_comments.json"
+check "an earlier verdict for the identical merge is reused without another review" eval '[ "$(run)" = 0 ] && grep -q "^\- ENG-CHECK DONE o/app#2 .*#receipt" "$POST_LAND_DUE_FILE" && ! grep -qF "o/app#2" "$W/store/ai-prompt"'
+check "a verdict for a different merge still requires review" eval 'grep -qF "o/app#3" "$W/store/ai-prompt" && grep -q "^\- ENG-CHECK DONE o/app#3 .*#c" "$POST_LAND_DUE_FILE"'
+reset; due_list "$E2"; export VERDICT_2="Engineering check: PASS — unavailable evidence"
+check "a batch with no readable evidence spends no model call and stays due" eval '[ "$(NO_DIFF_PR=2 run)" = 1 ] && [ ! -f "$W/store/ai-calls" ] && grep -q "^\- ENG-CHECK DUE o/app#2 " "$POST_LAND_DUE_FILE"'
 
 reset; due_list "$F1
 $E2"; export VERDICT_1="Form proof (production): PASS — ok" VERDICT_2="Engineering check: PASS — x"

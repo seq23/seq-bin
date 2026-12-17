@@ -13,8 +13,11 @@ wrote a note for every problem (~/Work/tasks/engfix-*.md, livefix-*.md) and noth
 ONE NIGHT. 1. Read the open notes: a live failure first, then an engineering FAIL, then a proof nobody could read; newest
 first in each. Left alone, and counted: a repo in night-repair.json skip_repos, a business the map says is paused or
 parked, a note someone is on (line 1 no longer STATUS: TODO), a note an open PR already names.
-2. Each note gets its own worktree and ONE worker: `ai-run --role worker` on the model plan's worker lanes, Codex then
-Antigravity (AI_RUN_NO_CLAUDE_SEAT=1: never her Claude seat or the API credit; Antigravity keeps the plan's 30% weekly reserve). It rechecks the finding first, then fixes it and commits.
+2. Each note gets its own worktree and ONE worker: `ai-run --role worker`, which walks the model plan's kind 2 order
+(hard but internal: builds and fixes), Claude first (her words 17 Dec 2026: "i dont want codex to be the hard rule
+default. i will delegate to codex at my leisure"). Never the API credit (AI_RUN_NO_CREDIT=1); Antigravity keeps the plan's
+30% weekly reserve. Her Claude seat runs on the plan token ai-run reads from the Boss OS vault for that one run. It
+rechecks the finding first, then fixes it and commits.
 3. This script, never the worker, pushes and opens the PR, reads its checks, and gives a red PR one more worker round.
 IT NEVER MERGES: a green PR waits for the hand read.
 
@@ -23,7 +26,8 @@ weakened test. "nothing is broken" needs the commands that show it, and waits fo
 
 THE WORKER HAS NONE OF HER LOGINS. Its HOME is an empty scratch folder and its environment a short fixed list, so gh, git
 push, wrangler and the vault are all signed out; only the model's own sign-in is in reach. Codex has its own sandbox;
-Antigravity has none, so it runs in one written here: it can write only in its worktree and cannot read her logins. Her git settings are put back if it
+Claude and Antigravity run with every permission on, so each runs in one written here (fence): it can write only in its
+worktree and cannot read her logins. Her git settings are put back if it
 changed them, and its commits are read for addresses and keys before anything is pushed.
 
 MEMORY (~/Library/Logs/night-repair). tries.json: per note, what was tried and the note's fingerprint: a note tried and
@@ -221,19 +225,21 @@ Finish by writing TWO files in {box}:
 
 
 def fence(wt, box, common):
-    """Antigravity runs with every permission on and no sandbox: this is its sandbox (macOS sandbox-exec; the last rule wins)."""
-    agy = shutil.which("agy") or HOME + "/.local/bin/agy"
+    """Claude (--dangerously-skip-permissions) and Antigravity run with every permission on and no sandbox of their own:
+    this is theirs (macOS sandbox-exec; the last rule wins). One rule set, written as a wrapper for each: <box>/agy, <box>/claude."""
     q = lambda paths: " ".join('(subpath "%s")' % os.path.realpath(x) for x in paths)
     rules = "(version 1)(allow default)(deny file-write* %s)(allow file-write* %s)(deny file-write* %s)(deny file-read* %s)" % (
         q([HOME]), q([wt, box, common, HOME + "/.gemini", HOME + "/Library/Caches", HOME + "/Library/Keychains"]),
         q([common + "/hooks"]),   # shared by every checkout of the repo: a hook left there would run later with her logins
         q(HOME + x for x in ("/.config", "/.ssh", "/.npmrc", "/.gitconfig", "/.claude", "/.claude-wp", "/.codex", "/.boss-os", "/Brains", "/Work",
                              "/Library/Preferences/.wrangler", "/Library/Messages", "/Library/Mail", "/Documents", "/Downloads", "/Desktop")))
-    path = os.path.join(box, "agy")
-    with open(path, "w") as f:
-        f.write("#!/bin/sh\nexec /usr/bin/sandbox-exec -p %s %s \"$@\"\n" % (shlex.quote(rules), shlex.quote(agy)))
-    os.chmod(path, 0o755)
-    return path
+    for name, real in (("agy", shutil.which("agy") or HOME + "/.local/bin/agy"),
+                       ("claude", shutil.which("claude") or "/opt/homebrew/bin/claude")):
+        path = os.path.join(box, name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\nexec /usr/bin/sandbox-exec -p %s %s \"$@\"\n" % (shlex.quote(rules), shlex.quote(real)))
+        os.chmod(path, 0o755)
+    return box
 
 
 def worker_env(box):
@@ -248,8 +254,11 @@ def worker_env(box):
             os.symlink(real, home + link)
     keep = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME", "SHELL", "TERM") if k in os.environ}
     return {**keep, "HOME": home, "CODEX_HOME": os.environ.get("CODEX_HOME") or HOME + "/.codex", "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1",
-            "npm_config_cache": os.path.join(home, ".npm"), "AI_RUN_CALLER": "night-repair", "AI_RUN_NO_CLAUDE_SEAT": "1", "AI_RUN_NO_CREDIT": "1",
+            "npm_config_cache": os.path.join(home, ".npm"), "AI_RUN_CALLER": "night-repair", "AI_RUN_NO_CREDIT": "1",
             "AI_RUN_AGY_WEEKLY_FLOOR": str(CONFIG["antigravity_reserve"]), "AI_RUN_AGY_BIN": os.path.join(box, "agy"),
+            "AI_RUN_CLAUDE_BIN": os.path.join(box, "claude"),   # Claude runs inside the same fence as Antigravity
+            # ai-run reads the Claude seat's plan token from the vault for its one claude run (the worker's HOME has no checkout)
+            "AI_RUN_VAULT_REPO": os.environ.get("AI_RUN_VAULT_REPO") or HOME + "/GitHub/boss-os",
             "AI_RUN_ADD_DIRS": box, "AI_RUN_LOG": os.environ.get("AI_RUN_LOG") or HOME + "/Library/Logs/ai-run.log",
             "AI_RUN_PAUSE_FILE": os.environ.get("AI_RUN_PAUSE_FILE") or HOME + "/.boss-os/ai-pause-until",
             "AI_RUN_CHAINS_MJS": os.environ.get("AI_RUN_CHAINS_MJS") or HOME + "/.boss-os/runtime/src/shared/models/chains.mjs"}

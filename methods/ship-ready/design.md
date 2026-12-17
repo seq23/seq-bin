@@ -1,7 +1,4 @@
----
-name: make-it-calm
-description: the owner's design standard for every screen, page, dashboard, admin console, operator tool, mock-up and owner email, in every project (built on the approved Today v4 page, 31 Oct 2026). Load whenever she says "make it calm", and before designing, mocking up, restyling or reviewing any UI anyone will operate — especially a non-technical person on a phone.
----
+> Section of the `ship-ready` skill (was the `make-it-calm` skill). When: the owner's design standard for every screen, page, dashboard, admin console, operator tool, mock-up and owner email, in every project (built on the approved Today v4 page, 31 Oct 2026). Load whenever she says "make it calm", and before designing, mocking up, restyling or reviewing any UI anyone will operate — especially a non-technical person on a phone.
 
 Before designing, pick the hero method, layout move and effects from the `design-arsenal` skill (shared bag of named tricks); the brand comes from the business design skill.
 

@@ -1,7 +1,4 @@
----
-name: app-security
-description: Security check and fix recipe for any of her apps or sites with server code — paid endpoints (LLM, TTS, voice clone, avatar, email/SMS, image, Stripe), login/admin, passwords, keys, Supabase RLS, webhooks. Use when launching a new repo or app, adding an endpoint that spends money or sends email, when an outside report or scanner flags something, or when she says "security check".
----
+> Section of the `ship-ready` skill (was the `app-security` skill). When: Security check and fix recipe for any of her apps or sites with server code — paid endpoints (LLM, TTS, voice clone, avatar, email/SMS, image, Stripe), login/admin, passwords, keys, Supabase RLS, webhooks. Use when launching a new repo or app, adding an endpoint that spends money or sends email, when an outside report or scanner flags something, or when she says "security check".
 # App security
 Rules: follow the repo's `AGENTS.md` and the OS's own rules file (proving, credentials, merging) and `~/Brains/risk.md`; this skill is only the how-to.
 

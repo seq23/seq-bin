@@ -1,7 +1,4 @@
----
-name: search-readiness
-description: the owner's SEO / AEO / GEO checklist for every grid site and client site. Use for any search, AI-answer, schema, sitemap, indexing, backlink, authority, social-graph, refresh or new-site/new-repo launch work, and for audits like "why isn't X ranking".
----
+> Section of the `ship-ready` skill (was the `search-readiness` skill). When: the owner's SEO / AEO / GEO checklist for every grid site and client site. Use for any search, AI-answer, schema, sitemap, indexing, backlink, authority, social-graph, refresh or new-site/new-repo launch work, and for audits like "why isn't X ranking".
 
 # Search readiness (her checklist)
 
@@ -26,11 +23,7 @@ Rules: follow the repo's `AGENTS.md` and the OS's own rules file and the site's 
 
 
 ---
-# Page shape (merged in from page-shape, 19 Nov 2026)
----
-name: page-shape
-description: The one canonical page shape that search engines and AI answer tools (ChatGPT, Perplexity, Gemini, Google AI Overviews) quote and cite — answer first, definition, question headings, lists/tables, sourced facts, FAQ, schema, author and dates. Use when writing, generating, templating, rewriting or auditing ANY content page, guide, question page, programmatic page or landing page, in any repo, and when a site gets traffic but no citations or leads.
----
+> Section of the `ship-ready` skill (was the `page-shape` skill, merged in 19 Nov 2026). When: The one canonical page shape that search engines and AI answer tools (ChatGPT, Perplexity, Gemini, Google AI Overviews) quote and cite — answer first, definition, question headings, lists/tables, sourced facts, FAQ, schema, author and dates. Use when writing, generating, templating, rewriting or auditing ANY content page, guide, question page, programmatic page or landing page, in any repo, and when a site gets traffic but no citations or leads.
 # Page shape (the one canonical shape)
 Rules: follow the repo's `AGENTS.md` and the OS's own rules file (only important checks stay) and the site's brain; site-wide checks are in this file. This skill is only the shape.
 - **Source of truth stays her checklist** (`checklist.json`); each line below cites its item id. A new lesson goes into checklist.json first, then here.

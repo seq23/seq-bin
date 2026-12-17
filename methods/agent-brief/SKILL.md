@@ -14,7 +14,7 @@ Why: a storage PR (21 Nov) built every listed feature and still failed review on
 
 ## Step 1: write the review first (`REVIEW.md` or the reviewer section)
 Pick every check the fresh reviewer will run on this work:
-- `ship-ready` SKILL.md plus each section the work touches: design.md, engineering.md (automatic fails 1–6), security.md, app-review.md (all 13 checks for apps, including **13: every promise is built**), launch.md (new surfaces), owner-email.md, search.md, speed.md, operator-console.md.
+- `ship-ready` SKILL.md plus each section the work touches: design.md, engineering.md (automatic fails 1–7), security.md, app-review.md (all 13 checks for apps, including **13: every promise is built**), launch.md (new surfaces), owner-email.md, search.md, speed.md, operator-console.md.
 - **Apps: the tap-through** (app-review.md, required for any app PR that changes a screen): the reviewer judges the GitHub tap-through run of the PR's preview (`ship-review --kind tap-through`), so the build brief says which journeys, promises and preview flags `tap-through.json` must gain, and the proof is the run id with its videos.
 - The brand's design skill (`design-<brand>`), and `outreach-voice`, `new-job`, `rule-zero-shapes`, `private-data-routing` where they apply.
 - The repo's own QUALITY.md, CLAUDE.md and docs/.
@@ -94,13 +94,14 @@ CLAIMS TO CHECK: the builder's report, never trusted.
 THE LIST IS THE FLOOR: run every check below, then go looking for anything else a 20-year veteran,
   a hostile user, App Review or the real person would fail. You have free rein: any file, any screen, any state.
 CHECKS: Step 1's pass/fail lines, plus "how it breaks", each proven from the code and the tests.
-ENGINEERING (every review, any size; ship-ready engineering.md automatic fails 1–6, judged on the diff):
+ENGINEERING (every review, any size; ship-ready engineering.md automatic fails 1–7, judged on the diff):
   1. no code decides what a person MEANT from keywords or regex (a model reads meaning);
   2. nothing hand-built that a platform, library or model already does well;
   3. no new store, queue, cron, service or job where an existing one does it;
   4. no old path kept beside its replacement without a written reason;
   5. no fix to logic fixed in the last 30 days without "why patch, not rebuild?";
-  6. anything that stores, deletes, caps, charges or holds data has abuse, data-loss and outage tests.
+  6. anything that stores, deletes, caps, charges or holds data has abuse, data-loss and outage tests;
+  7. no pipeline deletes output that fails a check: it repairs first, applies the margin rule and holds a real fail.
   Plus the one question: "built from scratch today with our tools, would it look like this?"
 BEYOND THE LIST: a required verdict section with what you looked for on your own and what you found.
 LOOK AT: the real outputs (captures on GitHub, live reads with GET only).

@@ -1,7 +1,4 @@
----
-name: operator-console
-description: Patterns for a console a non-technical operator runs every day (bookings, jobs, requests, invoices, payments, a morning to-do email). Use when designing or changing an admin page, job/customer cards, step tracking, cancel/done flows, money screens, quick texts or an operator's morning email, in any repo. Load make-it-calm with it.
----
+> Section of the `ship-ready` skill (was the `operator-console` skill). When: Patterns for a console a non-technical operator runs every day (bookings, jobs, requests, invoices, payments, a morning to-do email). Use when designing or changing an admin page, job/customer cards, step tracking, cancel/done flows, money screens, quick texts or an operator's morning email, in any repo. Load make-it-calm with it.
 
 # Operator console
 

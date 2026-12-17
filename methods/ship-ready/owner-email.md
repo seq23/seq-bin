@@ -1,7 +1,4 @@
----
-name: owner-email
-description: How to build any email sent to the owner or to an operator by a job, agent or app (morning emails, weekly roundups, problem/repair reports, decision cards, operator to-do lists). Use when writing, changing or reviewing a sender, its template, subject, layout, size, plain-text part or dedupe — in any repo. Not for outreach to outsiders (that is outreach-voice).
----
+> Section of the `ship-ready` skill (was the `owner-email` skill). When: How to build any email sent to the owner or to an operator by a job, agent or app (morning emails, weekly roundups, problem/repair reports, decision cards, operator to-do lists). Use when writing, changing or reviewing a sender, its template, subject, layout, size, plain-text part or dedupe — in any repo. Not for outreach to outsiders (that is outreach-voice).
 
 # Owner email
 

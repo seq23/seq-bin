@@ -100,7 +100,7 @@ rmsg "$(rev 540)" | grep -q 'run again from 2 Jan 2027' || { echo "FAIL the revi
 REVIEWERS_FROM=2000-01-01T00:00:00Z run 0 "$(rev 540)" "from REVIEWERS_FROM a PR reviewer runs"
 REVIEWERS_FROM=2000-01-01T00:00:00Z run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 F2 on seq23/boss-os#539"}}' "from REVIEWERS_FROM a reviewer recheck runs"
 REVIEWERS_FROM=2000-01-01T00:00:00Z run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os#540, then create a new seat named Ruth for it"}}' "from REVIEWERS_FROM a reviewer brief that creates a seat is still refused"
-REVIEWERS_FROM= node -e 'import("./brief-gate.mjs").then(m=>process.exit(m.REVIEWERS_FROM==="2027-01-02T06:00:00Z"&&!m.reviewersBack(Date.parse("2027-01-02T05:59:00Z"))&&m.reviewersBack(Date.parse("2027-01-02T06:00:00Z"))?0:1))' </dev/null || { echo "FAIL the default return day is not midnight 2 Jan 2027 Central"; fail=1; }
+REVIEWERS_FROM='' node -e 'import("./brief-gate.mjs").then(m=>process.exit(m.REVIEWERS_FROM==="2027-01-02T06:00:00Z"&&!m.reviewersBack(Date.parse("2027-01-02T05:59:00Z"))&&m.reviewersBack(Date.parse("2027-01-02T06:00:00Z"))?0:1))' </dev/null || { echo "FAIL the default return day is not midnight 2 Jan 2027 Central"; fail=1; }
 run 0 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"helper\",\"prompt\":\"x\"},\"transcript_path\":\"$T/s.jsonl\"}" "no limit on how many agents run"
 # EXPERT POV, builder briefs (her ask 4 Dec 2026): run raw, so the POV in each case is the only one.
 pov(){ echo "$2" | withchat | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }

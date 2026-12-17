@@ -1,8 +1,9 @@
 #!/bin/bash
 # build-phases against a stub ai-run and a stub gh, with a local bare repo as origin.
-# Proves: ready only when Codex says complete AND checks are green; red CI's log is the next brief;
-# two idle rounds are STUCK (exit 3); a Codex limit is exit 75 with the round's work pushed;
-# a reviewer's fail sends Codex back and READY needs a result newer than the review.
+# Proves: ready only when the worker says complete AND checks are green; red CI's log is the next brief;
+# two idle rounds are STUCK (exit 3); a usage limit (ai-run 75 or 76) is exit 75 with the round's work pushed;
+# a reviewer's fail sends the worker back and READY needs a result newer than the review; build-phases never sets
+# AI_RUN_NO_CLAUDE_FALLBACK (her words 17 Dec 2026: Codex is not the default), and her own switch passes through.
 set -uo pipefail
 # HOME is moved to a temp dir and CI runners have no git identity: give the commits one.
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
@@ -36,13 +37,14 @@ EOF
 airun() { cat > "$T/bin/ai-run" <<EOF
 #!/bin/bash
 cwd=""; while [ \$# -gt 0 ]; do case "\$1" in --cwd) cwd="\$2"; shift 2;; --) shift; break;; *) shift;; esac; done
-echo "\$*" >> "$T/prompts"
+echo "\$*" >> "$T/prompts"; echo "fallback=\${AI_RUN_NO_CLAUDE_FALLBACK:-unset}" >> "$T/env"
 n=\$(cat "$T/round" 2>/dev/null || echo 0); n=\$((n+1)); echo \$n > "$T/round"
 case "\$(sed -n "\${n}p" "$T/plan")" in
   work) echo x\$n > "\$cwd/f\$n" ; echo "STATUS: incomplete" > "$T/briefs/phase-1-result.md" ;;
   complete) echo x\$n > "\$cwd/f\$n"; sleep 1; echo "STATUS: complete" > "$T/briefs/phase-1-result.md" ;;
   idle) : ;;
   limit) echo half > "\$cwd/half"; exit 75 ;;
+  limit76) echo half > "\$cwd/half"; exit 76 ;;
 esac
 EOF
 chmod +x "$T/bin/ai-run"; }
@@ -59,18 +61,29 @@ setup; airun; printf 'work\nidle\nidle\nwork\n' > "$T/plan"; echo green > "$T/ch
 rc=$(run); { [ "$rc" = 3 ] && grep -q '^OUTPUT STUCK' "$T/out"; } && ok "two idle rounds are STUCK" || bad "stuck ($rc): $(tail -1 "$T/out")"
 
 setup; airun; printf 'limit\n' > "$T/plan"; echo green > "$T/checks"
-rc=$(run); { [ "$rc" = 75 ] && git -C "$T/origin.git" show codex/app-phase-1:half >/dev/null 2>&1; } && ok "Codex limit exits 75 with work pushed" || bad "limit ($rc)"
+rc=$(run); { [ "$rc" = 75 ] && git -C "$T/origin.git" show codex/app-phase-1:half >/dev/null 2>&1; } && ok "a usage limit exits 75 with work pushed" || bad "limit ($rc)"
+grep -q "^OUTPUT LIMIT" "$T/out" && ok "a limit says OUTPUT LIMIT" || bad "limit line: $(tail -1 "$T/out")"
+setup; airun; printf 'limit76\n' > "$T/plan"; echo green > "$T/checks"
+rc=$(run); { [ "$rc" = 75 ] && git -C "$T/origin.git" show codex/app-phase-1:half >/dev/null 2>&1; } && ok "ai-run's 76 (Claude limit past every lane) exits 75 with work pushed" || bad "limit76 ($rc)"
 
 setup; airun; printf 'complete\ncomplete\n' > "$T/plan"; echo green > "$T/checks"
 mkdir -p "$T/briefs/reviews"; echo "VERDICT: fail" > "$T/briefs/reviews/hostile-phase-1.md"; touch -t 202601010000 "$T/briefs/reviews/hostile-phase-1.md"
 echo "STATUS: complete" > "$T/briefs/phase-1-result.md"; touch -t 202501010000 "$T/briefs/phase-1-result.md"
-rc=$(run); { [ "$rc" = 0 ] && grep -q 'reviewer FAILED' "$T/prompts"; } && ok "a reviewer's fail sends Codex back" || bad "review ($rc): $(tail -1 "$T/out")"
+rc=$(run); { [ "$rc" = 0 ] && grep -q 'reviewer FAILED' "$T/prompts"; } && ok "a reviewer's fail sends the worker back" || bad "review ($rc): $(tail -1 "$T/out")"
 
-# negative proof: never READY while Codex still says incomplete, even with green checks
+# negative proof: never READY while the worker still says incomplete, even with green checks
 setup; airun; printf 'work\nwork\n' > "$T/plan"; echo green > "$T/checks"
 "$BP" --repo o/app --briefs "$T/briefs" --phase 1 --rounds 2 > "$T/out" 2>&1; rc=$?
 { [ "$rc" = 3 ] && grep -q '^OUTPUT ROUND_CAP' "$T/out"; } && ok "never READY while incomplete" || bad "negative ($rc)"
-# ask-first (4 Dec 2026): a phase brief that creates a new seat with no quoted yes never starts Codex
+# THE MODEL (her words 17 Dec 2026): build-phases walks the plan's kind 2 order; it never forces Codex alone.
+setup; airun; printf 'work\ncomplete\n' > "$T/plan"; echo green > "$T/checks"
+env -u AI_RUN_NO_CLAUDE_FALLBACK "$BP" --repo o/app --briefs "$T/briefs" --phase 1 --rounds 5 > "$T/out" 2>&1
+[ "$(sort -u "$T/env")" = "fallback=unset" ] && ok "build-phases never sets AI_RUN_NO_CLAUDE_FALLBACK (Claude first, kind 2)" || bad "build-phases forced a lane: $(sort -u "$T/env")"
+! git -C "$T/origin.git" log --format=%B codex/app-phase-1 | grep -qi 'codex' && ok "round commits do not claim Codex built them" || bad "a round commit names Codex"
+setup; airun; printf 'work\ncomplete\n' > "$T/plan"; echo green > "$T/checks"
+AI_RUN_NO_CLAUDE_FALLBACK=1 "$BP" --repo o/app --briefs "$T/briefs" --phase 1 --rounds 5 > "$T/out" 2>&1
+[ "$(sort -u "$T/env")" = "fallback=1" ] && ok "her own AI_RUN_NO_CLAUDE_FALLBACK=1 passes through (Codex on purpose)" || bad "her switch did not pass through: $(sort -u "$T/env")"
+# ask-first (4 Dec 2026): a phase brief that creates a new seat with no quoted yes never starts a build
 setup; airun; echo work > "$T/plan"; echo green > "$T/checks"
 echo "Phase 1: create a new seat named Ruth for KDP books." > "$T/briefs/PHASES.md"
 rc="$(run)"; { [ "$rc" = 64 ] && grep -q 'NAMED STOP \[ASK_FIRST\]' "$T/out" && ! grep -q 'OUTPUT READY' "$T/out"; } && ok "a brief making a new seat with no quoted yes is refused" || bad "ask-first ($rc)"

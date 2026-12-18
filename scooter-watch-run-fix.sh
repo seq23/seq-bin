@@ -32,7 +32,7 @@ if [ -z "$WP_TOKEN" ]; then
   echo "NAMED STOP [WP_SEAT_TOKEN_MISSING] West Peek's vault gave no Claude plan token; no other account is used" > "$TAIL_LOG"
   RC=75
 else
-CLAUDE_CODE_OAUTH_TOKEN="$WP_TOKEN" CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 AI_RUN_MAX_SECS="$TAIL_SECS" AI_RUN_MAX_RUNS="${SCOOTER_WATCH_MAX_RUNS:-4}" AI_RUN_NO_CREDIT="${SCOOTER_WATCH_NO_CREDIT:-1}" AI_RUN_ADD_DIRS="$STATE_DIR" AI_RUN_CALLER="scooter-watch-run-fix.sh" \
+CLAUDE_CODE_OAUTH_TOKEN="$WP_TOKEN" CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 AI_RUN_MAX_SECS="$TAIL_SECS" AI_RUN_MAX_RUNS="${SCOOTER_WATCH_MAX_RUNS:-4}" AI_RUN_NO_CREDIT="${SCOOTER_WATCH_NO_CREDIT:-1}" AI_RUN_PLAN_FALLBACK=1 AI_RUN_ADD_DIRS="$STATE_DIR" AI_RUN_CALLER="scooter-watch-run-fix.sh" \
   "$AI_RUN" --role brain --cwd "$REPO" --network --out "$TAIL_LOG" -- "$(cat "$PROMPT_FILE")" \
   < /dev/null > /dev/null 2>&1 &
 echo $! > "$FIXLOCK/claude_pid"

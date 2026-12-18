@@ -180,6 +180,7 @@ case "$(cat "$FAKE/vault-mode" 2>/dev/null)" in
            export ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN; }
          "$@"; exit $? ;;   # a child, never exec: like the real npm and vault, a kill of this process is NOT passed on
   hang)  sleep 60 & wait $!; exit 1 ;;   # a vault that never answers (a Keychain that waits for a person)
+  gated) echo "VAULT GATE: NAMED STOP [CLAUDE_API_CREDIT_OUT] Anthropic says the Claude API has no credit left this month" >&2; exit 1 ;;   # vault open, its API gate said no
   nokey) FAKE_OTHER_SECRET="$(cat "$FAKE/vault/other")"; export FAKE_OTHER_SECRET; "$@"; exit $? ;;
   *)     echo "VAULT GATE: No vault master key in Keychain. Run \`vault:init\` first." >&2; exit 1 ;;
 esac
@@ -550,6 +551,7 @@ outage() { # outage <label> <vault-mode> <credit-mode> <credit code> <claude cal
   check "$1: the private directory of the run is gone" [ -z "$(ls "$TMP/tmp")" ]
 }
 outage "vault locked"        locked  ok      VAULT_UNREADABLE 1 'the Boss OS vault did not open \(vault:run exit 1: VAULT GATE: No vault master key in Keychain'
+outage "API gate refused"   gated   ok      GATE_REFUSED     1 'the Claude API gate refused the run \(NAMED STOP \[CLAUDE_API_CREDIT_OUT\]'
 outage "no key in the vault" nokey   ok      NO_KEY           1 'the Boss OS vault holds no ANTHROPIC_API_KEY\.$'
 outage "credit used up"      open    low     REFUSED          2 'Claude on the key said: Credit balance is too low \(HTTP 400\)$' 0.000000
 outage "key invalid"         open    invalid REFUSED          2 'Claude on the key said: Invalid API key · Fix external API key \(HTTP 401\)$' 0.000000
@@ -846,9 +848,26 @@ check "…with the repo's .git added to its workspace, no path twice" [ "$(grep 
 check "…in --cwd" grep -qx "$(cd "$REPO" && pwd)" "$TMP/agy-pwd"
 sed -n 1p "$TMP/agy-args.log" > "$TMP/first-agy-args"
 
+echo "=== 17b. the morning reserve (18 Dec 2026): a scheduled job leaves the last 25% of her plan to the agents ==="
+UF_DIR="$(mktemp -d)"; UF="$UF_DIR/claude-rate-limits.json"   # outside $TMP: reset empties it
+printf '{"saved_at":%s,"rate_limits":{"seven_day":{"used_percentage":81,"resets_at":%s}}}' "$(date +%s)" "$(( $(date +%s) + 86400 ))" > "$UF"
+reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo limit > "$TMP/agy-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"
+out="$(run env AI_RUN_CLAUDE_USAGE_FILE="$UF" AI_RUN_CALLER=night-job "$AI" --role worker -- "fix")"; rc=$?
+check "plan at 81% of the week: a scheduled job skips Claude WITHOUT calling it, the next lane answers ($(order))" \
+  [ "$rc|$(order)" = "0|codex agy:gemini-4-carbon-medium agy:claude-sonnet-5-5-high credit" ]
+check "…the skip names the reserve" grep -q 'reserve 25% kept for the agents' "$AI_RUN_LOG"
+reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo limit > "$TMP/agy-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"
+out="$(run env AI_RUN_CLAUDE_USAGE_FILE="$UF" AI_RUN_CALLER=simone.mjs "$AI" --role worker -- "fix")"; rc=$?
+check "…an agent (Simone) is never held back: Claude runs ($(order))" grep -q ' claude' <<<" $(order)"
+printf '{"saved_at":%s,"rate_limits":{"seven_day":{"used_percentage":95}}}' "$(( $(date +%s) - 4 * 3600 ))" > "$UF"
+reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo limit > "$TMP/agy-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"
+out="$(run env AI_RUN_CLAUDE_USAGE_FILE="$UF" AI_RUN_CALLER=night-job "$AI" --role worker -- "fix")"; rc=$?
+check "…a stale (4 h) reading is unknown, never a skip: Claude runs ($(order))" grep -q ' claude' <<<" $(order)"
+rm -rf "$UF_DIR"
+
 reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo 1 > "$TMP/agy-usage-gemini"
 out="$(run "$AI" --role worker -- "fix")"; rc=$?
-check "Codex out, Antigravity Gemini has room: it answers, and nothing after it runs (rc=$rc)" [ "$rc|$out|$(order)" = "0|$(printf 'ai-run: lane codex could not answer (CODEX_LIMIT: resets Nov 7th, 2026 3:05 PM — the work waits for the reset (Claude fallback switched off for this job).); next lane: agy:gemini-4-carbon-medium.\nAGY-DONE')|codex agy:gemini-4-carbon-medium" ]
+check "Codex out, Antigravity Gemini has room: it answers, and nothing after it runs (rc=$rc)" [ "$rc|$out|$(order)" = "0|$(printf 'ai-run: lane codex could not answer (CODEX_LIMIT: resets Nov 7th, 2026 3:05 PM — the next lane (agy:gemini-4-carbon-medium) takes the work.); next lane: agy:gemini-4-carbon-medium.\nAGY-DONE')|codex agy:gemini-4-carbon-medium" ]
 check "…logged as engine=agy:gemini-4-carbon-medium exit 0" grep -qE $'\trole=worker\tengine=agy:gemini-4-carbon-medium\tcaller=[^\t]+\texit=0\tbytes=' <<<"$(last_log)"
 
 reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"
@@ -948,7 +967,7 @@ sleep 0.3; absent "…and the hung agy is gone" pgrep -f "$BIN/agy --model"
 reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo hang > "$TMP/agy-usage-mode"
 START=$(date +%s)
 out="$(run env AI_RUN_AGY_USAGE_SECS=1 "$AI" --role worker -- "x")"; rc=$?
-check "agy usage hangs: read as unknown (never 'has room'), the lane runs and answers (rc=$rc)" [ "$rc|$out" = "0|$(printf 'ai-run: lane codex could not answer (CODEX_LIMIT: resets Nov 7th, 2026 3:05 PM — the work waits for the reset (Claude fallback switched off for this job).); next lane: agy:gemini-4-carbon-medium.\nAGY-DONE')" ]
+check "agy usage hangs: read as unknown (never 'has room'), the lane runs and answers (rc=$rc)" [ "$rc|$out" = "0|$(printf 'ai-run: lane codex could not answer (CODEX_LIMIT: resets Nov 7th, 2026 3:05 PM — the next lane (agy:gemini-4-carbon-medium) takes the work.); next lane: agy:gemini-4-carbon-medium.\nAGY-DONE')" ]
 check "…the log says usage=unknown" grep -qE $'\tengine=agy:gemini-4-carbon-medium\t.*\tusage=\\(agy usage exit [0-9]+\\)\tbytes' "$AI_RUN_LOG"
 check "…within 10 s" [ $(( $(date +%s) - START )) -lt 10 ]
 reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo garbage > "$TMP/agy-usage-mode"; echo limit > "$TMP/agy-mode"

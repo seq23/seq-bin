@@ -158,7 +158,9 @@ function aiRun({ prompt, model, bare, args, maxSecs, caller }) {
   const env = { ...process.env, AI_RUN_CALLER: caller || "chatgpt-searches", AI_RUN_NO_CREDIT: "1", AI_RUN_CLAUDE_MODEL: model,
     AI_RUN_MAX_SECS: String(maxSecs), AI_RUN_MAX_RUNS: "60", ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
   delete env.ANTHROPIC_API_KEY; delete env.AI_RUN_WORKER; delete env.AI_RUN_BARE; delete env.AI_RUN_CLAUDE_ARGS; delete env.AI_RUN_MCP;
-  if (bare) env.AI_RUN_BARE = "1"; else env.AI_RUN_CLAUDE_ARGS = args;
+  // A no-tools write (questions, seeds) may fall to her plan's Antigravity and Codex when Claude's plan is out (5 nights of
+  // nothing, 13-17 Dec 2026); only the Chrome step needs Claude itself.
+  if (bare) { env.AI_RUN_BARE = "1"; env.AI_RUN_PLAN_FALLBACK = "1"; } else env.AI_RUN_CLAUDE_ARGS = args;
   const r = spawnSync(AI_RUN, ["--role", "brain"], { input: prompt, cwd: HOME, env, encoding: "utf8", timeout: (maxSecs + 120) * 1000, maxBuffer: 256 * 1024 * 1024 });
   const all = `${r.stdout || ""}\n${r.stderr || ""}`;
   let wall = null;

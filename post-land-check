@@ -348,25 +348,11 @@ if [ -z "$NOW_KEY$SAME_KEY" ] && [ -z "$DRY" ]; then
 fi
 
 fails=0; unproved=0; ran=0
-# 0. THE ROWS' BIRTH (her words 28 Nov 2026: "there should be a fucking list on open loops … for landed not yet
-# proven"): every nightly run first gives each PR with an OUTCOME-CHECK DUE line its "Landed, not yet proven" row
-# (open-loops-proof.mjs --sync; idempotent). It fails alone: the checks still run, the night exits 1 and says why.
+# 0. RETIRED 18 Dec 2026 (her words: "i dont want these things lingering on open loops at all"): the nightly run no
+# longer gives each DUE outcome check a "Landed, not yet proven" Open Loops row. The dated check lives on the task
+# sheet and in this list (open-loops-scope). open-loops-proof.mjs --sync is kept, unused (retire-never-kill); the
+# verdict step below still closes any old row whose proof_pr matches.
 SYNC_BAD=0
-if [ -z "$NOW_KEY$SAME_KEY" ]; then
-  if [ -n "$DRY" ]; then say "[dry-run] would give each DUE outcome check its Open Loops row (open-loops-proof.mjs --sync)"
-  else
-    if [ -n "${POST_LAND_SYNC:-}" ]; then sync_out="$("$POST_LAND_SYNC" "$DUE_FILE" </dev/null 2>&1)"; src=$?
-    else sync_out="$(cd "$HOME/.boss-os/runtime" && npm run --silent vault:run -- node "$PROOF_JS" --sync "$DUE_FILE" </dev/null 2>&1)"; src=$?
-    fi
-    printf '%s\n' "$sync_out" | sed 's/^/  open-loops sync: /' >> "$LOG"
-    if [ "$src" -eq 0 ]; then say "open-loops sync: $(printf '%s\n' "$sync_out" | grep -E '^OPEN_LOOPS SYNC ' | tail -1 | sed 's/^OPEN_LOOPS SYNC //')"
-    else
-      SYNC_BAD=1
-      say "NAMED STOP [OPEN_LOOPS_SYNC_FAILED] the Landed, not yet proven rows were not all made (exit $src): $(printf '%s\n' "$sync_out" | grep -m1 'NAMED STOP' | cut -c1-200) (see $LOG)"
-      notify "Open Loops: the Landed, not yet proven rows could not all be made tonight (see $LOG)"
-    fi
-  fi
-fi
 LINES="$(due_lines)"
 [ -n "$NOW_KEY" ] && LINES="$(awk -F'\t' -v k="$NOW_KEY" '$1 == "FORM-PROOF" && $2 == k' <<<"$LINES")"
 [ -n "$SAME_KEY$OUTCOMES_ONLY$PAUSED_UNTIL" ] && LINES=""   # outcome checks only (same-day, a backfill, or her pause)
@@ -801,7 +787,9 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
     say "  COULDN'T CHECK posted for $key: its verdict ($verdict) is not on her Notices line yet (Boss OS did not answer); the line stays DUE and the next run posts this same verdict"
     continue
   fi
-  if [ "$expect" != none ] && [ "$verdict" = FAIL ]; then
+  # West Peek OS repairs never go to Boss OS (os-one-way: Boss OS refuses that repo with HTTP 400, which retried every
+  # night with no end, 15-17 Dec 2026). Its live failure is marked FAIL below; West Peek OS's own repair path takes it.
+  if [ "$expect" != none ] && [ "$verdict" = FAIL ] && [ "${key%%#*}" != seq23/west-peek-os ]; then
     if [ -n "${POST_LAND_REPAIR:-}" ]; then
       "$POST_LAND_REPAIR" "$key" "$sha" "$url" >> "$LOG" 2>&1
     else

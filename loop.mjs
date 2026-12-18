@@ -8,13 +8,18 @@
 //   loop move <id> [--state …] [--on <day>] [--due <day>|none] [--link <url>|none] [--hers|--mine] [--title "…"] [--next "…"]
 //   loop done <id> ["what happened"]
 //   loop list [--state …] [--hers|--mine]
+//   loop snapshot   writes today's list as one plain page (OPEN_LOOPS_SNAPSHOT, default ~/.boss-os/open-loops-snapshot.html)
+//                   for the session to put on the Open Loops artifact when she asks (her pick 18 Dec 2026: "snapshot when I
+//                   ask"). No hook, no mirror: the page says when it was taken. A list it cannot read writes no page.
 //
 // <day> is YYYY-MM-DD, today, tomorrow, or a weekday (fri, sat, …: the next one, today included), Central time.
 // <id> is a row's id or any unique tail of it (`loop list` prints the short tail). New rows are Claude's (--mine)
 // unless --hers; "open" with no --on lands today. Exit 0 only when Boss OS saved the change; anything else is a
 // NAMED STOP naming why, and nothing is half-saved. --pr ties a row, in any state, to the PR whose next-day live check
 // proves it: post-land-check closes it on PASS (6 Dec 2026), so a row waiting on a landed fix never outlives the proof.
-import { realpathSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { todayIn, addDays, isDay, dayWords, weekStart, weekWords } from "./open-loops-board.mjs";
 
@@ -28,6 +33,7 @@ export const USAGE = `usage:
   loop move <id> [--state …] [--on <day>] [--due <day>|none] [--link <url>|none] [--hers|--mine] [--title "…"] [--next "…"]
   loop done <id> ["what happened"]
   loop list [--state …] [--hers|--mine]
+  loop snapshot
 <day>: YYYY-MM-DD, today, tomorrow, or a weekday (fri, sat, …), Central time.`;
 
 export class Stop extends Error { constructor(code, words) { super(words); this.code = code; } }
@@ -116,9 +122,35 @@ export async function client(origin, passcode) {
   return (path, init = {}) => call(`/api/boss${path}`, { ...init, headers: { cookie } });
 }
 
-export async function run(argv, { origin, passcode, today, out = console.log } = {}) {
+export const SNAPSHOT_ARTIFACT = "https://claude.ai/artifact/QhkCPRzzuNm9Kd1ystTuDd";
+const sorted = (rows) => rows.sort((a, b) => STATES.indexOf(a.state) - STATES.indexOf(b.state) || String(a.next_date ?? "9").localeCompare(String(b.next_date ?? "9")));
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+/** One plain page: hers first, then Claude's, each by state; the time it was taken on top. Pure. */
+export function snapshotHtml(rows, at) {
+  const when = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(at);
+  const item = (l) => {
+    const day = isDay(l.next_date) && l.state === "open" ? dayWords(l.next_date) : "";
+    const due = isDay(l.due_date) ? `due ${dayWords(l.due_date)}` : "";
+    const meta = [day, due].filter(Boolean).join(" · ");
+    return `<li>${esc(l.title)}${meta ? ` <span>${esc(meta)}</span>` : ""}</li>`;
+  };
+  const group = (title, list) => {
+    const parts = STATES.map((st) => [st, list.filter((l) => l.state === st)]).filter(([, ls]) => ls.length)
+      .map(([st, ls]) => `<h3>${esc(STATE_WORDS[st])} (${ls.length})</h3><ul>${ls.map(item).join("")}</ul>`).join("");
+    return `<h2>${title} (${list.length})</h2>${parts || "<p>Nothing open.</p>"}`;
+  };
+  const hers = rows.filter((l) => l.owner === "sequoia"), mine = rows.filter((l) => l.owner !== "sequoia");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Open Loops</title>
+<style>body{font:16px/1.5 -apple-system,system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1.25rem;color:#1a1a1a}h1{margin-bottom:.2rem}.at{color:#666;margin-top:0}h2{margin-top:2rem;border-bottom:1px solid #ddd;padding-bottom:.3rem}h3{font-size:1rem;color:#444;margin:1.2rem 0 .3rem}ul{margin:0;padding-left:1.2rem}li{margin:.25rem 0}li span{color:#777;font-size:.9em;white-space:nowrap}a{color:#1a1a1a}</style></head>
+<body><h1>Open Loops</h1><p class="at">Snapshot taken ${esc(when)} Central · ${rows.length} open · <a href="https://boss.sequoiataylor.com/?tab=loops" target="_blank" rel="noopener">live list in Boss OS</a></p>
+${group("Yours", hers)}${group("Claude's", mine)}</body></html>
+`;
+}
+
+export async function run(argv, { origin, passcode, today, out = console.log, snapshotPath, takenAt } = {}) {
   const { cmd, args, f } = parse(argv);
-  if (!["add", "move", "done", "list"].includes(cmd)) throw new Stop("LOOP_BAD_ARGS", USAGE);
+  if (!["add", "move", "done", "list", "snapshot"].includes(cmd)) throw new Stop("LOOP_BAD_ARGS", USAGE);
   if (cmd === "add" && (args.length !== 1 || !args[0].trim())) throw new Stop("LOOP_BAD_ARGS", 'add takes one quoted title: loop add "<title>" --hers|--mine');
   if ((cmd === "move" || cmd === "done") && !args[0]) throw new Stop("LOOP_BAD_ARGS", `${cmd} takes a row id (loop list shows them)`);
   // Every word is checked before anything is sent: a bad day or flag never reaches Boss OS half-read.
@@ -129,10 +161,19 @@ export async function run(argv, { origin, passcode, today, out = console.log } =
   // POST/PUT answer with the stored row; only GET carries its state (Boss OS's stateOf), so read it back once.
   const reread = async (l) => (await loops()).find((x) => x.id === l.id) ?? { ...l, state: "?" };
   if (cmd === "list") {
-    const rows = (await loops()).filter((l) => l.status === "open" && (!f.state || l.state === f.state) && (!f.who || (f.who === "hers") === (l.owner === "sequoia")));
-    rows.sort((a, b) => STATES.indexOf(a.state) - STATES.indexOf(b.state) || String(a.next_date ?? "9").localeCompare(String(b.next_date ?? "9")));
+    const rows = sorted((await loops()).filter((l) => l.status === "open" && (!f.state || l.state === f.state) && (!f.who || (f.who === "hers") === (l.owner === "sequoia"))));
     for (const l of rows) out(rowLine(l));
     out(`${rows.length} open row${rows.length === 1 ? "" : "s"}`);
+    return;
+  }
+  if (cmd === "snapshot") {
+    const { j } = await api("/open-loops");
+    if (!Array.isArray(j?.data?.loops)) throw new Stop("LOOP_SNAPSHOT_UNREAD", "Boss OS sent no list, so no page was written");
+    const rows = sorted(j.data.loops.filter((l) => l.status === "open"));
+    const file = snapshotPath ?? join(homedir(), ".boss-os", "open-loops-snapshot.html");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, snapshotHtml(rows, takenAt ?? new Date()));
+    out(`wrote ${file} (${rows.length} open rows): put it on ${SNAPSHOT_ARTIFACT}`);
     return;
   }
   if (cmd === "add") {
@@ -162,6 +203,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     origin: process.env.BOSS_ORIGIN || "https://boss.sequoiataylor.com",
     passcode: process.env.BOSS_PASSCODE,
     today: process.env.OPEN_LOOPS_TODAY || todayIn(),
+    snapshotPath: process.env.OPEN_LOOPS_SNAPSHOT,
   }).catch((e) => {
     if (e instanceof Stop) { console.error(`NAMED STOP [${e.code}] ${e.message}`); process.exit(e.code === "LOOP_BAD_ARGS" ? 64 : 2); }
     console.error(`NAMED STOP [LOOP_FAILED] ${e?.message ?? e}`); process.exit(2);

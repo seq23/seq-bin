@@ -84,11 +84,6 @@ jobs:
         run: ./tests/test-land-unknown-flag.sh
       - name: pass-line posts only a sign-off land will read, through land's own parser
         run: ./tests/test-pass-line.sh
-      - name: the Open Loops mirror hook rebuilds only after Open Loops changes and is never silent on an outage
-        run: ./tests/test-open-loops-mirror-hook.sh
-      # 5 Dec 2026 (her ask: "start over from ground up ----weekly rows … beginning of week is fri").
-      - name: the Open Loops weekly board puts each row in its Friday-start Central week, by state, with month links
-        run: node --test tests/test-open-loops-mirror.mjs
       - name: loop changes Open Loops in one line and never exits 0 on a refusal or an outage
         run: node --test tests/test-loop.mjs
       - name: open-loops-proof closes a proving row on PASS, returns it on FAIL, and never closes one on an outage

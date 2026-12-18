@@ -10,6 +10,8 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { run, parse, resolveDay, Stop } from "../loop.mjs";
+import fs from "node:fs";
+import os from "node:os";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "loop.mjs");
 const SAT = "2026-12-05";
@@ -140,4 +142,22 @@ test("an outage, a missing passcode and bad words each stop non-zero; nothing is
   assert.equal(words.code, 64); assert.match(words.o, /NAMED STOP \[LOOP_BAD_ARGS\]/);
   const none = await cli(dead, []);
   assert.equal(none.code, 64); assert.match(none.o, /usage:/);
+});
+
+test("snapshot: one page, hers first, with the time it was taken; an unread list writes no page (18 Dec 2026)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loop-snap-"));
+  const file = path.join(dir, "snap.html");
+  const srv = await fake();
+  const out = []; await run(["snapshot"], { origin: srv.origin, passcode: "x", today: SAT, out: (l) => out.push(l), snapshotPath: file, takenAt: new Date("2026-12-05T15:40:00Z") });
+  await srv.close();
+  const html = fs.readFileSync(file, "utf8");
+  assert.match(out[0], /3 open rows/);
+  assert.match(html, /Snapshot taken Sat, Dec 5, 9:40/);
+  assert.ok(html.indexOf("Yours (2)") < html.indexOf("Claude's (1)"), "hers comes first");
+  assert.match(html, /TEST one/); assert.match(html, /Needs decision \(1\)/); assert.match(html, /Parked \(1\)/);
+  const bad = await fake(() => [200, { ok: true, data: {} }]);
+  const f2 = path.join(dir, "none.html");
+  await assert.rejects(run(["snapshot"], { origin: bad.origin, passcode: "x", today: SAT, out: () => {}, snapshotPath: f2 }), (e) => e instanceof Stop && e.code === "LOOP_SNAPSHOT_UNREAD");
+  await bad.close();
+  assert.equal(fs.existsSync(f2), false, "no page when the list was not read");
 });

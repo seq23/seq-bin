@@ -1,0 +1,176 @@
+#!/usr/bin/env node
+// skills-mac — builds the Mac's copies of the shared skills (~/.claude/skills/<name>) from ONE source, so the Mac
+// can no longer drift from the repos (her ask, 18 Dec 2026: keep one copy each of the shared skills).
+//
+// THE SOURCE. Boss OS main's `.claude/skills/<name>/`, which is the seq-bin methods/ library plus Boss OS's add-on
+// (boss-os scripts/skills/methods-sync.mjs builds and hash-checks it). The list of names is Boss OS's
+// skills/methods.json "use". Mac-only private facts that a public repo cannot hold go in
+// ~/.claude/skills-private/<name>.md and are put at the end of SKILL.md, under a marker.
+//
+// SO, TO CHANGE A SHARED SKILL: edit seq-bin methods/<name>/ (the method) or boss-os skills/addons/<name>.md (Boss
+// OS facts) by PR, or ~/.claude/skills-private/<name>.md (private facts, Mac only). Never the Mac copy itself:
+// the next run puts it back, and --check reports the hand edit first.
+//
+//   skills-mac --update [--boss <dir>]   fetch boss-os, write every listed skill from origin/main
+//   skills-mac --check  [--boss <dir>]   offline: each Mac copy equals the source plus its private add-on
+//   skills-mac --self-test               proves it copies, archives the hand-made copy once, keeps non-.md files,
+//                                        appends the private add-on and catches a hand edit
+//
+// FIRST RUN for a skill (no .generated stamp yet): its whole folder is copied to
+// ~/.claude/skills-archive/<date>/<name>/ before anything is written (retire, never kill). Non-.md files in a Mac
+// skill folder (scripts) are never touched.
+//
+// RULE 0: no listed skill at all is NAMED STOP [NO_SKILLS], never a pass.
+// Exit: 0 clean · 1 problems, each named · 2 nothing to do · 64 usage.
+"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const crypto = require("node:crypto");
+const { spawnSync } = require("node:child_process");
+
+const MARK = "<!-- skills-mac: Mac-only private add-on (~/.claude/skills-private/). Everything above comes from boss-os main. -->";
+const STAMP = ".generated";
+
+function sha(buf) { return crypto.createHash("sha256").update(buf).digest("hex"); }
+function walk(dir, base = dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walk(p, base, out);
+    else if (e.isFile() && e.name.endsWith(".md")) out.push(path.relative(base, p));
+  }
+  return out.sort();
+}
+
+// What the Mac copy of one skill must be: { relPath: Buffer }.
+function expected(srcDir, privateFile) {
+  const want = {};
+  for (const rel of walk(srcDir)) want[rel] = fs.readFileSync(path.join(srcDir, rel));
+  if (want["SKILL.md"] && privateFile && fs.existsSync(privateFile)) {
+    const add = fs.readFileSync(privateFile, "utf8").trim();
+    if (add) want["SKILL.md"] = Buffer.from(want["SKILL.md"].toString("utf8").replace(/\s*$/, "\n") + "\n" + MARK + "\n\n" + add + "\n");
+  }
+  return want;
+}
+
+function plan({ source, names, macDir, privateDir }) {
+  return names.map((name) => {
+    const src = path.join(source, name);
+    if (!fs.existsSync(path.join(src, "SKILL.md"))) return { name, missing: true };
+    return { name, dest: path.join(macDir, name), want: expected(src, path.join(privateDir, name + ".md")) };
+  });
+}
+
+function drift(item) {
+  const problems = [];
+  const have = walk(item.dest);
+  for (const [rel, buf] of Object.entries(item.want)) {
+    const p = path.join(item.dest, rel);
+    if (!fs.existsSync(p)) problems.push(`${item.name}/${rel}: missing`);
+    else if (sha(fs.readFileSync(p)) !== sha(buf)) problems.push(`${item.name}/${rel}: differs from the source (a hand edit? change the library, the add-on or skills-private instead)`);
+  }
+  for (const rel of have) if (!(rel in item.want)) problems.push(`${item.name}/${rel}: not in the source`);
+  if (!fs.existsSync(path.join(item.dest, STAMP))) problems.push(`${item.name}: never generated (run skills-mac --update)`);
+  return problems;
+}
+
+function write(item, { archiveDir, ref }) {
+  if (fs.existsSync(item.dest) && !fs.existsSync(path.join(item.dest, STAMP))) {
+    const to = path.join(archiveDir, item.name);
+    if (!fs.existsSync(to)) fs.cpSync(item.dest, to, { recursive: true });
+  }
+  fs.mkdirSync(item.dest, { recursive: true });
+  for (const rel of walk(item.dest)) if (!(rel in item.want)) fs.rmSync(path.join(item.dest, rel));
+  for (const [rel, buf] of Object.entries(item.want)) {
+    fs.mkdirSync(path.dirname(path.join(item.dest, rel)), { recursive: true });
+    fs.writeFileSync(path.join(item.dest, rel), buf);
+  }
+  fs.writeFileSync(path.join(item.dest, STAMP), `boss-os ${ref}\n`);
+}
+
+// Boss OS main's skills, unpacked into a temp folder (never the working checkout, which may be on a branch).
+function bossSource(boss, fetch) {
+  if (fetch) spawnSync("git", ["-C", boss, "fetch", "-q", "origin", "main"], { stdio: "inherit" });
+  const ref = spawnSync("git", ["-C", boss, "rev-parse", "origin/main"], { encoding: "utf8" }).stdout.trim();
+  if (!ref) return { stop: `NAMED STOP [NO_SOURCE]: cannot read origin/main in ${boss}` };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skills-mac-"));
+  const tar = spawnSync("git", ["-C", boss, "archive", "--format=tar", ref, ".claude/skills", "skills/methods.json"], { maxBuffer: 1 << 28 });
+  if (tar.status !== 0) return { stop: `NAMED STOP [NO_SOURCE]: git archive failed in ${boss}` };
+  spawnSync("tar", ["-x", "-C", tmp], { input: tar.stdout });
+  const names = JSON.parse(fs.readFileSync(path.join(tmp, "skills/methods.json"), "utf8")).use ?? [];
+  return { ref, names, source: path.join(tmp, ".claude/skills") };
+}
+
+function run(mode, opts) {
+  const src = opts.src ?? bossSource(opts.boss, mode === "update");
+  if (src.stop) { console.error(src.stop); return 1; }
+  if (!src.names.length) { console.error("NAMED STOP [NO_SKILLS]: boss-os skills/methods.json lists no methods"); return 2; }
+  const items = plan({ source: src.source, names: src.names, macDir: opts.macDir, privateDir: opts.privateDir });
+  const missing = items.filter((i) => i.missing).map((i) => i.name);
+  const ready = items.filter((i) => !i.missing);
+  let problems = missing.map((n) => `${n}: listed in boss-os skills/methods.json but boss-os has no copy`);
+  if (mode === "update") {
+    for (const i of ready) if (drift(i).length) { write(i, { archiveDir: opts.archiveDir, ref: src.ref }); console.log(`updated ${i.name}`); }
+  }
+  for (const i of ready) problems = problems.concat(drift(i));
+  if (problems.length) { for (const p of problems) console.error(p); return 1; }
+  console.log(`skills-mac: ${ready.length} skills match boss-os ${src.ref.slice(0, 7)}`);
+  return 0;
+}
+
+function selfTest() {
+  const t = fs.mkdtempSync(path.join(os.tmpdir(), "skills-mac-test-"));
+  const source = path.join(t, "src"), macDir = path.join(t, "mac"), privateDir = path.join(t, "private"), archiveDir = path.join(t, "archive");
+  fs.mkdirSync(path.join(source, "a/cards"), { recursive: true });
+  fs.writeFileSync(path.join(source, "a/SKILL.md"), "method\n");
+  fs.writeFileSync(path.join(source, "a/cards/x.md"), "card\n");
+  fs.mkdirSync(path.join(macDir, "a/scripts"), { recursive: true });
+  fs.writeFileSync(path.join(macDir, "a/SKILL.md"), "old hand copy\n");
+  fs.writeFileSync(path.join(macDir, "a/stale.md"), "gone\n");
+  fs.writeFileSync(path.join(macDir, "a/scripts/run.sh"), "echo\n");
+  fs.mkdirSync(privateDir);
+  fs.writeFileSync(path.join(privateDir, "a.md"), "private fact\n");
+  const opts = { src: { ref: "abc1234", names: ["a"], source }, macDir, privateDir, archiveDir };
+  const fails = [];
+  const ok = (cond, what) => { if (!cond) fails.push(what); };
+  const quiet = (fn) => { const e = console.error, l = console.log; console.error = console.log = () => {}; try { return fn(); } finally { console.error = e; console.log = l; } };
+  ok(quiet(() => run("check", opts)) === 1, "check catches a hand-made copy");
+  ok(quiet(() => run("update", opts)) === 0, "update succeeds");
+  const skill = fs.readFileSync(path.join(macDir, "a/SKILL.md"), "utf8");
+  ok(skill.startsWith("method\n") && skill.includes(MARK) && skill.trim().endsWith("private fact"), "SKILL.md is method + private add-on");
+  ok(fs.readFileSync(path.join(macDir, "a/cards/x.md"), "utf8") === "card\n", "sub-files copied");
+  ok(!fs.existsSync(path.join(macDir, "a/stale.md")), "a .md not in the source is removed");
+  ok(fs.existsSync(path.join(macDir, "a/scripts/run.sh")), "non-.md files kept");
+  ok(fs.readFileSync(path.join(archiveDir, "a/SKILL.md"), "utf8") === "old hand copy\n", "hand-made copy archived first");
+  ok(quiet(() => run("check", opts)) === 0, "check passes after update");
+  fs.appendFileSync(path.join(macDir, "a/SKILL.md"), "hand edit\n");
+  ok(quiet(() => run("check", opts)) === 1, "check catches a hand edit");
+  fs.writeFileSync(path.join(archiveDir, "a/SKILL.md"), "archive kept\n");
+  quiet(() => run("update", opts));
+  ok(fs.readFileSync(path.join(archiveDir, "a/SKILL.md"), "utf8") === "archive kept\n", "archive written only once");
+  ok(quiet(() => run("check", { ...opts, src: { ref: "x", names: [], source } })) === 2, "no skills is a named stop");
+  ok(quiet(() => run("check", { ...opts, src: { ref: "x", names: ["a", "b"], source } })) === 1, "a listed skill with no source copy is a problem");
+  fs.rmSync(t, { recursive: true, force: true });
+  if (fails.length) { for (const f of fails) console.error(`FAIL: ${f}`); return 1; }
+  console.log("skills-mac self-test: 12 checks pass");
+  return 0;
+}
+
+function main(argv) {
+  const mode = argv.includes("--self-test") ? "self-test" : argv.includes("--update") ? "update" : argv.includes("--check") ? "check" : null;
+  if (!mode) { console.error("usage: skills-mac --update|--check [--boss <dir>] | --self-test"); return 64; }
+  if (mode === "self-test") return selfTest();
+  const i = argv.indexOf("--boss");
+  const home = os.homedir();
+  const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+  return run(mode, {
+    boss: i >= 0 ? argv[i + 1] : path.join(home, "GitHub/boss-os"),
+    macDir: path.join(home, ".claude/skills"),
+    privateDir: path.join(home, ".claude/skills-private"),
+    archiveDir: path.join(home, ".claude/skills-archive", day),
+  });
+}
+
+if (require.main === module) process.exit(main(process.argv.slice(2)));
+module.exports = { run, expected, MARK };

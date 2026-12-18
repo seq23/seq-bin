@@ -850,6 +850,11 @@ with open(tmp, "w", encoding="utf-8") as f:
 os.replace(tmp, due_path)
 ' "$DUE_FILE" "${POST_LAND_KEEP_CLOSED:-50}" 2>/dev/null || true
 fi
+# The Mac's shared skills are rebuilt from boss-os main each night (skills-mac, 18 Dec 2026), so a method that
+# landed today reaches the Mac without anyone remembering. A failure is told, never silent.
+if [ -z "$DRY" ] && [ -z "$NOW_KEY" ] && [ -z "$SAME_KEY" ] && [ -z "$OUTCOMES_ONLY" ] && [ -x "$HOME/bin/skills-mac" ]; then
+  "$HOME/bin/skills-mac" --update || notify "Post-land check: skills-mac could not rebuild the Mac's shared skills; see ~/Library/Logs/post-land-check.log"
+fi
 [ "$fails" -eq 0 ] || notify "Post-land check: $fails FAIL(s); each is marked FAIL in ~/Work/tasks/post-land-checks.md and has a fix sheet in ~/Work/tasks"
 if [ "$unproved" -gt 0 ]; then notify "Post-land check: $unproved line(s) got no verdict and stay DUE"; exit 1; fi
 exit "$SYNC_BAD"

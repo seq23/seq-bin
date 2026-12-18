@@ -191,7 +191,7 @@ jobs:
       # list, kept off this public repo and off its CI (no secrets here, tests/validation-only.sh): CI runs every other
       # rule with --no-names and says so; the names rule runs on the Mac in methods-import before anything is copied.
       - name: methods/ holds plain method text only (no real names, allowlisted links and paths), and the check and the Mac import prove what they catch
-        run: ./methods-check --no-names && ./methods-check --self-test && ./methods-import --self-test
+        run: ./methods-check --no-names && ./methods-check --self-test && ./methods-import --self-test && ./skills-mac --self-test
 
       - name: the dangerous-command guard refuses each irreversible command and lets a harmless one through
         run: ./tests/test-command-guard.sh

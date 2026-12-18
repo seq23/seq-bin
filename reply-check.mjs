@@ -24,7 +24,8 @@ import { offers } from './quality-gates.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-const LAST_OK = /^(🔴 NEEDS YOU:\s*\S.*|✅ nothing needed from you\.?)$/u;
+// Meaning, not phrasing (her ask 18 Dec 2026): any capitals, and a short note after it, still pass.
+const LAST_OK = /^(🔴 NEEDS YOU:\s*\S.*|✅ nothing needed from you\b.*)$/iu;
 const AGENT_ID = /\b(?:agentId|task-id|toolu_[A-Za-z0-9]+|a[0-9a-f]{16})\b/;
 
 export function problems(text) {
@@ -202,6 +203,7 @@ async function selfTest() {
   let f = 0; const ok = (c, n) => { if (!c) { f++; console.log('FAIL ' + n); } };
   ok(problems('Done.\n\n✅ nothing needed from you').length === 0, 'a good ending passes');
   ok(problems('Done.\n\n🔴 NEEDS YOU: pay the invoice').length === 0, 'NEEDS YOU passes');
+  ok(problems('Done.\n\n✅ Nothing needed from you. Send goal #3 when ready.').length === 0, 'capitals and a trailing note pass');
   ok(problems('Done, all merged.').some((p) => p.startsWith('LAST_LINE')), 'a missing last line is caught');
   ok(problems('ok\n🔴 NEEDS YOU:').some((p) => p.startsWith('LAST_LINE')), 'an empty NEEDS YOU is caught');
   ok(problems('agent a91840c52a5ea738d done\n✅ nothing needed from you').some((p) => p.startsWith('AGENT_ID')), 'an agent id is caught');

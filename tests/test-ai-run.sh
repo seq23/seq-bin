@@ -848,6 +848,23 @@ check "…with the repo's .git added to its workspace, no path twice" [ "$(grep 
 check "…in --cwd" grep -qx "$(cd "$REPO" && pwd)" "$TMP/agy-pwd"
 sed -n 1p "$TMP/agy-args.log" > "$TMP/first-agy-args"
 
+echo "=== 17b. the morning reserve (18 Dec 2026): a scheduled job leaves the last 25% of her plan to the agents ==="
+UF_DIR="$(mktemp -d)"; UF="$UF_DIR/claude-rate-limits.json"   # outside $TMP: reset empties it
+printf '{"saved_at":%s,"rate_limits":{"seven_day":{"used_percentage":81,"resets_at":%s}}}' "$(date +%s)" "$(( $(date +%s) + 86400 ))" > "$UF"
+reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo limit > "$TMP/agy-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"
+out="$(run env AI_RUN_CLAUDE_USAGE_FILE="$UF" AI_RUN_CALLER=night-job "$AI" --role worker -- "fix")"; rc=$?
+check "plan at 81% of the week: a scheduled job skips Claude WITHOUT calling it, the next lane answers ($(order))" \
+  [ "$rc|$(order)" = "0|codex agy:gemini-4-carbon-medium agy:claude-sonnet-5-5-high credit" ]
+check "…the skip names the reserve" grep -q 'reserve 25% kept for the agents' "$AI_RUN_LOG"
+reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo limit > "$TMP/agy-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"
+out="$(run env AI_RUN_CLAUDE_USAGE_FILE="$UF" AI_RUN_CALLER=simone.mjs "$AI" --role worker -- "fix")"; rc=$?
+check "…an agent (Simone) is never held back: Claude runs ($(order))" grep -q ' claude' <<<" $(order)"
+printf '{"saved_at":%s,"rate_limits":{"seven_day":{"used_percentage":95}}}' "$(( $(date +%s) - 4 * 3600 ))" > "$UF"
+reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo limit > "$TMP/agy-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"
+out="$(run env AI_RUN_CLAUDE_USAGE_FILE="$UF" AI_RUN_CALLER=night-job "$AI" --role worker -- "fix")"; rc=$?
+check "…a stale (4 h) reading is unknown, never a skip: Claude runs ($(order))" grep -q ' claude' <<<" $(order)"
+rm -rf "$UF_DIR"
+
 reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo 1 > "$TMP/agy-usage-gemini"
 out="$(run "$AI" --role worker -- "fix")"; rc=$?
 check "Codex out, Antigravity Gemini has room: it answers, and nothing after it runs (rc=$rc)" [ "$rc|$out|$(order)" = "0|$(printf 'ai-run: lane codex could not answer (CODEX_LIMIT: resets Nov 7th, 2026 3:05 PM — the next lane (agy:gemini-4-carbon-medium) takes the work.); next lane: agy:gemini-4-carbon-medium.\nAGY-DONE')|codex agy:gemini-4-carbon-medium" ]

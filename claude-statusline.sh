@@ -37,6 +37,15 @@ if used is not None:
     tag = "  ← HAND OFF" if used >= 400_000 else ""
     parts.append("ctx " + c(k + tag, col))
 rl = d.get("rate_limits") or {}
+if rl:  # saved for ai-run's morning reserve (claude_reserve): her plan's own numbers, written whole or not at all
+    try:
+        import os, time
+        sd = os.path.expanduser("~/.local/state"); os.makedirs(sd, exist_ok=True)
+        tmp = os.path.join(sd, ".claude-rate-limits.json.tmp")
+        with open(tmp, "w") as fh_: json.dump({"saved_at": int(time.time()), "rate_limits": rl}, fh_)
+        os.replace(tmp, os.path.join(sd, "claude-rate-limits.json"))
+    except Exception:
+        pass
 wk = rl.get("seven_day") or {}
 if wk.get("used_percentage") is not None:
     p = wk["used_percentage"]

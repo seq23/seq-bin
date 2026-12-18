@@ -969,6 +969,31 @@ lane_agy() { # lane_agy <model>
   LANE_RESULT=answered
 }
 
+# THE MORNING RESERVE (her ask 18 Dec 2026: "we have a model routing and fallback plan, figure out something": her plan was
+# spent by 06:00 every day 14-18 Dec, so the agents found every lane out). Her status line saves the plan's own usage
+# (claude-statusline.sh -> ~/.local/state/claude-rate-limits.json, the numbers Claude hands it each turn). A scheduled job
+# skips her Claude plan when the 7-day use is past (100 - AI_RUN_CLAUDE_RESERVE)% (default reserve 25) or the 5-hour
+# window past 90%, and the next lane takes it. The agents (Simone, Noelle), her `talk` and sign-in jobs are never held
+# back. A missing, stale (3 h+) or unreadable file is "unknown": the lane runs as before, never a skip on a guess.
+claude_reserve() {
+  local f="${AI_RUN_CLAUDE_USAGE_FILE:-$HOME/.local/state/claude-rate-limits.json}" res="${AI_RUN_CLAUDE_RESERVE:-25}" node
+  case "${AI_RUN_CALLER:-}" in simone*|noelle*|talk|wren*|walker*) return 1 ;; esac
+  [ "${AI_RUN_SEAT:-}" = login ] && return 1
+  [[ "$res" =~ ^[0-9]+$ ]] && [ "$res" -gt 0 ] && [ "$res" -le 100 ] || return 1
+  [ -s "$f" ] || return 1
+  node="$(command -v node || echo /opt/homebrew/bin/node)"; [ -x "$node" ] || return 1
+  "$node" -e '
+const fs = require("fs"), [f, res] = process.argv.slice(1); const now = Date.now() / 1000;
+let j; try { j = JSON.parse(fs.readFileSync(f, "utf8")); } catch { process.exit(1); }
+if (!(now - Number(j.saved_at) < 3 * 3600)) process.exit(1);
+const r = j.rate_limits || {}, wk = r.seven_day || {}, fh = r.five_hour || {};
+const when = (t) => t ? new Date(t * 1000).toLocaleString("en-US", { timeZone: "America/Chicago", weekday: "short", hour: "numeric", minute: "2-digit" }) : "unknown";
+if (typeof wk.used_percentage === "number" && wk.used_percentage >= 100 - Number(res) && !(wk.resets_at < now)) {
+  console.log(`her plan 7-day use ${Math.round(wk.used_percentage)}% (reserve ${res}% kept for the agents), resets ${when(wk.resets_at)}`); process.exit(0); }
+if (typeof fh.used_percentage === "number" && fh.used_percentage >= 90 && !(fh.resets_at < now)) {
+  console.log(`her plan 5-hour use ${Math.round(fh.used_percentage)}% (the last 10% kept for the agents), resets ${when(fh.resets_at)}`); process.exit(0); }
+process.exit(1);' "$f" "$res" 2>/dev/null
+}
 lane_claude() {
   local line cd_note
   ENGINE=claude ENGINE_KIND=claude
@@ -976,6 +1001,11 @@ lane_claude() {
   if cd_note="$(cooldown_active claude)"; then
     CLAUDE_RESET="$cd_note"
     lane_fall 76 CLAUDE_LIMIT "cached cooldown ($cd_note) — skipped without calling Claude."
+    return 0
+  fi
+  if cd_note="$(claude_reserve)"; then
+    CLAUDE_RESET="$cd_note"
+    lane_fall 76 CLAUDE_LIMIT "$cd_note — skipped without calling Claude, so the agents keep room on her plan."
     return 0
   fi
   unset ANTHROPIC_API_KEY   # THE PLAN FIRST: a key from the caller's environment never reaches claude (see credit_run)

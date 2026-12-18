@@ -552,7 +552,8 @@ async function weekly() {
     if (all.has(c.id)) repeats++; else all.set(c.id, { ...c, source: s.id });
   }
   const ranked = [...all.values()].sort((a, b) => b.stars - a.stars || a.title.localeCompare(b.title));
-  const hers = ranked.filter((c) => c.mine), finds = ranked.filter((c) => !c.mine);
+  // Her links oldest first (they all have 0 stars, so star order was alphabetical): over the cap, the newest wait, never the oldest.
+  const hers = ranked.filter((c) => c.mine).sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0)), finds = ranked.filter((c) => !c.mine);
   const cands = [...hers.slice(0, cfg.texts?.maxLinks || 60), ...finds.slice(0, cfg.maxCandidates || 30)];
   const under = [...hers.slice(cfg.texts?.maxLinks || 60), ...finds.slice(cfg.maxCandidates || 30)];
   for (const c of cands) if (c.mine) await readLink(c); // safety check first; a link that fails is never read

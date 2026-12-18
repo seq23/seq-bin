@@ -815,6 +815,8 @@ credit_run() {
     nokey) CREDIT=NO_KEY; CREDIT_WHY="the Boss OS vault holds no ANTHROPIC_API_KEY."; return 1 ;;
     nocwd) CREDIT=NO_ANSWER; CREDIT_WHY="the run's directory $dir could not be entered."; return 1 ;;
     *) gate="$(grep -m1 'VAULT GATE:' "$CREDIT_DIR/vault.out" 2>/dev/null | cut -c1-160)"
+       # The vault opened and its Claude API gate said no (credit out, at the cap, no total it trusts): name that, not "unreadable".
+       case "$gate" in *"NAMED STOP"*) CREDIT=GATE_REFUSED; CREDIT_WHY="the Claude API gate refused the run (${gate#VAULT GATE: })."; return 1 ;; esac
        CREDIT=VAULT_UNREADABLE; CREDIT_WHY="the Boss OS vault did not open (vault:run exit $RC${gate:+: $gate})."; return 1 ;;
   esac
   crc="$(cat "$CREDIT_DIR/rc" 2>/dev/null)"
@@ -911,7 +913,7 @@ lane_codex() {
       reset="$(printf '%s' "$line" | grep -oiE 'try again (at|in) [^.]+' | head -1 | sed -E 's/^[Tt]ry again (at )?//')"
       CODEX_LIMITED=1 CODEX_RESET="$reset"
       cooldown_set codex "${AI_RUN_CODEX_COOLDOWN_SECS:-900}" "resets ${reset:-unknown}"
-      lane_fall 75 CODEX_LIMIT "resets ${reset:-unknown (Codex gave no reset time: $(printf '%s' "$line" | cut -c1-160))} — the work waits for the reset (Claude fallback switched off for this job)."
+      lane_fall 75 CODEX_LIMIT "resets ${reset:-unknown (Codex gave no reset time: $(printf '%s' "$line" | cut -c1-160))} ${NEXT:+— the next lane ($NEXT) takes the work.}${NEXT:-— the work waits for the reset (no lane after Codex for this job).}"
       [ -n "$answer" ] && rm -f "$answer"
       return 0
     fi
@@ -942,7 +944,9 @@ lane_agy() { # lane_agy <model>
   q="$(agy_quota "$agy" "$group")"
   case "$q" in
     out\ *)
-      cooldown_set "agy-$group" "${AI_RUN_AGY_COOLDOWN_SECS:-900}" "${q#out }"
+      # A weekly limit or reserve does not come back in 15 minutes: wait 4 hours before reading it again (18 Dec 2026).
+      case "$q" in *[Ww]eekly*) cdsecs="${AI_RUN_AGY_WEEKLY_COOLDOWN_SECS:-14400}" ;; *) cdsecs="${AI_RUN_AGY_COOLDOWN_SECS:-900}" ;; esac
+      cooldown_set "agy-$group" "$cdsecs" "${q#out }"
       lane_fall 75 AGY_LIMIT "agy usage shows ${q#out } — skipped, not called"; return 0 ;;
     ok) ;;
     *) LOG_EXTRA="usage=${q#unknown }" ;;
@@ -1016,7 +1020,7 @@ lane_claude() {
       [ -n "$EPOCH" ] && CLAUDE_RESET="$(date -r "$EPOCH" '+%b %-d at %-I:%M%p %Z' 2>/dev/null || date -d "@$EPOCH" '+%b %-d at %-I:%M%p %Z' 2>/dev/null)"
     fi
     if printf '%s' "$line" | grep -qi 'weekly'; then
-      cooldown_set claude "${AI_RUN_CLAUDE_WEEKLY_COOLDOWN_SECS:-3600}" "weekly limit, resets ${CLAUDE_RESET:-unknown}"
+      cooldown_set claude "${AI_RUN_CLAUDE_WEEKLY_COOLDOWN_SECS:-14400}" "weekly limit, resets ${CLAUDE_RESET:-unknown}"
     else
       cooldown_set claude "${AI_RUN_CLAUDE_COOLDOWN_SECS:-900}" "resets ${CLAUDE_RESET:-unknown}"
     fi
@@ -1117,8 +1121,11 @@ routine_wait() { # called just before the worker's Claude lane
 # Claude alone. AI_RUN_NO_CLAUDE_FALLBACK=1 keeps a worker on Codex alone; AI_RUN_NO_CREDIT=1 drops the credit.
 claude_only_chain() {
   local t c="claude"
-  [ -z "${AI_RUN_NO_CREDIT:-}" ] || { echo claude; return; }
+  # AI_RUN_PLAN_FALLBACK=1 (West Peek OS's tail, her ruling 18 Dec 2026: "i dont care if westpeek OS uses my antigravity
+  # and codex if its claude is out"): no credit, but the plan lanes after Claude instead of a wait.
+  [ -z "${AI_RUN_NO_CREDIT:-}" ] || [ -n "${AI_RUN_PLAN_FALLBACK:-}" ] || { echo claude; return; }
   for t in $PLAN_LANES; do case "$t" in agy:gemini-*) ;; agy:*) c="$c $t" ;; esac; done   # lane_agy's own Claude test
+  [ -z "${AI_RUN_NO_CREDIT:-}" ] || { echo "$c codex"; return; }
   echo "$c codex credit"
 }
 if [ "$CREDIT_NOW" -eq 1 ] || [ "$TEST_LIMITED" -eq 1 ]; then CHAIN="credit"

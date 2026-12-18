@@ -446,19 +446,10 @@ check "…the full text stays in the local log" grep -q "Notices (full text, sen
 reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): PASS — saw 4 of 4 decisions acted on"
 check "…a short line is sent exactly as written" eval '[ "$(orun)" = 0 ] && grep -qx $'"'"'outcome:o/app#5:working\tapp #5 Noelle acts on her decisions: working — saw 4 of 4 decisions acted on'"'"' "$W/store/notices"'
 
-echo "=== Open Loops rows' birth (28 Nov 2026): each nightly run syncs the list first; --now never; a failed sync is exit 1, never silent ==="
-reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): PASS — saw 4"
-check "nightly: the sync is handed the list's path, and runs before the first check" \
-  eval '[ "$(orun)" = 0 ] && [ "$(cat "$W/store/sync")" = "$W/post-land-checks.md" ] && [ "$(grep -n "open-loops sync: 1 due" "$W/log" | head -1 | cut -d: -f1)" -lt "$(grep -n "outcome: o/app#5" "$W/log" | head -1 | cut -d: -f1)" ]'
-reset; due_list "$F1"; export VERDICT_1="Form proof (production): PASS — ok"
-check "--now (land's form proof) never syncs" eval '[ "$(orun --now o/site#1)" = 0 ] && [ ! -e "$W/store/sync" ]'
-reset; due_list "$F1"
-check "--dry-run never syncs" eval '[ "$(orun --dry-run)" = 0 ] && [ ! -e "$W/store/sync" ] && grep -q "\[dry-run\] would give each DUE outcome check its Open Loops row" "$W/out"'
-reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): PASS — saw 4"
-check "sync down: the checks still run (DONE), the night exits 1 with NAMED STOP [OPEN_LOOPS_SYNC_FAILED] and a banner" \
-  eval '[ "$(SYNC_DOWN=1 orun)" = 1 ] && grep -q "^- OUTCOME-CHECK DONE o/app#5 " "$W/post-land-checks.md" && grep -q "NAMED STOP \[OPEN_LOOPS_SYNC_FAILED\].*OPEN_LOOPS_UNREACHABLE" "$W/out" && grep -q "Landed, not yet proven rows could not all be made" "$W/store/banners"'
-reset; due_list "- something else"
-check "sync down on a night with nothing due: exit 1, never a quiet 0" eval '[ "$(SYNC_DOWN=1 orun)" = 1 ] && grep -q "OPEN_LOOPS_SYNC_FAILED" "$W/out"'
+echo "=== Open Loops rows' birth RETIRED (18 Dec 2026): no nightly run, --now or --dry-run makes an Open Loops row ==="
+check "nightly: the sync is never run" eval '[ "$(orun)" = 0 ] && [ ! -e "$W/store/sync" ]'
+check "--now never syncs" eval '[ "$(orun --now o/site#1)" = 0 ] && [ ! -e "$W/store/sync" ]'
+check "--dry-run never syncs" eval '[ "$(orun --dry-run)" = 0 ] && [ ! -e "$W/store/sync" ]'
 echo "=== same-day fast check: retry once, post a PASS early, and let the nightly check decide any remaining DUE line ==="
 cat > "$W/flaky-reader" <<'READER'
 #!/bin/bash

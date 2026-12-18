@@ -31,9 +31,10 @@ badge = c(" WEST PEEK ", "97;42;1") if wp else c(" SEQ.TAYLOR ", "97;44;1")
 parts = [badge, c(model, "1")]
 if used is not None:
     k = f"{used//1000}K/{size//1000}K ({pct:.0f}%)"
-    # 22 Nov 2026 (her ask, token review): yellow from 150K, red + HAND OFF at 200K.
-    col = "31;1" if used >= 200_000 else "33" if used >= 150_000 else "32"
-    tag = "  ← HAND OFF" if used >= 200_000 else ""
+    # 18 Dec 2026 (her ask: sessions start with more context, so 200K came too soon): yellow from 300K,
+    # red + HAND OFF at 400K. Was 150K/200K (22 Nov 2026).
+    col = "31;1" if used >= 400_000 else "33" if used >= 300_000 else "32"
+    tag = "  ← HAND OFF" if used >= 400_000 else ""
     parts.append("ctx " + c(k + tag, col))
 rl = d.get("rate_limits") or {}
 wk = rl.get("seven_day") or {}

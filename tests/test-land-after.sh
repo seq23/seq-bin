@@ -394,12 +394,17 @@ check "nothing shown as running" eval '! grep -q "\\[running" "$W/out"'
 check "done/ sheets are not listed" eval '! grep -q "done/" "$W/out"'
 
 echo "=== N4: --sweep files a land whose worker is gone ==="
-old 0.01 "$T/killed.md"; : > "$W/api/posts.jsonl"
+old 0.01 "$T/killed.md"; : > "$W/api/posts.jsonl"; rm -f "$FAKE/merged"   # GitHub says not merged: still FAIL unknown
 "$LA" --sweep > "$W/out" 2>&1
 check "a landing sheet with a dead worker: FAIL unknown naming the dead worker" eval 'line1 "$T/killed.md" | grep -q "^STATUS: FAIL t/fixture#20 .*unknown: the land-after worker is gone"'
 check "…zero posts to the Open Loops intake" no_posts
 check "…its dead slug lock is dropped, and the OUTPUT line counts it" eval '[ ! -e "$T/locks/slugs/killed.lock" ] && has "OUTPUT land-after sweep: 2 dead land(s) filed"'
 rm -rf "$T/locks/t_fixture-20.lock"; rm -f "$T/killed.md" "$T/oldlanding.md"
+echo "=== --sweep asks GitHub first: a merged PR whose worker is gone is LANDED-UNCHECKED, never FAIL unknown ==="
+printf 'STATUS: landing t/fixture#22 aaa 2026-11-22T01:00\n' > "$T/mergedgone.md"; old 0.01 "$T/mergedgone.md"; touch "$FAKE/merged"
+"$LA" --sweep > "$W/out" 2>&1
+check "a merged PR with a dead worker: LANDED-UNCHECKED with the merge sha" eval 'line1 "$T/mergedgone.md" | grep -q "^STATUS: LANDED-UNCHECKED t/fixture#22 bbbbbbbb .*landed, not yet proven"'
+rm -f "$FAKE/merged" "$T/mergedgone.md"
 echo "=== efxt9e: --sweep archives finished sheets untouched 7+ days, never deletes ==="
 printf 'STATUS: PASS a#1 s 2026-11-01\nbody\n' > "$T/arcpass.md"; old 8 "$T/arcpass.md"
 printf 'VERDICT: pass\n' > "$T/arcverdict.md"; old 8 "$T/arcverdict.md"

@@ -105,7 +105,9 @@ check "negative proof: a block that never uses the vault is caught" yes "$([ "$(
 
 echo "== where land calls it"
 L_PRE="$(grep -n 'd1_premerge "\$HEAD" || die "NAMED STOP \[D1_MIGRATION_FAILED\]' "$LAND" | cut -d: -f1 | head -1 || true)"
-L_MERGE="$(grep -n 'gh pr merge "\$PR" --squash --match-head-commit' "$LAND" | cut -d: -f1 | head -1 || true)"
+# the merge lives in merge_pr (land --batch merges through it too); the single land's merge is its one bare call, after the D1 block
+L_MERGE="$(grep -n '^merge_pr   # the pinned' "$LAND" | cut -d: -f1 | head -1 || true)"
+grep -q 'gh pr merge "\$PR" --squash --match-head-commit' "$LAND" || { echo "  FAIL merge_pr no longer runs gh pr merge"; fails=$((fails+1)); }
 L_POST="$(grep -n 'd1_postmerge "\$MSHA_PAGES" || die "NAMED STOP \[D1_MIGRATIONS_PENDING\]' "$LAND" | cut -d: -f1 | head -1 || true)"
 L_LANDED="$(grep -n 'say "LANDED — #\$PR is merged, \$GREEN, and all \$PW_N Cloudflare builds' "$LAND" | cut -d: -f1 | head -1 || true)"
 check "the pre-merge apply is called, and BEFORE gh pr merge" yes "$([ -n "$L_PRE" ] && [ -n "$L_MERGE" ] && [ "$L_PRE" -lt "$L_MERGE" ] && echo yes || echo "no (${L_PRE:-missing} vs ${L_MERGE:-missing})")"

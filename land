@@ -12,6 +12,11 @@
 # A rule in CLAUDE.md telling the next agent to remember would be a wish. This is
 # the rule as code: you cannot run the merge half without the deploy half.
 #
+# land --batch <pr> <pr> ... (her yes 18 Dec 2026): several green PRs that change different files land together: every PR
+# passes every gate a single land runs (the gates are a child `land <pr> --gate-only`), the ones that share no file are merged in
+# order, then ONE run of main is waited for and ONE deploy is made; a red main reverts the whole batch at once, then lands the PRs
+# one at a time to find the one that broke it. `land --check --batch <pr> ...` prints the planned batches and merges nothing.
+#
 #   land            # the PR for the current branch
 #   land 96         # that PR number
 #   land 96 --owner="<her words>"  # HER bypass (21 Nov 2026): skips the review, click-through and patch
@@ -154,19 +159,30 @@ die() {
   exit 1
 }
 
-MODE="land"; PR=""; TARGET=""; RUN_E2E=""; OWNER_WORDS=""; READS=""
+# land --batch's child run tells its parent HOW main ended through this file (the parent never reads prose): the one word
+# the run's conclusion was, written only where a run of main ended red. Unset on every ordinary land: nothing is written.
+batch_verdict() { [ -z "${LAND_BATCH_VERDICT_FILE:-}" ] || printf '%s\n' "$1" > "$LAND_BATCH_VERDICT_FILE"; }
+MODE="land"; PR=""; TARGET=""; RUN_E2E=""; OWNER_WORDS=""; READS=""; BATCH=""; GATE_ONLY=""; PRS=()
 for a in "$@"; do
   case "$a" in
     --reads=*) READS="${a#--reads=}" ;;
     --promote) MODE="promote" ;;
     --check) MODE="check" ;;
     --run-e2e) RUN_E2E=1 ;;
+    --batch) BATCH=1 ;;
+    --gate-only) GATE_ONLY=1 ;;   # internal: land --batch runs it per PR (every gate, then stops before D1 and the merge)
     --owner=*) OWNER_WORDS="${a#--owner=}" ;;
     -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --*) die "unknown flag $a (land [<pr>] --reads=\"expert: … | buyer: … | lawyer: …\" [--owner=\"<her words>\"] | land --check [<pr>] | land --promote [<repo>] [--run-e2e])" ;;
-    *) if [ "$MODE" = promote ]; then TARGET="$a"; else PR="$a"; fi ;;
+    *) if [ "$MODE" = promote ]; then TARGET="$a"; else PR="$a"; PRS+=("$a"); fi ;;
   esac
 done
+# land --batch <pr> <pr> ... (her yes 18 Dec 2026): see the batch block below. It only ever lands PRs; --promote and
+# --run-e2e are single-land options, and --gate-only is the one child run of a batch, never a caller's.
+[ -z "$BATCH" ] || { [ "$MODE" != promote ] && [ -z "$RUN_E2E" ] && [ -z "$GATE_ONLY" ] && [ "${#PRS[@]}" -ge 1 ]; } \
+  || die "land --batch takes PR numbers (land --batch 12 13 14 [--reads=...] [--owner=...], or land --check --batch 12 13 14): not --promote, --run-e2e or --gate-only, and at least one PR"
+[ -z "$GATE_ONLY" ] || { [ "$MODE" = land ] && [ -z "$BATCH" ]; } || die "--gate-only is land --batch's own child run: one PR, no --check, no --batch"
+[ -z "$GATE_ONLY" ] || [ -n "${LAND_BATCH_GATE_FILE:-}" ] || die "--gate-only is land --batch's own child run: it reports through LAND_BATCH_GATE_FILE, which is not set"
 # THE READS (her words 11 Dec 2026: "what can we do to make sure u do the POVs and 5 lines and entails with and buyeer
 # customer will pay for it"): no land without the expert's, the buyer's and the lawyer's read, written out on the command
 # (lawyer may be "n/a — <why>"); the buyer's may cite a customer-read panel run (customer-read:<id>), which must have
@@ -234,12 +250,17 @@ unanswered_parts() { # $1 what did not answer -> the three parts of a could-not-
 GH_ERR_FILE="$(mktemp -t land-gh-err.XXXXXX)" || exit 1
 RATE_UNTIL_FILE="$(mktemp -t land-rate-until.XXXXXX)" || { rm -f "$GH_ERR_FILE"; exit 1; } # rate_wait's deadline, below
 gh_err() { cat "$GH_ERR_FILE" 2>/dev/null; }
-land_exit() { # $1 exit code. A land that ended green with no fresh reviewer's PASS (her bypass, or a Fast PR) notes its same-day engineering check; a landed launch lists its repo.
+note_dues() { # $1 exit code -> that code, or the one that says a post-land line could not be written. land --batch calls it once per merged PR
   local rc="$1"
   if [ "$rc" -eq 0 ] && [ -n "${LAND_ENG_DUE:-}" ]; then note_eng_check "$LAND_ENG_DUE" || rc="$LAND_RC_ENG_CHECK_NOT_NOTED"; fi
   if [ "$rc" -eq 0 ] && [ -n "${FORMS_DUE:-}" ]; then note_form_proof "$FORMS_DUE" || rc="$LAND_RC_ENG_CHECK_NOT_NOTED"; fi
   if [ "$rc" -eq 0 ] && [ -n "${OUTCOME_DUE:-}" ]; then note_outcome_check "$OUTCOME_DUE" || rc="$LAND_RC_ENG_CHECK_NOT_NOTED"; fi
   if [ "$rc" -eq 0 ] && [ -n "${LIVE_ADD:-}" ]; then live_add "$LIVE_ADD" "$PR" || rc="$LAND_RC_LIVE_NOT_ADDED"; fi
+  return "$rc"
+}
+land_exit() { # $1 exit code. A land that ended green with no fresh reviewer's PASS (her bypass, or a Fast PR) notes its same-day engineering check; a landed launch lists its repo.
+  local rc="$1"
+  note_dues "$rc"; rc=$?
   rm -f "$GH_ERR_FILE" "$RATE_UNTIL_FILE"
   # A TERM, HUP or Ctrl-C mid-deploy leaves no temp worktree or step file (deploy_cleanup, in deploy_at).
   if declare -F deploy_cleanup >/dev/null; then deploy_cleanup; fi
@@ -320,6 +341,31 @@ still_ready() { # after a race: rc 0 when PR $PR is still green, at $HEAD and cl
     || unverified "$(gh_kind "$(gh_err)")" "main moved under the merge, and PR #$PR's head could not be read again: $(gh_err)"
   [ "$h" = "$HEAD" ] || die "main moved under the merge, and PR #$PR's head moved from ${HEAD:0:7} to ${h:0:7}. Nothing was merged: land $PR again so the new head is verified."
   merge_clean
+}
+merge_pr() { # merges PR $PR, pinned to $HEAD: returns when it is MERGED, dies (1) or says could-not-verify (75) otherwise
+  local MERGE_TRY MERGE_OUT MERGE_RC MSTATE
+MERGE_TRY=1
+until MERGE_OUT="$(gh pr merge "$PR" --squash --match-head-commit "$HEAD" 2>&1)"; MERGE_RC=$?; [ "$MERGE_RC" -eq 0 ]; do
+  rate_wait "$MERGE_OUT" && continue
+  grep -qi 'Base branch was modified' <<<"$MERGE_OUT" && [ "$MERGE_TRY" -lt 3 ] || break
+  echo "     main moved under the merge (another PR landed): verifying PR #$PR again, then try $((MERGE_TRY + 1)) of 3 in $((MERGE_TRY * ${LAND_RACE_SECS:-5}))s"
+  sleep $((MERGE_TRY * ${LAND_RACE_SECS:-5}))
+  still_ready
+  MERGE_TRY=$((MERGE_TRY + 1))
+done
+if [ "$MERGE_RC" -ne 0 ]; then
+  echo "$MERGE_OUT"
+  # A merge whose ANSWER was lost may still have happened; ask before calling it a failure.
+  MSTATE="$(gh_read '^(OPEN|CLOSED|MERGED)$' pr view "$PR" --json state -q .state)" || MSTATE=""
+  case "$MSTATE" in
+    MERGED) echo "     the merge call errored but PR #$PR reads MERGED — carrying on" ;;
+    OPEN) [ "$(gh_kind "$MERGE_OUT")" != api ] && unverified "$(gh_kind "$MERGE_OUT")" "the merge call did not answer and PR #$PR is still open"
+          grep -qi 'Base branch was modified' <<<"$MERGE_OUT" && die "merge failed: main moved under all 3 tries (other PRs landing). Nothing was merged; land $PR again."
+          die "merge failed" ;;
+    "") unverified "$(gh_kind "$(gh_err)")" "the merge call failed and PR #$PR's state could not be read back — check it: gh pr view $PR" ;;
+    *) die "merge failed — PR #$PR is $MSTATE" ;;
+  esac
+fi
 }
 # --- verify helpers end ---
 
@@ -2360,6 +2406,306 @@ live_add() { # $1 owner/repo  $2 PR -> rc 0 listed (or already there) | 1 not, t
   return 1
 }
 # --- live_add end ---
+# No fresh reviewer read this diff: it landed under her bypass (this run's --owner, or the override already on
+# the PR), or it is a Fast PR (no review class, so no Ship-ready PASS for its head: ship_pass, the review gate's
+# own check). Either way the exit trap notes its same-day engineering check once the land ends green
+# (note_eng_check; Fast PRs item 1: "ONE batched engineering check of the day's merged diffs"). A PASS that
+# cannot be read (75) counts as no PASS: one check too many, never one too few.
+# Her ruling 24 Nov 2026 ("ok then do that": the engineering check only on bigger PRs, the next-day live
+# check on every land): a PR under LAND_ENG_MIN_LINES changed lines (additions + deletions) gets no
+# engineering line. A size that cannot be read counts as big: one check too many, never one too few.
+LAND_ENG_MIN_LINES="${LAND_ENG_MIN_LINES:-200}"
+eng_small() { jq -e --argjson m "$LAND_ENG_MIN_LINES" '(.additions | type == "number") and (.deletions | type == "number") and (.additions + .deletions < $m)' <<<"${PRMETA:-"{}"}" >/dev/null 2>&1; }
+eng_due() { # sets LAND_ENG_DUE for PR $PR (PRMETA, HEAD): bypass | unreviewed | nothing. One definition for land and land --batch
+  LAND_ENG_DUE=""
+  if eng_small; then say "    engineering check: not needed ($(jq '.additions + .deletions' <<<"$PRMETA") changed lines, under $LAND_ENG_MIN_LINES); the next-day live check still runs"
+  elif [ -n "$OWNER_WORDS" ] || pr_owner_override <<<"${PRMETA:-"{}"}"; then LAND_ENG_DUE=bypass
+  elif ! ship_pass "$PR" "${PRMETA:-"{}"}" "${HEAD:-}" "landed" "the diff" >/dev/null 2>&1; then LAND_ENG_DUE=unreviewed; fi
+}
+# DONE for a change that was live. A merged PR skips verify+merge and goes straight to watching the
+# merge commit's run on main and deploying, which is the only work still owed.
+# A RE-RUN STILL OWES ITS POST-LAND LINES (Open Loops f1rvdn, 10 Dec 2026). A first land that merged and then stopped
+# (a red deploy, a lost answer) never ended green, so its exit trap wrote no OUTCOME-CHECK or FORM-PROOF line; the
+# re-run skipped the description, so the PR's live check was owed and written nowhere, and the re-run printed no
+# OUTCOME line. Now the re-run reads the description as a first land does (post_land_dues), never refusing (the PR is
+# merged), and the exit trap writes each line once, or prints the one an earlier land wrote, with its verdict.
+merged_dues() {
+  local text base
+  BODY_PROBLEMS=""; BODY_NOTES=""; FORMS_DUE=""; OUTCOME_DUE=""
+  if PRMETA="$(gh_read '^\{' pr view "$PR" --json files,body,comments,author,commits,labels,url,createdAt,changedFiles,additions,deletions,headRefName,headRefOid)"; then
+    HEAD="$(jq -r '.headRefOid // ""' <<<"$PRMETA")"; text="$(owner_text <<<"$PRMETA")"
+    git cat-file -e "$HEAD^{commit}" 2>/dev/null || git fetch -q origin "pull/$PR/head" 2>/dev/null
+    base="$(git merge-base origin/main "$HEAD" 2>/dev/null || echo origin/main)"
+    post_land_dues "$PR" "$HEAD" "$PRMETA" "merged before this run of land read it" "$text" "$base"
+  else # unread: one check too many, never one too few
+    PRMETA=""
+    OUTCOME_DUE="$(python3 -c 'import datetime,sys; print(datetime.date.fromisoformat(sys.argv[1]) + datetime.timedelta(days=1))' "${LAND_TODAY:-$(TZ=America/Chicago date +%F)}")	infer	UNDECLARED (its description could not be read at the re-run)	infer"
+    BODY_NOTES="Outcome: UNDECLARED (PR #$PR's description could not be read: $(gh_err | head -1)); the checker infers its check"
+  fi
+  [ -z "$BODY_NOTES" ] || while IFS= read -r BODY_NOTE; do say "    $BODY_NOTE"; done <<<"$BODY_NOTES"
+}
+# --- batch plan begin (tests/test-land-batch.sh evals this block verbatim) ---
+# land --batch (her yes 18 Dec 2026: "let `land` merge a batch of pull requests that touch different files, then run one test on
+# main and undo the batch if it goes red"). WHICH PRs MAY SHARE A BATCH: two PRs that change any one file never do (the second
+# would be built on a main the first changed), and a PR that changes migrations, deploy or wrangler config, a workflow, or the
+# e2e contract never shares a batch with another such PR (each of those is a change a green main run cannot tell apart from the
+# other). The PRs are taken in the order given and each joins the FIRST batch it fits; a PR whose file list could not be read in
+# full (over 100 files, or unread) is dropped from the plan and named: it is landed by itself, never guessed at.
+BATCH_EXCLUSIVE_RE='(^|/)migrations/|^\.github/|(^|/)wrangler\.(toml|jsonc?)$|(^|/)(e2e|playwright)(/|\.)|(^|/)playwright[^/]*\.config|(^|/)deploy[^/]*\.(ya?ml|sh|json)$'
+batch_plan() { # stdin: "<pr>\t<changed file>\t<changed file>..." per PR, in landing order -> BATCH <n> <pr>... | WHY <pr> <why> | DROP <pr> <why>
+  python3 -c '
+import re, sys
+ex = re.compile(sys.argv[1])
+batches = []
+for line in sys.stdin:
+    f = line.rstrip("\n").split("\t")
+    pr, paths = f[0], [p for p in f[1:] if p]
+    if not pr:
+        continue
+    if not paths:
+        print("DROP %s its changed files could not be read in full, so it cannot be compared with the others" % pr)
+        continue
+    files = set(paths)
+    excl = [p for p in paths if ex.search(p)]
+    placed = False
+    for n, b in enumerate(batches, 1):
+        shared = sorted(files & set(b["owner"]))
+        if shared:
+            print("WHY %s not in batch %d: it changes %s, as #%s does" % (pr, n, shared[0], b["owner"][shared[0]]))
+            continue
+        if excl and b["excl"]:
+            print("WHY %s not in batch %d: it changes %s (migrations, deploy or workflow config, e2e) and #%s changes %s: one such PR per batch" % (pr, n, excl[0], b["excl"][0], b["excl"][1]))
+            continue
+        b["prs"].append(pr)
+        for p in files:
+            b["owner"][p] = pr
+        if excl:
+            b["excl"] = (pr, excl[0])
+        placed = True
+        break
+    if not placed:
+        batches.append({"prs": [pr], "owner": {p: pr for p in files}, "excl": (pr, excl[0]) if excl else None})
+for n, b in enumerate(batches, 1):
+    print("BATCH %d %s" % (n, " ".join(b["prs"])))
+' "$BATCH_EXCLUSIVE_RE"
+}
+# --- batch plan end ---
+# --- batch begin (tests/test-land-batch.sh drives this block with a fake gh, a fake child and a real local git origin) ---
+# land --batch <pr> <pr> ...: every PR passes every gate a single land runs (each gate run is a child `land <pr> --gate-only`: one
+# copy of the gates, never a second list); the ones that pass and share no file are merged one after another, then ONE run of main
+# is waited for and ONE deploy is made, by a child `land <head pr>` on the last merge. Red main = the whole batch is reverted at
+# once, then each PR is landed alone again to find the one that broke it. Nothing here is a verdict of its own: a child's exit
+# code, or the one word it wrote to a file (LAND_BATCH_GATE_FILE, LAND_BATCH_VERDICT_FILE), is all the parent believes.
+BATCH_LOCK="${LAND_BATCH_LOCK:-${XDG_CACHE_HOME:-$HOME/.cache}/land/batch-$NAME.lock}"
+BRC=0 # 0 every PR landed | 1 a PR was dropped, not merged or blamed | 75 something could not be verified
+batch_child() { LAND_RUNNING_FROM_COPY=1 bash "${LAND_BATCH_CHILD:-$0}" "$@" </dev/null 3<&- 8>&-; } # one run of this same land; it never reads the parent's plan (fd 3) and the batch lock (fd 8) stays with the parent
+batch_child_land() { # $1 pr, then flags: a land child with the caller's reads (and --owner, when she gave it)
+  local pr="$1"; shift
+  if [ -n "$OWNER_WORDS" ]; then batch_child "$pr" "$@" "--reads=$READS" "--owner=$OWNER_WORDS"; else batch_child "$pr" "$@" "--reads=$READS"; fi
+}
+batch_bad() { if [ "${1:-1}" -eq 75 ]; then BRC=75; elif [ "$BRC" -ne 75 ]; then BRC=1; fi; }
+batch_note() { say "BATCH — $*"; printf '%s\n' "$*" >> "$BDIR/report"; }
+batch_stop_line() { # $1 a child's log -> its last "what happened" line, escapes stripped
+  grep -a -E 'what happened:|STOPPED:|NAMED STOP' "$1" 2>/dev/null | tail -2 | sed $'s/\033\\[[0-9;]*m//g; s/^ *what happened: *//' | cut -c1-220 | paste -sd' ' -
+}
+batch_sub() { local log="$1"; shift; ( "$@" ) 2>&1 | tee -a "$log"; return "${PIPESTATUS[0]}"; } # a die inside stops that step only, never the whole batch
+batch_lock() { # one batch per repo at a time: 0 held on fd 8 | 1 another batch holds it | 2 unavailable
+  local r
+  mkdir -p "$(dirname "$BATCH_LOCK")" 2>/dev/null && exec 8>>"$BATCH_LOCK" || return 2
+  perl -MFcntl=:flock -e 'open(my $fh, ">&=", 8) or exit 2; flock($fh, LOCK_EX|LOCK_NB) and exit 0; exit($!{EWOULDBLOCK} ? 1 : 2)'; r=$?
+  [ "$r" -ne 0 ] && { exec 8>&-; return "$r"; }
+  printf '%s %s %s\n' "$$" "$NAME" "$(date '+%H:%M')" > "$BATCH_LOCK.owner" 2>/dev/null
+  return 0
+}
+batch_files() { # $1 pr -> its changed files, tab-separated; nothing when the list is unread or cut at 100
+  local m; m="$(gh_read '^\{' pr view "$1" --json files,changedFiles)" || return 0
+  jq -r 'select((.files | length) == .changedFiles and .changedFiles > 0) | [.files[].path] | @tsv' <<<"$m"
+}
+batch_gate() { # $1 pr -> 0 gate passed (BGATE_KIND READY|SOLO; head in $BDIR/head-<pr>) | 1 dropped, BWHY says why
+  local pr="$1" gf="$BDIR/gate-$1.marker" lf="$BDIR/gate-$1.log" rc line
+  rm -f "$gf"
+  say "batch: gates for #$pr (the same gates a single land runs; log $lf)"
+  LAND_BATCH_GATE_FILE="$gf" batch_child_land "$pr" --gate-only >"$lf" 2>&1; rc=$?
+  line="$(cat "$gf" 2>/dev/null)"
+  if [ "$rc" -eq 0 ] && grep -qE "^BATCH-GATE (READY|SOLO) $pr [0-9a-f]{40}\$" <<<"$line"; then
+    BGATE_KIND="$(cut -d' ' -f2 <<<"$line")"; cut -d' ' -f4 <<<"$line" > "$BDIR/head-$pr"; return 0
+  fi
+  if [ "$rc" -eq 75 ]; then batch_bad 75; BWHY="could not be verified (GitHub did not answer): $(batch_stop_line "$lf")"
+  else batch_bad 1; BWHY="a gate refused it: $(batch_stop_line "$lf")"; fi
+  return 1
+}
+batch_main_sha() { gh_read '^[0-9a-f]{40}$' api "repos/{owner}/{repo}/commits/main" --jq .sha; }
+batch_merge_sha() { gh_read '^[0-9a-f]{40}$' pr view "$1" --json mergeCommit -q .mergeCommit.oid; }
+batch_revert() { # $1 main's sha before the change, then the merge commits to undo, newest first -> 0 main is back on a proven tree | 1 not (stop printed)
+  local base="$1" W br rhead rpr out i rc; shift
+  br="land-batch-revert-$(date +%Y%m%d-%H%M%S)-$$-$RANDOM"
+  git fetch -q origin main 2>/dev/null || { say "NAMED STOP [BATCH_REVERT_FAILED] main could not be fetched, so the revert of $* was not made. Main is RED: revert by hand."; return 1; }
+  W="$(mktemp -d "${TMPDIR:-/tmp}/land-batch-wt.XXXXXX")" && git worktree add -q --detach "$W" origin/main 2>/dev/null \
+    || { say "NAMED STOP [BATCH_REVERT_FAILED] no worktree could be made for the revert. Main is RED: revert $* by hand."; return 1; }
+  ( cd "$W" || exit 1
+    for i in "$@"; do git revert --no-edit "$i" >/dev/null 2>&1 || { git revert --abort >/dev/null 2>&1; echo "git revert of ${i:0:7} conflicted" >&2; exit 1; }; done
+    git push -q origin "HEAD:refs/heads/$br" ) 2>"$BDIR/revert.err"; rc=$?
+  rhead="$(git -C "$W" rev-parse HEAD 2>/dev/null)"; git worktree remove --force "$W" 2>/dev/null
+  [ "$rc" -eq 0 ] || { say "NAMED STOP [BATCH_REVERT_FAILED] the revert of $* could not be made ($(tail -1 "$BDIR/revert.err")). Main is RED: revert by hand, newest first."; return 1; }
+  out="$(gh pr create --base main --head "$br" --title "Revert: main went red after a land --batch of $(echo "$*" | wc -w | tr -d ' ') merge(s)" \
+    --body "land --batch merged these commits together and main's run on them was red, so this undoes all of them at once (merge commits, newest first: $*). No review: it restores the tree main had before the batch. The PRs are then landed one at a time to find the one that broke main." 2>&1)" \
+    || { say "NAMED STOP [BATCH_REVERT_FAILED] the revert branch $br is pushed but its PR could not be opened ($(tail -1 <<<"$out")). Main is RED: open and merge it by hand."; return 1; }
+  rpr="${out##*/}"
+  case "$rpr" in ''|*[!0-9]*) say "NAMED STOP [BATCH_REVERT_FAILED] the revert PR number could not be read from '$out'. Main is RED: merge branch $br by hand."; return 1 ;; esac
+  for i in 1 2 3; do
+    out="$(gh pr merge "$rpr" --squash --match-head-commit "$rhead" 2>&1)" && break
+    rate_wait "$out" && continue
+    [ "$i" -lt 3 ] && { sleep $((i * ${LAND_RACE_SECS:-5})); continue; }
+    say "NAMED STOP [BATCH_REVERT_FAILED] the revert PR #$rpr was opened but not merged ($(tail -1 <<<"$out")). Main is RED: merge #$rpr by hand."; return 1
+  done
+  batch_note "reverted: PR #$rpr undid $* in one commit"
+  git fetch -q origin main 2>/dev/null
+  if [ -n "$base" ] && [ "$(git rev-parse "origin/main^{tree}" 2>/dev/null)" = "$(git rev-parse "$base^{tree}" 2>/dev/null)" ] && [ -n "$(git rev-parse "$base^{tree}" 2>/dev/null)" ]; then
+    say "    main's tree is exactly the tree of ${base:0:7}, which was green before the batch: no new run to wait for, nothing to deploy"; return 0
+  fi
+  say "    main is not exactly ${base:0:7}'s tree (another change landed meanwhile): waiting for the revert's own run"
+  batch_sub "$BDIR/revert-$rpr.log" batch_child_land "$rpr" || { say "NAMED STOP [BATCH_REVERT_FAILED] main's run after the revert (#$rpr) did not end green (log $BDIR/revert-$rpr.log). Read it before landing anything."; return 1; }
+  return 0
+}
+batch_reland() { # $1 pr $2 its merge commit $3 the revert pr label -> 0 landed | 1 not landed (named) | 2 it broke main alone (reverted again)
+  local pr="$1" sha="$2" W br npr out rc pre vf log msha title body
+  br="land-batch-reland-$pr-$(date +%Y%m%d-%H%M%S)-$$-$RANDOM"
+  title="$(gh_read '.' pr view "$pr" --json title -q .title)" || title="PR #$pr"
+  body="$(gh_read '.' pr view "$pr" --json body -q .body)" || { batch_note "NOT RE-LANDED #$pr: its description could not be read, so its re-land PR cannot be written. Land it again by hand."; return 1; }
+  git fetch -q origin main 2>/dev/null
+  W="$(mktemp -d "${TMPDIR:-/tmp}/land-batch-wt.XXXXXX")" && git worktree add -q --detach "$W" origin/main 2>/dev/null || { batch_note "NOT RE-LANDED #$pr: no worktree could be made"; return 1; }
+  ( cd "$W" || exit 1
+    git cherry-pick "$sha" >/dev/null 2>&1 || { git cherry-pick --abort >/dev/null 2>&1; echo "cherry-pick of ${sha:0:7} conflicted with main as it is now" >&2; exit 1; }
+    git push -q origin "HEAD:refs/heads/$br" ) 2>"$BDIR/reland-$pr.err"; rc=$?
+  git worktree remove --force "$W" 2>/dev/null
+  [ "$rc" -eq 0 ] || { batch_note "NOT RE-LANDED #$pr: $(tail -1 "$BDIR/reland-$pr.err"). Land it again by hand."; return 1; }
+  out="$(gh pr create --base main --head "$br" --title "$title" --body "$body
+
+Re-landing #$pr after land --batch reverted its batch ($3): the same change, one PR on its own, so main's run says whether it is the one that broke main." 2>&1)" \
+    || { batch_note "NOT RE-LANDED #$pr: its re-land PR could not be opened ($(tail -1 <<<"$out")); branch $br is pushed."; return 1; }
+  npr="${out##*/}"; case "$npr" in ''|*[!0-9]*) batch_note "NOT RE-LANDED #$pr: the re-land PR number could not be read from '$out'"; return 1 ;; esac
+  pre="$(batch_main_sha)" || pre=""
+  vf="$BDIR/verdict-$npr"; log="$BDIR/reland-$pr-as-$npr.log"; rm -f "$vf"
+  say "batch: one by one — landing #$pr again as PR #$npr (log $log)"
+  LAND_BATCH_VERDICT_FILE="$vf" batch_child_land "$npr" 2>&1 | tee "$log"; rc="${PIPESTATUS[0]}"
+  if [ "$rc" -eq 0 ]; then batch_note "re-landed: #$pr as PR #$npr, main green"; return 0; fi
+  if [ "$(cat "$vf" 2>/dev/null)" = failure ]; then
+    msha="$(batch_merge_sha "$npr")" || msha=""
+    batch_note "CULPRIT PR #$pr — main went red with it landed alone (PR #$npr, log $log)"
+    if [ -n "$msha" ] && [ -n "$pre" ]; then batch_revert "$pre" "$msha" || batch_bad 1
+    else batch_note "main is RED with #$pr and its revert could not be started (merge commit or main's earlier sha unread): revert PR #$npr by hand"; fi
+    return 2
+  fi
+  batch_bad "$rc"; batch_note "NOT RE-LANDED #$pr as PR #$npr (exit $rc: $(batch_stop_line "$log")); nothing says main is red; read $log"; return 1
+}
+batch_land() { # $@ the PRs of ONE planned batch, in landing order: merge them all, ONE run of main, ONE deploy
+  local pr merged="" shas="" head_pr="" QRC base vf log rc verdict sha stop="" pair ndrc cul=0 r
+  say "batch: merging #$(echo "$*" | sed 's/ / #/g') together: one run of main, one deploy"
+  queue_wait; QRC=$?
+  if [ "$QRC" -ne 0 ]; then batch_bad "$QRC"; batch_note "NOT MERGED #$(echo "$*" | sed 's/ / #/g'): main's post-merge run $( [ "$QRC" -eq 75 ] && echo 'could not be read' || echo 'ran past its ceiling') (above); nothing was merged. Land them again."; return; fi
+  base="$(batch_main_sha)" || { batch_bad 75; batch_note "NOT MERGED #$(echo "$*" | sed 's/ / #/g'): main's current commit could not be read, so a red main could not be undone. Nothing was merged."; return; }
+  for pr in "$@"; do
+    if [ -n "$stop" ]; then batch_bad 1; batch_note "NOT MERGED #$pr: the batch stopped at #$stop. Land it again."; continue; fi
+    PR="$pr"; HEAD="$(cat "$BDIR/head-$pr")"; log="$BDIR/merge-$pr.log"; : > "$log"
+    batch_sub "$log" still_ready; rc=$?
+    [ "$rc" -ne 0 ] || { batch_sub "$log" merge_pr; rc=$?; }
+    if [ "$rc" -ne 0 ]; then
+      stop="$pr"; batch_bad "$rc"; batch_note "NOT MERGED #$pr (exit $rc): $(batch_stop_line "$log"). The batch stops here; main is checked for what merged ($merged)."
+      continue
+    fi
+    sha="$(batch_merge_sha "$pr")" || sha=""
+    merged="$merged $pr"; shas="$shas ${pr}:${sha}"; head_pr="$pr"
+  done
+  merged="${merged# }"
+  [ -n "$merged" ] || { batch_note "nothing from this batch was merged"; return; }
+  [ -z "$stop" ] || batch_note "partly merged: #$(echo "$merged" | sed 's/ / #/g') are on main; the run of main below covers them"
+  vf="$BDIR/verdict-$head_pr"; log="$BDIR/main-$head_pr.log"; rm -f "$vf"
+  say "batch: waiting for main's ONE run and ONE deploy, through #$head_pr (log $log)"
+  LAND_BATCH_VERDICT_FILE="$vf" batch_child_land "$head_pr" 2>&1 | tee "$log"; rc="${PIPESTATUS[0]}"
+  verdict="$(cat "$vf" 2>/dev/null)"
+  if [ "$rc" -eq 0 ]; then
+    for pr in $merged; do
+      [ "$pr" != "$head_pr" ] || continue
+      ( PR="$pr"; merged_dues; eng_due; say "LANDED — #$pr is merged in one batch with #$head_pr, main's run on the batch head is green, and the batch's one deploy carried it."; note_dues 0 ); ndrc=$?
+      [ "$ndrc" -eq 0 ] || batch_bad "$ndrc"
+    done
+    batch_note "landed: #$(echo "$merged" | sed 's/ / #/g') (one run of main, one deploy, through #$head_pr)"
+    grep -qaF "LANDED — #$head_pr is merged" "$log" || batch_note "note: #$head_pr's own run was carried by a newer run of main (no LANDED line above); main is green, the deploy is that newer run's"
+    return
+  fi
+  if [ "$verdict" != failure ]; then
+    batch_bad "$rc"; batch_note "UNSURE: #$(echo "$merged" | sed 's/ / #/g') are merged, and main's run for #$head_pr did not end green or red (exit $rc: $(batch_stop_line "$log")). NOT reverted: read $log, then land $head_pr again"
+    return
+  fi
+  batch_bad 1; batch_note "RED: main failed after #$(echo "$merged" | sed 's/ / #/g') merged together. Undoing the whole batch at once, then landing them one by one."
+  local rev=""; for pair in $shas; do [ -z "${pair#*:}" ] && { rev=""; break; }; rev="${pair#*:} $rev"; done
+  if [ -z "$rev" ]; then batch_note "main is RED and a merge commit of this batch was never read, so it cannot be reverted automatically: revert #$(echo "$merged" | sed 's/ / #/g') by hand"; return; fi
+  batch_revert "$base" $rev || { batch_note "main is still RED and the one-by-one landing was NOT started"; return; }
+  for pair in $shas; do
+    batch_reland "${pair%%:*}" "${pair#*:}" "after $(echo "$merged" | sed 's/ / #/g;s/^/#/')"; r=$?
+    [ "$r" -ne 2 ] || cul=$((cul + 1))
+  done
+  [ "$cul" -gt 0 ] || batch_note "no PR broke main alone: the red run on the batch was not any one PR's fault (an interaction, or a flaky test); every PR above says how it landed"
+}
+batch_check() { # land --check --batch: read-only. Every PR's description gates and CI, then the plan; nothing is merged, written or noted.
+  local pr rc ng c out ok="" lines="" n
+  for pr in "${PRS[@]}"; do
+    out="$(batch_child "$pr" --check 2>&1)"; rc=$?
+    c="$(gh_read '^\[' pr checks "$pr" --json name,bucket,link)" || c=""
+    if [ -z "$c" ]; then ng="its checks could not be read"; else ng="$(not_green "$c" | tr '\n' ';')"; fi
+    n="$(sed $'s/\033\\[[0-9;]*m//g' <<<"$out" | grep -a -m1 -E 'MISSING|NAMED STOP|STOPPED|missing' | cut -c1-160)"
+    if [ "$rc" -eq 0 ] && [ -z "$ng" ]; then echo "  #$pr  ready: description gates clean, CI green"; ok="$ok $pr"
+    else
+      [ "$rc" -eq 75 ] && batch_bad 75 || batch_bad 1
+      echo "  #$pr  NOT ready: $( [ "$rc" -eq 0 ] || echo "description gates (exit $rc: ${n:-run land --check $pr})" ) $( [ -z "$ng" ] || echo "CI: $ng" )"
+    fi
+  done
+  for pr in $ok; do printf '%s\t%s\n' "$pr" "$(batch_files "$pr")"; done > "$BDIR/plan.in"
+  echo "  plan (read-only; nothing merged):"
+  batch_plan < "$BDIR/plan.in" | while IFS= read -r l; do
+    case "$l" in
+      BATCH*) echo "    one batch, one main run, one deploy: #$(cut -d' ' -f3- <<<"$l" | sed 's/ / #/g')" ;;
+      WHY*) echo "    split: #$(cut -d' ' -f2 <<<"$l") ${l#WHY * }" ;;
+      DROP*) echo "    alone: #$(cut -d' ' -f2 <<<"$l") — $(cut -d' ' -f3- <<<"$l")" ;;
+    esac
+  done
+  echo "  (a PR whose migrations go to D1 before its merge is landed by itself; that is known only when it is gated)"
+  exit "$BRC"
+}
+batch_main() {
+  local pr ready="" solo="" seen=" " n pair l
+  for pr in "${PRS[@]}"; do case "$pr" in ''|*[!0-9]*) die "land --batch takes PR numbers only, not '$pr'" ;; esac; done
+  BDIR="$(mktemp -d "${TMPDIR:-/tmp}/land-batch.XXXXXX")" || exit 1; : > "$BDIR/report"
+  [ "$MODE" != check ] || batch_check
+  batch_lock; case $? in
+    0) : ;;
+    1) die "NAMED STOP [BATCH_RUNNING] another land --batch is running on $NAME (pid, repo, start: $(cat "$BATCH_LOCK.owner" 2>/dev/null || echo unknown)): one batch per repo at a time. Nothing was merged." ;;
+    *) die "NAMED STOP [BATCH_LOCK_UNAVAILABLE] the batch lock $BATCH_LOCK could not be taken, so nothing was merged." ;;
+  esac
+  say "land --batch #$(echo "${PRS[*]}" | sed 's/ / #/g') on $NAME (logs in $BDIR)"
+  for pr in "${PRS[@]}"; do
+    case "$seen" in *" $pr "*) continue ;; esac; seen="$seen$pr "
+    if batch_gate "$pr"; then
+      if [ "$BGATE_KIND" = SOLO ]; then solo="$solo $pr"; batch_note "#$pr passed its gates but applies migrations to D1 before its merge: it is landed by itself, after the batches"
+      else ready="$ready $pr"; printf '%s\t%s\n' "$pr" "$(batch_files "$pr")" >> "$BDIR/plan.in"; fi
+    else batch_note "DROPPED #$pr: $BWHY (log $BDIR/gate-$pr.log). The others go on."; fi
+  done
+  [ -s "$BDIR/plan.in" ] && batch_plan < "$BDIR/plan.in" > "$BDIR/plan.out" || : > "$BDIR/plan.out"
+  while IFS= read -r l; do case "$l" in WHY*|DROP*) say "    plan: ${l#* }" ;; esac; done < "$BDIR/plan.out"
+  while IFS= read -r l; do case "$l" in DROP*) batch_bad 1; batch_note "NOT BATCHED #$(cut -d' ' -f2 <<<"$l"): $(cut -d' ' -f3- <<<"$l"). Land it by itself." ;; esac; done < "$BDIR/plan.out"
+  while IFS= read -r l <&3; do
+    case "$l" in BATCH*) batch_land $(cut -d' ' -f3- <<<"$l") ;; esac
+  done 3< "$BDIR/plan.out"
+  for pr in $solo; do
+    say "batch: #$pr alone (migrations), a normal land"
+    batch_sub "$BDIR/solo-$pr.log" batch_child_land "$pr"; n=$?
+    if [ "$n" -eq 0 ]; then batch_note "landed alone: #$pr"; else batch_bad "$n"; batch_note "NOT LANDED #$pr alone (exit $n: $(batch_stop_line "$BDIR/solo-$pr.log")); log $BDIR/solo-$pr.log"; fi
+  done
+  say "BATCH RESULT (logs in $BDIR)"; sed 's/^/  /' "$BDIR/report"
+  exit "$BRC"
+}
+# --- batch end ---
+[ -z "$BATCH" ] || batch_main
 EXPECT="a PR number, or an open PR for this branch"; LOOK=""
 [ -n "$PR" ] || PR="$(gh pr view --json number -q .number 2>/dev/null)"
 [ -n "$PR" ] || die "no PR number given and none open for this branch"
@@ -2407,28 +2753,6 @@ fi
 # ALREADY MERGED IS NOT A FAILURE. 21 Sep 2026: Porter's newsletter job landed join-west-peek-main
 # #14 on its first LAND run, the run failed on an unrelated read, and the retry ran `land 14` against
 # a merged PR — which this script answered "UNKNOWN/UNKNOWN — not landing", so the card never went
-# DONE for a change that was live. A merged PR skips verify+merge and goes straight to watching the
-# merge commit's run on main and deploying, which is the only work still owed.
-# A RE-RUN STILL OWES ITS POST-LAND LINES (Open Loops f1rvdn, 10 Dec 2026). A first land that merged and then stopped
-# (a red deploy, a lost answer) never ended green, so its exit trap wrote no OUTCOME-CHECK or FORM-PROOF line; the
-# re-run skipped the description, so the PR's live check was owed and written nowhere, and the re-run printed no
-# OUTCOME line. Now the re-run reads the description as a first land does (post_land_dues), never refusing (the PR is
-# merged), and the exit trap writes each line once, or prints the one an earlier land wrote, with its verdict.
-merged_dues() {
-  local text base
-  BODY_PROBLEMS=""; BODY_NOTES=""; FORMS_DUE=""; OUTCOME_DUE=""
-  if PRMETA="$(gh_read '^\{' pr view "$PR" --json files,body,comments,author,commits,labels,url,createdAt,changedFiles,additions,deletions,headRefName,headRefOid)"; then
-    HEAD="$(jq -r '.headRefOid // ""' <<<"$PRMETA")"; text="$(owner_text <<<"$PRMETA")"
-    git cat-file -e "$HEAD^{commit}" 2>/dev/null || git fetch -q origin "pull/$PR/head" 2>/dev/null
-    base="$(git merge-base origin/main "$HEAD" 2>/dev/null || echo origin/main)"
-    post_land_dues "$PR" "$HEAD" "$PRMETA" "merged before this run of land read it" "$text" "$base"
-  else # unread: one check too many, never one too few
-    PRMETA=""
-    OUTCOME_DUE="$(python3 -c 'import datetime,sys; print(datetime.date.fromisoformat(sys.argv[1]) + datetime.timedelta(days=1))' "${LAND_TODAY:-$(TZ=America/Chicago date +%F)}")	infer	UNDECLARED (its description could not be read at the re-run)	infer"
-    BODY_NOTES="Outcome: UNDECLARED (PR #$PR's description could not be read: $(gh_err | head -1)); the checker infers its check"
-  fi
-  [ -z "$BODY_NOTES" ] || while IFS= read -r BODY_NOTE; do say "    $BODY_NOTE"; done <<<"$BODY_NOTES"
-}
 PRSTATE="$(gh pr view "$PR" --json state,mergeCommit -q '.state+"/"+(.mergeCommit.oid // "")' 2>/dev/null)"
 if [ "${PRSTATE%%/*}" = "MERGED" ]; then
   MERGESHA="${PRSTATE##*/}"
@@ -2579,6 +2903,14 @@ if ! pr_owner_override <<<"$PRMETA" && review_text <<<"$PRMETA" | signoff Launch
     else say "    launch: $LREPO stays off live-repos.json, its Launch-ready PASS does not count: $LMSG"; fi
   fi
 fi
+if [ -n "$GATE_ONLY" ]; then   # land --batch: every gate above has passed for this head; nothing below (D1, merge) is this run's
+  FORMS_DUE=""; OUTCOME_DUE=""; LIVE_ADD=""; LAND_ENG_DUE=""   # the exit trap writes no post-land line for a PR that is not merged
+  BATCH_SOLO=""   # a PR whose migrations go to D1 BEFORE its merge (d1_premerge) is landed by itself: unreadable paths count as migrations
+  if [ -n "$D1_PREMERGE" ]; then pr_size "$PR"; { [ -z "$PR_PATHS" ] || touches_migrations <<<"$PR_PATHS"; } && BATCH_SOLO=1; fi
+  [ -n "${LAND_BATCH_GATE_FILE:-}" ] || die "--gate-only is land --batch's own child run: it reports through LAND_BATCH_GATE_FILE"
+  printf 'BATCH-GATE %s %s %s\n' "$( [ -n "$BATCH_SOLO" ] && echo SOLO || echo READY )" "$PR" "$HEAD" | tee "$LAND_BATCH_GATE_FILE"   # the parent reads the file, never this prose
+  exit 0
+fi
 if [ -n "$D1_PREMERGE" ]; then
   pr_size "$PR"
   d1_premerge "$HEAD" || die "NAMED STOP [D1_MIGRATION_FAILED] D1 migrations from ${HEAD:0:7} failed: ${DEPLOY_WHY:-see the output above}. PR #$PR was NOT merged (they go to D1 $D1_PREMERGE first, because $NAME deploys itself the moment it merges). Fix the migration, then land $PR again."
@@ -2594,43 +2926,10 @@ say "2/5  merging"
 # A spent allowance refuses the merge without making it: wait for the reset and ask again (rate_wait).
 # A race with another PR's merge ("Base branch was modified") is tried again, up to 3 tries in all, 5 s then 10 s
 # apart, each after still_ready has verified the PR again. Any other merge error stops below.
-MERGE_TRY=1
-until MERGE_OUT="$(gh pr merge "$PR" --squash --match-head-commit "$HEAD" 2>&1)"; MERGE_RC=$?; [ "$MERGE_RC" -eq 0 ]; do
-  rate_wait "$MERGE_OUT" && continue
-  grep -qi 'Base branch was modified' <<<"$MERGE_OUT" && [ "$MERGE_TRY" -lt 3 ] || break
-  echo "     main moved under the merge (another PR landed): verifying PR #$PR again, then try $((MERGE_TRY + 1)) of 3 in $((MERGE_TRY * ${LAND_RACE_SECS:-5}))s"
-  sleep $((MERGE_TRY * ${LAND_RACE_SECS:-5}))
-  still_ready
-  MERGE_TRY=$((MERGE_TRY + 1))
-done
-if [ "$MERGE_RC" -ne 0 ]; then
-  echo "$MERGE_OUT"
-  # A merge whose ANSWER was lost may still have happened; ask before calling it a failure.
-  MSTATE="$(gh_read '^(OPEN|CLOSED|MERGED)$' pr view "$PR" --json state -q .state)" || MSTATE=""
-  case "$MSTATE" in
-    MERGED) echo "     the merge call errored but PR #$PR reads MERGED — carrying on" ;;
-    OPEN) [ "$(gh_kind "$MERGE_OUT")" != api ] && unverified "$(gh_kind "$MERGE_OUT")" "the merge call did not answer and PR #$PR is still open"
-          grep -qi 'Base branch was modified' <<<"$MERGE_OUT" && die "merge failed: main moved under all 3 tries (other PRs landing). Nothing was merged; land $PR again."
-          die "merge failed" ;;
-    "") unverified "$(gh_kind "$(gh_err)")" "the merge call failed and PR #$PR's state could not be read back — check it: gh pr view $PR" ;;
-    *) die "merge failed — PR #$PR is $MSTATE" ;;
-  esac
-fi
+merge_pr   # the pinned, retried merge of PR $PR at $HEAD (defined with still_ready, above; land --batch merges through it too)
 fi
 
-# No fresh reviewer read this diff: it landed under her bypass (this run's --owner, or the override already on
-# the PR), or it is a Fast PR (no review class, so no Ship-ready PASS for its head: ship_pass, the review gate's
-# own check). Either way the exit trap notes its same-day engineering check once the land ends green
-# (note_eng_check; Fast PRs item 1: "ONE batched engineering check of the day's merged diffs"). A PASS that
-# cannot be read (75) counts as no PASS: one check too many, never one too few.
-# Her ruling 24 Nov 2026 ("ok then do that": the engineering check only on bigger PRs, the next-day live
-# check on every land): a PR under LAND_ENG_MIN_LINES changed lines (additions + deletions) gets no
-# engineering line. A size that cannot be read counts as big: one check too many, never one too few.
-LAND_ENG_MIN_LINES="${LAND_ENG_MIN_LINES:-200}"
-eng_small() { jq -e --argjson m "$LAND_ENG_MIN_LINES" '(.additions | type == "number") and (.deletions | type == "number") and (.additions + .deletions < $m)' <<<"${PRMETA:-"{}"}" >/dev/null 2>&1; }
-if eng_small; then say "    engineering check: not needed ($(jq '.additions + .deletions' <<<"$PRMETA") changed lines, under $LAND_ENG_MIN_LINES); the next-day live check still runs"
-elif [ -n "$OWNER_WORDS" ] || pr_owner_override <<<"${PRMETA:-"{}"}"; then LAND_ENG_DUE=bypass
-elif ! ship_pass "$PR" "${PRMETA:-"{}"}" "${HEAD:-}" "landed" "the diff" >/dev/null 2>&1; then LAND_ENG_DUE=unreviewed; fi
+eng_due
 say "3/5  syncing main"
 # THE OWNER'S WORKING TREE IS NEVER MUTATED HERE. This step used to `git checkout main && git pull`
 # in whatever checkout land ran from. 26 Sep 2026, local-guides-citation-velocity #159: her tree
@@ -2853,7 +3152,7 @@ case "$CONC" in
         success) ;;
         still-running) die "the re-run $RID was still going after $((MAIN_RUN_MAX_SECS / 60)) min (left running). #$PR IS MERGED and NOT deployed. Re-run 'land $PR' when it finishes." ;;
         "") die "could not read the re-run's conclusion. #$PR IS MERGED and NOT deployed. Check: gh run view $RID" ;;
-        *) die "main is $CONC on the re-run after merging #$PR ($(ran_kind "$CONC")). Not deploying. Fix main first." ;;
+        *) batch_verdict "$CONC"; die "main is $CONC on the re-run after merging #$PR ($(ran_kind "$CONC")). Not deploying. Fix main first." ;;
       esac
     else
     # SUPERSEDED IS NOT BROKEN. `ci.yml` sets concurrency with cancel-in-progress, so merging a
@@ -2872,6 +3171,7 @@ case "$CONC" in
     fi
     ;;
   *)
+    batch_verdict "$CONC"
     die "main is $CONC after merging #$PR ($(ran_kind "$CONC")). Not deploying. Fix main first."
     ;;
 esac
@@ -3358,7 +3658,7 @@ for step in $PLAN; do
         could-not-dispatch) die "NAMED STOP [E2E_NOT_DISPATCHED] could not dispatch $E2E_WF on main for #$PR ($REASON). ${STAGING:+Staging runs ${MSHA:0:7}; }production untouched. Run it: land --promote $NAME --run-e2e" ;;
         no-run-appeared) die "NAMED STOP [E2E_NOT_DISPATCHED] dispatched $E2E_WF on main for #$PR ($REASON) but no run appeared in 2 minutes. ${STAGING:+Staging runs ${MSHA:0:7}; }production untouched. Check: gh run list --workflow $E2E_WF" ;;
         success) : ;;
-        *) die "NAMED STOP [E2E_RED_AFTER_LARGE_CHANGE] $E2E_WF run $RID on main ${HEADSHA:0:7} ended $CONC ($(ran_kind "$CONC")) after #$PR ($REASON). ${STAGING:+Staging runs ${MSHA:0:7}; }production untouched. Fix main first: gh run view $RID" ;;
+        *) batch_verdict "$CONC"; die "NAMED STOP [E2E_RED_AFTER_LARGE_CHANGE] $E2E_WF run $RID on main ${HEADSHA:0:7} ended $CONC ($(ran_kind "$CONC")) after #$PR ($REASON). ${STAGING:+Staging runs ${MSHA:0:7}; }production untouched. Fix main first: gh run view $RID" ;;
       esac
       # That success is exactly what the repo's own promote workflow (if any) fires on: wait for it,
       # then read production — it has usually just shipped this very sha.

@@ -82,6 +82,8 @@ jobs:
       # 11 Dec 2026: the unknown-flag message's unescaped quotes ran `buyer:` and `her` as commands.
       - name: land's unknown-flag stop runs nothing else
         run: ./tests/test-land-unknown-flag.sh
+      - name: land --batch plans, gates, merges, reverts a red main and finds the culprit
+        run: ./tests/test-land-batch.sh
       - name: pass-line posts only a sign-off land will read, through land's own parser
         run: ./tests/test-pass-line.sh
       - name: loop changes Open Loops in one line and never exits 0 on a refusal or an outage

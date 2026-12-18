@@ -19,12 +19,14 @@ key, or any file that is not `.md`. Facts, names, clients, data and voice go in 
 
 ## How a method gets here
 
-On the Mac, from `~/bin`:
+Edit `methods/<name>/` here, by PR. Since 18 Dec 2026 the Mac's copies in `~/.claude/skills/<name>` are built FROM
+the library (through Boss OS's copy, which adds Boss OS's add-on), never the other way: `skills-mac --update` writes
+them, the nightly post-land-check runs it, and `skills-mac --check` names any hand edit. Private Mac-only facts go in
+`~/.claude/skills-private/<name>.md`, which skills-mac puts at the end of SKILL.md. The hand-made Mac copies from
+before are kept in `~/.claude/skills-archive/2026-12-18/`.
 
-    methods-import <skill> [<skill> …]       # copies from ~/.claude/skills, keeps only what passes the check
-
-It copies and never moves: the Mac's skills folder stays exactly as it was (her rule, 16 Dec 2026: "for files off
-mac i want u to keeep te orignal copy on mac and just have a copy off mac"). Then open a PR as usual.
+A brand-new method can still start on the Mac as a skill of its own: `methods-import <skill>` copies it in, keeping
+only what passes the check (it copies and never moves). Then list it in each OS's `skills/methods.json`.
 
 ## How each OS takes it
 

@@ -2538,7 +2538,7 @@ batch_main_sha() { gh_read '^[0-9a-f]{40}$' api "repos/{owner}/{repo}/commits/ma
 batch_merge_sha() { gh_read '^[0-9a-f]{40}$' pr view "$1" --json mergeCommit -q .mergeCommit.oid; }
 batch_revert() { # $1 main's sha before the change, then the merge commits to undo, newest first -> 0 main is back on a proven tree | 1 not (stop printed)
   local base="$1" W br rhead rpr out i rc; shift
-  br="land-batch-revert-$(date +%Y%m%d-%H%M%S)-$$"
+  br="land-batch-revert-$(date +%Y%m%d-%H%M%S)-$$-$RANDOM"
   git fetch -q origin main 2>/dev/null || { say "NAMED STOP [BATCH_REVERT_FAILED] main could not be fetched, so the revert of $* was not made. Main is RED: revert by hand."; return 1; }
   W="$(mktemp -d "${TMPDIR:-/tmp}/land-batch-wt.XXXXXX")" && git worktree add -q --detach "$W" origin/main 2>/dev/null \
     || { say "NAMED STOP [BATCH_REVERT_FAILED] no worktree could be made for the revert. Main is RED: revert $* by hand."; return 1; }
@@ -2569,7 +2569,7 @@ batch_revert() { # $1 main's sha before the change, then the merge commits to un
 }
 batch_reland() { # $1 pr $2 its merge commit $3 the revert pr label -> 0 landed | 1 not landed (named) | 2 it broke main alone (reverted again)
   local pr="$1" sha="$2" W br npr out rc pre vf log msha title body
-  br="land-batch-reland-$pr-$(date +%Y%m%d-%H%M%S)-$$"
+  br="land-batch-reland-$pr-$(date +%Y%m%d-%H%M%S)-$$-$RANDOM"
   title="$(gh_read '.' pr view "$pr" --json title -q .title)" || title="PR #$pr"
   body="$(gh_read '.' pr view "$pr" --json body -q .body)" || { batch_note "NOT RE-LANDED #$pr: its description could not be read, so its re-land PR cannot be written. Land it again by hand."; return 1; }
   git fetch -q origin main 2>/dev/null

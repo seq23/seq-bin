@@ -66,6 +66,13 @@ case "$1 $2" in
 esac
 SH
 chmod +x "$T/bin/gh"
+# a clock that stands still: two reverts in one second must still get two branch names (CI is fast enough to do that)
+REALDATE="$(command -v date)"
+cat > "$T/bin/date" <<SH
+#!/bin/bash
+if [ "\$1" = "+%Y%m%d-%H%M%S" ]; then echo 20261218-120000; else exec "$REALDATE" "\$@"; fi
+SH
+chmod +x "$T/bin/date"
 cat > "$T/child.sh" <<'SH'
 #!/bin/bash
 # fake child land: gates (--gate-only) and the one run of main (anything else)

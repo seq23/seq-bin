@@ -913,7 +913,8 @@ lane_codex() {
       reset="$(printf '%s' "$line" | grep -oiE 'try again (at|in) [^.]+' | head -1 | sed -E 's/^[Tt]ry again (at )?//')"
       CODEX_LIMITED=1 CODEX_RESET="$reset"
       cooldown_set codex "${AI_RUN_CODEX_COOLDOWN_SECS:-900}" "resets ${reset:-unknown}"
-      lane_fall 75 CODEX_LIMIT "resets ${reset:-unknown (Codex gave no reset time: $(printf '%s' "$line" | cut -c1-160))} ${NEXT:+— the next lane ($NEXT) takes the work.}${NEXT:-— the work waits for the reset (no lane after Codex for this job).}"
+      if [ -n "$NEXT" ]; then then_note="— the next lane ($NEXT) takes the work."; else then_note="— the work waits for the reset (no lane after Codex for this job)."; fi
+      lane_fall 75 CODEX_LIMIT "resets ${reset:-unknown (Codex gave no reset time: $(printf '%s' "$line" | cut -c1-160))} $then_note"
       [ -n "$answer" ] && rm -f "$answer"
       return 0
     fi

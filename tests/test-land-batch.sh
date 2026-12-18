@@ -96,7 +96,7 @@ Forms: none — x
 Outcome: none — test only" \
     '{title:"PR",body:$b,headRefOid:$h,state:"OPEN",mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",mergeCommit:null,files:$f,changedFiles:($f|length),additions:3,deletions:0,comments:[],commits:[],labels:[],author:{login:"x"},url:"u",createdAt:"2026-12-18T00:00:00Z",headRefName:"b"}' > "$S/pr-$n.json"
 }
-reset_world() { rm -rf "$S"/*; git -C "$T/gw" fetch -q origin; git -C "$T/gw" reset -q --hard origin/main
+reset_world() { rm -rf "${S:?}"/*; git -C "$T/gw" fetch -q origin; git -C "$T/gw" reset -q --hard origin/main
   git -C "$T/origin.git" update-ref refs/heads/main "$(git -C "$T/origin.git" rev-list --max-parents=0 main | head -1)"
   git -C "$T/gw" fetch -q origin; git -C "$T/gw" reset -q --hard origin/main; git -C "$T/seq-bin" fetch -q origin; git -C "$T/seq-bin" reset -q --hard origin/main
   for b in $(git -C "$T/origin.git" for-each-ref --format='%(refname:short)' refs/heads | grep -v '^main$'); do git -C "$T/origin.git" branch -qD "$b"; done; rm -rf "$T/home/.cache/land/"*; }

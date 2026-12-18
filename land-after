@@ -182,6 +182,16 @@ sweep() {
     [ "$(age_min "$f" || echo 0)" -ge 2 ] || continue        # a land that is starting right now
     rp="$(sheet_owner "$slug")"; repo="${rp%#*}"; pr="${rp##*#}"
     [ -n "$rp" ] || { repo="?"; pr="?"; }
+    # Ask GitHub before calling it unknown (18 Dec 2026 hostile review: ~20 sheets said FAIL "nothing says whether it
+    # merged" while gh said MERGED). A merged PR is LANDED-UNCHECKED, its outcome still owed; no answer stays FAIL.
+    local st=""
+    [ -n "$rp" ] && st="$(gh pr view "$pr" --repo "$repo" --json state,mergeCommit 2>/dev/null | jq -r '.state + " " + (.mergeCommit.oid // "")' 2>/dev/null || true)"
+    if [ "${st%% *}" = MERGED ]; then
+      set_status "$slug" "STATUS: LANDED-UNCHECKED $rp $(cut -c1-8 <<<"${st#* }") $(now) — landed, not yet proven: its land-after worker was gone, so the nightly sweep read the merge from GitHub; run post-land-check"
+      drop_lock "$(slug_lock "$slug")"
+      n=$((n + 1)); say "$slug: landing with no live worker, but GitHub says merged -> LANDED-UNCHECKED"
+      continue
+    fi
     set_status "$slug" "STATUS: FAIL $rp $(awk '{print $4}' <<<"$line") $(now) — unknown: the land-after worker is gone (power loss, forced shutdown or kill); nothing says whether it merged. Read the log, then run land-after again; log $LOGS/$slug-$pr.log"
     drop_lock "$(slug_lock "$slug")"
     n=$((n + 1)); say "$slug: landing with no live worker -> FAIL unknown"

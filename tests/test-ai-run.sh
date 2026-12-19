@@ -345,6 +345,16 @@ else
   bad "could not list tracked files to look for AI_RUN_WORKER setters"
 fi
 
+echo "=== 7b. AI_RUN_WORKER=agy (her words 19 Dec 2026): Antigravity lanes only, never Claude, Codex or the credit ==="
+reset
+run env AI_RUN_WORKER=agy "$AI" --role worker -- "by hand" >/dev/null
+check "the agy override never calls claude" [ "$(claude_calls)" -eq 0 ]
+check "…never calls codex" [ "$(calls codex)" -eq 0 ]
+check "…runs an agy lane" grep -qE 'lane=agy:' "$AI_RUN_LOG"
+reset
+out="$(run env AI_RUN_WORKER=bogus "$AI" --role worker -- "x" 2>&1)"; rc=$?
+check "an unknown AI_RUN_WORKER is refused (rc=$rc)" [ "$rc" -eq 64 ]
+
 # 9 Nov 2026: a reused PID (alive, not our child) made the wait loop spin at 100% CPU for 50 minutes.
 reset; sleep 60 & FOREIGN=$!
 ( sleep 1; true ) & SUB=$!; wait "$SUB"

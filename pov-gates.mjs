@@ -234,6 +234,10 @@ const PANEL_PARTS = [
   // 24 months while intake answers were already auto-deleted at 90 days): what code, rulings and pages it read.
   ['checked against the live system', /\b(live system|live|existing|checked against|already built)\b/i],
 ];
+// A sold product or selling page (a BUYER BAR with a $ price) also needs the growth seat (her words 19 Dec 2026: "we have to be
+// crafty and play in bounds"): the panel for a "<rival> promo code" page had a legal seat that set the layout and no seat whose
+// job was winning the click. Required only when sold; never for work nobody buys.
+const GROWTH_PART = ['growth marketer', /^\W*(growth|marketer|marketing)\b/i];  // a heading that STARTS with it: "Domain expert (a marketer)" does not count
 const capsField = (txt, label) => { const m = String(txt).match(new RegExp(`(?<![\`"“'\\w])${label}:(?!\\w)[ \\t]*([^\\n]*)`)); return m ? m[1].split(/\s(?=[A-Z][A-Z ]{2,}[A-Z]\s*:)/)[0].trim() : undefined; };
 const NOT_GIVEN = /^(no|none|n\/?a)\b/i;
 // Why the brief needs a panel ('' when it does not).
@@ -281,7 +285,7 @@ const sections = (md) => {
   });
   return out;
 };
-const PANEL_HEADINGS = '## Checked against the live system (the code, the brain\'s Settled decisions and the live pages read; never a change to a settled ruling), ## Domain expert, ## Buyers (a hostile review ### per map buyer type), ## Industry hostile reviews (a sold product: a ### per target industry, each by an expert from that industry), ## Competitor benchmark (real links), ## Designer/UX, ## Operator, ## Legal/privacy (personal counsel last), ## Decisions';
+const PANEL_HEADINGS = '## Checked against the live system (the code, the brain\'s Settled decisions and the live pages read; never a change to a settled ruling), ## Domain expert, ## Buyers (a hostile review ### per map buyer type), ## Industry hostile reviews (a sold product: a ### per target industry, each by an expert from that industry), ## Competitor benchmark (real links), ## Growth marketer (a sold product or selling page only: the one quantified reason to click or switch, the hook in the H1, what her reference example does that we copy), ## Designer/UX, ## Operator, ## Legal/privacy (personal counsel last; hands back a "Legal floor", never the headline), ## Decisions';
 export const PANEL_FIX = `Launch a panel agent first (subagent_type "claude" or "general-purpose", its brief starting "PANEL REVIEW:"; never the designer, never you) to judge it from every constituent and hand back decisions, not options. It writes one markdown file with ${PANEL_HEADINGS}. Then add PANEL: <absolute path of that file> to this brief. Template and how to brief the panel: ~/.claude/skills/agent-brief/panel.md. A small fix or repair to something that exists needs no panel: say NEW: no — <why>. (Her words 11 Dec 2026: "i really dont want to give my opiion i want an expert POV for all constitutents to tell me".)`;
 // → null (no panel needed, or a complete one), or {stop: 'PANEL_MISSING'|'PANEL_INCOMPLETE', why}.
 export const panelProblem = (txt, list = offers()) => {
@@ -294,6 +298,7 @@ export const panelProblem = (txt, list = offers()) => {
   const secs = sections(md), missing = [];
   const part = (re) => secs.filter((s) => re.test(s.head) && s.body.trim());
   for (const [name, re] of PANEL_PARTS) if (!part(re).length) missing.push(`a "${name}" section with content`);
+  if (soldPrice(txt) && !part(GROWTH_PART[1]).length) missing.push(`a "${GROWTH_PART[0]}" section with content (a sold product: the one quantified reason a buyer clicks or switches, the hook in the H1, what her reference example does that we copy)`);
   const comp = part(PANEL_PARTS[2][1]);
   if (comp.length && !comp.some((s) => /https?:\/\/\S+/.test(s.body))) missing.push('a real link (https://...) in the competitor benchmark');
   const legal = part(PANEL_PARTS[5][1]);

@@ -285,6 +285,17 @@ sed -e 's#^- code: supabase/intake-retention.sql already#- code: the intake tabl
 msg="$(pg "$pnew PANEL: $T/nopath.md")"; [ $? = 2 ] && grep -qF 'a path or link the panel read' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a live-system section naming no path is not refused ($msg)"; fail=1; }
 sed -e 's#^- rulings: ~/Brains/spry.md Settled decisions (no change proposed)#- also read: ~/Work/notes.md#' "$T/panel.md" > "$T/norule.md"
 msg="$(pg "$pnew PANEL: $T/norule.md")"; [ $? = 2 ] && grep -qF 'the rulings read' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a live-system section naming no rulings is not refused ($msg)"; fail=1; }
+# GROWTH seat (her words 19 Dec 2026: "we have to be crafty and play in bounds"): a SOLD product's panel also needs a
+# "Growth marketer" section with content; work nobody buys does not. The legal seat alone had set a "promo code" page's layout.
+psold="${pnew/BUYER BAR: n\/a — fixture that no buyer ever sees./BUYER BAR: \$900 — an ops director who just paid — a consultant audit — make first WILL PAY: the ops director gets procedures written for her own team, which ChatGPT cannot know SAMPLE: make first}"
+{ cat "$T/panel.md"; printf '## Growth marketer\nOne reason to switch: setup in 10 minutes instead of 3 days. It goes in the H1. The reference ad leads with that number.\n'; } > "$T/growth.md"
+msg="$(pg "$psold PANEL: $T/panel.md")"; [ $? = 2 ] && grep -qF 'PANEL_INCOMPLETE' <<<"$msg" && grep -qF '"growth marketer" section with content' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a sold product's panel with no growth marketer section is not refused naming it ($msg)"; fail=1; }
+{ cat "$T/panel.md"; printf '## Growth marketer\n\n'; } > "$T/growth-empty.md"
+msg="$(pg "$psold PANEL: $T/growth-empty.md")"; [ $? = 2 ] && grep -qF '"growth marketer" section' <<<"$msg" || { echo "FAIL an EMPTY growth marketer heading counts ($msg)"; fail=1; }
+sed 's/^## Domain expert$/## Domain expert (a growth marketer)/' "$T/panel.md" > "$T/growth-pass.md"
+msg="$(pg "$psold PANEL: $T/growth-pass.md")"; [ $? = 2 ] && grep -qF '"growth marketer" section' <<<"$msg" || { echo "FAIL a growth marketer named only inside another heading counts ($msg)"; fail=1; }
+pg "$psold PANEL: $T/growth.md" >/dev/null || { echo "FAIL a sold product's panel WITH a growth section is refused ($(pg "$psold PANEL: $T/growth.md"))"; fail=1; }
+pg "$pnew PANEL: $T/panel.md" >/dev/null || { echo "FAIL a non-sold brief (BUYER BAR n/a) is asked for a growth marketer section ($(pg "$pnew PANEL: $T/panel.md"))"; fail=1; }
 # PANEL: alone (no NEW:) is still read.
 msg="$(pg "$min ENTAILS: the intake; its test. BUYER BAR: n/a — fixture that no buyer ever sees. PANEL: $T/thin.md")"; [ $? = 2 ] && grep -q PANEL_INCOMPLETE <<<"$msg" || { echo "FAIL a PANEL: file with no NEW: line is not read ($msg)"; fail=1; }
 pg "${pnew/NEW: yes — the Panel Fixture Plan intake screen/REVIEW CLASS: launch — first public page} PANEL: $T/panel.md" >/dev/null || { echo "FAIL a launch-class brief with a complete panel is refused"; fail=1; }

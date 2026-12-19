@@ -1,0 +1,16 @@
+# Walks journeys.json in a real browser on every pull request (and crawls for dead ends). Never presses pay or send.
+# Copy as .github/workflows/journeys.yml. Needs no secrets. Change server_command to however THIS site starts locally,
+# and server_url / base to the address it answers on. To test a preview deploy instead, delete server_command and
+# server_url and set base to "shop=<the preview url>" (build that url in an earlier job and pass it in).
+name: journeys
+on:
+  pull_request:
+jobs:
+  journeys:
+    uses: seq23/seq-bin/.github/workflows/journeys.yml@v1
+    with:
+      server_command: "npm ci && npm run build && npx wrangler dev --port 8787"
+      server_url: "http://localhost:8787"
+      base: "shop=http://localhost:8787"
+      dead_ends: true
+      strict: false   # set true once the first dead-end report is clean, so an unlinked card grid fails the PR

@@ -401,6 +401,16 @@ jobs:
           npx --prefix ship-ready-baseline playwright install --with-deps chromium
           ./tests/test-ship-ready-baseline.sh
 
+      # 19 Dec 2026 (card-designs miss): the journeys walker and dead-end crawl against a tiny fixture site.
+      # An unlinked grid fails --strict, a missing tap names its step, stop_before is never pressed, zero
+      # journeys fails; the starter kit's own journeys.json passes on the fixture.
+      - name: journeys walks a fixture site and fails on each broken journey
+        run: |
+          set -euo pipefail
+          npm ci --prefix journeys-lib --no-audit --no-fund
+          npx --prefix journeys-lib playwright install --with-deps chromium
+          node --test tests/test-journeys.mjs
+
   # The encrypted snapshot needs hdiutil, so its fixture run is on a macOS runner (no secrets, no network).
   mac-snapshot:
     # macos-latest (Apple chip) stood queued 15 min and was cancelled twice on 14 Dec 2026: GitHub annotated

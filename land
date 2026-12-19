@@ -1544,12 +1544,12 @@ REVIEW_CLASSES="money|private-data|delete|store|launch|outreach"
 # second copy here. LAND_BODY_CODES is every stop a line fixes (tests/test-land-check.sh fails when one has no
 # template entry, or when a gate raises a code this list lacks); LAND_STATE_CODES are stops no line fixes.
 LAND_TEMPLATE="${LAND_DIR:-$HOME/bin}/pr-body-template.md"
-LAND_BODY_CODES="REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING FORMS_UNDECLARED OUTCOME_UNDECLARED OUTCOME_CHECK_NOT_READ_ONLY OUTCOME_CHECK_NOT_THIS_REPO NOT_BUILT_UNDECLARED NOT_CLICKED_THROUGH ASKED_FOR_UNDECLARED ASKED_FOR_NOT_HER_WORDS ASKED_FOR_UNREAD BUYER_READ_MISSING BUYER_READ_UNREAD SELF_REVIEW_MISSING"
+LAND_BODY_CODES="REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING FORMS_UNDECLARED OUTCOME_UNDECLARED OUTCOME_CHECK_NOT_READ_ONLY OUTCOME_CHECK_NOT_THIS_REPO NOT_BUILT_UNDECLARED NOT_CLICKED_THROUGH ASKED_FOR_UNDECLARED ASKED_FOR_NOT_HER_WORDS ASKED_FOR_UNREAD BUYER_READ_MISSING BUYER_READ_UNREAD SELF_REVIEW_MISSING JOURNEYS_UNDECLARED"
 LAND_STATE_CODES="LAND_SURFACES_UNREAD STACKED_PR"
 # Of LAND_BODY_CODES, the ones that only WARN (her yes to the redo plan, 4 Dec 2026): every other code still stops.
 # NOT_CLICKED_THROUGH is not one (coordinator's ruling on the #245 review): it is raised only when the diff changes a
 # screen people operate, and there a real click is the check, so it stops; a PR with no screen change is asked nothing.
-LAND_WARN_CODES="MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING NOT_BUILT_UNDECLARED"
+LAND_WARN_CODES="MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING NOT_BUILT_UNDECLARED JOURNEYS_UNDECLARED"
 problem() { # $1 code  $2 what is wrong -> one "CODE<TAB>reason" line
   printf '%s\t%s\n' "$1" "$(printf '%s' "$2" | tr '\n\t' '  ')"
 }
@@ -1872,6 +1872,18 @@ gate_pr() { # $1 PR  $2 head sha  $3 PR view JSON  [$4 "1" when her bypass stand
 }
 # FORMS ARE NEVER LEFT BROKEN BY A FIX (her words 23 Nov 2026: "u need to make sure the forms are not broken …
 # after theee fixes u need to test them"). A SAFETY check: no Fast PRs item cuts it, and her bypass only records it.
+# JOURNEYS (her yes 19 Dec 2026, after the card-designs miss: 100 designs shipped that were not links). A repo that has a
+# journeys.json at the PR head, whose diff changes code a customer meets, carries ONE line in the body:
+#   Journeys: <journey id added or changed> | Journeys: none — <why no customer path changes, 3+ words>
+# WARN ONLY (JOURNEYS_UNDECLARED, in LAND_WARN_CODES): the browser walk (journeys-lib, the repo's own CI) is what blocks;
+# this line is the builder saying which journey the change belongs to. Structure only: no reading of what the change means.
+CUSTOMER_FILE_RE='\.(html?|css|scss|astro|svelte|vue|jsx?|tsx?|mjs|cjs|liquid|njk|hbs|ejs|php|py|rb)$'
+customer_files() { # stdin: live_files' paths -> the ones a customer can meet (page, style or app code), never CI, scripts or migrations
+  grep -iE "$CUSTOMER_FILE_RE" | grep -vE '(^|/)(\.github|scripts?|migrations?|bin|tools?)/' || true
+}
+journeys_lines() { # stdin: PR body + owner comments -> each Journeys: line's text, placeholders (<...>) taken out
+  sed -nE 's/^[[:space:]>]*([-*][[:space:]]+)?(\*\*)?Journeys:(\*\*)?[[:space:]]*//Ip' | tr -d '\r' | sed -E 's/<[^>]*>//g' | sed -E 's/^[Nn]one[[:space:]]*(—|--|-|:)?[[:space:]]*//I' | grep -E '[[:alnum:]]{3}' || true
+}
 # Whether a PR touches a form's page or server path is meaning, so the builder (a model) says it, and the reviewer
 # judges the claim; land checks structure only. A PR whose diff touches a form carries ONE of these in its body (or an
 # owner-account comment); a PR whose diff touches no form needs neither (27 Nov 2026):
@@ -2112,6 +2124,11 @@ post_land_dues() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "" | why undeclared
       else FORMS_DUE="undeclared ($4; the diff touches $formfiles)"; fi
       body_note "forms: undeclared ($4); the diff touches $formfiles, so the form is proven on production right after the deploy"
     else body_add FORMS_UNDECLARED "the diff touches a form ($formfiles). $out"; fi
+  fi
+  # Journeys: a warning, never a stop (JOURNEYS_UNDECLARED). Only a repo that holds journeys.json at the PR head is asked.
+  if git show "$2:journeys.json" >/dev/null 2>&1 && [ -n "$(jq -r '.files[]?.path' <<<"$3" | live_files | customer_files)" ] \
+     && [ -z "$(journeys_lines <<<"$text")" ]; then
+    body_add JOURNEYS_UNDECLARED "the repo has journeys.json and the diff changes what a customer meets ($(jq -r '.files[]?.path' <<<"$3" | live_files | customer_files | head -3 | paste -sd' ' -)), but the body has no Journeys: line."
   fi
   # Outcome and Not built (outcome_parse, gate_not_built): safety checks, read under her bypass too, which is held to
   # the Outcome (10 Dec 2026). Only a merged PR's re-run records UNDECLARED, and a job PR still gets its next-day check.

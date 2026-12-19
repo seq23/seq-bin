@@ -270,6 +270,29 @@ check "across a failing, a clean and a review-class check the fake gh saw ONLY r
   eval '[ -s "$F/calls" ] && ! grep -vE "^pr view 7 --json |^api --paginate repos/o/newrepo/issues/7/events |^api repos/\{owner\}/\{repo\}/commits/[0-9a-f]+/check-suites|^api rate_limit" "$F/calls" | grep -q . && ! grep -qE "^pr (merge|comment|edit|close|ready|review)|^issue |^label |-X |--method|-f " "$F/calls"'
 check "…and no merge happened: the PR's branch is not on main" eval '! git -C "$W/newrepo" merge-base --is-ancestor "$HEADSHA" origin/main'
 
+echo "=== JOURNEYS_UNDECLARED: a warning, never a stop (her yes 19 Dec 2026) ==="
+mkrepo jrepo journeys.json
+JBODY="${FULL}"
+reset "$JBODY"; echo "$CODE" > "$F/files"; chk jrepo
+check "journeys.json + a customer-facing code change + no Journeys: line: WARNED (exit 0, not a stop), with the line to add" eval '[ "$RC" -eq 0 ] && has "JOURNEYS_UNDECLARED" && [ "$(wcodes)" = "JOURNEYS_UNDECLARED" ] && [ -z "$(codes)" ] && has "Journeys: none"'
+reset "$JBODY"$'\nJourneys: card-design-start'; echo "$CODE" > "$F/files"; chk jrepo
+check "…a real Journeys: <id> line clears it" eval '[ "$RC" -eq 0 ] && ! has "JOURNEYS_UNDECLARED"'
+reset "$JBODY"$'\nJourneys: none — only the admin copy changes'; echo "$CODE" > "$F/files"; chk jrepo
+check "…and so does Journeys: none — <why>" eval '[ "$RC" -eq 0 ] && ! has "JOURNEYS_UNDECLARED"'
+reset "$JBODY"$'\nJourneys: <journey id added or changed>'; echo "$CODE" > "$F/files"; chk jrepo
+check "edge: the template's placeholder line left in is not a declaration" eval 'has "JOURNEYS_UNDECLARED"'
+reset "$JBODY"$'\nJourneys: none — <why no customer path changes, 3+ words>'; echo "$CODE" > "$F/files"; chk jrepo
+check "edge: the placeholder after 'none —' is not a declaration either" eval 'has "JOURNEYS_UNDECLARED"'
+reset "$JBODY"; echo "$CODE" > "$F/files"; chk newrepo
+check "a repo without journeys.json is never asked" eval '! has "JOURNEYS_UNDECLARED"'
+reset "$DOCS"; chk jrepo
+check "a docs-only change in a journeys repo is never asked" eval '! has "JOURNEYS_UNDECLARED"'
+reset "$JBODY"; echo '[{"path": ".github/workflows/ci.yml"}, {"path": "scripts/build.js"}]' > "$F/files"; chk jrepo
+check "CI and script files are not what a customer meets: not asked" eval '! has "JOURNEYS_UNDECLARED"'
+reset "Owner override: ship it now please (19 Dec 2026)"; echo "$CODE" > "$F/files"; chk jrepo
+check "under her bypass it is still only a warning, never a stop" eval '! grep -qE "^  [0-9]+\. \[JOURNEYS_UNDECLARED\]" <<<"$OUT"'
+check "the template carries the two Journeys: lines land asks for" eval 'grep -q "land:JOURNEYS_UNDECLARED" "$HERE/pr-body-template.md" && grep -c "^Journeys:" "$HERE/pr-body-template.md" | grep -qx 2'
+
 echo
 echo "test-land-check: $pass passed, $failn failed"
 [ "$failn" -eq 0 ]

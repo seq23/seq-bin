@@ -209,8 +209,17 @@ function prCreateProblem(a, line, dir, env) {
   if (repo && (env.originSlug ?? originSlug)(dir) !== repo.toLowerCase()) return null; // another repo than the one checked out here: land asks at merge
   let body = String(line);
   const inline = flag(["--body", "-b"]); if (inline) body += "\n" + inline;
+  // A body read from a file when the command runs ("$(cat file)") cannot be seen here: could not judge, land asks at merge.
+  // A heredoc body is in the command line itself, so it is still judged.
+  if (inline && /\$\(\s*(cat\s+(?!<)|<\s*[^<])/.test(inline)) return null;
   const file = flag(["--body-file", "-F"]);
-  if (file && file !== "-") { try { body += "\n" + readFileSync(isAbsolute(file) ? file : resolve(dir, file), "utf8"); } catch { /* unreadable: the line itself may still hold it */ } }
+  if (file && file !== "-") {
+    // $VAR and ${VAR} in the path are expanded from this environment (a job's $CLAUDE_JOB_DIR refused a valid body, 19 Dec 2026);
+    // a path still unknown, or a file it cannot read, is "could not judge": let through, land asks at merge.
+    const p = file.replace(/^~(?=\/|$)/, HOME).replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, k) => (process.env[k] ?? m));
+    if (/[$`]/.test(p)) return null;
+    try { body += "\n" + readFileSync(isAbsolute(p) ? p : resolve(dir, p), "utf8"); } catch { return null; }
+  }
   const r = (env.patchCheck ?? patchCheck)(dir, body);
   return r.code === 1 && r.msg ? `${r.msg}. Add that line to the PR body, then open the PR` : null;
 }

@@ -573,6 +573,11 @@ case "$NAME" in
   # README's deploy is wrangler inside the Boss OS vault (CLOUDFLARE_API_TOKEN), as aplayer-mode does.
   # Added 23 Nov 2026 when land refused whisperalmanac-site #3 (d10-scan-protect).
   whisperalmanac-site)  DEPLOY='d="$PWD"; (cd "$HOME/GitHub/boss-os" && npm run --loglevel=error vault:run -- sh -c "cd \"$d\" && npx --yes wrangler@4 deploy")' ; SELF="" ;;
+  # Taylor-Made Milestones + Heavenly Hello (seq23/taylor-made-milestones, one Worker on Brittny's own
+  # Cloudflare account). Its wrangler login lives in a separate HOME on this Mac; the wrapper deploys
+  # origin/main HEAD only from a clean worktree, refuses any other account, then reads /checkout-health.
+  # Added 19 Dec 2026 when land refused taylor-made-milestones #1 (search-loop CF2 lane).
+  taylor-made-milestones) DEPLOY='"$HOME/Work/taylor-made-milestones/deploy-main.sh"' ; SELF="" ;;
   WKYS|wkys)            DEPLOY="" ; SELF="deploys itself through its own deploy.yml (production job, Cloudflare Pages project wkys) on push to main (wekeepyouspry.com)" ; DEPLOY_WF="deploy.yml" ;;
   *) [ "${MODE:-land}" = check ] || die "$NAME has no deploy route recorded in this script. Add one before landing." ;;   # land --check reads a description; it deploys nothing
 esac

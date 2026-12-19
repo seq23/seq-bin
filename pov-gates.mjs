@@ -545,14 +545,18 @@ export const FIVE_LINES_FROM = process.env.FIVE_LINES_FROM || '2026-12-17T06:00:
 const bodyText = (b) => String(b || '').replace(/\r/g, '').replace(/<!--[\s\S]*?-->/g, '').replace(/^```[\s\S]*?^```/gm, '')
   .split('\n').filter((l) => !/<[^<>\n]{4,}>/.test(l)).join('\n'); // a line still holding a <placeholder> is missing
 export const askedForProblem = (body) => {
-  const m = bodyText(body).match(/^##\s*Asked for\b[^\n]*\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/m);
-  if (!m) return 'no "## Asked for → done" section';
+  // Meaning, not layout (her words 19 Dec 2026: "this all feels petty and stupid"): her words in quotes count in a table
+  // row, a bullet or a plain line under the heading, or on an `Asked for: "…"` line anywhere in the body.
+  const text = bodyText(body);
+  const q2 = (l) => { const q = String(l).match(/["“]([^"”]+)["”]/); return q && words(q[1]).length >= 2; };
+  if (text.split('\n').some((l) => /^\s*[-*]?\s*\**Asked for\**\s*:/i.test(l) && q2(l))) return null;
+  const m = text.match(/^##\s*Asked for\b[^\n]*\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/m);
+  if (!m) return 'no "## Asked for → done" section and no Asked for: "<her words>" line';
   const sec = m[1];
-  const na = sec.match(/^\s*n\/a\s*(?:—|–|--|-|:)\s*(.+)$/im);
+  const na = sec.match(/^\s*[-*]?\s*n\/a\s*(?:—|–|--|-|:)\s*(.+)$/im);
   if (na && words(na[1]).length >= 4) return null;
-  const rows = sec.split('\n').filter((l) => /^\s*\|/.test(l) && !/^\s*\|[\s|:-]+\|\s*$/.test(l) && !/her words/i.test(l));
-  const quoted = rows.map((l) => (l.split('|')[1] || '').match(/["“]([^"”]+)["”]/)).filter((q) => q && words(q[1]).length >= 2);
-  if (quoted.length) return null;
+  const rows = sec.split('\n').filter((l) => l.trim() && !/^\s*\|[\s|:-]+\|\s*$/.test(l) && !/her words\s*\|/i.test(l));
+  if (rows.some(q2)) return null;
   return na ? `"Asked for" says n/a with a reason of ${words(na[1]).length} word(s); give why nobody asked, 4+ words` : '"## Asked for → done" has no row with her words in quotes';
 };
 export const ASKED_FIX = 'Under "## Asked for → done", one row per part of her request: | "<her exact words>" | ✅ | <where> |, or for a PR nobody asked for: n/a — <why, 4+ words> (pr-body-template.md).';

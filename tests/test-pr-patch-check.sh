@@ -42,6 +42,17 @@ EOF
 printf 'Body\nPatch or rebuild: patch, the alpha helper (#41) is one small tested function\n' > "$T/body.md"
 out=$(hook "gh pr create --title t --body-file $T/body.md" "$T/w")
 [ -z "$out" ] && ok "the line in --body-file lets it open" || bad "body-file answer refused: $out"
+out=$(BODYDIR="$T" hook "gh pr create --title t --body-file \$BODYDIR/body.md" "$T/w")
+[ -z "$out" ] && ok "a --body-file path with \$VAR is expanded and read" || bad "body-file with a variable refused: $out"
+out=$(hook "gh pr create --title t --body \"\$(cat <<'XEOF'
+no answer here
+XEOF
+)\"" "$T/w")
+denied "$out" && ok "a heredoc body with no line is still refused" || bad "heredoc without the line let through"
+out=$(hook "gh pr create --title t --body \"\$(cat \$T/body.md)\"" "$T/w")
+[ -z "$out" ] && ok "a body read from a file at run time is let through (land asks at merge)" || bad "run-time file body refused: $out"
+out=$(hook "gh pr create --title t --body-file \$NO_SUCH_VAR_X/body.md" "$T/w")
+[ -z "$out" ] && ok "a --body-file path it cannot resolve is let through (land asks at merge)" || bad "unresolvable path refused: $out"
 out=$(hook "gh pr create --title t --body 'Patch or rebuild: <why a patch and not a rebuild> (#41)'" "$T/w")
 denied "$out" && ok "a copied placeholder is not an answer" || bad "placeholder accepted"
 

@@ -11,8 +11,10 @@
 //   STUCK    pr-watch's Stuck PRs block (HANDOFF.md, every 30 min by day) is put in front of the coordinator on every
 //            message, so a green or stuck PR is landed or taken over that turn (her ask 10 Dec 2026, after P&P #267 sat
 //            green for hours: "what are u gonna do so this bullshit doesnt happen again").
+//   SIZE     the session is past 250K context or 24 h old: write HANDOFF.md and tell her to open a fresh session
+//            (19 Dec 2026 usage autopsy, her yes: re-reading long sessions was 67% of a day's usage).
 // Usage: hook (JSON on stdin) | ask-hook.mjs --self-test
-import { readFileSync } from 'node:fs';
+import { readFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -32,7 +34,36 @@ export function stuckNote(handoff) {
   return 'STUCK PRS (pr-watch): land or take over each this turn; never leave a green PR waiting.\n' + rows.join('\n');
 }
 
-export function notes(prompt) {
+export const HANDOFF_AT = 250_000;
+export const MAX_AGE_H = 24;
+
+// Context = the newest assistant turn's input + cache read + cache write; age = first timestamp to now. Reads only the
+// file's head and tail, so it stays fast on a big transcript; any error means no note.
+export function sessionSize(path, now = Date.now()) {
+  let fd; try {
+    fd = openSync(path, 'r'); const n = fstatSync(fd).size;
+    const read = (pos, len) => { const b = Buffer.alloc(len); readSync(fd, b, 0, len, pos); return b.toString('utf8'); };
+    const head = read(0, Math.min(n, 64_000)); const tail = read(Math.max(0, n - 400_000), Math.min(n, 400_000));
+    let ctx = 0;
+    for (const l of tail.split('\n').reverse()) {
+      if (!l.includes('"usage"')) continue;
+      try { const u = JSON.parse(l).message?.usage || {}; ctx = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0); } catch { continue; }
+      if (ctx) break;
+    }
+    const m = head.match(/"timestamp":"([^"]+)"/); const ageH = m ? (now - Date.parse(m[1])) / 3.6e6 : 0;
+    return { ctx, ageH: Number.isFinite(ageH) ? ageH : 0 };
+  } catch { return null; } finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
+}
+
+export function sizeNote(size) {
+  if (!size) return null;
+  const why = [];
+  if (size.ctx >= HANDOFF_AT) why.push(`${Math.round(size.ctx / 1000)}K context`);
+  if (size.ageH >= MAX_AGE_H) why.push(`${Math.round(size.ageH)} h old`);
+  return why.length ? `SIZE: this session is ${why.join(' and ')}. Finish the current step, write ~/HANDOFF.md and tell her to open a fresh session (handoff rule, 250K).` : null;
+}
+
+export function notes(prompt, size = null, usageFlags = '') {
   const p = String(prompt || '');
   if (!p.trim()) return [];
   // A short reply ("go", "ok", "yes", a status question) is not a new ask: no ENTAILS note (11 Dec 2026, speed plan item 5:
@@ -45,6 +76,8 @@ export function notes(prompt) {
   out.push(LASTLINE);
   let h = ''; try { h = readFileSync(join(homedir(), 'HANDOFF.md'), 'utf8'); } catch { /* no note yet */ }
   const st = stuckNote(h); if (st) out.push(st);
+  const sz = sizeNote(size); if (sz) out.push(sz);
+  if (size && size.ctx === 0 && usageFlags) out.push(`USAGE (token-report, yesterday): ${usageFlags.slice(0, 600)} Tell her in one line if a session ran long.`);
   return out;
 }
 
@@ -64,13 +97,22 @@ function selfTest() {
   ok(stuckNote(block('- _Red: the night fix pass takes them._')) === null, 'a block with no PR rows adds nothing');
   ok(stuckNote('no block here') === null, 'no block adds nothing');
   ok(stuckNote(block('- **seq23/join-west-peek-main#51 green** 34 h, labelled hold/do-not-merge: left alone')) === null, 'a PR on hold is not repeated');
+  ok(sizeNote({ ctx: 260_000, ageH: 2 })?.startsWith('SIZE: this session is 260K context'), 'a big session gets the handoff note');
+  ok(/30 h old/.test(sizeNote({ ctx: 50_000, ageH: 30 }) || ''), 'an old session gets the handoff note');
+  ok(sizeNote({ ctx: 240_000, ageH: 23 }) === null && sizeNote(null) === null, 'a normal session adds nothing');
+  ok(notes('go', { ctx: 300_000, ageH: 1 }).some((n) => n.startsWith('SIZE')), 'the size note rides even a short reply');
+  ok(notes('go', { ctx: 0, ageH: 0 }, 'x: Long sessions: a (1 h)').some((n) => n.startsWith('USAGE')), 'a fresh session sees yesterday\'s long sessions');
+  ok(!notes('go', { ctx: 90_000, ageH: 1 }, 'x').some((n) => n.startsWith('USAGE')), 'a running session does not repeat them');
+  ok(sessionSize('/nonexistent/x.jsonl') === null, 'a missing transcript adds nothing');
   console.log(f ? `SELF-TEST FAILED (${f})` : 'SELF-TEST OK'); process.exit(f ? 1 : 0);
 }
 
 if (process.argv[2] === '--self-test') selfTest();
 else {
   let input = {}; try { input = JSON.parse(readFileSync(0, 'utf8') || '{}'); } catch { process.exit(0); }
-  const n = notes(input.prompt);
+  let flags = ''; try { flags = readFileSync(join(homedir(), 'Work/tasks/measure/usage-flags.txt'), 'utf8').trim(); } catch { /* no report yet */ }
+  if (/Long sessions[^:]*: none$/.test(flags)) flags = '';
+  const n = notes(input.prompt, input.transcript_path ? sessionSize(input.transcript_path) : null, flags);
   if (n.length) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: n.join('\n') } }));
   process.exit(0);
 }

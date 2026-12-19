@@ -31,10 +31,11 @@ badge = c(" WEST PEEK ", "97;42;1") if wp else c(" SEQ.TAYLOR ", "97;44;1")
 parts = [badge, c(model, "1")]
 if used is not None:
     k = f"{used//1000}K/{size//1000}K ({pct:.0f}%)"
-    # 18 Dec 2026 (her ask: sessions start with more context, so 200K came too soon): yellow from 300K,
-    # red + HAND OFF at 400K. Was 150K/200K (22 Nov 2026).
-    col = "31;1" if used >= 400_000 else "33" if used >= 300_000 else "32"
-    tag = "  ← HAND OFF" if used >= 400_000 else ""
+    # 19 Dec 2026 (usage autopsy, her yes): yellow from 200K, red + HAND OFF at 250K. Re-reading the
+    # conversation was 67% of a day's usage with sessions at 300-380K; 400K (18 Dec) let them grow too big,
+    # 200K (22 Nov) came too soon because sessions start with a lot loaded.
+    col = "31;1" if used >= 250_000 else "33" if used >= 200_000 else "32"
+    tag = "  ← HAND OFF" if used >= 250_000 else ""
     parts.append("ctx " + c(k + tag, col))
 rl = d.get("rate_limits") or {}
 if rl:  # saved for ai-run's morning reserve (claude_reserve): her plan's own numbers, written whole or not at all

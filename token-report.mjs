@@ -198,6 +198,7 @@ export async function report({ root, days, minRows = 1, boss = true }) {
       finished: f.kind === "subagent" ? m.finished === true : null,
       tokens: t.tokens, input: t.input, cacheRead: t.cacheRead, cacheWrite: t.cacheWrite, output: t.output,
       calls: t.calls, toolCalls: t.tools, maxContext: t.maxContext, models: Object.keys(t.models),
+      hours: t.firstTs && t.lastTs ? Math.round((t.lastTs - t.firstTs) / 360_000) / 10 : 0,
       causes: topCauses(t.cats), causeTotals: t.cats,
     });
   }
@@ -221,6 +222,14 @@ export async function report({ root, days, minRows = 1, boss = true }) {
   };
 }
 
+// Long sessions (19 Dec 2026 usage autopsy, her yes): a live session past 300K context or running 12+ hours is where
+// the re-reading cost goes (67% of a day). Subagents are left out: their size is their brief's.
+export const LONG_CTX = 300_000, LONG_HOURS = 12;
+export function longSessions(rep) {
+  return rep.rows.filter((r) => r.kind !== "subagent" && (r.maxContext >= LONG_CTX || r.hours >= LONG_HOURS))
+    .map((r) => `${r.task.slice(0, 50)} (${fmt(r.tokens)} tokens, ${r.hours} h, peak ${Math.round(r.maxContext / 1000)}K)`);
+}
+
 export function table(rep, n = 15) {
   const L = [`Tokens, last ${rep.days} day(s) to ${rep.day}: ${fmt(rep.totalTokens)} in ${rep.jobs} jobs (${rep.transcripts} transcripts)`];
   L.push("  tokens  calls tools role/repo                         task                                     top causes (carried)");
@@ -228,6 +237,8 @@ export function table(rep, n = 15) {
     L.push(`  ${fmt(r.tokens).padStart(6)} ${String(r.calls).padStart(6)} ${String(r.toolCalls).padStart(5)} ${(r.role + " " + r.repo).slice(0, 33).padEnd(33)} ${r.task.slice(0, 40).padEnd(40)} ${r.causes.map((c) => `${c.cause} ${c.share}%`).join(", ")}`);
   }
   L.push("By role: " + Object.entries(rep.byRole).sort((a, b) => b[1].tokens - a[1].tokens).slice(0, 8).map(([k, g]) => `${k} ${fmt(g.tokens)} (${g.runs} runs, median ${fmt(g.medianPerRun)})`).join("; "));
+  const long = longSessions(rep);
+  L.push("Long sessions (300K+ or 12 h+): " + (long.length ? long.join("; ") : "none"));
   L.push("Causes overall (carried): " + rep.topCauses.map((c) => `${c.cause} ${c.share}%`).join(", "));
   L.push("Boss OS ledger: " + (rep.bossOs.read ? (rep.bossOs.byModel ?? []).slice(0, 4).map((m) => `${m.model} ${fmt((m.in_tokens | 0) + (m.out_tokens | 0))}`).join(", ") + "; calls by employee: " + (rep.bossOs.byEmployee ?? []).map((e) => `${e.employee} ${e.calls}`).join(", ") || "read, no model calls in the window" : rep.bossOs.why));
   return L.join("\n");
@@ -276,6 +287,9 @@ async function nightly(a) {
   const out = join(MEASURE, `tokens-${rep.day}.json`);
   writeFileSync(out, JSON.stringify(rep, null, 1));
   console.log(table(rep, 5));
+  // Read by ask-hook.mjs on a session's first message, so the next session sees yesterday's long ones.
+  const long = longSessions(rep);
+  writeFileSync(join(MEASURE, "usage-flags.txt"), `${rep.day}: ${fmt(rep.totalTokens)} tokens in ${rep.jobs} jobs. Long sessions (300K+ or 12 h+): ${long.length ? long.join("; ") : "none"}\n`);
   let base = null; try { base = JSON.parse(readFileSync(BASELINE, "utf8")); } catch (e) { console.log(`compare: NAMED STOP [BASELINE_UNREAD] ${BASELINE}: ${e.code ?? e.message}`); }
   if (base) {
     const week = await report({ root: a.root, days: 7, minRows: 1, boss: false });

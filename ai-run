@@ -99,6 +99,8 @@
 # THE INTERFACE IS SHARED. boss-os and west-peek-os call this file with exactly the flags above;
 # change them only together. Optional knobs, all additive (none changes the interface):
 #   AI_RUN_WORKER=claude   HER manual override only: the worker role runs on Claude. No job sets it
+#   AI_RUN_WORKER=agy      HER manual override only (19 Dec 2026): the worker runs on the plan's Antigravity
+#                          lanes alone and stops (75 NO_WORKER_LANE / the lane's limit) when they are out.
 #                          (tests/test-ai-run.sh fails if any tracked file other than this one, its
 #                          test and the docs does).
 #   AI_RUN_CLAUDE_MODEL    overrides the plan's Claude model for both Claude lanes of this run (default: chains.json).
@@ -414,8 +416,8 @@ plan_model() { # plan_model claude|credit
 SEAT_MODEL="${AI_RUN_CLAUDE_MODEL:-$(plan_model claude)}" API_MODEL="${AI_RUN_CLAUDE_MODEL:-$(plan_model credit)}"
 CLAUDE_MODEL="$SEAT_MODEL"
 case "${AI_RUN_WORKER:-}" in
-  ""|codex|claude) ;;
-  *) echo "ai-run: AI_RUN_WORKER must be unset, codex or claude (got '$AI_RUN_WORKER')" >&2; exit 64 ;;
+  ""|codex|claude|agy) ;;
+  *) echo "ai-run: AI_RUN_WORKER must be unset, codex, claude or agy (got '$AI_RUN_WORKER')" >&2; exit 64 ;;
 esac
 # THE SEAT (header): the plan token, or the Mac's login for a job that needs Claude in Chrome or a claude.ai connector.
 case "${AI_RUN_SEAT:-}" in
@@ -1161,6 +1163,11 @@ claude_only_chain() {
 }
 if [ "$CREDIT_NOW" -eq 1 ] || [ "$TEST_LIMITED" -eq 1 ]; then CHAIN="credit"
 elif [ "$ROLE" = worker ] && [ "${AI_RUN_WORKER:-}" = claude ]; then CHAIN="$(claude_only_chain)"
+# AI_RUN_WORKER=agy (her words 19 Dec 2026: "goal #5 we will do using anitgravity as the primary worker and claude will
+# supervise"): the plan's Antigravity lanes only, in plan order; when they are out the run stops and waits, never a
+# silent fall to Claude, Codex or the credit (Claude supervises from outside the run).
+elif [ "$ROLE" = worker ] && [ "${AI_RUN_WORKER:-}" = agy ]; then CHAIN="$(printf '%s\n' $PLAN_LANES | grep -E '^agy:' | paste -sd' ' -)"
+  [ -n "$CHAIN" ] || { ENGINE=none; stop 75 NO_WORKER_LANE "AI_RUN_WORKER=agy but the model plan's worker kind has no Antigravity lane; the work waits."; }
 elif [ "$ROLE" = worker ] && [ -n "${AI_RUN_NO_CLAUDE_FALLBACK:-}" ]; then CHAIN="codex"
 elif [ "$ROLE" = brain ] && [ -n "${AI_RUN_CLAUDE_ARGS+set}${AI_RUN_BARE:-}${AI_RUN_NO_CREDIT:-}" ]; then CHAIN="$(claude_only_chain)"
 else CHAIN="$(printf '%s' "$PLAN_LANES" | sed -E 's#(^| )(claude|credit)/[^ ]+#\1\2#g')"; fi

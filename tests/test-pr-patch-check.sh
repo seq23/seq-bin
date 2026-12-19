@@ -51,6 +51,9 @@ XEOF
 denied "$out" && ok "a heredoc body with no line is still refused" || bad "heredoc without the line let through"
 out=$(hook "gh pr create --title t --body \"\$(cat \$T/body.md)\"" "$T/w")
 [ -z "$out" ] && ok "a body read from a file at run time is let through (land asks at merge)" || bad "run-time file body refused: $out"
+printf 'Body with no answer\n' > "$T/noline.md"
+out=$(BODYDIR="$T" hook "gh pr create --title t --body-file \$BODYDIR/noline.md" "$T/w")
+denied "$out" && ok "a \$VAR --body-file is really read: no line there is still refused" || bad "\$VAR body-file not read (let through unread)"
 out=$(hook "gh pr create --title t --body-file \$NO_SUCH_VAR_X/body.md" "$T/w")
 [ -z "$out" ] && ok "a --body-file path it cannot resolve is let through (land asks at merge)" || bad "unresolvable path refused: $out"
 out=$(hook "gh pr create --title t --body 'Patch or rebuild: <why a patch and not a rebuild> (#41)'" "$T/w")

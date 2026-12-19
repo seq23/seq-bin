@@ -1,0 +1,12 @@
+#!/bin/bash
+# journeys: walk a repo's customer journeys (journeys.json) in a real browser; --dead-ends also looks for pages
+# a customer cannot get out of. Run it from the repo root. Docs: journeys-lib/README.md.
+#   journeys [--base <site>=<url>]... [--only <id>] [--must-only] [--dead-ends [--strict]] [--out dir]
+# exit 0 all pass | 1 a journey failed / zero journeys / strict dead end / zero pages | 2 file missing, invalid, unsafe
+set -uo pipefail
+LIB="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)/journeys-lib"
+if [ ! -d "$LIB/node_modules/playwright" ]; then
+  echo "NAMED STOP [JOURNEYS_TOOL_NOT_INSTALLED] run: npm ci --prefix \"$LIB\" --no-audit --no-fund && npx --prefix \"$LIB\" playwright install chromium"
+  exit 2
+fi
+exec node "$LIB/journeys.mjs" "$@"

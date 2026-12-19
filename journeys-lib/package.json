@@ -1,0 +1,7 @@
+{
+  "name": "journeys-lib",
+  "private": true,
+  "type": "module",
+  "description": "Walks the customer journeys in a repo's journeys.json in a real browser, and the dead-end check. Run by the journeys tool and .github/workflows/journeys.yml.",
+  "dependencies": { "playwright": "1.62.1" }
+}

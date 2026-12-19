@@ -1,6 +1,6 @@
 ---
 name: launch-anything
-description: The one playbook for starting anything new, in the order the work happens. Use before the first file, page, prompt or job of a new site or app, a new agent or employee, a new program or idea inside an existing repo, or a new repo. One shared core, then a short branch for the kind of launch.
+description: The one playbook for starting anything new, in the order the work happens. Use before the first file, page, prompt or job of a new site or app (including one for a client or a rush), a new agent or employee, a new program or idea inside an existing repo, or a new repo. One shared core, then a short branch for the kind of launch.
 ---
 # Launch anything
 
@@ -40,6 +40,29 @@ thing lived in four skills, so each launch picked its own and some skipped the b
 - Brand first: `ship-ready/launch.md` (brain, real sources, search and blue-ocean decision, the one brand, design
   system, brand note), then 3 to 5 shipped examples for any screen that earns money or keeps people.
 - The repo branch below if it needs its own repo; the search-shape audit after any redesign lands.
+
+**A site or app for someone else, or a rush** (a client, a friend, a deadline; add it to "A new site or app" above)
+WHY: a card-design library went live with designs that were not links, so nobody could start a card from one, and nothing
+walked the page the way a customer does. The fix is a written must-have list that a browser walks on every change.
+- INTAKE INTERVIEW, day one, one sitting, from `templates/new-site/intake.md`. Answer from what already exists first (the
+  repo, the accounts, the owner's own words) and ask only what is blank, all in one message. It fixes: who owns every
+  account (domain, payments, email, hosting; the owner's name, never ours, and the owner pays, never an agent); how money
+  flows; the deadline and whether it is a rush; the must-have customer actions, each written into `journeys.json` as
+  `must: true`; what must never happen; who runs it day to day; the languages.
+- RUSH MODE (the owner says rush, or the deadline is days): no expert panel and no reviewer agents; the coordinator
+  hand-reviews each change and ships daily. A floor never relaxes, rush or not: every must journey passes in a real
+  browser; every form has a marked TEST submission; every money path is walked to its last step before the pay button
+  (never pressing it); the owner's runbook is written for the person who runs the site.
+- A not-built item is fine anywhere EXCEPT a step of a must journey: that blocks the launch. Everything else goes on
+  `phase2.md`, and the coordinator shows that list to the owner once, at launch, in plain words.
+- Before a review or a status marks something "already being fixed", check what that job actually builds: its
+  diff and its output, not its title.
+- The starter kit is copied from `templates/new-site/` in seq-bin: `journeys.json` (with the card-design journey as the
+  worked example), the caller workflow for the shared journeys check, the `Journeys:` line for the PR template, a
+  `RUNBOOK.md` skeleton, `intake.md` and `phase2.md`. The check also crawls for dead ends: a grid of cards that are not
+  links, a page that leads nowhere, a filter with nothing to choose.
+- AUTOPSY at the end, same week: what slowed us, what was missing from the kit; the answers go into the kit and this
+  branch, never only into a note.
 
 **A new agent or employee**
 - Role in one line, its goals with floors, and where it sits on the org chart (who it reports to, who it hands to).

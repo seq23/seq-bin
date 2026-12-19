@@ -1,0 +1,22 @@
+{
+  "_read_me": "The must-have list of this site. Each journey is ONE thing a customer comes here to do, written as steps a browser can walk. Written at intake (intake.md), walked on every PR by the journeys check. A journey with must:true that fails blocks launch; everything else goes on phase2.md. Delete this line and the worked example's steps you do not need; keep the shape.",
+  "sites": { "shop": "https://example.com" },
+  "buy_paths": ["/card-designs", "/start"],
+  "journeys": [
+    {
+      "id": "card-design",
+      "site": "shop",
+      "who": "A granddaughter on her phone, picking a card design for her grandmother's birthday",
+      "must": true,
+      "steps": [
+        { "go": "/card-designs" },
+        { "see": "Pick a design" },
+        { "tap": "Design 3" },
+        { "see": "Starting with design 3" },
+        { "fill": { "Recipient name": "Grandma" } },
+        { "select": { "Occasion": "Birthday" } },
+        { "stop_before": "Send my card" }
+      ]
+    }
+  ]
+}

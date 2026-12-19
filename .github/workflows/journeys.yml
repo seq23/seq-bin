@@ -1,0 +1,120 @@
+# journeys (her yes 19 Dec 2026, after the card-designs miss: 100 designs shipped that were not links).
+# ONE shared check that walks a repo's customer journeys (journeys.json) in a real browser on every PR, and
+# optionally the dead-end crawl. It never presses pay or send (a journey ends at `stop_before`) and holds no
+# secrets: it reads a preview URL or a local server, nothing else. Each repo calls it with a short caller:
+#
+#   name: journeys
+#   on: pull_request
+#   jobs:
+#     journeys:
+#       uses: seq23/seq-bin/.github/workflows/journeys.yml@v1
+#       with:
+#         # EITHER a preview url you built in an earlier job ...
+#         # base: "shop=https://pr-${{ github.event.number }}.example.workers.dev"
+#         # ... OR a command that serves the site from this checkout, and the url that answers when it is up
+#         server_command: "npm ci && npm run build && npx wrangler dev --port 8787"
+#         server_url: "http://localhost:8787"
+#         base: "shop=http://localhost:8787"
+#         dead_ends: true     # crawl for unlinked cards and dead pages: warnings
+#         strict: false       # true: an unlinked grid or a dead-end page fails the check
+#
+# Exit codes and named stops are in journeys-lib/README.md. The tool is checked out from this repo at `tool_ref`
+# (default v1, keep it equal to the tag in `uses:`). report.md, report.json and the failing step's screenshot are the
+# `journeys-report` artifact. Validation only: no deploy, no secrets (tests/validation-only.sh holds that).
+name: journeys
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: "path of the caller's journeys.json"
+        type: string
+        default: journeys.json
+      base:
+        description: "<site>=<url> the journeys run against (a preview url, or the local server's url); empty = the urls written in journeys.json"
+        type: string
+        default: ""
+      server_command:
+        description: "optional: a shell command that serves the site from the caller's checkout (it is left running in the background)"
+        type: string
+        default: ""
+      server_url:
+        description: "with server_command: the url that must answer before the walk starts (waits up to 120 s, then the check fails)"
+        type: string
+        default: ""
+      dead_ends:
+        description: "also run the dead-end crawl"
+        type: boolean
+        default: true
+      strict:
+        description: "with dead_ends: an unlinked card grid or a dead page fails the check (default: warnings)"
+        type: boolean
+        default: false
+      must_only:
+        description: "walk only the journeys marked must:true"
+        type: boolean
+        default: false
+      tool_ref:
+        description: "seq-bin ref the tool is read from (keep it equal to the tag in `uses:`)"
+        type: string
+        default: v1
+permissions:
+  contents: read
+jobs:
+  journeys:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: seq23/seq-bin
+          ref: ${{ inputs.tool_ref }}
+          path: .journeys-tool
+          sparse-checkout: journeys-lib
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Install the tool and its browser
+        run: |
+          set -euo pipefail
+          npm ci --prefix .journeys-tool/journeys-lib --no-audit --no-fund
+          npx --prefix .journeys-tool/journeys-lib playwright install --with-deps chromium
+      - name: Start the site (only with server_command)
+        if: inputs.server_command != ''
+        env:
+          SERVER_COMMAND: ${{ inputs.server_command }}
+          SERVER_URL: ${{ inputs.server_url }}
+        run: |
+          set -euo pipefail
+          [ -n "$SERVER_URL" ] || { echo "NAMED STOP [JOURNEYS_SERVER_URL_MISSING] server_command needs server_url (the url that answers when the site is up)"; exit 2; }
+          nohup bash -c "$SERVER_COMMAND" > server.log 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -fsS -o /dev/null --max-time 3 "$SERVER_URL"; then echo "site is up at $SERVER_URL"; exit 0; fi
+            sleep 2
+          done
+          echo "NAMED STOP [JOURNEYS_SERVER_DOWN] $SERVER_URL did not answer within 120 s; last lines of server.log:"; tail -20 server.log; exit 1
+      - name: Walk the journeys
+        env:
+          CONFIG: ${{ inputs.config }}
+          BASE: ${{ inputs.base }}
+          DEAD_ENDS: ${{ inputs.dead_ends }}
+          STRICT: ${{ inputs.strict }}
+          MUST_ONLY: ${{ inputs.must_only }}
+        run: |
+          set -euo pipefail
+          args=(--file "$CONFIG" --out journeys-out)
+          [ -z "$BASE" ] || args+=(--base "$BASE")
+          [ "$DEAD_ENDS" != true ] || args+=(--dead-ends)
+          [ "$STRICT" != true ] || args+=(--strict)
+          [ "$MUST_ONLY" != true ] || args+=(--must-only)
+          node .journeys-tool/journeys-lib/journeys.mjs "${args[@]}"
+      - name: Report in the job summary
+        if: always()
+        run: '[ ! -f journeys-out/report.md ] || cat journeys-out/report.md >> "$GITHUB_STEP_SUMMARY"'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: journeys-report
+          path: journeys-out
+          if-no-files-found: warn
+          retention-days: 5

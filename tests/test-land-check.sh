@@ -293,6 +293,15 @@ reset "Owner override: ship it now please (19 Dec 2026)"; echo "$CODE" > "$F/fil
 check "under her bypass it is still only a warning, never a stop" eval '! grep -qE "^  [0-9]+\. \[JOURNEYS_UNDECLARED\]" <<<"$OUT"'
 check "the template carries the two Journeys: lines land asks for" eval 'grep -q "land:JOURNEYS_UNDECLARED" "$HERE/pr-body-template.md" && grep -c "^Journeys:" "$HERE/pr-body-template.md" | grep -qx 2'
 
+echo "=== the starter kit's files are copied, never served: no review for templates/new-site/ (19 Dec 2026) ==="
+mkrepo barerepo   # a repo with NO screen on main yet, so a first screen would be a launch
+git -C "$W/barerepo" checkout -q main && git -C "$W/barerepo" rm -q -r src/client src/emails && git -C "$W/barerepo" commit -q -m "no screens" && git -C "$W/barerepo" push -q origin main && git -C "$W/barerepo" fetch -q origin
+git -C "$W/barerepo" checkout -q -B work && echo "more" >> "$W/barerepo/README.md" && git -C "$W/barerepo" commit -q -am "work" && git -C "$W/barerepo" push -q -f origin HEAD:refs/pull/7/head
+reset "$DOCS"; echo '[{"path": "templates/other/journeys.json"}, {"path": "templates/other/intake.md"}]' > "$F/files"; chk barerepo
+check "control: a first templates/ folder in a repo with no screen IS a launch and waits on a review" eval 'has "REVIEW_PASS_MISSING"'
+reset "$DOCS"; echo '[{"path": "templates/new-site/journeys.json"}, {"path": "templates/new-site/intake.md"}, {"path": "templates/new-site/phase2.md"}]' > "$F/files"; chk barerepo
+check "files under templates/new-site/ are no screen and no launch: no reviewer is asked for" eval '! has "REVIEW_REQUIRED" && ! has "REVIEW_PASS_MISSING" && ! has "LAUNCH_PASS_MISSING"'
+
 echo
 echo "test-land-check: $pass passed, $failn failed"
 [ "$failn" -eq 0 ]

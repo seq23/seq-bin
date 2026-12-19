@@ -2,6 +2,7 @@
   "_what": "What a person sees, per repo type. land's gates block reads this (and only this) to decide whether a PR needs a 'Ship-ready: PASS' line, and which added files mean something NEW goes public ('Launch-ready: PASS'). Patterns are POSIX ERE matched against repo-relative paths. A type applies when any path on origin/main matches its detect pattern; 'everywhere' applies to every repo. Decided 20 Nov 2026 from the layouts of every seq23 repo under ~/GitHub.",
   "exclude": [
     "(^|/)(tests?|__tests__|__snapshots__|e2e|playwright|fixtures|docs|\\.github|\\.githooks|reports|ARTIFACTS)/",
+    "^templates/new-site/",
     "\\.(test|spec|stories)\\.[cm]?[jt]sx?$",
     "(^|/)[A-Z][A-Z0-9_-]*\\.md$"
   ],

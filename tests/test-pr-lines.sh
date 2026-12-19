@@ -29,6 +29,9 @@ for line in 'EXPERT POV' 'CUSTOMER POV' 'ENTAILS' 'Review class'; do
   grep -v "^$line:" "$T/good.md" > "$T/no.md"; out=$(run "$T/no.md"); want 1 $? "no $line: refused"; has 'FIVE LINES: MISSING' "$out" "no $line names the miss"
 done
 grep -v '^| "i need' "$T/good.md" > "$T/noask.md"; out=$(run "$T/noask.md"); want 1 $? "no quoted row under Asked for: refused"; has 'her words in quotes' "$out" "it says what is missing"
+# meaning, not layout (her words 19 Dec 2026: "this all feels petty and stupid"): lower-case labels, a bullet row, a plain Asked for: line
+sed -e 's/^| "i need.*/- "i need to know the system handles it correctly" ✅/' -e 's/^EXPERT POV:/Expert POV:/' -e 's/^CUSTOMER POV:/Customer POV:/' -e 's/^ENTAILS:/Entails:/' "$T/good.md" > "$T/loose.md"; run "$T/loose.md" >/dev/null; want 0 $? "a bullet row and lower-case labels pass"
+grep -v '^| ' "$T/good.md" | sed 's/^## Asked for.*/Asked for: "i need to know the system handles it"/' > "$T/line.md"; run "$T/line.md" >/dev/null; want 0 $? "an Asked for: line with her words passes"
 sed 's/^| "i need.*/n\/a — a repeated failure from the lessons log/' "$T/good.md" > "$T/na.md"; run "$T/na.md" >/dev/null; want 0 $? "n/a with a 4+ word reason passes"
 sed 's/^EXPERT POV:.*/EXPERT POV: engineer/' "$T/good.md" > "$T/thin.md"; run "$T/thin.md" >/dev/null; want 1 $? "a thin EXPERT POV is refused"
 out=$(run "$ROOT/pr-body-template.md"); want 1 $? "the template pasted untouched passes nothing"; has '5 of the five lines missing' "$out" "every placeholder counts as missing"

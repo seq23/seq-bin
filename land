@@ -518,6 +518,10 @@ case "$NAME" in
   # `d1 migrations apply` from the laptop. The command here is the same full path by hand
   # (break-glass). No browser suite in the repo, so no E2E_WF. Added 2 Oct 2026.
   topbarz-voting)       DEPLOY="npm run deploy:production" ; SELF="" ;;
+  # Top Barz main site (seq23/topbarz-site, topbarz.com): Cloudflare Pages project topbarz-site, deployed by
+  # `npm run deploy` (check, then wrangler pages deploy public) inside the Boss OS vault for the Cloudflare token.
+  # Added 20 Dec 2026 when land refused topbarz-site #1.
+  topbarz-site)         DEPLOY='d="$PWD"; (cd "$HOME/GitHub/boss-os" && npm run --loglevel=error vault:run -- sh -c "cd \"$d\" && npm run deploy")' ; SELF="" ; SMOKE="https://www.topbarz.com/" ;;
   # Creator Studios (seq23/creator-studios): one codebase, one Worker per studio (studios/*.json).
   # .github/workflows/deploy.yml fires on a completed `check` run of a push to main (workflow_run)
   # and ships EVERY studio through `npm run deploy:all` (build once, each studio's D1 migrations,

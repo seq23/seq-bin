@@ -511,6 +511,9 @@ pr_pass() {
         say "  $ref: checks are $st (read with gh pr checks) — left open"
         continue ;;
     esac
+    # At startup the carried checks are evidence for the brief only. The
+    # current run has not audited the PR yet, so do not list it for hand review.
+    if [ "$round" = 0 ]; then continue; fi
     if has_land_route "$repo"; then
       printf '%s\t%s\t%s\t%s\n' "$repo" "$num" "$url" "$title" >> "$WAITING.tmp"
       say "  $ref: checks green (gh pr checks) — waiting for the hand read; the sweep never merges"

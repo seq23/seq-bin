@@ -2625,7 +2625,7 @@ Re-landing #$pr after land --batch reverted its batch ($3): the same change, one
   batch_bad "$rc"; batch_note "NOT RE-LANDED #$pr as PR #$npr (exit $rc: $(batch_stop_line "$log")); nothing says main is red; read $log"; return 1
 }
 batch_land() { # $@ the PRs of ONE planned batch, in landing order: merge them all, ONE run of main, ONE deploy
-  local pr merged="" shas="" head_pr="" QRC base vf log rc verdict sha stop="" pair ndrc cul=0 r
+  local pr merged="" shas="" head_pr="" QRC base vf log rc verdict sha stop="" pair ndrc cul=0 r landed log_dir
   say "batch: merging #$(echo "$*" | sed 's/ / #/g') together: one run of main, one deploy"
   queue_wait; QRC=$?
   if [ "$QRC" -ne 0 ]; then batch_bad "$QRC"; batch_note "NOT MERGED #$(echo "$*" | sed 's/ / #/g'): main's post-merge run $( [ "$QRC" -eq 75 ] && echo 'could not be read' || echo 'ran past its ceiling') (above); nothing was merged. Land them again."; return; fi
@@ -2655,7 +2655,15 @@ batch_land() { # $@ the PRs of ONE planned batch, in landing order: merge them a
       ( PR="$pr"; merged_dues; eng_due; say "LANDED — #$pr is merged in one batch with #$head_pr, main's run on the batch head is green, and the batch's one deploy carried it."; note_dues 0 ); ndrc=$?
       [ "$ndrc" -eq 0 ] || batch_bad "$ndrc"
     done
-    batch_note "landed: #$(echo "$merged" | sed 's/ / #/g') (one run of main, one deploy, through #$head_pr)"
+    landed="landed: #${merged// / #} (one run of main, one deploy, through #$head_pr)"
+    batch_note "$landed"
+    # The Outcome check counts completed multi-PR batches after the temp reports are gone.
+    if [[ "$merged" == *" "* ]]; then
+      log_dir="$HOME/Library/Logs/land"
+      if ! { mkdir -p "$log_dir" && printf '%s: %s\n' "$NAME" "$landed" >> "$log_dir/land.log"; }; then
+        batch_note "could not record the green batch in $log_dir/land.log"
+      fi
+    fi
     grep -qaF "LANDED — #$head_pr is merged" "$log" || batch_note "note: #$head_pr's own run was carried by a newer run of main (no LANDED line above); main is green, the deploy is that newer run's"
     return
   fi

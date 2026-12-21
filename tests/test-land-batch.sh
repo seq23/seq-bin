@@ -114,6 +114,7 @@ run_land() { # args... -> $OUT, $RC
 has() { grep -qF -- "$1" <<<"$OUT"; }
 merges() { tr '\n' ' ' < "$S/merges" 2>/dev/null | sed 's/ $//'; }
 childruns() { grep -vc -e '--gate-only' "$S/child.log" 2>/dev/null; }
+batch_log="$T/home/Library/Logs/land/land.log"
 
 # flags that make no sense with a batch are refused before anything runs
 reset_world; newpr 11 a.txt
@@ -132,11 +133,23 @@ run_land --batch 11 12 13 --reads="$LREADS"
 [ "$(childruns)" -eq 1 ] && grep -q '^13 ' "$S/child.log" && ok "ONE run of main and ONE deploy: a single land child, for the last merge" || bad "main-run children: $(childruns): $(cat "$S/child.log")"
 has "LANDED — #11 is merged in one batch with #13" && has "LANDED — #12 is merged in one batch with #13" && ok "each earlier PR gets its LANDED line" || bad "no LANDED lines for earlier PRs"
 [ "$(git -C "$T/origin.git" log --oneline main | wc -l | tr -d ' ')" -eq 4 ] && ok "no revert commit on a green batch" || bad "main has extra commits"
+if [ "$(grep -c "one run of main, one deploy" "$batch_log" 2>/dev/null)" = 1 ] &&
+  grep -qxF 'seq-bin: landed: #11 #12 #13 (one run of main, one deploy, through #13)' "$batch_log"; then
+  ok "the Outcome check counts the green batch once"
+else
+  bad "the Outcome check cannot find exactly one green batch"
+fi
 
 # 2. overlap: #22 shares a file with #21, so it lands in the second batch (two runs of main)
 reset_world; newpr 21 a.txt; newpr 22 a.txt b.txt; newpr 23 c.txt
 run_land --batch 21 22 23 --reads="$LREADS"
 [ "$RC" -eq 0 ] && [ "$(merges)" = "21 23 22" ] && [ "$(childruns)" -eq 2 ] && ok "overlapping PRs split: #21 #23 in batch 1, #22 in batch 2 (2 main runs)" || bad "overlap: rc $RC merges '$(merges)' runs $(childruns): $OUT"
+if [ "$(grep -c "one run of main, one deploy" "$batch_log" 2>/dev/null)" = 2 ] &&
+  grep -qxF 'seq-bin: landed: #21 #23 (one run of main, one deploy, through #23)' "$batch_log"; then
+  ok "only the multi-PR group adds a log entry"
+else
+  bad "the Outcome check did not count just the multi-PR group"
+fi
 
 # 3. one failing gate drops only that PR, names it, and the rest go on
 reset_world; newpr 31 a.txt; newpr 32 b.txt; newpr 33 c.txt; echo fail > "$S/gate-32"
@@ -185,6 +198,11 @@ git -C "$T/origin.git" cat-file -e main:a.txt 2>/dev/null && git -C "$T/origin.g
 reset_world; newpr 71 a.txt; newpr 72 b.txt; touch "$S/unsure"
 run_land --batch 71 72 --reads="$LREADS"
 has "UNSURE" && [ "$(merges)" = "71 72" ] && ! grep -q 'pr create' "$S/gh.log" && [ "$RC" -eq 75 ] && ok "a run that is neither green nor red reverts nothing and exits 75" || bad "unsure was acted on: rc $RC merges '$(merges)': $OUT"
+if [ -f "$batch_log" ] && ! grep -Eq '^seq-bin: landed: #(61|71) ' "$batch_log"; then
+  ok "red and unverified batches do not add green log entries"
+else
+  bad "the batch log is missing or counts a red or unverified batch"
+fi
 
 # 8. main's sha unreadable before the merge: nothing merged (a red main could not be undone)
 reset_world; newpr 81 a.txt; touch "$S/main-unreadable"

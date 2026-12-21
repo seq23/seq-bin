@@ -193,14 +193,16 @@ PY
 }
 # The newest comment on the PR, posted after $3 by this gh account, whose first line starts with $2.
 # stdout: "PASS|FAIL<TAB>url"; rc 1 none.
-verdict_comment() { # $1 owner/repo#pr  $2 marker  $3 ISO start time  $4 exact merge SHA for an earlier receipt
-  local repo="${1%#*}" pr="${1##*#}" me
+verdict_comment() { # $1 owner/repo#pr  $2 marker  $3 ISO start time (optional)  $4 engineering merge SHA
+  local repo="${1%#*}" pr="${1##*#}" sha="${4:-}" me
+  if [ "$2" = "Engineering check" ] && ! [[ "$sha" =~ ^[a-fA-F0-9]{6,40}$ ]]; then return 1; fi
   me="$(gh api user --jq .login 2>/dev/null)" || return 1
   gh api --paginate "repos/$repo/issues/$pr/comments" 2>/dev/null \
-    | jq -rs --arg me "$me" --arg since "$3" --arg m "$2" --arg sha "${4:-}" '
+    | jq -rs --arg me "$me" --arg since "$3" --arg m "$2" --arg sha "$sha" '
         add // [] | map(select(.user.login == $me))
-        | map(select(if $sha == "" then .created_at >= $since
-          else ((.body // "") | split("\n") | index("<!-- engineering-check merge: " + $sha + " -->")) != null end))
+        | map(select($since == "" or .created_at >= $since))
+        | map(select($sha == "" or
+          ((.body // "") | sub("\n+$"; "") | split("\n") | last) == ("<!-- engineering-check merge: " + $sha + " -->")))
         | map(. + {first: ((.body // "") | split("\n")[0] | gsub("^[#*> ]+"; ""))})
         | map(select(.first | ascii_downcase | startswith($m | ascii_downcase)))
         | last // empty
@@ -384,14 +386,14 @@ A real person filling this form may hit it now. Fix it today (her rule, 23 Nov 2
   fi
 done <<<"$LINES"
 
-save_engineering_verdict() { # key, PASS|FAIL<TAB>url
-  local key="$1" verdict="${2%%$'\t'*}" url="${2#*$'\t'}"
+save_engineering_verdict() { # key, PASS|FAIL<TAB>url, merge SHA
+  local key="$1" verdict="${2%%$'\t'*}" url="${2#*$'\t'}" sha="$3"
   if [ "$verdict" = PASS ]; then
     mark ENG-CHECK "$key" DONE "$url"
-    say "  PASS $key $url"
+    say "  PASS $key $url (engineering merge $sha)"
   else
     mark ENG-CHECK "$key" FAIL "$url"
-    say "  FAIL $key $url"
+    say "  FAIL $key $url (engineering merge $sha)"
     fails=$((fails + 1))
     fix_sheet "$key" "$url"
   fi
@@ -420,10 +422,10 @@ if [ -n "$ENG" ] && [ -z "$NOW_KEY" ] && take "eng-check-batch"; then
       list=""
       evidence_index=0
       while IFS=$'\t' read -r kind key sha rest; do
-        if [[ "$sha" =~ ^[a-fA-F0-9]{6,40}$ ]] && v="$(verdict_comment "$key" "Engineering check" "" "$sha")"; then
+        if v="$(verdict_comment "$key" "Engineering check" "" "$sha")"; then
           ran=$((ran + 1))
           say "  Reusing the engineering verdict for $key at $sha"
-          save_engineering_verdict "$key" "$v"
+          save_engineering_verdict "$key" "$v" "$sha"
           continue
         fi
         evidence_index=$((evidence_index + 1))
@@ -452,11 +454,11 @@ $list"
     if [ -z "$DRY" ]; then
       chunk_verdicts=0
       while IFS=$'\t' read -r kind key sha rest; do
-        if v="$(verdict_comment "$key" "Engineering check" "$start")"; then
+        if v="$(verdict_comment "$key" "Engineering check" "$start" "$sha")"; then
           chunk_verdicts=$((chunk_verdicts + 1))
-          save_engineering_verdict "$key" "$v"
+          save_engineering_verdict "$key" "$v" "$sha"
         else
-          unproved=$((unproved + 1)); say "  NO VERDICT: no 'Engineering check:' comment on $key after the run; the line stays DUE"
+          unproved=$((unproved + 1)); say "  NO VERDICT: no 'Engineering check:' receipt for $key at $sha after the run; the line stays DUE"
         fi
       done <<<"$review_chunk"
       rm -rf -- "$ENG_EVIDENCE"; ENG_EVIDENCE=""

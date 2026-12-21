@@ -166,7 +166,7 @@ def partner_brief(data):
         value = data[key]
         if not isinstance(value, str) or not value.strip() or len(value) > 240 or clean(value) != value.strip():
             raise ValueError
-        if re.search(r"https?://|\b(?:wc|subrun|eml)_[\w-]+", value, re.I):
+        if EMAIL.search(value) or re.search(r"https?://|\b(?:wc|subrun|eml)_[\w-]+", value, re.I):
             raise ValueError
     if not re.fullmatch(r"(?:src|scripts|tests)/[\w./-]+", data["component"]) or ".." in data["component"].split("/"):
         raise ValueError

@@ -8,6 +8,9 @@ mkdir -p "$d/GitHub/west-peek-os/scripts/vault" "$d/state" "$d/lock"; echo "prom
 cat > "$d/ai-run" <<'FAKE'
 #!/usr/bin/env bash
 env > "$(dirname "$0")/env.seen"
+cat > "$(dirname "$0")/state/tail.engineering.json" <<'JSON'
+[{"component":"src/intake.ts","observed":"An empty input creates a duplicate card.","expected":"Skip empty inputs.","proof":"Run the empty fixture."}]
+JSON
 FAKE
 chmod +x "$d/ai-run"
 # A fake West Peek vault: runs the command after `run --` with the plan token (or none).
@@ -19,4 +22,6 @@ FAKE
 HOME="$d" bash "$here/scooter-watch-run-fix.sh" "$d/prompt" "$d/state/tail.log" "$d/lock" "$d/ai-run" "" "" >/dev/null 2>&1
 [ -f "$d/env.seen" ] || { echo "FAIL: the wrapper never launched the agent"; exit 1; }
 grep -qx 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1' "$d/env.seen" || { echo "FAIL: the tail agent runs with background tasks on"; fail=1; }
+grep -q 'West Peek engineering handoff accepted' "$d/state/report.log" || { echo "FAIL: the tail did not queue its engineering brief"; fail=1; }
+[ "$(find "$d/Library/Logs/night-repair/partner-queue" -name '*.md' | wc -l | tr -d ' ')" = 1 ] || { echo "FAIL: expected one queued engineering brief"; fail=1; }
 [ $fail = 0 ] && echo "test-scooter-watch-foreground: OK (background tasks off)"; exit $fail

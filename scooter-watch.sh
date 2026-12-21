@@ -29,9 +29,9 @@
 # 2 h watchdog cap in scooter-watch-watchdog.sh). Scope = every work_card the email opened or
 # steered, whichever employee owns it (Porter, Percy, Walker, ...). A genuine partner-decision
 # wait is correct; friction (erroring, retrying without progress, re-asking for something already
-# given, a "Blocked" email for an infrastructure wait, a repo the OS refused) is fixed at the root
-# in west-peek-os, landed through ~/bin/land, logged in state/fix-log.md, and filed as ONE GitHub
-# issue per friction fixed (label partner-tail). The agent ends by writing state/report-<stamp>.txt.
+# given, a "Blocked" email for an infrastructure wait, a repo the OS refused) is diagnosed here.
+# Engineering work goes to the repair runner as code-only evidence. The tail owns the card and
+# ends by writing state/report-<stamp>.txt.
 #
 # REPORTS: one email per event when the agent finishes (or is killed), plus a Monday 08:00 CT
 # digest (scooter-watch-digest.sh, its own launchd job) — both from os@westpeek.ventures to
@@ -338,6 +338,7 @@ elif [ "$PENDING_COUNT" -gt 0 ]; then
   SUBJECT_LINE="$(printf '%s\n' "$PENDING" | awk -F'\t' '{print $4}' | paste -sd ';' - | sed 's/;/; /g')"
   SENDER_LINE="$(printf '%s\n' "$PENDING" | awk -F'\t' '{print $3}' | sort -u | paste -sd ',' - | sed 's/,/, /g')"
   echo "[watch] dispatching a tail for $PENDING_COUNT email(s) from $SENDER_LINE: $SUBJECT_LINE"
+  ENGINEERING_FILE="${TAIL_LOG%.log}.engineering.json"
 
   if ! ISSUE_ROWS="$(gh issue list --repo seq23/west-peek-os --label partner-tail --state open --limit 1000 --json number,title 2>/dev/null)" \
     || ! ISSUE_INDEX="$(printf '%s' "$ISSUE_ROWS" | python3 -B "$(dirname "$0")/job-evidence.py" tail-issues 2>/dev/null)"; then
@@ -348,8 +349,8 @@ elif [ "$PENDING_COUNT" -gt 0 ]; then
   cat > "$PROMPT_FILE" <<PROMPT
 You are the partner tail for the West Peek OS. A partner ($SENDER_LINE) just emailed the OS
 mailbox ($OS_MAILBOX). $PENDING_COUNT event(s). Rows whose "from" starts with "OS " are follow-through events, not emails:
-that card failed, blocked as tried-and-could-not-finish, or stalled 24h+. Root-cause it, fix at source, and
-see THAT card through to DONE (re-run it after the fix), not just diagnose it:
+that card failed, blocked as tried-and-could-not-finish, or stalled 24h+. Own the partner follow-through.
+Resolve operational problems you can verify now. Hand code repairs to the repair runner:
 $EVENT_LINES
 
 Repo: $REPO (production D1: west-peek-os-db, env production). Query it read-only with
@@ -363,9 +364,9 @@ Walker, Wren, ...):
   3. work_card rows created or updated within 10 minutes of each received_at whose title, body,
      requested_by_email, secondary_partner_email or cc_emails mention the partner;
   4. any card those cards handed off to (assigned_from_card_id, work_card_hand_off).
-Tail them: re-query state every couple of minutes; read work_card_note, work_card_instruction,
-work_card_hand_off, work_card_notice and the outbound email_thread rows for each. You have up to
-2 hours in total for diagnosis and fix; use it when a real fix needs it, never pad idle tailing.
+Read the current notes, instructions, handoffs, notices and outbound thread for the cards in scope.
+If a card or deployment is still running, record the current result in your report and finish.
+The recurring tail will see subsequent card events. Do not poll jobs, GitHub checks or deployments.
 
 CORRECT (leave alone): a card BLOCKED on block_who = a partner waiting for HIS/HER decision,
 answer or approval; preview-before-landing (preview_first, approval gates); a plan waiting on
@@ -396,40 +397,35 @@ followed by a corrected one (9 Oct 2026: a change list cut at 1,000 chars produc
 CLAIMED subscription_seat_run to status 'ABANDONED' with a resolution that names the bad input
 (the Mac's claimer stops the job at its next progress ping, logged as "no longer ours"); (2) fix
 the input on the card (block_answer, rebuilt_for, the brief) from the stored inbound message;
-(3) fix the cause in the repo as below; (4) queue ONE rebuild. Exactly one preview email reaches
+(3) hand any code defect to the repair runner as below; (4) queue ONE rebuild after the root cause is resolved.
+Exactly one preview email reaches
 the partner for that reply. Record the stopped run id in the fix-log entry.
 
 TAKEN OVER MEANS STOP (her rule, 15 Nov 2026: "always take it over"). When Sequoia talks to a session about a
 card, that session takes it over with developer-takeover.mjs, and the card's held_reason then starts
-"A developer is doing this by hand". Re-read it before EVERY build you queue, card you change, PR you land
-or email you send:
+"A developer is doing this by hand". Re-read it before EVERY build you queue, card you change,
+engineering handoff you write or email you send:
   node scripts/vault/vault.mjs run -- npx wrangler d1 execute west-peek-os-db --remote --env production --json --command "SELECT held_reason FROM work_card WHERE id = '<card>'"
-If it reads that way, stop right there. Commit and push what you have, write your report saying what you
-did and what you left undone, and exit. Never work a taken-over card alongside the developer.
+If it reads that way, stop right there for that card. Report what you saw and leave the card and its work
+with the developer.
 
 KNOWN FRICTION FIRST: open issues labelled partner-tail are friction already found and not yet fixed
 (a tail killed at its cap, or a session that saw it). The runner read the open issue index:
 $ISSUE_INDEX
 Open each issue that may apply with gh issue view <number> --repo seq23/west-peek-os. Read its body before deciding.
-Fix each one that is on the path this work took, and close it with the PR link.
+Use existing issues to avoid duplicate diagnosis. After independently confirming an older issue's deployed fix,
+close it with gh issue close <n> and the public PR link.
 
-YOUR OWN WORKTREE, ALWAYS: $REPO is the checkout the Mac's job runners execute, and they update only
-while it sits on main (13 Nov 2026: left on a side branch, the Mac ran 30 Oct code for two weeks, 42
-fixes behind). Never switch its branch and never commit in it. Make changes in
-  git -C $REPO worktree add $HOME_DIR/GitHub/.wt-tail-$STAMP -b tail-$STAMP origin/main
-and remove that worktree when your PR has landed.
-
-PATCH TWICE -> REBUILD (her ruling 19 Nov 2026): before any fix, 'git log -L'/'git log -S' the code.
-If it was fixed before for the same kind of problem (e.g. another phrase the keywords misread), do not
-add another patch: replace that design (meaning is read by the first read, never by keywords), and ask
-"built from scratch today, would it look like this?" (~/.claude/skills/ship-ready/engineering.md).
-Fix there per the decide-and-fix and strengthen-tests-never-weaken rules: root-cause, fix at
-source, never weaken or skip a test or validator, guard it with a test, open a PR, then
-'gh pr checks <pr>' yourself and land it with '$HOME_DIR/bin/land <pr>' (watch main to a
-terminal state; never take any agent's word for green). Do not run the full e2e suites locally
-unless your change touches what they cover. Another session may be working in this repo: check
-'git status', 'git branch -a' and open PRs for a sibling fix before building one, and never
-reset or discard anything you did not write.
+ENGINEERING HANDOFF: inspect the public source read-only to name the component. Do not edit the repo,
+open a worktree, push, open a PR, build, merge or deploy from the partner session. For a confirmed
+code defect, write $ENGINEERING_FILE as a JSON array, one object per distinct defect:
+  [{"component":"src/path/to/file.ts","observed":"code behavior seen with synthetic input",
+    "expected":"expected code behavior","proof":"a local test scenario using synthetic input"}]
+Use only code facts reproducible without partner messages, production data or credentials.
+Include no names, addresses, message or work-card IDs, subjects, URLs, raw logs or copied partner text.
+Keep each field to one short line. If a defect cannot be described this way, report why it needs
+private review and leave the file unwritten for that defect. The wrapper validates and queues the
+handoff. A queued repair is still open. Keep the original card and existing approval flow in place.
 
 RECORD, for every event (fixed or not):
   a. APPEND one dated entry to $FIXLOG (never overwrite earlier entries), under 150 words:
@@ -439,16 +435,12 @@ RECORD, for every event (fixed or not):
      - **Friction:** <what, or "none — correctly waiting on the partner" / "none — done">
      - **Fix:** <PR link and what changed, or "none needed"> — CONFIRMED or SUSPECTED
      - **Issue:** <west-peek-os issue URL per friction fixed, or "none">
-  b. For EACH friction you fixed, open ONE GitHub issue:
-     gh issue create --repo seq23/west-peek-os --label partner-tail --title "[partner-tail] <friction in one line>" --body "<what the partner asked, what the OS did, root cause, fix PR, CONFIRMED/SUSPECTED>"
-     (create the label first if missing: gh label create partner-tail --repo seq23/west-peek-os --color 7057ff --description "Friction found by the partner tail" --force)
-     and reference the issue URL from the fix-log entry. The issue is the record, and the open list is
-     what is still broken: CLOSE it (gh issue close <n> --comment "<PR link, merge sha, CONFIRMED>") the
-     moment its fix is deployed. Leave open only friction that is not fixed, saying what is left.
+  b. For engineering, record the handoff in the private fix log. Use a public issue link only if
+     one already exists. Do not publish partner details.
   c. FINISH by writing a plain-text report of at most 25 lines to $REPORT_FILE — it is emailed to
      Sequoia as-is. First line: the partner's subject(s). Then: what was asked, what the OS did
-     (employee, card ids, final state), friction found, fixes landed (PR links), issues filed,
-     and one line "FRICTION_FIXED: <n>" (0 if nothing was broken). No markdown tables.
+     (employee, card ids, final state), friction resolved and repairs still open,
+     and one line "FRICTION_FIXED: <n>" counting only verified fixes. No markdown tables.
 PROMPT
 
   mkdir -p "$FIXLOCK"

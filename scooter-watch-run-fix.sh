@@ -41,6 +41,18 @@ fi
 unset WP_TOKEN
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) agent exited rc=$RC log=$TAIL_LOG" >> "$REPORT_LOG"
 
+ENGINEERING_FILE="${TAIL_LOG%.log}.engineering.json"
+ENGINEERING_REPORT=""
+if [ "$RC" -eq 0 ] && [ -f "$ENGINEERING_FILE" ]; then
+  if HANDOFF="$( "$(dirname "$0")/night-repair" enqueue-partner "$ENGINEERING_FILE" )"; then
+    printf '%s\n' "$HANDOFF" >> "$REPORT_LOG"
+    ENGINEERING_REPORT="Engineering: code repair queued for the overnight batch. The original card stays open for follow-through."
+  else
+    printf '%s\n' "$HANDOFF" >> "$REPORT_LOG"
+    ENGINEERING_REPORT="Engineering: the repair handoff could not be accepted. The original card still needs follow-through."
+  fi
+fi
+
 CODEX_WAIT="$STATE_DIR/codex-wait"
 if [ "$RC" -eq 69 ] || [ "$RC" -eq 75 ] || [ "$RC" -eq 76 ] || [ "$RC" -eq 78 ]; then
   STOPLINE="$(grep -o 'NAMED STOP \[[A-Z_]*\].*' "$TAIL_LOG" | tail -1)"
@@ -93,6 +105,9 @@ if [ -n "$REPORT_FILE" ]; then
       echo "Tail log: $TAIL_LOG"
       echo "FRICTION_FIXED: 0"
     } > "$REPORT_FILE"
+  fi
+  if [ -n "$ENGINEERING_REPORT" ]; then
+    printf '\n%s\n' "$ENGINEERING_REPORT" >> "$REPORT_FILE"
   fi
   N="$(grep -oE '^FRICTION_FIXED: *[0-9]+' "$REPORT_FILE" | tail -1 | grep -oE '[0-9]+' || true)"
   SUBJ="Partner tail: ${SUBJECT:-partner email} — ${N:-0} fixed"

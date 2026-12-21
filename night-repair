@@ -587,6 +587,8 @@ class Repair:
         if r.returncode == 2:
             return "checks"
         if r.returncode != 1:
+            if e.get("night") != night_of(now()) and line.startswith("couldn't check: no checks reported on "):
+                return self.put("held", "GitHub still reports no checks on this PR; it needs a hand review")
             raise Unread("the checks of %s#%s: %s" % (self.repo, e["number"], line or "no answer"))
         if e.get("rounds", 0) >= 1:
             return self.put("red", "its checks still fail after a second try: " + line)

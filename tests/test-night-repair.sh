@@ -65,7 +65,7 @@ SH
 cat > "$W/bin/ci-status" <<'SH'
 #!/bin/bash
 m="$(cat "$FAKE/ci" 2>/dev/null || echo 0)"
-case "$m" in 0) echo "3/3 green" ;; 1) echo "first red: test" ;; 2) echo "pending" ;; *) echo "couldn't check: no checks" ;; esac; exit "$m"
+case "$m" in 0) echo "3/3 green" ;; 1) echo "first red: test" ;; 2) echo "pending" ;; *) cat "$FAKE/ci-detail" 2>/dev/null || echo "couldn't check: no checks" ;; esac; exit "$m"
 SH
 cat > "$W/bin/audit" <<'SH'
 #!/bin/bash
@@ -161,6 +161,10 @@ check "pending prior checks hold the next batch" eval 'workers 3 && has "prior P
 echo 0 > "$FAKE/ci"; night $NEXT
 check "once the prior results are verified, the next repair starts" eval 'workers 4 && state livefix-shop-1 ready && state livefix-shop-4 ready'
 one; echo 75 > "$FAKE/ci"; night; check "checks nobody can read: couldn't check, never fixed" eval 'rc 2 && has "0 fixed tonight" && has "1 couldn"'
+one; echo 75 > "$FAKE/ci"; echo "couldn't check: no checks reported on seq23/shop#901" > "$FAKE/ci-detail"; night
+check "a new PR gets until the next batch for checks to appear" state livefix-shop-1 checks
+night $NEXT
+check "a PR with verified missing checks stays open for hand review without blocking the queue" eval 'workers 1 && state livefix-shop-1 held && has "GitHub still reports no checks"'
 one; echo weak > "$FAKE/audit"; night; check "green but a weakened test: held, never fixed" eval 'state livefix-shop-1 held && has "0 fixed tonight"'
 one; echo mute > "$FAKE/audit"; night; check "an audit that never named the PR is not a pass" eval 'rc 2 && has "0 fixed tonight"'
 

@@ -583,7 +583,8 @@ list() {
   else say "the notice record $STATE could not be written: the day watch may banner these PRs again today"; fi
   echo "OUTPUT whats-broken list: $nrepos repos read, $nred red mains, $(grep -c . "$dir/prs.tsv") stuck PRs, $nwait waiting for the hand read, $unk couldn't check"
   [ "$hrc" -eq 0 ] || exit 4
-  [ "$unk" -eq 0 ] && [ "$REPAIRS_RC" -eq 0 ] || exit 2
+  # The reason is said, last: without it the morning email quoted an old night's stop from further up this log (21 Dec 2026).
+  [ "$unk" -eq 0 ] && [ "$REPAIRS_RC" -eq 0 ] || { say "NAMED STOP [LIST_PARTIAL] the list is written, but last night's check or repairs did not get through everything; the rest go again tonight"; exit 2; }
   exit 0
 }
 

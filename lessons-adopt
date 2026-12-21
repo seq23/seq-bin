@@ -277,12 +277,20 @@ Last line of your answer, exactly: CHECK-RAN: <the command that runs the new che
                 [GIT, "-C", wt, "commit", "-q", "-m", f"lessons-adopt: {t['name']}"[:72]],
                 [GIT, "-C", wt, "push", "-q", "-u", "origin", branch]):
         r = run(cmd, timeout=180)
-        if r.returncode: drop(); return None, f"{' '.join(cmd[3:5])} failed: {(r.stderr or r.stdout).strip()[:160]}"
+        if r.returncode: drop(); return None, f"{' '.join(cmd[3:5])} failed: {git_said(r.stderr or r.stdout)}"
     pr = run([GH, "pr", "create", "-R", f"seq23/{repo}", "--head", branch, "--base", "main",
               "--title", f"{t['name']} (lessons-adopt)"[:100], "--body-file", bf], timeout=120)
     url = (re.findall(r"https://github\.com/\S+/pull/\d+", pr.stdout) or [""])[-1]
     if pr.returncode or not url: return None, f"pushed {branch} but gh pr create failed: {(pr.stderr or pr.stdout).strip()[:160]}"
     return url, ""
+
+
+def git_said(text):
+    """The line where git names the failure. Its hints come first, so the first 160 letters hid the reason for a week
+    (21 Dec 2026: an old branch named `lessons-adopt` blocked every `lessons-adopt/<theme>` push)."""
+    lines = [l.strip() for l in str(text).splitlines() if l.strip()]
+    named = [l for l in lines if re.search(r"error:|fatal:|! \[|cannot lock ref", l)]
+    return "; ".join(named or lines[-2:])[:240]
 
 
 def decided(t, url):

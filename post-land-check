@@ -336,7 +336,7 @@ lessons_on_exit() {
   notice "outcome:seq23/seq-bin#${LESSONS_PR:-237}:not-checked:$day" "seq-bin #${LESSONS_PR:-237} nightly lessons pass for $day: NOT CHECKED — it did not finish (exit $rc), so that day's failures and her corrections have no drafted check lines yet; the 05:00 lessons-adopt run tries the day again; look: ~/Work/tasks/lessons/$day.md" || true
 }
 ENG_EVIDENCE=""
-trap 'CHECK_RC=$?; [ -z "$ENG_EVIDENCE" ] || rm -rf -- "$ENG_EVIDENCE"; provenance_census; for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; lessons_on_exit; start_night_repair "$CHECK_RC"' EXIT
+trap 'CHECK_RC=$?; [ -z "$ENG_EVIDENCE" ] || rm -rf -- "$ENG_EVIDENCE"; provenance_census; for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; lessons_on_exit; start_night_repair "$CHECK_RC"; [ -z "${STOP_LINE:-}" ] || say "$STOP_LINE"' EXIT   # said last again: the morning list reads the end of this log for the reason
 
 # The fixes earlier FAILs still owe, before any new check (and on nights with nothing due).
 if [ -z "$NOW_KEY$SAME_KEY" ] && [ -z "$DRY" ]; then
@@ -856,5 +856,9 @@ if [ -z "$DRY" ] && [ -z "$NOW_KEY" ] && [ -z "$SAME_KEY" ] && [ -z "$OUTCOMES_O
   "$HOME/bin/skills-mac" --update || notify "Post-land check: skills-mac could not rebuild the Mac's shared skills; see ~/Library/Logs/post-land-check.log"
 fi
 [ "$fails" -eq 0 ] || notify "Post-land check: $fails FAIL(s); each is marked FAIL in ~/Work/tasks/post-land-checks.md and has a fix sheet in ~/Work/tasks"
-if [ "$unproved" -gt 0 ]; then notify "Post-land check: $unproved line(s) got no verdict and stay DUE"; exit 1; fi
+if [ "$unproved" -gt 0 ]; then
+  notify "Post-land check: $unproved line(s) got no verdict and stay DUE"
+  STOP_LINE="NAMED STOP [NO_VERDICT] $unproved landed change(s) could not be judged, so none of them is called working or broken"
+  exit 1
+fi
 exit "$SYNC_BAD"

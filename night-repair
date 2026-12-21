@@ -122,7 +122,9 @@ def call(cmd, cwd=None, timeout=120, stdin=None):
 def must(cmd, cwd=None, timeout=120, stdin=None):
     r = call(cmd, cwd, timeout, stdin)
     if r.returncode != 0:
-        raise Unread("%s: %s" % (" ".join(cmd[:3]), clean((r.stderr or r.stdout or "no answer")[-400:], 300)))   # the end: git prints hints first, the real error last
+        said = (r.stderr or r.stdout or "no answer").splitlines()
+        named = [l for l in said if re.search(r"error:|fatal:|! \[|cannot lock ref", l)]   # git prints hints first; the reason is on these lines
+        raise Unread("%s: %s" % ("git push" if "push" in cmd else " ".join(cmd[:3]), clean(" ".join(named) or "\n".join(said)[-400:], 300)))
     return r.stdout
 
 
@@ -490,7 +492,7 @@ class Repair:
                            stdin=body).strip().split("\n")[-1]
                 number = int(url.rstrip("/").split("/")[-1])
         except (Unread, ValueError) as e:
-            return self.put("unsent", "the fix is ready here but its PR could not be opened (%s); the next run tries again" % clean(e, 160), **kept)
+            return self.put("unsent", "the fix is ready here but its PR could not be opened (%s); the next run tries again" % clean(e, 240), **kept)
         return self.put("checks", summary, number=number, url=url, opened=self.entry().get("opened") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **kept)
 
     def settle(self, wait, may_work):
@@ -625,7 +627,7 @@ def run(args):
 
     def unread(slug, e):
         say("couldn't check %s: %s" % (slug, e))
-        rec["unread"] = [x for x in rec["unread"] if not x.startswith(slug + ":")] + ["%s: %s" % (slug, clean(e, 160))]
+        rec["unread"] = [x for x in rec["unread"] if not x.startswith(slug + ":")] + ["%s: %s" % (slug, clean(e, 240))]
 
     def settle_all(wait):
         for n in mine:

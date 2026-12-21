@@ -187,7 +187,7 @@ async function main() {
   const state = readState();
   const posts = [], log = [];
   const { read, skipped, seen } = checkUnsaved(state, posts, log);
-  if (read === 0) throw stop("NOTHING_CHECKED", 2, "no checkout could be read (~/bin, ~/GitHub/*, ~/.boss-os/runtime, ~/aplayer-mode); nothing was posted.");
+  if (read === 0) throw stop("NOTHING_CHECKED", 2, "no checkout could be read (~/bin, ~/GitHub/*, ~/.boss-os/runtime, ~/GitHub/aplayer-mode); nothing was posted.");
   checkBackup(posts, log);
   const rulesCode = checkRules(state, posts, log);
   checkRcloneClient(posts, log);

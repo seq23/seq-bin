@@ -173,5 +173,16 @@ check "--dry-run sorts and reports but opens, pushes and logs nothing" \
 check "a bad argument is a usage error" eval '[ "$(la --days 0)" = 64 ] && [ "$(la --frob)" = 64 ]'
 check "--days 14 reads and backfills two weeks" eval 'fixture "$THEMES"; la --days 14 --dry-run >/dev/null; [ "$(n "$S/lp-calls")" = 8 ] && head -1 "$S/lp-calls" | grep -q "^2026-11-20 max=18"'
 
+check "a refused push names git's own reason, not its hints" python3 - "$LA" <<'PY'
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("lessons_adopt", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("lessons_adopt", loader)); loader.exec_module(m)
+hint = "remote: \nremote: Create a pull request for 'lessons-adopt/x' on GitHub by visiting:\nremote:      https://github.com/x\n"
+said = m.git_said(hint + " ! [remote rejected] lessons-adopt/x -> lessons-adopt/x (cannot lock ref: 'refs/heads/lessons-adopt' exists)\nerror: failed to push some refs")
+assert said.startswith("! [remote rejected]") and "Create a pull request" not in said, said
+assert m.git_said("plain words") == "plain words"
+PY
+
 echo "lessons-adopt: $passes ok, $fails failed"
 [ "$passes" -gt 0 ] && [ "$fails" -eq 0 ]

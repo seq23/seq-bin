@@ -298,6 +298,7 @@ echo "=== the night repairs come first in the 06:25 list (13 Dec 2026) ==="
 reset; echo "- **Night repairs: 3 problems open, 1 fixed overnight, 1 waiting for the hand read, 2 still broken.**" > "$F/repairs"; night; list
 check "they are the first line under the heading" eval 'sed -n 2p "$W/lout" | grep -c "1 fixed overnight" >/dev/null'
 echo 2 > "$F/repairs-rc"; list; check "a repair pass that could not read everything: exit 2, never all read" [ "$LRC" -eq 2 ]
+check "…and its reason is the last stop said, never an older night's" eval 'grep "NAMED STOP" "$W/lout" | tail -1 | grep -q "LIST_PARTIAL"'
 AT=$((NIGHT + 60 * 3600)) list; check "they are printed even when the night pass itself was not read" eval '[ "$LRC" -eq 3 ] && lhas "1 fixed overnight" && lhas "NOT READ"'
 reset; : > "$F/repairs"; night; list; check "no word from the repair pass: NOT READ, never silence" eval '[ "$LRC" -eq 2 ] && lhas "Night repairs: NOT READ"'
 

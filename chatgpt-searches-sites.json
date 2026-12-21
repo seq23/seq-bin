@@ -11,14 +11,14 @@
     {
       "id": "dentistryguides", "label": "Dentistry guide (Industry Guides)", "night": 1,
       "about": "city guides that help people find and compare dentists and dental care (implants, root canals, emergency dentists) and request to hear from a provider",
-      "brain": "spry", "brain_headings": ["Industry Guides"],
+      "brain": "spry-growth", "brain_headings": ["Industry Guides"],
       "domains": ["dentistryguides.com", "theindustryguides.com"], "names": ["Dentistry Guides", "The Industry Guides"],
       "seeds": { "repo": "seq23/local-guides-citation-velocity", "config": "search-loop.config.json" }
     },
     {
       "id": "dream-wedding", "label": "Dream Wedding", "night": 2,
       "about": "free wedding planning tools and a planning app: a dated wedding checklist, budget spreadsheet, seating chart maker and day-of timeline, plus paid planning kits",
-      "brain": "spry", "brain_headings": ["Dream Wedding"],
+      "brain": "dream-wedding", "brain_headings": ["Dream Wedding"],
       "domains": ["weddingchecklistpdf.com", "weddingbudgetspreadsheet.com", "weddingseatingchartmaker.com", "weddingtimelinetemplate.com"],
       "names": ["Dream Wedding", "Dream Wedding Builder"],
       "seeds": { "repo": "seq23/dream-wedding-builder", "config": "search-loop.config.json" }
@@ -26,21 +26,21 @@
     {
       "id": "theaccidentguides", "label": "Accident guide (Industry Guides)", "night": 2,
       "about": "guides for accident victims on what to do after a car or injury accident and how to find a personal injury lawyer (research, not legal advice; never endorses a lawyer)",
-      "brain": "spry", "brain_headings": ["Industry Guides"],
+      "brain": "spry-growth", "brain_headings": ["Industry Guides"],
       "domains": ["theaccidentguides.com", "theindustryguides.com"], "names": ["The Accident Guides", "The Industry Guides"],
       "seeds": { "repo": "seq23/local-guides-citation-velocity", "config": "search-loop.config.json" }
     },
     {
       "id": "approvalprep", "label": "ApprovalPrep", "night": 3,
       "about": "credit and approval preparation: credit dispute letters, debt validation letters and checklists for people getting ready for a rental application, car loan or mortgage, with no subscription",
-      "brain": "spry", "brain_headings": ["ApprovalPrep"],
+      "brain": "approvalprep", "brain_headings": ["ApprovalPrep"],
       "domains": ["approvalprep.com"], "names": ["ApprovalPrep", "Approval Prep"],
       "seeds": { "repo": "seq23/approvalprep", "config": "search-loop.config.json" }
     },
     {
       "id": "neuroevalguides", "label": "Neuro evaluation guide (Industry Guides)", "night": 3,
       "about": "city guides to ADHD, autism and neuropsychological evaluations for adults and children, therapy first, and how to find a provider",
-      "brain": "spry", "brain_headings": ["Industry Guides"],
+      "brain": "spry-growth", "brain_headings": ["Industry Guides"],
       "domains": ["neuroevalguides.com", "theindustryguides.com"], "names": ["Neuro Eval Guides", "The Industry Guides"],
       "seeds": { "repo": "seq23/local-guides-citation-velocity", "config": "search-loop.config.json" }
     },
@@ -55,7 +55,7 @@
     {
       "id": "hormonesivhair", "label": "Hormones, IV and hair guide (Industry Guides)", "night": 4,
       "about": "city guides to hormone therapy, testosterone replacement, IV therapy and hair restoration clinics, and how to compare providers",
-      "brain": "spry", "brain_headings": ["Industry Guides"],
+      "brain": "spry-growth", "brain_headings": ["Industry Guides"],
       "domains": ["hormonesivhair.com", "theindustryguides.com"], "names": ["Hormones IV Hair", "The Industry Guides"],
       "seeds": { "repo": "seq23/local-guides-citation-velocity", "config": "search-loop.config.json" }
     },
@@ -69,7 +69,7 @@
     {
       "id": "memphisseniorcarehomes", "label": "Memphis Senior Care Homes (Industry Guides)", "night": 5,
       "about": "a Memphis directory and guide to assisted living, senior care homes and memory care, and how families choose one",
-      "brain": "spry", "brain_headings": ["Industry Guides"],
+      "brain": "spry-growth", "brain_headings": ["Industry Guides"],
       "domains": ["memphisseniorcarehomes.com", "theindustryguides.com"], "names": ["Memphis Senior Care Homes", "The Industry Guides"],
       "seeds": { "repo": "seq23/local-guides-citation-velocity", "config": "search-loop.config.json" }
     },
@@ -97,14 +97,14 @@
     {
       "id": "peace-be-still", "label": "Peace Be Still", "night": 7,
       "about": "a Christian sleep, scripture and mindset app: KJV scripture read softly, bedtime Bible stories for adults, prayer and calm for anxious nights",
-      "brain": "spry", "brain_headings": ["Peace Be Still"],
+      "brain": "peace-be-still", "brain_headings": ["Peace Be Still"],
       "domains": ["peacebestillapp.com"], "names": ["Peace Be Still", "Every Tongue"],
       "seeds": { "repo": "seq23/peace-be-still", "config": "search-loop.config.json" }
     },
     {
       "id": "uscisexam", "label": "USCIS civil surgeon guide (Industry Guides)", "night": 7,
       "about": "city guides to the USCIS immigration medical exam (Form I-693): finding a civil surgeon, cost, vaccines and what to bring",
-      "brain": "spry", "brain_headings": ["Industry Guides"],
+      "brain": "spry-growth", "brain_headings": ["Industry Guides"],
       "domains": ["uscisexam.com", "theindustryguides.com"], "names": ["USCIS Exam", "uscisexam", "The Industry Guides"],
       "seeds": { "repo": "seq23/local-guides-citation-velocity", "config": "search-loop.config.json" }
     },

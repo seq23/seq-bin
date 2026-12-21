@@ -305,6 +305,7 @@ READER
 chmod +x "$W/inconclusive-reader"
 due_list "$(oline "$FOUR")"
 check "a deferred GitHub observation on its by-day is a final COULDN'T CHECK on Notices, without a NOT WORKING" eval '[ "$(POST_LAND_OUTCOME_READ="$W/inconclusive-reader" orun)" = 1 ] && grep -q "^- OUTCOME-CHECK COULDNT " "$W/post-land-checks.md" && grep -q "attempt is pending, skipped, or superseded" "$W/store/notices" && ! grep -q "NOT WORKING" "$W/store/notices"'
+check "…and the run's last line names that stop, so the morning list can say why" eval 'tail -1 "$W/out" | grep -q "NAMED STOP \[NO_VERDICT\] 1 landed change"'
 
 reset; osheet
 cat > "$W/repo-reader" <<'READER'

@@ -39,7 +39,8 @@ when the PR is opened, so the builder writes one this tool can run.
 Exit: 0 it ran (stdout is the output; `grep -c` finding nothing prints 0 and is still exit 0)
       3 refused: not one of the tools above (one plain line why; nothing was read)
       4 could not read: a site, GitHub or a file did not answer (one plain line why). An outage, never a count.
-      5 the run evidence is inconclusive (post-land-check's --floor mode only).
+      5 the evidence is inconclusive: an unfinished run, a version since upgraded, a redirect to another page, or an
+        event nobody has recorded yet (post-land-check's --floor mode only).
       6 a declared target is foreign (--provenance only).
       7 provenance is unavailable (--provenance only).
 """
@@ -199,6 +200,16 @@ class NoRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a): return None
 
 
+MOVED = []   # (asked, landed) for each page read that a redirect took to another page
+
+
+def moved_to(asked, landed):
+    """The page a redirect ended on, when it is another page than the one asked for; None when it is the same one."""
+    a, b = urllib.parse.urlsplit(asked), urllib.parse.urlsplit(landed or asked)
+    page = lambda u: ((u.hostname or "").removeprefix("www."), u.path.rstrip("/"))
+    return None if page(a) == page(b) else (b.hostname or "") + b.path
+
+
 def get(url, agent, follow=True, status_only=False, fail=True):
     """ONE GET. No token, no cookies, no proxy settings from the environment."""
     u = urllib.parse.urlsplit(url)
@@ -209,6 +220,7 @@ def get(url, agent, follow=True, status_only=False, fail=True):
     req = urllib.request.Request(url, method="GET", headers={"User-Agent": agent, "Accept": "*/*"})
     try:
         with opener.open(req, timeout=NET_TIMEOUT) as r:
+            if follow and moved_to(url, r.geturl()): MOVED.append((url, moved_to(url, r.geturl())))
             return str(r.status).encode() if status_only else r.read(MAX_BYTES)
     except urllib.error.HTTPError as e:
         if status_only: return str(e.code).encode()
@@ -340,6 +352,31 @@ def github_gap(path, response, as_of, merge_sha, read):
         return None
     except (ValueError, KeyError, IndexError, AttributeError, TypeError):
         return "GitHub did not provide readable workflow execution evidence"
+
+
+VERSION = re.compile(r"\bv(\d+)\.(\d+)\.(\d+)\b")
+
+
+def short_gap(stages, before, moved):
+    """Why a short count does not show the change is broken (21 Dec 2026: her morning email said NOT WORKING for 7
+    changes and all 7 were fine). None = the count stands. `before` is what the last stage was given to count in.
+      - a marker nobody has written on a task sheet yet (OUTCOME-SEEN): the promised event may not have happened;
+      - an exact version the file has since moved past: a later upgrade, not a lost one (an OLDER version still fails);
+      - an address that sent the reader to another page: the page that was meant was never read."""
+    if any("OUTCOME-SEEN" in word for stage in stages for word in stage[1:]):
+        return "nobody has recorded the promised event yet, so it may simply not have happened"
+    last = stages[-1]
+    if len(stages) > 1 and last[0] == "grep":
+        for word in last[1:]:
+            want = VERSION.search(word.replace("\\.", "."))
+            if not want: continue
+            major, *rest = map(int, want.groups())
+            have = [tuple(map(int, v)) for v in VERSION.findall(before.decode("utf-8", "replace"))]
+            newer = [v for v in have if v[0] == major and list(v[1:]) > rest]
+            if newer: return "the file has moved on to v%d.%d.%d, newer than the %s this change put there" % (*max(newer), want[0])
+    if moved:
+        return f"the address sends a visitor on to {moved[0][1]}, so the page this change promised was never read"
+    return None
 
 
 def url_target(url):
@@ -549,15 +586,16 @@ def main(argv):
     try:
         stages = words(argv[0])
         for run in ([False] if explain else [False, True]):   # the whole check is judged before any part of it reads
-            data = b""
-            for k, stage in enumerate(stages): data = run_stage(stage, data, k == 0, run, evidence, targets)
-        if evidence:
+            data = before = b""
+            for k, stage in enumerate(stages): before, data = data, run_stage(stage, data, k == 0, run, evidence, targets)
+        if evidence is not None:
             rows = [row.strip() for row in data.splitlines() if row.strip()]
             measured = int(rows[0]) if len(rows) == 1 and re.fullmatch(rb"[0-9]{1,18}", rows[0]) else len(rows)
             if measured < floor:
                 def read(path):
                     return get("https://api.github.com" + path, "outcome-read")
-                reason = github_gap(**evidence, as_of=datetime.now(timezone.utc), merge_sha=merge_sha, read=read)
+                reason = short_gap(stages, before, MOVED) or (github_gap(
+                    **evidence, as_of=datetime.now(timezone.utc), merge_sha=merge_sha, read=read) if evidence else None)
                 if reason:
                     raise AwaitingEvidence(reason)
     except Refuse as e:

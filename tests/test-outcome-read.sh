@@ -235,5 +235,33 @@ mkdir "$source_repo/no-checkout"
 OUTCOME_READ_REPO=o/source rd --provenance "$source_repo/no-checkout" "$source_sha" "gh api repos/o/other/actions/runs"
 check "a directory inside another checkout cannot establish provenance" eval '[ "$RC" = 7 ]'
 
+echo "=== a short count that does not show a break (21 Dec 2026: 7 NOT WORKING lines in her email, all 7 fine) ==="
+sheet="$H/Work/tasks/short-gap.md"; mkdir -p "$H/Work/tasks"
+printf 'uses: seq23/search-loop/.github/workflows/search-loop.yml@v1.26.0\nuses: actions/checkout@v6.0.1\n' > "$sheet"
+rd --floor 1 0000000 "cat $sheet | grep -c v1.25.0"
+check "the pin was upgraded since: inconclusive, naming the newer version" eval '[ "$RC" = 5 ] && grep -q "moved on to v1.26.0" <<<"$OUT"'
+rd --floor 1 0000000 "cat $sheet | grep -c 'v1\.25\.0'"
+check "…an escaped version reads the same" eval '[ "$RC" = 5 ]'
+rd --floor 1 0000000 "cat $sheet | grep -c v1.27.0"
+check "an OLDER pin than the one promised is still a plain 0" eval '[ "$RC" = 0 ] && [ "$OUT" = 0 ]'
+rd --floor 1 0000000 "cat $sheet | grep -c v2.0.0"
+check "another tool's higher major version is not this pin's upgrade" eval '[ "$RC" = 0 ] && [ "$OUT" = 0 ]'
+rd --floor 1 0000000 "grep -c OUTCOME-SEEN $sheet"
+check "an event nobody has recorded: inconclusive, not broken" eval '[ "$RC" = 5 ] && grep -q "may simply not have happened" <<<"$OUT"'
+rd --floor 1 0000000 "grep -c nothing-like-this $sheet"
+check "any other word missing from a file is still a plain 0" eval '[ "$RC" = 0 ] && [ "$OUT" = 0 ]'
+rd "cat $sheet | grep -c v1.25.0"
+check "without --floor nothing changes: the count is printed" eval '[ "$RC" = 0 ] && [ "$OUT" = 0 ]'
+check "a redirect to another page is named; www and a trailing slash are the same page" python3 - "$R" <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("outcome_read", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("outcome_read", loader)); sys.dont_write_bytecode = True; loader.exec_module(m)
+assert m.moved_to("https://a.co/cards/new", "https://a.co/cards") == "a.co/cards"
+assert m.moved_to("https://a.co/x", "https://www.a.co/x/") is None
+assert m.moved_to("https://a.co/x", "https://a.co/x") is None
+assert "a.co/cards" in m.short_gap([["curl", "-s"], ["grep", "-c", "new"]], b"", [("https://a.co/cards/new", "a.co/cards")])
+assert m.short_gap([["curl", "-s"], ["grep", "-c", "new"]], b"", []) is None
+PY
+
 echo "outcome-read: $passes ok, $fails failed"
 [ "$fails" -eq 0 ]

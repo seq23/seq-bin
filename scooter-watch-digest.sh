@@ -28,9 +28,9 @@ if [ "${1:-}" != "--force" ] && [ "$(cat "$SENT_FILE" 2>/dev/null)" = "$WEEK" ];
   exit 0
 fi
 
-EXPIRES_EPOCH="$(date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "2027-01-05T05:59:59Z" +%s 2>/dev/null || date -u -d "2027-01-05T05:59:59Z" +%s)"
+EXPIRES_EPOCH="$(date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "2027-01-16T06:00:00Z" +%s 2>/dev/null || date -u -d "2027-01-16T06:00:00Z" +%s)"
 if [ "$(date -u +%s)" -ge "$EXPIRES_EPOCH" ]; then
-  echo "[digest] window ended 4 Jan 2027 — the watch's finalize sends the final report; nothing to do"
+  echo "[digest] window ended 15 Jan 2027 — the watch's finalize sends the final report; nothing to do"
   exit 0
 fi
 
@@ -73,7 +73,7 @@ with open(out, "w", encoding="utf8") as w:
     w.write(f"Partner emails into the OS (tailed): {len(into)}\n" + ("\n".join(into) or "  - none") + "\n\n")
     w.write(f"Went around Porter (Scooter to Sequoia only, no os@, no work opened): {len(around)}\n" + ("\n".join(around) or "  - none") + "\n\n")
     w.write(f"Tail findings and fixes this week ({len(entries)} event(s), {fixed} fix(es) landed):\n" + ("\n".join(entries).strip() or "  - none") + "\n\n")
-    w.write("Window runs through 4 Jan 2027. Fix log: ~/Library/Logs/scooter-watch/state/fix-log.md\n")
+    w.write("Window runs through 15 Jan 2027. Fix log: ~/Library/Logs/scooter-watch/state/fix-log.md\n")
 print(f"{len(into)} {len(around)} {fixed}")
 PY
 read -r N_INTO N_AROUND N_FIXED < <(python3 - "$OUT" <<'PY'

@@ -37,10 +37,14 @@ esac
 SH
 cat > "$W/bin/ai-run" <<'SH'
 #!/bin/bash
-overnight=0; while [ $# -gt 0 ]; do case "$1" in --overnight-build) overnight=1 ;; --cwd) cd "$2"; shift ;; --out) out="$2"; shift ;; --) break ;; esac; shift; done
+overnight=0; role=""; while [ $# -gt 0 ]; do case "$1" in --role) role="$2"; shift ;; --overnight-build) overnight=1 ;; --cwd) cd "$2"; shift ;; --out) out="$2"; shift ;; --) break ;; esac; shift; done
 slug="$(basename "$PWD")"; slug="${slug#.wt-}"; box="$AI_RUN_ADD_DIRS"; FAKE="$(cat "$(dirname "$0")/../fake-path")"
 echo "$slug" >> "$FAKE/worker-log"; env > "$FAKE/env-$slug"
-[ "$overnight" = 1 ] || exit 64
+if [ "${AI_RUN_CALLER:-}" = night-repair-partner ]; then
+  [ "$role" = brain ] && [ "${CLAUDE_CODE_OAUTH_TOKEN:-}" = fake-west-peek-plan ] || exit 64
+else
+  [ "$overnight" = 1 ] || exit 64
+fi
 mode="$(cat "$FAKE/mode-$slug" 2>/dev/null || echo fixed)"
 say() { printf '{"result":"%s","title":"Fix it","summary":"%s","proof":%s,"paths":%s}' "$1" "$2" "$3" "${4:-[]}" > "$box/result.json"; echo "## What changed" > "$box/pr-body.md"; }
 save() { echo "${1:-x}" >> fix.txt; }
@@ -61,7 +65,7 @@ SH
 cat > "$W/bin/ci-status" <<'SH'
 #!/bin/bash
 m="$(cat "$FAKE/ci" 2>/dev/null || echo 0)"
-case "$m" in 0) echo "3/3 green" ;; 1) echo "first red: test" ;; 2) echo "pending" ;; *) echo "couldn't check: no checks" ;; esac; exit "$m"
+case "$m" in 0) echo "3/3 green" ;; 1) echo "first red: test" ;; 2) echo "pending" ;; *) cat "$FAKE/ci-detail" 2>/dev/null || echo "couldn't check: no checks" ;; esac; exit "$m"
 SH
 cat > "$W/bin/audit" <<'SH'
 #!/bin/bash
@@ -123,19 +127,24 @@ echo "order, and what is left alone"; fresh
 note engfix-shop-1 shop 1 "12 Dec"; note livefix-shop-2 shop 2 "01 Dec"; note livefix-shop-3 shop 3 "12 Dec"; note livefix-shop-4 shop 4 "12 Dec" "" unread
 note livefix-WKYS-5 WKYS 5 "12 Dec"; note livefix-parked-repo-6 parked-repo 6 "12 Dec"; note livefix-shop-8 shop 8 "12 Dec" "STATUS: building"
 note livefix-shop-9 shop 9 "11 Dec"; echo '[{"number":5,"url":"u","body":"fixes livefix-shop-9.","headRefName":"b","createdAt":"t"}]' > "$FAKE/open-prs"; night
-check "live failures first, newest first; then engineering; then unread proofs" eval '[ "$(paste -sd" " "$FAKE/worker-log")" = "livefix-shop-3 livefix-shop-2 engfix-shop-1 livefix-shop-4" ]'
+check "the first batch takes newest live failures then engineering, and carries unread proofs" eval '[ "$(paste -sd" " "$FAKE/worker-log")" = "livefix-shop-3 livefix-shop-2 engfix-shop-1" ] && has "repair batch checked: 3/3"'
 morning; check "another session's, a parked business's, a taken and an already-open one are counted" eval 'has "1 in WKYS: another session" && has "1 in parked-repo: parked business" && has "shop: someone is on it" && has "shop: an open PR already names it"'
+night 2026-12-14T00:10
+check "restarting the same night does not open a fresh allowance" workers 3
+night $NEXT
+check "the next batch takes the deferred unread proof" eval 'workers 4 && state livefix-shop-4 ready'
 
 echo "unfixable, and claims with nothing behind them"; fresh; i=0
 for m in cannot empty clear-noproof leak settings clear; do i=$((i + 1)); note livefix-shop-$i shop $i "12 Dec"; mode $i $m; done; night
-check "cannot: still broken, with why" eval 'state livefix-shop-1 cannot && has "5 still broken"'
+check "cannot: still broken, with why" eval 'state livefix-shop-1 cannot && has "6 still broken"'
 check "said fixed, changed nothing: still broken, no PR" eval 'state livefix-shop-2 cannot && has "it said fixed and changed nothing"'
 check "said nothing is broken with no proof: still broken" state livefix-shop-3 cannot
+night $NEXT
 check "an address in its commits: never pushed, never printed" eval 'state livefix-shop-4 held && [ "$(remote log -p --all | grep -c real.person)" = 0 ] && hasnt real.person'
 check "changed git settings: put back, not sent" eval 'state livefix-shop-5 held && ! git -C "$C/github/shop" config core.hooksPath'
 check "nothing broken, with proof: waits for the hand read, not counted fixed" eval 'state livefix-shop-6 clear && has "0 fixed tonight, 1 wait"'
-night $NEXT; check "tried and unchanged: no worker the next night" workers 6
-echo more >> "$C/tasks/livefix-shop-1.md"; mode 1 fixed; night 2026-12-15T23:30
+night 2026-12-15T23:30; check "tried and unchanged: no worker the next night" workers 6
+echo more >> "$C/tasks/livefix-shop-1.md"; mode 1 fixed; night 2026-12-16T23:30
 check "a changed note is taken again" eval 'workers 7 && state livefix-shop-1 ready'
 
 echo "the worktree contains an unrelated edit"; one; mode 1 extra; night
@@ -143,7 +152,19 @@ check "only a fully accounted tracked diff can be sent" eval 'state livefix-shop
 
 echo "the PR's checks"; one; echo 1 > "$FAKE/ci"; night
 check "red gets one more worker, then is still broken, never fixed" eval 'workers 2 && state livefix-shop-1 red && has "0 fixed tonight"'
+fresh
+for i in 1 2 3 4; do note livefix-shop-$i shop "$i" "12 Dec"; done
+echo 2 > "$FAKE/ci"; night
+check "the first three attempts are recorded even with pending CI" eval 'workers 3 && state livefix-shop-1 checks'
+night $NEXT
+check "pending prior checks hold the next batch" eval 'workers 3 && has "prior PR checks are unresolved"'
+echo 0 > "$FAKE/ci"; night $NEXT
+check "once the prior results are verified, the next repair starts" eval 'workers 4 && state livefix-shop-1 ready && state livefix-shop-4 ready'
 one; echo 75 > "$FAKE/ci"; night; check "checks nobody can read: couldn't check, never fixed" eval 'rc 2 && has "0 fixed tonight" && has "1 couldn"'
+one; echo 75 > "$FAKE/ci"; echo "couldn't check: no checks reported on seq23/shop#901" > "$FAKE/ci-detail"; night
+check "a new PR gets until the next batch for checks to appear" state livefix-shop-1 checks
+night $NEXT
+check "a PR with verified missing checks stays open for hand review without blocking the queue" eval 'workers 1 && state livefix-shop-1 held && has "GitHub still reports no checks"'
 one; echo weak > "$FAKE/audit"; night; check "green but a weakened test: held, never fixed" eval 'state livefix-shop-1 held && has "0 fixed tonight"'
 one; echo mute > "$FAKE/audit"; night; check "an audit that never named the PR is not a pass" eval 'rc 2 && has "0 fixed tonight"'
 
@@ -166,6 +187,22 @@ printf '%s\n' '- OUTCOME-CHECK DUE seq23/shop#3 aabbcc3 — fixture → https://
   > "$NIGHT_REPAIR_TASKS/post-land-checks.md"
 night; morning
 check "an accepted receipt for the exact live verdict starts no duplicate worker" eval 'workers 2 && ! grep -qx livefix-shop-1 "$FAKE/worker-log" && has "live verdict already handed to Boss OS"'
+
+echo "West Peek partner handoff"; fresh; repo west-peek-os
+mkdir -p "$C/github/west-peek-os/scripts/vault"
+echo 'process.stdout.write("fake-west-peek-plan");' > "$C/github/west-peek-os/scripts/vault/vault.mjs"
+printf '%s\n' '[{"component":"src/intake.ts","observed":"An empty fixture produces an extra card.","expected":"An empty fixture creates no card.","proof":"Run the empty intake fixture."}]' > "$C/brief.json"
+"$NR" enqueue-partner "$C/brief.json" > "$W/out"
+check "enqueuing a code-only brief launches no worker" eval 'has "West Peek engineering handoff accepted" && workers 0'
+"$NR" enqueue-partner "$C/brief.json" > "$W/out"
+slug="partnerfix-$(awk '{print $NF}' "$W/out")"
+printf '%s\n' '[{"component":"src/intake.ts","observed":"contact private@example.invalid","expected":"x","proof":"y"}]' > "$C/rejected.json"
+"$NR" enqueue-partner "$C/rejected.json" > "$W/out"; RC=$?
+check "a handoff containing a private address is refused" eval 'rc 3 && has "PARTNER_BRIEF_INVALID" && hasnt "private@example.invalid"'
+night
+check "repeat submissions produce one repair" eval 'rc 0 && workers 1 && state "$slug" ready'
+check "the repair uses the West Peek seat" grep -qx "CLAUDE_CODE_OAUTH_TOKEN=fake-west-peek-plan" "$FAKE/env-$slug"
+check "the code worker receives just the brief and publishes its normal repair PR" eval 'grep -q "empty intake fixture" "$NIGHT_REPAIR_DIR/work/$slug/note.md" && ! grep -q "empty intake fixture" "$FAKE/body-901"'
 
 echo "the check itself failed"; fresh; night 2026-12-13T23:30 2; morning
 check "never 'nothing to fix': the list says the check failed and new problems are unknown" eval 'rc 2 && has "the nightly check itself failed" && has "unknown"'

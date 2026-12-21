@@ -22,8 +22,11 @@ bare="$(grep -n 'npx wrangler d1 execute' "$w" | grep -v 'vault' | grep -v '^[0-
 [ -z "$bare" ] || { echo "FAIL: a D1 call runs without the vault token: $bare"; fail=1; }
 [ "$(grep -c 'check_failed "$CHECK_FAILS" check_alert' "$w")" -eq 2 ] || { echo "FAIL: a failed check exits uncounted"; fail=1; }
 grep -q '^check_ok "$CHECK_FAILS"' "$w" || { echo "FAIL: a working check does not clear the count"; fail=1; }
-# The tail agent is sent to its own worktree: the runners' checkout must stay on main.
-grep -q 'worktree add $HOME_DIR/GitHub/.wt-tail-$STAMP' "$w" || { echo "FAIL: the tail agent is not given its own worktree"; fail=1; }
+# The tail keeps the partner work and hands repository changes to the repair runner.
+grep -q 'write $ENGINEERING_FILE as a JSON array' "$w" && ! grep -q 'worktree add' "$w" || {
+  echo "FAIL: the tail must hand engineering requests to the repair runner"
+  fail=1
+}
 # Known friction is read from OPEN issues, so a fixed one must be closed or the next tail re-reads it.
 grep -q 'gh issue close <n>' "$w" || { echo "FAIL: the tail agent is not told to close a fixed issue"; fail=1; }
 [ $fail = 0 ] && echo "test-scooter-watch-fail: OK (10 cases)"; exit $fail

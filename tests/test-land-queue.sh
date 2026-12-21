@@ -135,9 +135,21 @@ chmod +x "$W/bin/gh" "$W/bin/date"
 main_run() { # <read it ends at> [past] -> $CONC and $W/mainrun
   rm -f "$W/reads" "$W/clock2"; echo "$1" > "$W/ends-at"; CONC="not set"; wait_main_run 903 "${2:-}" > "$W/mainrun" 2>&1
 }
+LAND_WAIT_SHEET="$W/tasks/land-wait.md"
+REMOTE_URL=https://github.com/seq23/seq-bin.git
+main_run 4
+[ "$CONC" = success ] && [ ! -e "$LAND_WAIT_SHEET" ] || { echo "FAIL: a short wait recorded an outcome"; fail=1; }
 main_run 10; { [ "$CONC" = success ] && grep -q "a long run, not a lost one" "$W/mainrun"; } || { echo "FAIL: a run of 90+ min was not waited for: '$CONC' $(cat "$W/mainrun")"; fail=1; }
+{ [ "$(grep -c '^OUTCOME-SEEN ' "$LAND_WAIT_SHEET")" = 1 ] &&
+  grep -Eq '^OUTCOME-SEEN [^ ]+Z seq23/seq-bin run 903 in_progress after [0-9]+ min: waited on$' "$LAND_WAIT_SHEET" &&
+  grep -Eq '^run 903 ended success after [0-9]+ min$' "$LAND_WAIT_SHEET"; } ||
+  { echo "FAIL: the long wait did not record its outcome and conclusion"; fail=1; }
 main_run 999; [ "$CONC" = still-running ] || { echo "FAIL: a run that never ends is not said to be running: '$CONC'"; fail=1; }
 [ "$(cat "$W/reads")" -lt 30 ] || { echo "FAIL: the long wait has no end"; fail=1; }
+grep -qx 'run 903 still-running at the ceiling' "$LAND_WAIT_SHEET" || { echo "FAIL: the ceiling was not recorded"; fail=1; }
+LAND_WAIT_SHEET="$W/tasks"
+main_run 10
+[ "$CONC" = success ] || { echo "FAIL: an unwritable sheet changed the result"; fail=1; }
 echo cancelled > "$W/old"; main_run 4 cancelled; [ "$CONC" = success ] || { echo "FAIL: a re-run's old conclusion was read as its result: '$CONC'"; fail=1; }
 main_run 4; [ "$CONC" = cancelled ] || { echo "FAIL: a cancelled run was waited past: '$CONC'"; fail=1; }
 rm -f "$W/old"; touch "$W/mute"; main_run 4; [ -z "$CONC" ] || { echo "FAIL: GitHub silent is not unreadable: '$CONC'"; fail=1; }

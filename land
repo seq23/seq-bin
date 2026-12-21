@@ -940,29 +940,48 @@ MAIN_WAIT_SECS="${LAND_MAIN_WAIT_SECS:-2700}" # how long main's check run (or a 
 run_conclusion() { # $1 run id -> its conclusion, empty while it runs or when unreadable
   gh api "repos/{owner}/{repo}/actions/runs/$1" --jq '.conclusion // ""' 2>/dev/null
 }
-# A LONG RUN IS NOT AN UNANSWERED ONE (13 Dec 2026, aplayer-mode #179, dream-wedding-builder #334). Main's phone-simulator
+# A LONG RUN IS NOT AN UNANSWERED ONE (13 Dec 2026, aplayer-mode #179, seq-bin #334). Main's phone-simulator
 # gate takes 37-110 min. At 45 min land stopped with "could not read whether main is green (API error)", which was false:
 # GitHub was answering "in progress". The merged work was then left undeployed. Past MAIN_WAIT_SECS the run's own status
 # is asked: going = waited for on, up to MAIN_RUN_MAX_SECS; no answer = unreadable, as before.
 MAIN_RUN_MAX_SECS="${LAND_MAIN_RUN_MAX_SECS:-10800}"
 wait_main_run() { # $1 run id  $2 a conclusion to wait past (a re-run still shows its old one) -> CONC: the conclusion | still-running | "" unreadable
-  local rid="$1" past="${2:-}" start limit="$MAIN_WAIT_SECS" state
+  local rid="$1" past="${2:-}" start elapsed limit="$MAIN_WAIT_SECS" state sheet="" repo
   start="$(date +%s)"; CONC=""
   while :; do
     CONC="$(run_conclusion "$rid")"
-    [ -n "$CONC" ] && [ "$CONC" != "$past" ] && return 0
-    if [ $(( $(date +%s) - start )) -ge "$limit" ]; then
+    [ -n "$CONC" ] && [ "$CONC" != "$past" ] && break
+    elapsed=$(( $(date +%s) - start ))
+    if [ "$elapsed" -ge "$limit" ]; then
       state="$(gh api "repos/{owner}/{repo}/actions/runs/$rid" --jq '.status // ""' 2>/dev/null)"
       case "$state" in
         queued|in_progress|waiting|requested|pending)
-          if [ "$limit" -ge "$MAIN_RUN_MAX_SECS" ]; then CONC=still-running; return 0; fi
+          if [ "$limit" -ge "$MAIN_RUN_MAX_SECS" ]; then CONC=still-running; break; fi
           echo "     run $rid is $state after $((limit / 60)) min: a long run, not a lost one — waiting on, up to $((MAIN_RUN_MAX_SECS / 60)) min"
+          sheet="${LAND_WAIT_SHEET:-$HOME/Work/tasks/land-wait.md}"
+          repo="${NAME:-unknown}"
+          case "${REMOTE_URL:-}" in
+            *github.com[:/]*) repo="${REMOTE_URL#*github.com?}"; repo="${repo%.git}" ;;
+          esac
+          if ! { mkdir -p "$(dirname "$sheet")" &&
+            printf 'OUTCOME-SEEN %s %s run %s %s after %s min: waited on\n' \
+              "$(date -u +%FT%TZ)" "$repo" "$rid" "$state" "$((elapsed / 60))" >> "$sheet"; } 2>/dev/null; then
+            sheet=""
+          fi
           limit="$MAIN_RUN_MAX_SECS" ;;
-        *) return 0 ;;
+        *) break ;;
       esac
     fi
     sleep "$POLL_SECS"
   done
+  if [ -n "$sheet" ]; then
+    if [ "$CONC" = still-running ]; then
+      { printf 'run %s still-running at the ceiling\n' "$rid" >> "$sheet"; } 2>/dev/null || true
+    elif [ -n "$CONC" ] && [ "$CONC" != "$past" ]; then
+      elapsed=$(( $(date +%s) - start ))
+      { printf 'run %s ended %s after %s min\n' "$rid" "$CONC" "$((elapsed / 60))" >> "$sheet"; } 2>/dev/null || true
+    fi
+  fi
 }
 # queue_gh lives here, above the --promote path, because every wait on a run uses it (wait_run_bounded below,
 # the queue block further down). A REFUSED READ IS NOT "STILL RUNNING" (22 Nov 2026): a 403 (spent allowance) on `gh run view` gave an empty

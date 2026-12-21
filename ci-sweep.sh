@@ -437,32 +437,40 @@ reject_audited_prs() {
 # =============================================================================
 # Checks as GitHub reports them for the PR's head, bucket by bucket (land's rule: a
 # cancelled or failing check is not green whatever the exit code says). Prints
-# green | pending | red | none. "none" — no checks at all — cannot be verified and
-# is never called green.
+# green | pending | red | none. Save the latest check names and links for the next
+# brief so the worker can go straight to the failure from the same GitHub read.
 pr_checks_state() {
-  local repo="$1" num="$2" buckets try
+  local repo="$1" num="$2" evidence="$3" checks buckets try
   # A gh that fails (TLS handshake timeout, 5xx, rate limit) is asked again with
   # backoff; only a gh that ANSWERED can say "no checks". Still unanswered after the
   # tries is pending — could-not-check is neither green nor red (26 Sep 2026).
+  : > "$evidence"
   for try in 1 2 3 4; do
-    if buckets="$(gh pr checks "$num" --repo "$GH_OWNER/$repo" --json bucket --jq '.[].bucket' 2>/dev/null)"; then break; fi
-    [ -n "$buckets" ] && break
+    if checks="$(gh pr checks "$num" --repo "$GH_OWNER/$repo" --json bucket,name,link --jq '.[] | [.bucket, .name, .link] | @tsv' 2>/dev/null)"; then break; fi
+    [ -n "$checks" ] && break
     [ "$try" -eq 4 ] && { echo pending; return; }
     sleep "$(( try * 5 < POLL_SECS * 2 ? try * 5 : POLL_SECS * 2 ))"
   done
-  if [ -z "$buckets" ]; then echo none; return; fi
+  if [ -z "$checks" ]; then echo none; return; fi
+  buckets="$(cut -f1 <<< "$checks")"
   if printf '%s\n' "$buckets" | grep -qx pending; then echo pending; return; fi
-  if printf '%s\n' "$buckets" | grep -qvxE 'pass|skipping'; then echo red; return; fi
+  if printf '%s\n' "$buckets" | grep -qvxE 'pass|skipping'; then
+    awk -F'\t' '$1 !~ /^(pass|skipping)$/' <<< "$checks" > "$evidence"
+    echo red
+    return
+  fi
   echo green
 }
 # Reads every PR of this run's and lists the green ones: waiting-hand-read.tsv (repo, number, url, title) where land can
 # land it, left-no-land-route.tsv where it cannot. Both are rewritten whole each pass, so they say what was true last.
 WAITING="$WORK/waiting-hand-read.tsv"; NO_ROUTE="$WORK/left-no-land-route.tsv"
+PR_FAILURES="$WORK/pr-failures.tsv"
 pr_pass() {
-  local round="$1" repo num branch title ref st until_ts cap url
+  local round="$1" repo num branch title ref st until_ts cap url signature grace seconds_left
   local cands="$WORK/pr-candidates-$round.tsv"
+  local results="$WORK/pr-check-results-$round.txt" evidence="$WORK/pr-check-evidence.tmp"
   sweep_prs_opened_this_run | sort -u > "$cands"
-  : > "$WAITING.tmp"; : > "$NO_ROUTE.tmp"
+  : > "$WAITING.tmp"; : > "$NO_ROUTE.tmp"; : > "$results"; : > "$PR_FAILURES.tmp"
   [ -s "$cands" ] || say "PR pass: no open PR of this run's to consider"
   cap="$(capped "$MERGE_CHECKS_CAP_MIN")"; until_ts=$(( $(date +%s) + cap * 60 ))
   while IFS=$'\t' read -r repo num branch title; do
@@ -475,18 +483,37 @@ pr_pass() {
     if awk -F'\t' -v r="$repo" '$1==r{f=1} END{exit !f}' "$WORK/parked-repos.tsv" 2>/dev/null; then
       say "  $ref: $repo is PARKED on her decision — left open"; continue
     fi
-    # Checks still running are waited for, inside one shared cap for the pass.
+    # Give a new push one polling interval to register checks. An empty result
+    # after that still cannot be verified. Pending checks get the shared cap.
+    grace=1
     while :; do
-      st="$(pr_checks_state "$repo" "$num")"
-      [ "$st" = pending ] && [ "$(date +%s)" -lt "$until_ts" ] && { sleep "$POLL_SECS"; continue; }
-      break
+      st="$(pr_checks_state "$repo" "$num" "$evidence")"
+      seconds_left=$((until_ts - $(date +%s)))
+      [ "$seconds_left" -gt 0 ] || break
+      case "$st" in
+        none) [ "$grace" -eq 1 ] || break; grace=0 ;;
+        pending) grace=0 ;;
+        *) break ;;
+      esac
+      sleep "$((POLL_SECS < seconds_left ? POLL_SECS : seconds_left))"
     done
+    {
+      printf '  - %s: %s (%s)\n' "$ref" "$st" "$url"
+      awk -F'\t' 'NR <= 8 {printf "    %s %s %s\n", $1, substr($2,1,180), substr($3,1,240)}' "$evidence"
+    } >> "$results"
     case "$st" in
       green) : ;;
       pending) say "  $ref: checks still running at the ${cap}-min cap — left open; the next round's pass re-reads it"; continue ;;
       none)    say "  $ref: GitHub reports no checks on it, so green cannot be verified — left open"; continue ;;
-      *)       say "  $ref: checks are $st (read with gh pr checks) — left open"; continue ;;
+      red)
+        signature="$(cut -f1,2 "$evidence" | sort -u | cksum | cut -d' ' -f1)"
+        printf 'RED\t%s\tPR #%s checks\t%s|pr-%s|%s\t%s\n' "$repo" "$num" "$repo" "$num" "$signature" "$url" >> "$PR_FAILURES.tmp"
+        say "  $ref: checks are $st (read with gh pr checks) — left open"
+        continue ;;
     esac
+    # At startup the carried checks are evidence for the brief only. The
+    # current run has not audited the PR yet, so do not list it for hand review.
+    if [ "$round" = 0 ]; then continue; fi
     if has_land_route "$repo"; then
       printf '%s\t%s\t%s\t%s\n' "$repo" "$num" "$url" "$title" >> "$WAITING.tmp"
       say "  $ref: checks green (gh pr checks) — waiting for the hand read; the sweep never merges"
@@ -495,7 +522,12 @@ pr_pass() {
       say "  $ref: checks green, and land has no route for $repo — left open for her, NOT merged"
     fi
   done < "$cands"
+  rm -f "$evidence"
+  mv "$PR_FAILURES.tmp" "$PR_FAILURES"
   mv "$WAITING.tmp" "$WAITING"; mv "$NO_ROUTE.tmp" "$NO_ROUTE"
+  if [ -s "$results" ]; then
+    say "PR pass: wrapper recorded GitHub check outcomes for $(grep -c '^  - ' "$results") PR(s)"
+  fi
   return 0
 }
 # A PR the last pass listed may have been read and landed by hand since. GitHub says so, never a guess: a PR it does not
@@ -1140,6 +1172,9 @@ PROGRESS_LOG="$WORK/progress.tsv"; : > "$PROGRESS_LOG"
 # a draft or conflict -> her Search Readiness run is re-armed and its next pass finishes it first.
 # The grid lanes call them QUIET (handed off), so no sweep agent works the same branch.
 stale_grid_handoff
+if [ "${CI_SWEEP_NEW_FAILURES_ONLY:-0}" = 1 ] && [ -s "$WORK/carried-prs.tsv" ]; then
+  pr_pass 0
+fi
 
 while :; do
   say "--- probing main (after round $round) ---"
@@ -1216,7 +1251,10 @@ while :; do
   fi
 
   if [ "${CI_SWEEP_NEW_FAILURES_ONLY:-0}" = 1 ]; then
-    candidates="$RED_LINES"
+    # A newly failed PR check can need a follow-up even when the original main
+    # failure still has the same signature. Keep the work scoped to active repos.
+    candidates="$(awk -F '\t' 'FILENAME == ARGV[1] { if (NF) { active[$2]=1; print }; next }
+      $2 in active' <(printf '%s\n' "$RED_LINES") <(cat "$PR_FAILURES" 2>/dev/null))"
     RED_LINES="$(awk -F '\t' 'FILENAME == ARGV[1] { seen[$0]=1; next }
       !(($2 FS $3 FS $4) in seen)' "$INVESTIGATED" - <<<"$candidates")"
     if [ -z "$RED_LINES" ]; then
@@ -1333,6 +1371,12 @@ while :; do
         echo "A lane such a PR fixes stays red on main until a person has read and landed it."
         awk -F'\t' '{print "  - " $1 "#" $2 ": " $4}' "$WAITING"
       fi
+      if [ -s "$WORK/pr-check-results-$((round-1)).txt" ]; then
+        echo
+        echo "## PR checks read by the wrapper in the previous round"
+        echo "Use red check links for diagnosis on assigned repos. Leave pending, green and no-check PRs open for the wrapper."
+        cat "$WORK/pr-check-results-$((round-1)).txt"
+      fi
       echo
       echo "## The audit of round $((round-1))"
       if [ -f "$WORK/audit-$((round-1)).txt" ]; then
@@ -1364,6 +1408,13 @@ while :; do
       echo "Each is red on main only because it has not run since its fix merged. Re-working"
       echo "it is wasted budget; the lane's next scheduled run is the proof."
       awk -F'\t' '{print "  - " $2 " / " $3 ": " $6}' "$WORK/unverified.tsv"
+    } >> "$CARRY"
+  fi
+  if [ "$round" -eq 1 ] && [ -s "$WORK/pr-check-results-0.txt" ]; then
+    {
+      echo
+      echo "## Carried PR checks read by the wrapper"
+      cat "$WORK/pr-check-results-0.txt"
     } >> "$CARRY"
   fi
 

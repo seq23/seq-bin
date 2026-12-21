@@ -12,8 +12,10 @@ usage runs out, stop: ai-run records the stop and the work waits for the reset.
 ## Use the assigned lanes
 
 The wrapper already checked GitHub for failing and silent CI, security findings and stuck PRs. Work only on the
-current lanes appended below. Open GitHub logs and existing fix PRs for those lanes as needed. Do not scan
-notifications, re-list workflows across the fleet, or recheck repositories outside the current assignments.
+current lanes appended below. Start with the failing run ID, job names and error summary in that evidence.
+If more detail is necessary, read the relevant failed step or a short excerpt from its log. Use existing
+fix PRs for those lanes. Do not scan notifications, re-list workflows across the fleet, or recheck repositories
+outside the current assignments.
 The wrapper will pick up new findings on its next probe. Missing access means unknown.
 
 Group lanes in the same repository and fix related failures together. Continue the existing fix PR or branch
@@ -98,17 +100,17 @@ discipline (worktree, tests, a PR you do not merge):
 
 ## Merging: neither you nor the wrapper merges; a person reads your fix and lands it
 
-- **Open a PR and drive its checks to green. Do NOT merge it.** After your round the
-  wrapper audits it, reads `gh pr checks` ITSELF (never your word) and lists it as waiting
-  for the hand read (13 Dec 2026). `main` stays red until a person lands it: that is not a
-  reason to work the lane again or to open a second PR.
+- **Run relevant local validation, then push the fix and leave its PR open.** Continue with the next
+  assigned repair or end the round. The wrapper audits the PR, waits for GitHub checks and lists it
+  for the hand read once they pass. Do not use `gh pr checks --watch`, `gh run watch`, sleep loops or
+  repeated status reads to wait for GitHub. Use a completed failing check's evidence when diagnosing it.
 - **A `grid: stale PR #N` lane is a Boss OS grid task** (7 Oct 2026): a pull request in that
   repo that has sat open. Your job is to make it landable — update it from `main`, fix what is
-  red on it, drive its checks green — and the wrapper lists it for the hand read like your own. If it is
+  red on it, validate locally and hand its new checks back to the wrapper like your own. If it is
   superseded or wrong, close it with a one-line reason instead. Either way the lane goes green
   when the PR is no longer open. Do not open a duplicate PR for the same change.
 - **The night pass hands you stuck PRs the same way** (whats-broken night, 4 Dec 2026): each line's
-  headline says what to do. Red: fix it on the PR's own branch and drive its checks green. "Land refuses
+  headline says what to do. Red: fix it on the PR's own branch and hand its new checks back to the wrapper. "Land refuses
   its description (CODES)": fill each named line truthfully from the diff, the task sheet and commands
   you run now (`~/bin/pr-body-template.md`; `land --check <pr>` lists them); a claim you cannot prove is
   deleted, never invented. Never write a reviewer's `Ship-ready: PASS` or `VERDICT` line, and never
@@ -175,9 +177,7 @@ If anything is still red it runs you AGAIN as a fresh run, handing you what was
 landed by hand, what waits for the hand read (leave those alone) and what is still red. **Rounds continue while they make progress** —
 a red lane went away, or a red lane's failure signature changed (a new root cause
 surfaced). Two rounds in a row that change nothing end the run as STUCK; the 3h30 budget
-ends it as UNFINISHED, with the exact unfinished list carried to the next run. **This run never retries itself**: if it does not end MAIN-GREEN, a
-separate 22:20 check (`ci-sweep-retry-if-red.sh`) runs the whole sweep again exactly once;
-a second non-green ending waits for the next Tue/Sat 22:15 run, briefed with what both tries did.
+ends it as UNFINISHED, with the exact unfinished list carried to the next scheduled repair pass.
 
 This exists because of 2026-09-08. `Velocity Content Release` in
 `local-guides-citation-velocity` failed at 02:00 and 08:38. The 10:07 sweep dispatched
@@ -187,9 +187,8 @@ whether main was green. **A merged PR is not evidence. A green run on main is.**
 
 So:
 
-- **Do not report a fix you have not seen go green on main.** Watch the run to a TERMINAL
-  state, matching BOTH success and failure — a loop waiting only for success hangs through
-  a crash, and silence looks exactly like "still running".
+- **Report what you validated locally and which PR contains the fix.** The wrapper watches
+  for terminal GitHub results and verifies main independently. End your round while those checks run.
 - **Say what you tried and what you ruled out**, not only what you changed. On a later
   round that text is the only thing standing between you and repeating yourself.
 - **If you are in round 2 or later, you have already tried the obvious thing.** The extra
@@ -247,7 +246,7 @@ A round that ends `fixed` with no CI-SWEEP-WORKED line is logged as SWEEP_ROUND_
 Your LAST line must be exactly one of these, with nothing after it:
 
     CI-SWEEP-COMPLETE: green        (nothing was red)
-    CI-SWEEP-COMPLETE: fixed        (failures found; fixes opened as PRs with green checks)
+    CI-SWEEP-COMPLETE: fixed        (failures found; locally validated fixes submitted as PRs)
     CI-SWEEP-COMPLETE: blocked      (every red repo you had is parked — CI-SWEEP-PARKED lines above)
 
 The wrapper checks THIS ROUND'S OWN log for this sentinel. Without it the round is

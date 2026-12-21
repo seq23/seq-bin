@@ -178,8 +178,8 @@ def enqueue_partner(path):
     # file under a content key so retries cannot replace or duplicate work.
     try:
         with open(path) as f:
-            rows = json.loads(f.read(8193))
-        if not isinstance(rows, list) or not rows or len(rows) > 5:
+            rows = json.load(f)
+        if not isinstance(rows, list) or not rows:
             raise ValueError
         briefs = [partner_brief(row) for row in rows]
         os.makedirs(PARTNER_QUEUE, mode=0o700, exist_ok=True)

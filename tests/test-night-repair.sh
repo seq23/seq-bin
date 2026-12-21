@@ -200,7 +200,8 @@ printf '%s\n' '[{"component":"src/intake.ts","observed":"contact private@example
 "$NR" enqueue-partner "$C/rejected.json" > "$W/out"; RC=$?
 check "a handoff containing a private address is refused" eval 'rc 3 && has "PARTNER_BRIEF_INVALID" && hasnt "private@example.invalid"'
 night
-check "repeat submissions produce one repair on the West Peek seat" eval 'rc 0 && workers 1 && state "$slug" ready && grep -qx "CLAUDE_CODE_OAUTH_TOKEN=fake-west-peek-plan" "$FAKE/env-$slug"'
+check "repeat submissions produce one repair" eval 'rc 0 && workers 1 && state "$slug" ready'
+check "the repair uses the West Peek seat" grep -qx "CLAUDE_CODE_OAUTH_TOKEN=fake-west-peek-plan" "$FAKE/env-$slug"
 check "the code worker receives just the brief and publishes its normal repair PR" eval 'grep -q "empty intake fixture" "$NIGHT_REPAIR_DIR/work/$slug/note.md" && ! grep -q "empty intake fixture" "$FAKE/body-901"'
 
 echo "the check itself failed"; fresh; night 2026-12-13T23:30 2; morning

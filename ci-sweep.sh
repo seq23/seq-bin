@@ -466,7 +466,7 @@ pr_checks_state() {
 WAITING="$WORK/waiting-hand-read.tsv"; NO_ROUTE="$WORK/left-no-land-route.tsv"
 PR_FAILURES="$WORK/pr-failures.tsv"
 pr_pass() {
-  local round="$1" repo num branch title ref st until_ts cap url signature
+  local round="$1" repo num branch title ref st until_ts cap url signature grace seconds_left
   local cands="$WORK/pr-candidates-$round.tsv"
   local results="$WORK/pr-check-results-$round.txt" evidence="$WORK/pr-check-evidence.tmp"
   sweep_prs_opened_this_run | sort -u > "$cands"
@@ -483,11 +483,19 @@ pr_pass() {
     if awk -F'\t' -v r="$repo" '$1==r{f=1} END{exit !f}' "$WORK/parked-repos.tsv" 2>/dev/null; then
       say "  $ref: $repo is PARKED on her decision — left open"; continue
     fi
-    # Checks still running are waited for, inside one shared cap for the pass.
+    # Give a new push one polling interval to register checks. An empty result
+    # after that still cannot be verified. Pending checks get the shared cap.
+    grace=1
     while :; do
       st="$(pr_checks_state "$repo" "$num" "$evidence")"
-      [ "$st" = pending ] && [ "$(date +%s)" -lt "$until_ts" ] && { sleep "$POLL_SECS"; continue; }
-      break
+      seconds_left=$((until_ts - $(date +%s)))
+      [ "$seconds_left" -gt 0 ] || break
+      case "$st" in
+        none) [ "$grace" -eq 1 ] || break; grace=0 ;;
+        pending) grace=0 ;;
+        *) break ;;
+      esac
+      sleep "$((POLL_SECS < seconds_left ? POLL_SECS : seconds_left))"
     done
     {
       printf '  - %s: %s (%s)\n' "$ref" "$st" "$url"

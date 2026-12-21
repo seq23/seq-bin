@@ -308,6 +308,9 @@ sweep run-seen-failure CI_SWEEP_NEW_FAILURES_ONLY=1
 check "unchanged failure stays visible without a Codex call" eval '[ "$(rounds)" -eq 0 ] && grep -q "Previously investigated failures" "$LOGS/run-seen-failure.log"'
 
 echo "=== the wrapper waits for PR checks and sends a new failure to one repair round ==="
+daily_logs="$LOGS"
+LOGS="$TMP/async-logs"
+mkdir -p "$LOGS"
 setup red-a2
 printf 'alpha\t11\tfix/check\tFix alpha check\n' > "$TMP/open-prs"
 printf 'pending-once\nfail\tValidation\thttps://github.com/seq23/alpha/actions/runs/12/job/13\n' > "$TMP/checks-alpha-11"
@@ -316,6 +319,7 @@ check "PR failure earns a follow-up even though main's failure did not change" [
 check "the follow-up receives the failed check and its link" grep -Fq 'fail Validation https://github.com/seq23/alpha/actions/runs/12/job/13' "$TMP/codex-prompt-2"
 check "the wrapper polled through pending and read the same failure after the follow-up" test "$(grep -c '^pr checks 11 ' "$TMP/gh-calls.log")" -ge 3
 absent "the failing PR is kept out of the hand read list" waits run-async-pr alpha 11
+LOGS="$daily_logs"
 
 # =============================================================================
 echo "=== 2. a PARKED repo does not end the run; the others are fixed and listed ==="

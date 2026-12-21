@@ -183,6 +183,11 @@ echo 'cut off [' > "$W/out-w/2026-12-27.cards.json"
 STATE_OF=w OUT_OF=w SAVED="$W/page2.html" NOW=2026-12-28T04:00:00Z scout wbad
 check "317: an earlier cards file that cannot be read is named, exit 75, never 'none waiting'" eq "$(rc wbad):$(grep -c 'the earlier cards file, kept as .*2026-12-27.cards.json.unread: not read' "$W/out-w/2026-12-27.md")" "75:1"
 check "317: ...and kept, not overwritten" has "$W/out-w/2026-12-27.cards.json.unread" "cut off"
+KEEP=1 STATE_OF=w OUT_OF=w SAVED="$W/page2.html" NOW=2026-12-28T04:00:00Z scout wbadagain
+check "317: the next run still names the quarantined snapshot and exits 75" eq "$(rc wbadagain):$(grep -c 'the earlier cards file, kept as .*2026-12-27.cards.json.unread: not read' "$W/out-w/2026-12-27.md")" "75:1"
+cp "$W/first.cards.json" "$W/out-w/2027-01-03.cards.json"
+KEEP=1 STATE_OF=w OUT_OF=w SAVED="$W/page2.html" NOW=2027-01-04T04:00:00Z scout wbadlater
+check "317: a newer snapshot does not hide the quarantined snapshot" eq "$(rc wbadlater):$(grep -c 'the earlier cards file, kept as .*2026-12-27.cards.json.unread: not read' "$W/out-w/2027-01-03.md")" "75:1"
 mv "$W/fx/search.keep" "$W/fx/search.json"
 # All 5 published: nothing new, nothing waiting, 0 cards.
 mkpage "$W/first.cards.json" "$W/page5.html" true

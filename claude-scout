@@ -540,9 +540,18 @@ async function weekly() {
   const waiting = before.rows.filter((c) => !published(c[0], c[9]?.[0]?.[1], pageIds, repos, pageUrls)), waitingIds = new Set(waiting.map((c) => c[0]));
   const started = now.toISOString();
   const sources = await readSources(cfg, cursors);
-  if (before.why) { // kept aside, never overwritten by today's file
-    const aside = path.join(OUT, `${before.file}.unread`); fs.renameSync(path.join(OUT, before.file), aside);
-    sources.push({ id: "cards", label: `the earlier cards file, kept as ${aside}`, ok: false, why: `${before.why}; its unpublished cards are not listed here`, candidates: [] });
+  let quarantined;
+  if (before.why) {
+    const base = `${before.file}.unread`;
+    quarantined = base;
+    for (let n = 1; fs.existsSync(path.join(OUT, quarantined)); n++) quarantined = `${base}.${n}`;
+    fs.renameSync(path.join(OUT, before.file), path.join(OUT, quarantined));
+  }
+  // Keep reporting every unresolved snapshot, even after newer cards are written.
+  for (const file of fs.readdirSync(OUT).filter((n) => /^\d{4}-\d{2}-\d{2}\.cards\.json\.unread(?:\.\d+)?$/.test(n)).sort()) {
+    const why = file === quarantined ? before.why : "unresolved snapshot";
+    sources.push({ id: "cards", label: `the earlier cards file, kept as ${path.join(OUT, file)}`, ok: false,
+      why: `${why}; its unpublished cards are not listed here. Restore them into the latest snapshot or replay the affected sources, then archive this file outside the Scout output directory.`, candidates: [] });
   }
   const unread = sources.filter((s) => !s.ok);
   const all = new Map(); let dropped = 0, repeats = 0;

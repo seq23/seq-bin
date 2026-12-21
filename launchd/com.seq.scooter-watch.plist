@@ -8,7 +8,7 @@
        dispatches a tail agent that follows the work cards it opened, fixes friction at the root,
        records it, and emails her a report; mail from Scooter that skips os@ is logged for the
        Monday digest (com.seq.scooter-watch-digest) as "went around Porter". Runs through
-       4 Jan 2027 23:59 CST; the script then writes and emails FINAL_REPORT.md and boots out both
+       15 Jan 2027 23:59 CST; the script then writes and emails FINAL_REPORT.md and boots out both
        jobs. RunAtLoad fires the first check immediately on install. Versioned copy:
        ~/bin/launchd/com.seq.scooter-watch.plist. -->
   <key>ProgramArguments</key>

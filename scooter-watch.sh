@@ -5,7 +5,7 @@
 # should be watched all the time now until i decide to stop it (like 90 days) and it should launch
 # a tail agent that tails the work and fixes any friction and records it and sends me a report".
 #
-# WINDOW: through 4 Jan 2027 23:59 CST (2027-01-05T05:59:59Z). At expiry: FINAL_REPORT.md,
+# WINDOW: through 15 Jan 2027 23:59 CST (2027-01-16T06:00:00Z). At expiry: FINAL_REPORT.md,
 # emailed, then both launchd jobs (this one and com.seq.scooter-watch-digest) boot themselves out.
 # Runs every 15 minutes (launchd StartInterval 900; 27 Sep 2026, was 4-hourly).
 #
@@ -108,8 +108,8 @@ fi
 STARTED_AT="$(cat "$START_FILE")"
 MAILBOX_SINCE="$(cat "$MAILBOX_SINCE_FILE")"
 NOW_EPOCH="$(date -u +%s)"
-# Window end: her approval 6 Oct 2026, "like 90 days" — 2027-01-04 23:59:59 CST = 2027-01-05T05:59:59Z.
-EXPIRES_EPOCH="$(date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "2027-01-05T05:59:59Z" +%s 2>/dev/null || date -u -d "2027-01-05T05:59:59Z" +%s)"
+# Keep the partner tail running through 15 Jan 2027 Central (owner ruling 18 Dec 2026).
+EXPIRES_EPOCH="$(date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "2027-01-16T06:00:00Z" +%s 2>/dev/null || date -u -d "2027-01-16T06:00:00Z" +%s)"
 
 banner() {
   local title="$1" subtitle="$2" sound="${3:-}"
@@ -132,7 +132,7 @@ send_report() {
 }
 
 finalize() {
-  echo "[finalize] window (through 4 Jan 2027) ended at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "[finalize] window (through 15 Jan 2027) ended at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   {
     echo "Partner tail — final report"
     echo
@@ -148,8 +148,8 @@ finalize() {
     if [ -s "$FIXLOG" ]; then cat "$FIXLOG"; else echo "- no fixes were needed"; fi
   } > "$LOG_DIR/FINAL_REPORT.md"
   echo "[finalize] wrote $LOG_DIR/FINAL_REPORT.md"
-  send_report "$LOG_DIR/FINAL_REPORT.md" "Partner tail: final report — window ended 4 Jan 2027"
-  banner "Partner tail complete" "Window ended 4 Jan 2027 — report emailed; $LOG_DIR/FINAL_REPORT.md" "Glass"
+  send_report "$LOG_DIR/FINAL_REPORT.md" "Partner tail: final report — window ended 15 Jan 2027"
+  banner "Partner tail complete" "Window ended 15 Jan 2027 — report emailed; $LOG_DIR/FINAL_REPORT.md" "Glass"
   launchctl bootout "gui/$(id -u)" "$HOME_DIR/Library/LaunchAgents/com.seq.scooter-watch-digest.plist" 2>/dev/null
   launchctl bootout "gui/$(id -u)" "$HOME_DIR/Library/LaunchAgents/com.seq.scooter-watch.plist" 2>/dev/null
   exit 0

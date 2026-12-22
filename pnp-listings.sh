@@ -39,7 +39,10 @@ REAL=$STATE/real-work
 real_out=$(cd ~/GitHub/boss-os && PNP_REAL_WORK_DIR="$REAL" node scripts/vault/vault.mjs run -- node ~/bin/pnp-real-work.mjs 2>&1); printf "%s\n" "$real_out" >> "$LOG"
 printf "%s\n" "$real_out" | grep -q "^real work photos: OUTPUT " \
   || echo "$today NAMED STOP [REAL_PHOTOS_NOT_READ] the real-work photo step ended without its OUTPUT line; the listings run goes on with the photos already on this Mac" >> "$LOG"
-open -ga "Google Chrome"; sleep 20   # her Chrome must be open for Claude in Chrome
+# Her seq.taylor profile by name (22 Dec 2026): plain "open Chrome" never opened that profile when its window was closed,
+# so the Claude extension was not connected and the job stopped. -n hands the request to her running Chrome.
+open_fb_chrome() { open -gna "Google Chrome" --args --profile-directory="${FB_CHROME_PROFILE:-Default}"; }
+open_fb_chrome; sleep 20   # her Chrome must be open for Claude in Chrome
 offers=""
 if [ "$read_ok" = 1 ] && [ -n "$site_docs" ]; then
   offers="$(python3 -B "$(dirname "$0")/job-evidence.py" listings "$site_docs/rentals.html" "$site_docs/services.html" 2>>"$LOG")" || offers=""
@@ -113,18 +116,18 @@ while :; do
     browser_round=$((browser_round + 1))
     at=$(date -v+${LISTINGS_BROWSER_WAIT_MIN:-180}M +%-I:%M%p)
     (cd ~/GitHub/boss-os && npm run -s notify -- --from Camille --subject "Marketplace listings: please open Chrome and sign in to Facebook" \
-      --body "I could not get into the browser for the Marketplace listings (${last}). Please open Chrome on your Mac and make sure Facebook is signed in. I will try again by myself at ${at} (retry ${browser_round} of ${LISTINGS_BROWSER_TRIES:-3} today)." >> "$LOG" 2>&1)
+      --body "I could not get into the browser for the Marketplace listings (${last}). Please open Chrome on your Mac and make sure Facebook is signed in. If both are fine, click the Claude icon in your seq.taylor Chrome window and check it is signed in as seq.taylor, not West Peek: on the other account I cannot see that browser. I will try again by myself at ${at} (retry ${browser_round} of ${LISTINGS_BROWSER_TRIES:-3} today)." >> "$LOG" 2>&1)
     echo "$(date) browser not reachable; told her, retry $browser_round at $at" >> "$LOG"
-    sleep $(( ${LISTINGS_BROWSER_WAIT_MIN:-180} * 60 )); open -ga "Google Chrome"; sleep 20; model=opus; continue
+    sleep $(( ${LISTINGS_BROWSER_WAIT_MIN:-180} * 60 )); open_fb_chrome; sleep 20; model=opus; continue
   fi
   if [ -z "$last" ] && printf "%s\n" "$new" | tail -n 20 | grep -qiE "$LIMIT_RE"; then
     if [ $model = opus ]; then model=sonnet; echo "$(date) usage limit on the first model; trying the next model now" >> "$LOG"; continue; fi
     [ "$(date +%H)" -ge 21 ] && { last="STOP [OTHER]: Claude usage limit on every model, all day"; break; }
     echo "$(date) usage limit on every model; trying again in $((WAIT / 60)) minutes" >> "$LOG"
-    sleep "$WAIT"; model=opus; open -ga "Google Chrome"; sleep 20; continue
+    sleep "$WAIT"; model=opus; open_fb_chrome; sleep 20; continue
   fi
   [ $plain = 1 ] && break; plain=1
-  echo "$(date) no result on the first try (${last:-nothing said}); trying once more in 10 minutes" >> "$LOG"; sleep ${LISTINGS_RETRY_WAIT:-600}; open -ga "Google Chrome"; sleep 20
+  echo "$(date) no result on the first try (${last:-nothing said}); trying once more in 10 minutes" >> "$LOG"; sleep ${LISTINGS_RETRY_WAIT:-600}; open_fb_chrome; sleep 20
 done
 if [[ "$last" == RESULT:* ]] || [[ "$last" == "STOP [NO_RENEWAL_AVAILABLE]:"* ]]; then
   # Either result completes the inventory/site audit. An unavailable renewal stays a failed renewal,

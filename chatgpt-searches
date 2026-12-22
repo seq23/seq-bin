@@ -644,7 +644,7 @@ async function runNight({ sites, due, state, lastState, night, week, deadline, h
     console.log(`OUTPUT 0 questions checked — ${line}`);
     return 0;
   }
-  if (process.env.CSQ_OPEN_CHROME !== "0") { spawnSync("open", ["-ga", "Google Chrome"]); spawnSync("sleep", ["15"]); }
+  if (process.env.CSQ_OPEN_CHROME !== "0") { spawnSync("open", ["-gna", "Google Chrome", "--args", `--profile-directory=${process.env.CSQ_CHROME_PROFILE || "Default"}`]); spawnSync("sleep", ["15"]); }
   let wall = null, checkedTonight = 0, broke = [];
   const asked = [];
   for (const site of due) {

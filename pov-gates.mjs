@@ -27,7 +27,7 @@
 //               all four gates for exactly this text, photo and place; anything else is exit 1 with the reason
 //       pov-gates.mjs pr-lines --body-file F [--created ISO] [--author LOGIN] [--draft]
 //             → the five lines at merge (five-lines.yml): exit 0 PASS / NOTE (opened before FIVE_LINES_FROM) / SKIPPED
-//               (a draft or a bot), 1 MISSING (each problem with its fix), 75 the body could not be read
+//               (a draft or a bot), 0 MISSING too, as a warning (each problem with its fix; paperwork never stops a merge), 75 the body could not be read
 //       pov-gates.mjs score <test-set.json>             → a scored agent test set ("noelle: 5/5"); exit 0 only at 100%
 //       pov-gates.mjs --self-test
 import { readFileSync, readdirSync, existsSync, appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, openSync, closeSync, statSync, renameSync } from 'node:fs';
@@ -667,7 +667,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const r = prLines(body, { created: arg('--created') || '', author: arg('--author') || '', draft: process.argv.includes('--draft') });
     for (const p of r.problems) console.log(`- ${p}`);
     console.log(`FIVE LINES: ${r.verdict} — ${r.why}`);
-    process.exit(r.verdict === 'MISSING' ? 1 : 0);
+    // A missing line is a WARNING, never a red check (her words 22 Dec 2026: "take out all of the stupidity"; a red check
+    // stops land on paperwork). Only an unreadable body (75) is not a pass.
+    if (r.verdict === 'MISSING') console.log(`::warning title=five lines::${r.why}; add them to the description (this does not stop the merge)`);
+    process.exit(0);
   } else if (cmd === 'score') {
     let s; try { s = score(process.argv[3]); } catch (e) { console.log(`SCORE UNKNOWN: ${process.argv[3]} could not be read (${e.message})`); process.exit(75); }
     for (const r of s.rows) console.log(`${r.ok ? 'ok  ' : 'MISS'} ${r.panel}: ${r.name} — want ${r.expect}, got ${r.got}${r.why && !r.ok ? ` (${r.why.slice(0, 120)})` : ''}`);

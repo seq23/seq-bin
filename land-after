@@ -323,7 +323,7 @@ worker() {
 
   # 2. land — the ONE lander. Its words go to the log (masked) and to a scratch copy for the failing step.
   echo "=== land $PR ($(now))"
-  (cd "$DIR" && LAND_TASK="$SLUG" LAND_AUTO_INTENT=1 "$LAND_BIN" "$PR" --reads="${LAND_AFTER_READS:-}" </dev/null) 2>&1 | redact | tee "$LANDOUT"   # LAND_TASK: the slug goes on land's OUTCOME-CHECK DUE line
+  (cd "$DIR" && LAND_TASK="$SLUG" "$LAND_BIN" "$PR" --reads="${LAND_AFTER_READS:-}" </dev/null) 2>&1 | redact | tee "$LANDOUT"   # LAND_TASK: the slug goes on land's OUTCOME-CHECK DUE line
   local rc="${PIPESTATUS[0]}" step
   echo "=== land exited $rc ($(now))"
   if [ "$rc" -ne 0 ]; then
@@ -433,6 +433,8 @@ main() {
   done
   [[ "$PR" =~ ^[0-9]+$ ]] || refuse "the PR must be a number (got '${PR}')"
   # The reads land asks for (item 9, her words 11 Dec 2026), checked here first so nothing detached starts without them.
+  # No --reads = nobody has read this PR, and land-after runs detached with no one watching: this stays a stop (the "hand review
+  # when no --owner was given" stop, kept 22 Dec 2026). Her --owner path in land itself only warns.
   local rp; rp="$(node "$HERE/pov-gates.mjs" reads "$READS" 2>&1)" || refuse "NAMED STOP [READS_MISSING] ${rp#READS_MISSING: } (land-after <pr> --reads=\"expert: … | buyer: … | lawyer: …\"); nothing started"
   [ -z "$SLUG" ] || valid_slug "$SLUG" || refuse "task slug '$SLUG' must be letters, digits, . _ - (no / and no ..)"
   local c; for c in ${THENS[@]+"${THENS[@]}"}; do [ -n "$c" ] || refuse "--then needs a command"; done

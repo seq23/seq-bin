@@ -96,29 +96,29 @@ FULL=$'Changes alpha.\n\nReview class: none — a small local tool fix\nForms: n
 
 echo "=== one run lists everything (the review you will face, 1 and 2) ==="
 reset ""; chk
-check "a README-only PR with an EMPTY body, in a repo not on live-repos.json: exit 1" [ "$RC" -eq 1 ]
-check "…both missing lines in ONE run (Outcome stops, Not built warns since 4 Dec 2026), each with the line to add" eval '[ "$(codes)" = "OUTCOME_UNDECLARED" ] && [ "$(wcodes)" = "NOT_BUILT_UNDECLARED" ] && has "       add: Outcome: none — <write docs-only or test-only: land refuses every other reason>" && has "       add: Outcome: <the real output that proves it works> — check: <one read and its pipes> — expect: >= <N>" && has "       add: ## Not built"'
+check "a README-only PR with an EMPTY body, in a repo not on live-repos.json: exit 0 (paperwork only warns, 22 Dec 2026)" [ "$RC" -eq 0 ]
+check "…both missing lines in ONE run (Outcome and Not built both WARN), each with the line to add" eval '[ -z "$(codes)" ] && [ "$(wcodes)" = "OUTCOME_UNDECLARED NOT_BUILT_UNDECLARED" ] && has "       add: Outcome: none — <write docs-only or test-only: land refuses every other reason>" && has "       add: Outcome: <the real output that proves it works> — check: <one read and its pipes> — expect: >= <N>" && has "       add: ## Not built"'
 check "…and no reviewer is asked for (a repo not yet launched is no class; docs touch no class path)" eval '! grep -qiE "review|PASS" <<<"$(grep -E "^  [0-9]+\. |add: " <<<"$OUT")"'
-check "…ending in ONE named stop that counts the rest" eval '[ "$(grep -c "STOPPED:" <<<"$OUT")" -eq 1 ] && has "STOPPED: NAMED STOP [OUTCOME_UNDECLARED]" && ! has "And 1 more"'
+check "…and nothing is STOPPED: no stop line at all" eval '! has "STOPPED:" && [ "$(problems)" -eq 0 ]'
 reset "$DOCS"; chk
 check "the same PR with its lines filled in: exit 0, nothing to fix, and no reviewer PASS anywhere on it" clean
 reset ""; echo "$CODE" > "$F/files"; chk
-check "a code PR with an empty body: four lines missing, all four listed in one run (Outcome and Self-review stop, the rest warn), no reviewer" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "OUTCOME_UNDECLARED SELF_REVIEW_MISSING" ] && has "       add: ## Self-review" && [ "$(wcodes)" = "MUTATION_PROOF_MISSING NOT_BUILT_UNDECLARED" ] && has "       add: ## Mutation proof" && ! has "needs a review"'
+check "a code PR with an empty body: four lines missing, all four WARNED in one run, no stop, no reviewer" eval '[ "$RC" -eq 0 ] && [ -z "$(codes)" ] && has "       add: ## Self-review" && [ "$(wcodes)" = "MUTATION_PROOF_MISSING OUTCOME_UNDECLARED NOT_BUILT_UNDECLARED SELF_REVIEW_MISSING" ] && has "       add: ## Mutation proof" && ! has "needs a review"'
 reset "$FULL"; echo "$CODE" > "$F/files"; chk
 check "…and filled in: exit 0" clean
 # LIGHTER GATES (her yes to the redo plan, 4 Dec 2026): a missing description line warns; never a missing Outcome.
 reset "${FULL/$'\n\n## Mutation proof\n- put alpha back to 1 and test-alpha went red\n\n## Not built\nNothing cut.'/}"; echo "$CODE" > "$F/files"; chk
 check "lighter: no Mutation proof and no Not built: exit 0, both WARNED with their lines, never a stop" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = "MUTATION_PROOF_MISSING NOT_BUILT_UNDECLARED" ] && has "do not stop it" && has "       add: ## Not built" && ! has "STOPPED:"'
 reset "${FULL/$'Outcome: alpha returns 2 — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n'/}"; echo "$CODE" > "$F/files"; chk
-check "lighter never lets a PR through with NO Outcome: stopped OUTCOME_UNDECLARED" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "OUTCOME_UNDECLARED" ] && has "STOPPED: NAMED STOP [OUTCOME_UNDECLARED]"'
+check "lighter: a PR with NO Outcome lands: OUTCOME_UNDECLARED is a warning, never a stop (22 Dec 2026)" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = "OUTCOME_UNDECLARED" ] && ! has "STOPPED:"'
 
 # 5 Dec 2026 (lessons-adopt: 22 PRs on 2 and 4 Dec landed with a free-text "Outcome: none" or no Self-review).
 reset "${FULL/Outcome: alpha returns 2 — check: grep -c ok ~\/Work\/tasks\/x.log — expect: >= 1 — by: same day/Outcome: none — a helper change runs nothing}"; echo "$CODE" > "$F/files"; chk
-check "a code PR saying 'Outcome: none' with a free-text reason: stopped OUTCOME_UNDECLARED, naming the fixed list" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "OUTCOME_UNDECLARED" ] && has "no reason from the fixed list" && has "docs-only"'
+check "a code PR saying 'Outcome: none' with a free-text reason: warned OUTCOME_UNDECLARED, naming the fixed list" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = "OUTCOME_UNDECLARED" ] && has "no reason from the fixed list" && has "docs-only"'
 reset "${FULL/Outcome: alpha returns 2 — check: grep -c ok ~\/Work\/tasks\/x.log — expect: >= 1 — by: same day/Outcome: none — docs-only}"; echo "$CODE" > "$F/files"; chk
-check "…and saying 'docs-only' on a diff that changes src/app.js: stopped, naming the live file" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "OUTCOME_UNDECLARED" ] && has "changes live behaviour (src/app.js)"'
+check "…and saying 'docs-only' on a diff that changes src/app.js: warned, naming the live file" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = "OUTCOME_UNDECLARED" ] && has "changes live behaviour (src/app.js)"'
 reset "${FULL/"$SRSEC"/}"; echo "$CODE" > "$F/files"; chk
-check "a code PR with no ## Self-review: stopped SELF_REVIEW_MISSING with the section to add" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "SELF_REVIEW_MISSING" ] && has "STOPPED: NAMED STOP [SELF_REVIEW_MISSING]" && has "       add: ## Self-review"'
+check "a code PR with no ## Self-review: warned SELF_REVIEW_MISSING with the section to add" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = "SELF_REVIEW_MISSING" ] && ! has "STOPPED:" && has "       add: ## Self-review"'
 reset "${DOCS/Outcome: none — docs-only: a readme change runs nothing/Outcome: none — test-only}"; echo '[{"path": "tests/test-alpha.sh"}]' > "$F/files"; chk
 check "a test-only PR: 'Outcome: none — test-only' and no Self-review: exit 0" clean
 
@@ -135,6 +135,11 @@ covered() { # $1 template file -> 0 when every line code has lines there, every 
     exit "$rc" )
 }
 check "every code in LAND_BODY_CODES has its line(s) in pr-body-template.md; every code land raises is listed; no stranger in the template" covered "$HERE/pr-body-template.md"
+# 22 Dec 2026 (her ruling: "take out all of the stupidity"): the stop list is SHORT and named; every other body code only warns.
+check "LAND_STOP_CODES is exactly the six real stops (review class, the PASS, forms), and LAND_WARN_CODES holds every other body code, none twice" eval '( eval "$BLOCK"; [ "$LAND_STOP_CODES" = "REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING FORMS_UNDECLARED" ] || exit 1
+  for c in $LAND_BODY_CODES; do case " $LAND_STOP_CODES $LAND_WARN_CODES " in *" $c "*) ;; *) echo "    $c is in neither list" >&2; exit 1 ;; esac
+    case " $LAND_STOP_CODES " in *" $c "*) case " $LAND_WARN_CODES " in *" $c "*) echo "    $c is in both" >&2; exit 1 ;; esac ;; esac; done
+  for c in $LAND_WARN_CODES; do case " $LAND_BODY_CODES " in *" $c "*) ;; *) exit 1 ;; esac; done )'
 grep -v '^Forms: ' "$HERE/pr-body-template.md" > "$W/template-no-forms.md"
 check "…a template that lost its Forms lines is caught (this check can fail)" eval '! covered "$W/template-no-forms.md" >/dev/null'
 sed 's/^<!-- land:NOT_BUILT_UNDECLARED/<!-- land:SOMETHING_ELSE/' "$HERE/pr-body-template.md" > "$W/template-renamed.md"
@@ -142,7 +147,7 @@ check "…and so is a marker land never asks for" eval '! covered "$W/template-r
 check "the template points nowhere else: land, land-after and README name pr-body-template.md" eval 'grep -q "pr-body-template.md" "$LAND" && grep -q "pr-body-template.md" "$HERE/land-after" && grep -q "pr-body-template.md" "$HERE/README.md"'
 UI='[{"path": "src/app.js"}, {"path": "src/client/App.tsx"}]'
 reset "$(cat "$HERE/pr-body-template.md")"; echo "$UI" > "$F/files"; chk
-check "edge: the template pasted UNTOUCHED (every <placeholder> left in) passes nothing: all six lines are still asked for (forms, outcome, self-review and the changed screen's click stop, two warn)" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "FORMS_UNDECLARED OUTCOME_UNDECLARED SELF_REVIEW_MISSING NOT_CLICKED_THROUGH" ] && [ "$(wcodes)" = "MUTATION_PROOF_MISSING NOT_BUILT_UNDECLARED" ]'
+check "edge: the template pasted UNTOUCHED (every <placeholder> left in) passes nothing: Forms still stops, every other line is a warning" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "FORMS_UNDECLARED" ] && [ "$(wcodes)" = "MUTATION_PROOF_MISSING OUTCOME_UNDECLARED NOT_BUILT_UNDECLARED SELF_REVIEW_MISSING NOT_CLICKED_THROUGH" ]'
 check "…and its placeholder Ship-ready line is never read as a reviewer's PASS" eval '! has "STALE_PASS" && ! has "signed by"'
 FILLED="$(sed -E \
   -e 's/^Review class: none — <.*/Review class: none — a local tool with no data/' -e '/^Review class: <money/d' \
@@ -158,11 +163,11 @@ check "edge: the template with EVERY line filled in (its markers left in place):
 reset "$(sed 's/$/\r/' <<<"$FILLED")"; echo "$UI" > "$F/files"; chk
 check "edge: the same body with CRLF line ends: exit 0" clean
 reset ""; chk
-check "edge: a zero-line body never reads as clean (one stop, one warning)" eval '[ "$RC" -eq 1 ] && [ "$(problems)" -eq 1 ] && [ "$(wcodes)" = NOT_BUILT_UNDECLARED ]'
+check "edge: a zero-line body never reads as fully clean (no stop, but both missing lines are warned)" eval '[ "$RC" -eq 0 ] && [ "$(problems)" -eq 0 ] && [ "$(wcodes)" = "OUTCOME_UNDECLARED NOT_BUILT_UNDECLARED" ] && has "the warnings above do not stop it"'
 reset ""; jq -nc --arg b "$DOCS" '[{authorAssociation: "OWNER", body: $b}]' > "$F/comments"; chk
 check "edge: the lines in a comment by the repo's OWNER account count: exit 0" clean
 reset ""; jq -nc --arg b "$DOCS" '[{authorAssociation: "CONTRIBUTOR", body: $b}]' > "$F/comments"; chk
-check "abuse: the same lines in a stranger's comment do not: still 1 stop and 1 warning" eval '[ "$RC" -eq 1 ] && [ "$(problems)" -eq 1 ] && [ "$(wcodes)" = NOT_BUILT_UNDECLARED ]'
+check "abuse: the same lines in a stranger's comment do not count: both still warned" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = "OUTCOME_UNDECLARED NOT_BUILT_UNDECLARED" ]'
 reset "Owner override: ship it now please (27 Nov 2026)"; echo "$UI" > "$F/files"; chk
 check "her bypass (an Owner override line) with no Outcome: intent, not wording (11 Dec 2026): no stop, the proof is inferred after the land" eval '[ "$RC" -eq 0 ] && has "Outcome: UNDECLARED (owner bypass)"'
 

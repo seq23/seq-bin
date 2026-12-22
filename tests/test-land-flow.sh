@@ -322,10 +322,10 @@ echo "=== 1d. a changed screen lands only once it was clicked through (olp_m6qyb
 fixture approvalprep
 echo '{"files":[{"path":"src/client/boss/pages/Updates.tsx"},{"path":"tests/x.test.ts"}],"labels":[],"body":"Adds the page.\n## Mutation proof\n| Mutation | Red |\n|---|---|\n| undo the fix in the page | tests/x.test.ts goes red |","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep
-check "rc 1: stopped (a changed screen still needs its click, ruling on the #245 review)" [ "$RC" -eq 1 ]
-check "a named stop that names the screen" has "NAMED STOP [NOT_CLICKED_THROUGH]"
+check "rc 0: a changed screen with no click only WARNS now (22 Dec 2026: a click-through line is paperwork; the click itself is a reviewer's job)" eval '[ "$RC" -eq 0 ] && merge_called'
+check "a named warning that names the screen" has "warn [NOT_CLICKED_THROUGH]"
 check "…and the file" has "src/client/boss/pages/Updates.tsx"
-check "nothing was merged" eval '! merge_called'
+check "…and it was merged" eval 'merge_called'
 fixture approvalprep
 echo '{"files":[{"path":"src/client/boss/pages/Updates.tsx"}],"body":"Adds the page.","comments":[{"body":"Clicked through: Updates page, every row and the empty state, 390 px, console clean"}]}' > "$FAKE/pr-meta"
 run_land approvalprep
@@ -364,11 +364,11 @@ check "outage: labels missing from GitHub's answer count as review class: refuse
 fixture approvalprep fast; : > "$FAKE/same-tree"
 echo "{\"files\":[{\"path\":\"src/client/boss/pages/Updates.tsx\"}],\"labels\":[],\"body\":\"Adds the page.\\nShip-ready: PASS — hostile-review session_01REVIEW looked at the Updates page at @HEAD@; Engineering: PASS\\nrendered: Updates page at 320 and 390 px, light and dark$MP\",\"comments\":[{\"authorAssociation\":\"OWNER\",\"body\":\"rendered: Updates page at 390 px\"}]}" > "$FAKE/pr-meta"
 run_land approvalprep
-check "abuse: rendered: on its own line and in a comment, not ON the PASS line: NOT_CLICKED_THROUGH, not merged" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [NOT_CLICKED_THROUGH]" && ! merge_called'
+check "abuse: rendered: on its own line and in a comment, not ON the PASS line: NOT_CLICKED_THROUGH, warned only" eval '[ "$RC" -eq 0 ] && has "warn [NOT_CLICKED_THROUGH]" && ! has "NAMED STOP [NOT_CLICKED_THROUGH]" && merge_called'
 fixture approvalprep fast; : > "$FAKE/same-tree"
 echo "{\"files\":[{\"path\":\"src/client/boss/pages/Updates.tsx\"}],\"labels\":[],\"body\":\"Adds the page.\\nShip-ready: PASS — builder looked at the Updates page, rendered: at 390 px at @HEAD@; Engineering: PASS$MP\",\"comments\":[]}" > "$FAKE/pr-meta"
 run_land approvalprep
-check "abuse: a rendered: PASS signed by the builder is no click: NOT_CLICKED_THROUGH, not merged" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [NOT_CLICKED_THROUGH]" && ! merge_called'
+check "abuse: a rendered: PASS signed by the builder is no click: NOT_CLICKED_THROUGH, warned only" eval '[ "$RC" -eq 0 ] && has "warn [NOT_CLICKED_THROUGH]" && ! has "NAMED STOP [NOT_CLICKED_THROUGH]" && merge_called'
 fixture approvalprep fast; : > "$FAKE/same-tree"
 echo "{\"files\":[{\"path\":\"src/client/boss/pages/Updates.tsx\"}],\"labels\":[],\"body\":\"Adds the page.\\nShip-ready: PASS — hostile-review session_01REVIEW looked at the Updates page, rendered: Updates at 320 and 390 px light and dark, at @HEAD@; Engineering: PASS$MP\",\"comments\":[]}" > "$FAKE/pr-meta"
 run_land approvalprep
@@ -418,7 +418,7 @@ Review class: $cls — the brief put it in this class$(printf "$MP")"
 done
 fixture approvalprep fast; : > "$FAKE/same-tree"; : > "$FAKE/no-class"; : > "$FAKE/no-outcome"; : > "$FAKE/no-notbuilt"; code_pr "Fixes the sync." '.files = [{path: "src/billing/charge.ts"}]'
 run_land approvalprep
-check "ONE pass (27 Nov 2026): a description lacking four lines is told ALL four in one run, each with its line (class and outcome stop, the other two warn), then stopped ONCE, not merged" eval '[ "$RC" -eq 1 ] && has "2 problem(s) to fix" && has "1. [REVIEW_CLASS_UNDECLARED]" && has "2. [OUTCOME_UNDECLARED]" && has "warn [MUTATION_PROOF_MISSING]" && has "warn [NOT_BUILT_UNDECLARED]" && has "add: ## Mutation proof" && has "add: Outcome: none — <" && has "add: ## Not built" && [ "$(grep -c "STOPPED:" <<<"$OUT")" -eq 1 ] && has "And 1 more (OUTCOME_UNDECLARED)" && ! merge_called'
+check "ONE pass (27 Nov 2026; 22 Dec 2026): a description lacking four lines is told ALL four in one run, each with its line (the class stops, the other three warn), then stopped ONCE, not merged" eval '[ "$RC" -eq 1 ] && has "1 problem(s) to fix" && has "1. [REVIEW_CLASS_UNDECLARED]" && has "warn [OUTCOME_UNDECLARED]" && has "warn [MUTATION_PROOF_MISSING]" && has "warn [NOT_BUILT_UNDECLARED]" && has "add: ## Mutation proof" && has "add: Outcome: none — <" && has "add: ## Not built" && [ "$(grep -c "STOPPED:" <<<"$OUT")" -eq 1 ] && ! merge_called'
 fixture approvalprep fast; : > "$FAKE/same-tree"; code_pr "Fixes the sync.$(printf "$MP")" '.url = "https://github.com/O/R/pull/7"'
 run_land approvalprep
 check "promise: a listed repo is not slowed, whatever GitHub's case (rc 0, merged)" eval '[ "$RC" -eq 0 ] && merge_called'
@@ -1212,7 +1212,7 @@ export LAND_TODAY=2026-11-24 LAND_TASK=noelle-levers
 handoff_fixture; fixture approvalprep; touch "$FAKE/no-outcome"
 echo '{"files":[{"path":"README.md"}],"labels":[],"body":"","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep
-check "outcome: no Outcome line is refused rc 1 by NAMED STOP [OUTCOME_UNDECLARED] saying what to add, not merged" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [OUTCOME_UNDECLARED]" && has "Outcome: none — " && has "expect: >= <N>" && ! merge_called && [ "$(outcome_lines)" -eq 0 ]'
+check "outcome: no Outcome line only WARNS (22 Dec 2026) saying what to add; it lands" eval '[ "$RC" -eq 0 ] && has "warn [OUTCOME_UNDECLARED]" && ! has "NAMED STOP [OUTCOME_UNDECLARED]" && has "Outcome: none — " && has "expect: >= <N>" && merge_called'
 handoff_fixture; fixture approvalprep; rm -f "$FAKE/no-outcome"; touch "$FAKE/no-notbuilt"
 echo '{"files":[{"path":"README.md"}],"labels":[],"body":"","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep
@@ -1224,15 +1224,15 @@ check "not built: an EMPTY '## Not built' section is warned the same way" eval '
 handoff_fixture; fixture approvalprep; rm -f "$FAKE/no-notbuilt"
 echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"Moves the run to 23:15.\nOutcome: none — a fixture change that runs nothing'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep
-check "outcome: 'Outcome: none' on a PR that changes a launchd plist is refused by name, naming the plist, not merged" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [OUTCOME_UNDECLARED]" && has "launchd/com.seq.noelle.plist" && ! merge_called && [ "$(outcome_lines)" -eq 0 ]'
+check "outcome: 'Outcome: none' on a PR that changes a launchd plist is WARNED by name, naming the plist, and lands" eval '[ "$RC" -eq 0 ] && has "warn [OUTCOME_UNDECLARED]" && has "launchd/com.seq.noelle.plist" && merge_called'
 handoff_fixture; fixture approvalprep; touch "$FAKE/no-outcome"
 echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"Outcome: Noelle acts on her decisions — check: grep -c acted ~/Library/Logs/noelle.log'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep
-check "outcome: an Outcome with a check but no 'expect: >= N' is refused, not merged" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [OUTCOME_UNDECLARED]" && has "no '"'"'expect: >= <N>'"'"'" && ! merge_called'
+check "outcome: an Outcome with a check but no 'expect: >= N' is warned, lands" eval '[ "$RC" -eq 0 ] && has "warn [OUTCOME_UNDECLARED]" && has "no '"'"'expect: >= <N>'"'"'" && merge_called'
 handoff_fixture; fixture approvalprep
 echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"Outcome: Noelle acts on her decisions every night'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep
-check "outcome: an Outcome with no 'check:' command is refused, not merged" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [OUTCOME_UNDECLARED]" && has "no '"'"'check: <one read and its pipes>'"'"'" && ! merge_called'
+check "outcome: an Outcome with no 'check:' command is warned, lands" eval '[ "$RC" -eq 0 ] && has "warn [OUTCOME_UNDECLARED]" && has "no '"'"'check: <one read and its pipes>'"'"'" && merge_called'
 handoff_fixture; fixture approvalprep
 rm -f "$W/plc-default-calls"
 echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"Outcome: Noelle acts on her decisions — check: grep -c acted ~/Library/Logs/noelle.log — expect: >= 3\n\n## Not built\n- the job-target lever (G1)\n- G19, the sales reader'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
@@ -1268,7 +1268,7 @@ check "…a same-day re-run on the merged PR starts no second same-day check" ev
 handoff_fixture; fixture approvalprep
 echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"Outcome: Noelle acts — check: echo ok && curl -s -d x=1 https://e.x/api | wc -l — expect: >= 1\n\n## Not built\nNothing cut.'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep
-check "outcome: a check that is more than one read (curl -d after &&) is refused rc 1 by NAMED STOP [OUTCOME_CHECK_NOT_READ_ONLY], naming it, not merged, no DUE line" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [OUTCOME_CHECK_NOT_READ_ONLY]" && has "& or &&" && ! merge_called && [ "$(outcome_lines)" -eq 0 ]'
+check "outcome: a check that is more than one read (curl -d after &&) is warned [OUTCOME_CHECK_NOT_READ_ONLY], naming it; the PR lands and the check is never run as written" eval '[ "$RC" -eq 0 ] && has "warn [OUTCOME_CHECK_NOT_READ_ONLY]" && has "& or &&" && merge_called'
 handoff_fixture; fixture approvalprep
 echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"Outcome: Noelle acts — check: gh issue create -t x -b y — expect: >= 1\n\n## Not built\nNothing cut.'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep '--owner=land it deploy it finish it'

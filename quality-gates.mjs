@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // quality-gates — the "worth the price" checks (her yes 6 Dec 2026: "yes do it all now - you yourself no subagents",
 // after WKYS spent days building a Blueprint writer that 5 of 5 fresh buyer reads then said was not worth $1,500).
-// Two checks, each a NAMED STOP:
+// Two checks, each a WARNING in land (22 Dec 2026: her words "take out all of the stupidity"; a missing or oddly worded
+// line never stops a land; only an unreadable body file (UNREAD, rc 75) does, since nothing can then be judged):
 //  1. ASKED FOR → DONE (land): every PR body carries `## Asked for → done`, one row per part of her request, quoted
 //     word for word in "…" and marked ✅, ❌ or "not built". Each quote must be found in her own messages (her chat
 //     transcripts, or this land's --owner words); a ❌ / not built row needs a real `## Not built` list. A PR with no

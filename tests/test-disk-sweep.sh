@@ -127,7 +127,9 @@ setup; addlink drylink; DISK_SWEEP_LOW_GB=0 run --dry-run
 alive drylink && [ -L "$T/w/gh/.wt-drylink/node_modules" ] && grep -q "would remove (merged worktree.*wt-drylink" "$T/out" || bad "dry run touched or missed the symlink worktree"
 
 # Critical space (under 5 GB): a worktree used 20 min ago goes, with the 6 h rule skipped...
-recent() { touch -t "$(date -v-20M +%Y%m%d%H%M)" "$("${G[@]}" -C "$T/w/gh/.wt-merged" rev-parse --path-format=absolute --git-path index)"; }
+ago20() { date -v-20M +%Y%m%d%H%M 2>/dev/null || date -d "20 minutes ago" +%Y%m%d%H%M; } # BSD (Mac) or GNU (CI) date
+[ -n "$(ago20)" ] || { echo "FAIL: this machine cannot compute a time 20 min ago; the recent-worktree cases would prove nothing"; exit 1; }
+recent() { touch -t "$(ago20)" "$("${G[@]}" -C "$T/w/gh/.wt-merged" rev-parse --path-format=absolute --git-path index)"; }
 setup; recent; DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
 ! alive merged || bad "under 5 GB a clean merged worktree used 20 min ago was kept ($(grep wt-merged "$T/out" | head -1))"
 # ...with space fine the same worktree stays (6 h rule kept)...
@@ -142,7 +144,7 @@ alive merged && grep -q "a running process is inside it" "$T/out" || bad "critic
 setup; recent; LSOF_STUB="$T/w/lsof-fail" DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
 alive merged && grep -q "could not check running processes" "$T/out" || bad "critical run removed a worktree while lsof was unreadable"
 # ...and critical never touches dirty, unpushed or unmerged work.
-setup; for b in dirty unpushed unmerged; do touch -t "$(date -v-20M +%Y%m%d%H%M)" "$("${G[@]}" -C "$T/w/gh/.wt-$b" rev-parse --path-format=absolute --git-path index)"; done
+setup; for b in dirty unpushed unmerged; do touch -t "$(ago20)" "$("${G[@]}" -C "$T/w/gh/.wt-$b" rev-parse --path-format=absolute --git-path index)"; done
 DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
 for b in dirty unpushed unmerged; do alive "$b" || bad "critical run removed the $b worktree"; done
 

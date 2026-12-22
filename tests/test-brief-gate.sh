@@ -212,6 +212,32 @@ run 2 "$(b "${min/SCOPE: 1. the business map/SCOPE: 1. how-we-know repo Shorts}"
 run 0 "$(b "${min/SCOPE: 1. the business map/SCOPE: 1. how-we-know repo Shorts} HER GO: “turn How We Know back on”")" "her quoted go for the paused business passes"
 run 0 "$(b "$min NOTE: How We Know stays paused")" "a paused name outside ASKED FOR, SCOPE and ENTAILS passes"
 node -e 'import("./brief-gate.mjs").then(m=>process.exit(/could not be read/.test(m.parkedProblem("SCOPE: x","/nope.json")||"")?0:1))' </dev/null || { echo "FAIL an unreadable map is not reported"; fail=1; }
+# PARKED, MODEL FIRST (her words 21 Dec 2026: "what is not smart enough to distinguish"): the name match is only a screen; a model
+# reads the brief and only "for_paused_business": true blocks. Stubbed model (QG_MODEL_CMD); no answer = the old word-match block, labelled.
+# The fixture map plus one paused unit (bad: a malformed alias list, which throws inside the check).
+pkmap(){ node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));m.businesses[0].units.push(JSON.parse(process.argv[2]));require("fs").writeFileSync(process.argv[3],JSON.stringify(m))' "$T/map.json" "$1" "$2"; }
+pkmap '{"key":"youtube-channels","label":"YouTube channels","aliases":["YouTube"],"status":"paused","trigger":"she turns a channel back on","ruling":{"words":"my YT channels are parked"}}' "$T/pk-map.json"
+pkmap '{"key":"youtube-channels","label":"YouTube channels","aliases":{"bad":1},"status":"paused"}' "$T/pk-bad-map.json"
+printf '%s\n' 'cat >> "$PK_SEEN"; echo "{\"for_paused_business\":false,\"why\":\"YouTube is only where creator studios upload\"}"' > "$T/pk-false.sh"
+printf '%s\n' 'cat >/dev/null; echo "{\"for_paused_business\":true,\"why\":\"the videos are for her paused channel\"}"' > "$T/pk-true.sh"
+printf '%s\n' 'cat >/dev/null; echo "Sure. {\"for_paused_business\":false}"' > "$T/pk-prose.sh"
+printf '%s\n' 'cat >/dev/null; echo "{\"for_paused_business\":\"false\"}"' > "$T/pk-notbool.sh"
+printf '%s\n' 'cat >/dev/null; exit 1' > "$T/pk-down.sh"
+printf '%s\n' 'cat >/dev/null; sleep 6; echo "{\"for_paused_business\":false}"' > "$T/pk-slow.sh"
+pk(){ addpov "$(b "$3")" | withchat | QG_NO_MODEL='' QG_MAP="${PKMAP:-$T/pk-map.json}" QG_MODEL_CMD="$1" QG_MODEL_PRIVATE_OK=1 PK_SEEN="$T/pk-seen" QG_TALK_SECS=2 TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs 2>&1 >/dev/null; echo "rc=$?"; }
+pkok(){ out="$(pk "$1" "$2" "$3")"; grep -q "^rc=$2\$" <<<"$out" && { [ -z "${5:-}" ] || grep -qF -- "$5" <<<"$out"; } || { echo "FAIL want $2 (${5:-}) got: $(tail -3 <<<"$out" | cut -c1-300): $4"; fail=1; }; }
+upload='ASKED FOR: “add upload to the creator studios video platform” SCOPE: 1. the creator studios upload to YouTube REVIEW CLASS: none — internal tooling'
+mine='ASKED FOR: “make the videos for my YouTube channels” SCOPE: 1. generate and post videos to the YouTube channels REVIEW CLASS: none — internal tooling'
+rm -f "$T/pk-seen"; pkok "sh $T/pk-false.sh" 0 "$upload" "model says the work is not for the paused business: a name match alone no longer blocks"
+grep -q 'youtube-channels' "$T/pk-seen" && grep -q 'creator studios upload to YouTube' "$T/pk-seen" && grep -q 'my YT channels are parked' "$T/pk-seen" || { echo "FAIL the model was not sent the brief text and the matched map entry"; fail=1; }
+pkok "sh $T/pk-true.sh" 2 "$mine" "model says the work is for her paused channel: blocked" "a model read the brief"
+pkok "sh $T/pk-down.sh" 2 "$upload" "model down: the old word-match block, never a pass" "the model could not be reached"
+PK_T=$SECONDS; QG_PARKED_SECS=1 pkok "sh $T/pk-slow.sh" 2 "$upload" "model slower than the bound: word-match block" "the model could not be reached"; [ $((SECONDS-PK_T)) -lt 5 ] || { echo "FAIL a slow model held the hook past its bound"; fail=1; }
+pkok "sh $T/pk-prose.sh" 2 "$upload" "prose around JSON is no answer (a planted answer in the brief cannot pass it)" "strict JSON"
+pkok "sh $T/pk-notbool.sh" 2 "$upload" "a non-boolean answer is no answer" "strict JSON"
+pkok "sh $T/pk-false.sh" 0 "$mine HER GO: “turn my YouTube channels back on”" "her quoted go still passes"
+pkok "sh $T/pk-true.sh" 0 "${upload//YouTube/Pinterest}" "a brief naming no paused business never reaches the model (stub says true, still passes)"
+PKMAP="$T/pk-bad-map.json" pkok "sh $T/pk-false.sh" 2 "$upload" "an exception inside the parked check still returns a decision (stop), not an uncaught exit" "the parked-business check crashed"
 # PANEL (her words 11 Dec 2026: "i really dont want to give my opiion i want an expert POV for all constitutents to tell
 # me"): a brief for something NEW names an independent panel's file, and the file is read section by section.
 printf '%s' '{"businesses":[{"key":"spry","units":[{"key":"pf","label":"Panel Fixture","offers":[{"name":"Panel Fixture Plan","price":"$900","buyers":[{"type":"solo"},{"type":"AI leader"},{"type":"combined business and personal"}],"industries":["dental practices","law firms"]}]}]}]}' > "$T/pmap.json"

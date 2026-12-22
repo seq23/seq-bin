@@ -52,8 +52,7 @@ for key in $(grep -oE '[a-z0-9-]+/[a-z0-9-]+#[0-9]+' <<<"$prompt" | sort -u); do
   repo="${key%#*}"; pr="${key##*#}"; f="$S/$(echo "repos/$repo/issues/$pr/comments" | tr '/' '_').json"
   vn="VERDICT_${pr}"; v="${!vn:-}"; [ -n "$v" ] || continue
   who="${COMMENT_USER:-me}"; when="${COMMENT_AT:-$(date -u '+%Y-%m-%dT%H:%M:%SZ')}"
-  jq -n --arg b "$v
-details" --arg u "$who" --arg t "$when" --arg url "https://github.com/$repo/pull/$pr#c" \
+  jq -n --arg b "$v" --arg u "$who" --arg t "$when" --arg url "https://github.com/$repo/pull/$pr#c" \
     '[{body: $b, user: {login: $u}, created_at: $t, html_url: $url}]' > "$f"
 done
 AI
@@ -95,6 +94,7 @@ due_list() { printf '# Post-land checks\n\n%s\n' "$1" > "$W/post-land-checks.md"
 F1='- FORM-PROOF DUE o/site#1 abc123 — forms: contact form; deployed 23 Nov 2026 10:00 CT; a marked TEST submission on production proves each one'
 E2='- ENG-CHECK DUE o/app#2 def456 — landed on green CI with no reviewer'"'"'s PASS (Fast PRs) 23 Nov 2026 10:00 CT; a fresh reviewer checks'
 E3='- ENG-CHECK DUE o/app#3 0a0b0c — landed under her bypass 23 Nov 2026 11:00 CT; a fresh reviewer checks'
+eng_receipt() { printf '%s\ndetails\n<!-- engineering-check merge: %s -->\n' "$1" "$2"; }
 run() { "$PLC" "$@" </dev/null >/dev/null 2>&1; echo $?; }
 # The nightly lessons step is a stub here (never her real lessons-pass or a model); tests/test-lessons-pass.sh proves it.
 export POST_LAND_LESSONS="$W/bin/lessons"; printf '#!/bin/bash\nexit 0\n' > "$W/bin/lessons"; chmod +x "$W/bin/lessons"
@@ -135,10 +135,13 @@ F4='- FORM-PROOF DUE o/site#4 fff000 — forms: booking form; deployed 23 Nov 20
 reset; due_list "$F1
 $F4
 $E2
-$E3"; export VERDICT_4="Form proof (production): PASS — booking ok" VERDICT_1="Form proof (production): PASS — ok" VERDICT_2="Engineering check: PASS — read the diff" VERDICT_3="Engineering check: FAIL — fail 4: old path kept"
+$E3"; export VERDICT_4="Form proof (production): PASS — booking ok" VERDICT_1="Form proof (production): PASS — ok"
+VERDICT_2="$(eng_receipt "Engineering check: PASS — read the diff" def456)" VERDICT_3="$(eng_receipt "Engineering check: FAIL — fail 4: old path kept" 0a0b0c)"
+export VERDICT_2 VERDICT_3
 check "batch exits 0" [ "$(run)" = 0 ]
 check "one run per form + ONE engineering run" [ "$(wc -l < "$W/store/ai-calls" | tr -d ' ')" = 3 ]
 check "eng PASS is DONE" grep -q '^- ENG-CHECK DONE o/app#2 ' "$W/post-land-checks.md"
+check "an accepted receipt logs the verdict, link and exact merge" grep -Fq 'PASS o/app#2 https://github.com/o/app/pull/2#c (engineering merge def456)' "$POST_LAND_LOG"
 check "eng FAIL is FAIL" grep -q '^- ENG-CHECK FAIL o/app#3 ' "$W/post-land-checks.md"
 check "the second form line, after an ai-run that reads stdin, was still checked" grep -q '^- FORM-PROOF DONE o/site#4 ' "$W/post-land-checks.md"
 check "an eng FAIL files no issue" [ ! -f "$W/store/issues" ]
@@ -158,18 +161,35 @@ check "a landed fix (sheet in done/) ends the banner" bash -c '! grep -q "still 
 check "…and a repeat FAIL never reopens a done fix" [ ! -e "$W/tasks/engfix-app-3.md" ]
 
 reset; due_list "$E2
-$E3"; export VERDICT_2="Engineering check: PASS — read the diff" VERDICT_3="Engineering check: PASS — read the diff"
+$E3"
+VERDICT_2="$(eng_receipt "Engineering check: PASS — read the diff" def456)" VERDICT_3="$(eng_receipt "Engineering check: PASS — read the diff" 0a0b0c)"
+export VERDICT_2 VERDICT_3
 check "one unread diff leaves only that PR due" eval '[ "$(NO_DIFF_PR=2 run)" = 1 ] && grep -q "^\- ENG-CHECK DUE o/app#2 " "$POST_LAND_DUE_FILE" && grep -q "^\- ENG-CHECK DONE o/app#3 " "$POST_LAND_DUE_FILE"'
 check "the review batch starts with the available PR body and diff" eval 'grep -q "PR body text" "$W/store/engineering-evidence" && grep -q "THE DIFF LINE" "$W/store/engineering-evidence"'
 
 reset; due_list "$E2
-$E3"; export VERDICT_3="Engineering check: PASS — reviewed anew"
+$E3"
+VERDICT_3="$(eng_receipt "Engineering check: PASS — reviewed anew" 0a0b0c)"
+export VERDICT_3
 jq -n '[{user:{login:"me"},body:"Engineering check: PASS — previous run\n<!-- engineering-check merge: def456 -->",created_at:"2026-11-23T00:00:00Z",html_url:"https://github.com/o/app/pull/2#receipt"}]' \
   > "$PLC_STORE/repos_o_app_issues_2_comments.json"
 jq -n '[{user:{login:"me"},body:"Engineering check: PASS — unrelated merge\n<!-- engineering-check merge: 111111 -->",created_at:"2026-11-23T00:00:00Z",html_url:"https://github.com/o/app/pull/3#wrong"}]' \
   > "$PLC_STORE/repos_o_app_issues_3_comments.json"
 check "an earlier verdict for the identical merge is reused without another review" eval '[ "$(run)" = 0 ] && grep -q "^\- ENG-CHECK DONE o/app#2 .*#receipt" "$POST_LAND_DUE_FILE" && ! grep -qF "o/app#2" "$W/store/ai-prompt"'
 check "a verdict for a different merge still requires review" eval 'grep -qF "o/app#3" "$W/store/ai-prompt" && grep -q "^\- ENG-CHECK DONE o/app#3 .*#c" "$POST_LAND_DUE_FILE"'
+reset; due_list "$E2"
+VERDICT_2="Engineering check: PASS — missing receipt"
+check "fresh verdict without a merge marker stays DUE" eval '[ "$(VERDICT_2="$VERDICT_2" run)" = 1 ] && grep -q "^- ENG-CHECK DUE o/app#2 " "$POST_LAND_DUE_FILE"'
+
+reset; due_list "$E2"
+VERDICT_2="$(eng_receipt "Engineering check: PASS — unrelated merge" 111111)"
+check "fresh verdict with the wrong merge marker stays DUE" eval '[ "$(VERDICT_2="$VERDICT_2" run)" = 1 ] && grep -q "^- ENG-CHECK DUE o/app#2 " "$POST_LAND_DUE_FILE"'
+
+reset; due_list "$E2"
+jq -n '[{user:{login:"me"},body:"Engineering check: PASS — misplaced receipt\n<!-- engineering-check merge: def456 -->\nmore details",created_at:"2026-11-23T00:00:00Z",html_url:"https://github.com/o/app/pull/2#misplaced"}]' \
+  > "$PLC_STORE/repos_o_app_issues_2_comments.json"
+check "an earlier merge marker followed by other text is not reused" eval '[ "$(run)" = 1 ] && [ -s "$W/store/ai-calls" ] && grep -q "^- ENG-CHECK DUE o/app#2 " "$POST_LAND_DUE_FILE"'
+
 reset; due_list "$E2"; export VERDICT_2="Engineering check: PASS — unavailable evidence"
 check "a batch with no readable evidence spends no model call and stays due" eval '[ "$(NO_DIFF_PR=2 run)" = 1 ] && [ ! -f "$W/store/ai-calls" ] && grep -q "^\- ENG-CHECK DUE o/app#2 " "$POST_LAND_DUE_FILE"'
 
@@ -540,10 +560,10 @@ unset POST_LAND_NIGHT_REPAIR
 # Engineering check chunking + 0-verdict circuit breaker + AGY Gemini step-down (14 Dec 2026)
 reset; rm -f "$PLC_STORE/ai-env" "$PLC_STORE/ai-agy-env" "$PLC_STORE/ai-calls"
 due_list "$(for i in 21 22 23 24 25 26 27; do echo "- ENG-CHECK DUE o/app#$i 0a0b$i — landed under her bypass 14 Dec 2026 01:00 CT; a fresh reviewer checks"; done)"
-VERDICT_21="Engineering check: PASS — clean" VERDICT_22="Engineering check: PASS — clean" \
-VERDICT_23="Engineering check: PASS — clean" VERDICT_24="Engineering check: PASS — clean" \
-VERDICT_25="Engineering check: PASS — clean" VERDICT_26="Engineering check: PASS — clean" \
-VERDICT_27="Engineering check: PASS — clean" run >/dev/null
+VERDICT_21="$(eng_receipt "Engineering check: PASS — clean" 0a0b21)" VERDICT_22="$(eng_receipt "Engineering check: PASS — clean" 0a0b22)" \
+VERDICT_23="$(eng_receipt "Engineering check: PASS — clean" 0a0b23)" VERDICT_24="$(eng_receipt "Engineering check: PASS — clean" 0a0b24)" \
+VERDICT_25="$(eng_receipt "Engineering check: PASS — clean" 0a0b25)" VERDICT_26="$(eng_receipt "Engineering check: PASS — clean" 0a0b26)" \
+VERDICT_27="$(eng_receipt "Engineering check: PASS — clean" 0a0b27)" run >/dev/null
 check "7 engineering checks split into 2 chunks (5 + 2)" eval '[ "$(wc -l < "$PLC_STORE/ai-calls" | tr -d " ")" = "2" ]'
 check "chunk 1 (5 PRs) gets 1500s and chunk 2 (2 PRs) gets 900s" eval 'grep -q " secs=1500 " "$PLC_STORE/ai-env" && grep -q " secs=900 " "$PLC_STORE/ai-env"'
 check "all 7 PRs across both chunks are marked DONE" eval '[ "$(grep -c "^- ENG-CHECK DONE o/app#2[1-7] " "$W/post-land-checks.md")" = "7" ]'

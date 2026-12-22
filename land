@@ -1586,7 +1586,7 @@ LAND_STATE_CODES="LAND_SURFACES_UNREAD STACKED_PR"
 # (the coordinator's hand review stands in); FORMS_UNDECLARED never does (a safety proof). Every other code is paperwork or
 # wording (Outcome, Not built, Asked for, Buyer read, Self-review, Mutation proof, Patch or rebuild, click-through,
 # Journeys): it WARNS, with or without --owner, printed with the line that would fix it. Never a stop.
-LAND_STOP_CODES="REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING FORMS_UNDECLARED"
+LAND_STOP_CODES="REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING FORMS_UNDECLARED NOT_CLICKED_THROUGH"
 LAND_WARN_CODES=""; for _c in $LAND_BODY_CODES; do case " $LAND_STOP_CODES " in *" $_c "*) ;; *) LAND_WARN_CODES="${LAND_WARN_CODES:+$LAND_WARN_CODES }$_c" ;; esac; done; unset _c
 problem() { # $1 code  $2 what is wrong -> one "CODE<TAB>reason" line
   printf '%s\t%s\n' "$1" "$(printf '%s' "$2" | tr '\n\t' '  ')"

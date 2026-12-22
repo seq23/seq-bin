@@ -136,7 +136,7 @@ covered() { # $1 template file -> 0 when every line code has lines there, every 
 }
 check "every code in LAND_BODY_CODES has its line(s) in pr-body-template.md; every code land raises is listed; no stranger in the template" covered "$HERE/pr-body-template.md"
 # 22 Dec 2026 (her ruling: "take out all of the stupidity"): the stop list is SHORT and named; every other body code only warns.
-check "LAND_STOP_CODES is exactly the six real stops (review class, the PASS, forms), and LAND_WARN_CODES holds every other body code, none twice" eval '( eval "$BLOCK"; [ "$LAND_STOP_CODES" = "REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING FORMS_UNDECLARED" ] || exit 1
+check "LAND_STOP_CODES is exactly the seven real stops (review class, the PASS, forms, the click-through), and LAND_WARN_CODES holds every other body code, none twice" eval '( eval "$BLOCK"; [ "$LAND_STOP_CODES" = "REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING FORMS_UNDECLARED NOT_CLICKED_THROUGH" ] || exit 1
   for c in $LAND_BODY_CODES; do case " $LAND_STOP_CODES $LAND_WARN_CODES " in *" $c "*) ;; *) echo "    $c is in neither list" >&2; exit 1 ;; esac
     case " $LAND_STOP_CODES " in *" $c "*) case " $LAND_WARN_CODES " in *" $c "*) echo "    $c is in both" >&2; exit 1 ;; esac ;; esac; done
   for c in $LAND_WARN_CODES; do case " $LAND_BODY_CODES " in *" $c "*) ;; *) exit 1 ;; esac; done )'
@@ -147,7 +147,7 @@ check "…and so is a marker land never asks for" eval '! covered "$W/template-r
 check "the template points nowhere else: land, land-after and README name pr-body-template.md" eval 'grep -q "pr-body-template.md" "$LAND" && grep -q "pr-body-template.md" "$HERE/land-after" && grep -q "pr-body-template.md" "$HERE/README.md"'
 UI='[{"path": "src/app.js"}, {"path": "src/client/App.tsx"}]'
 reset "$(cat "$HERE/pr-body-template.md")"; echo "$UI" > "$F/files"; chk
-check "edge: the template pasted UNTOUCHED (every <placeholder> left in) passes nothing: Forms still stops, every other line is a warning" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "FORMS_UNDECLARED" ] && [ "$(wcodes)" = "MUTATION_PROOF_MISSING OUTCOME_UNDECLARED NOT_BUILT_UNDECLARED SELF_REVIEW_MISSING NOT_CLICKED_THROUGH" ]'
+check "edge: the template pasted UNTOUCHED (every <placeholder> left in) passes nothing: Forms and the click-through still stop, every other line is a warning" eval '[ "$RC" -eq 1 ] && [ "$(codes)" = "FORMS_UNDECLARED NOT_CLICKED_THROUGH" ] && [ "$(wcodes)" = "MUTATION_PROOF_MISSING OUTCOME_UNDECLARED NOT_BUILT_UNDECLARED SELF_REVIEW_MISSING" ]'
 check "…and its placeholder Ship-ready line is never read as a reviewer's PASS" eval '! has "STALE_PASS" && ! has "signed by"'
 FILLED="$(sed -E \
   -e 's/^Review class: none — <.*/Review class: none — a local tool with no data/' -e '/^Review class: <money/d' \

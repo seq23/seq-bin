@@ -70,7 +70,7 @@ export function notes(prompt, size = null, usageFlags = '') {
   // reminders only when they apply).
   const words = p.trim().split(/\s+/).length;
   const out = words < 6 ? [] : ['ENTAILS: name the expert and judge as them; list what this ask fully entails; check each part against the live system; name every gap in this reply with a fix or a dated Open Loops row.'];
-  if (RULING.test(p)) out.push('RULING: her words may set a standing rule. Add it to the rules registry (boss-os src/shared/boss/rules.json) with what enforces it, or a dated Open Loops row, this turn.');
+  if (RULING.test(p)) out.push('RULING: her words may set a standing rule. Only how I work across all her businesses, or what she calls a rule ("make this a rule"), goes in the rules registry (boss-os src/shared/boss/rules.json) with what enforces it; a decision about one product goes into that product\'s code and notes instead.');
   if (DISCUSS.test(p)) out.push('DISCUSS: discussion mode. Build nothing until she says go.');
   if (NOAGENTS.test(p)) out.push('NOAGENTS: work directly, no agents.');
   out.push(LASTLINE);

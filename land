@@ -528,6 +528,9 @@ case "$NAME" in
   # wrangler deploy --env <slug>); land waits for that run on the merge commit and reports its real
   # conclusion. The `e2e` workflow (nightly + dispatch) is not a gate, so no E2E_WF; no staging.
   # Added 7 Oct 2026 when land refused creator-studios #8.
+  # 302 Studios (seq23/302-studios, 21 Dec 2026): Will's copy of creator-studios, same deploy.yml shape,
+  # deploying to 302's own Cloudflare account through its reviewed-main environment (never her login).
+  302-studios)          DEPLOY="" ; SELF="deploys itself through its own deploy.yml (every studio in its registry) on a green check on main" ; DEPLOY_WF="deploy.yml" ;;
   creator-studios)      DEPLOY="" ; SELF="deploys itself through its own deploy.yml (npm run deploy:all, every studio) on a green check on main" ; DEPLOY_WF="deploy.yml" ;;
   # A Player Mode (seq23/aplayer-mode): the API Worker aplayer-mode-api (api.aplayermode.com) and
   # the web app Worker aplayermode-app (app.aplayermode.com), both shipped by the repo's own scripts

@@ -395,13 +395,13 @@ check "a protected PR's sha-less PASS -> refused STALE_PASS (it must name the he
 echo "=== --owner (body_gates' 4th argument) clears the review on every PR, protected too (her ruling 10 Dec 2026), never the Outcome ==="
 # shellcheck disable=SC2034 # BP and BRC are read by the eval'd check lines below
 bg() { # PR-view JSON, owner flag -> BRC, BP: body_gates' problems
-  BP="$(cd "$W/r" && PATH="$W/bin:$PATH" bash -c "$BLOCK"$'\n''body_gates 9 "$1" "$2" "$3"; rc=$?; printf "%s\n%s\n%s" "$BODY_PROBLEMS" "$BODY_WARNINGS" "$OUTCOME_DUE"; exit "$rc"' _ "$PR_HEAD" "${1//@HEAD@/$(sha_name "$PR_HEAD")}" "$2")"; BRC=$?
+  BP="$(cd "$W/r" && PATH="$W/bin:$PATH" bash -c "$BLOCK"$'\n''body_gates 9 "$1" "$2" "$3"; rc=$?; printf "%s\n==WARNINGS==\n%s\n%s" "$BODY_PROBLEMS" "$BODY_WARNINGS" "$OUTCOME_DUE"; exit "$rc"' _ "$PR_HEAD" "${1//@HEAD@/$(sha_name "$PR_HEAD")}" "$2")"; BRC=$?
 }
 repo; pr_head 2 '  return x + 2;'
 GATE_OUTCOME="$(FAST=1 NOREVIEW=1 meta 'Changes the page.' "$SITE" |
   jq -c '.url = "https://github.com/o/r/pull/9" | .body += "\nOutcome: the fixture answers — check: curl -fsSL https://owned.example/ | grep -c ok — expect: >= 1 — by: same day\n\n## Self-review\n- fixture page: `grep -c ok site/index.html` → 1\n\n## Not built\nNothing cut."')"
 bg "$GATE_OUTCOME" ""
-check "an unreferenced web host stops the PR with a named outcome check problem" eval '[ "$BRC" = 1 ] && grep -q "^OUTCOME_CHECK_NOT_THIS_REPO.*owned.example.*o/r" <<<"$BP"'
+check "an unreferenced web host only WARNS with a named outcome check problem (22 Dec 2026: a wrong check is paperwork, not a stop)" eval '[ "$BRC" = 0 ] && grep -q "^OUTCOME_CHECK_NOT_THIS_REPO.*owned.example.*o/r" <<<"$BP"'
 bg "$GATE_OUTCOME" 1
 check "owner bypass records an inferred check and drops the foreign command" eval '[ "$BRC" = 0 ] && grep -q "infer.*UNDECLARED (owner bypass).*infer" <<<"$BP" && ! grep -q "curl " <<<"$BP"'
 git -C "$W/r" checkout -q --detach "$PR_HEAD"
@@ -424,13 +424,14 @@ bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE")" 1
 check "a normal PR under --owner with no Outcome: lands with a warning; post-land-check infers the proof (11 Dec 2026)" eval '[ "$BRC" -eq 0 ] && ! grep -q "^OUTCOME_UNDECLARED" <<<"$BP"'
 bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE" | jq -c '.body += "\nOutcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day"')" 1
 check "a live change under --owner with no ## Self-review: lands with SELF_REVIEW_MISSING as a warning (11 Dec 2026)" eval '[ "$BRC" -eq 0 ] && grep -q "^SELF_REVIEW_MISSING" <<<"$BP"'
-echo "=== auto intent (land-after sets LAND_AUTO_INTENT=1; speed plan item 6, 11 Dec 2026) ==="
-LAND_AUTO_INTENT=1 bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE")" ""
-check "auto intent: a no-class PR with no Outcome or Self-review lands (rc 0), each line only warns" eval '[ "$BRC" -eq 0 ] && grep -q "^SELF_REVIEW_MISSING" <<<"$BP"'
-LAND_AUTO_INTENT=1 bg "$(FAST=1 NOREVIEW=1 meta 'Bumps CI.' "$WF" | jq -c '.body += "\nOutcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n## Not built\nNothing cut."')" ""
-check "auto intent never clears a protected (.github/) PR: REVIEW_REQUIRED stands (rc 1)" eval '[ "$BRC" -eq 1 ] && grep -q "^REVIEW_REQUIRED" <<<"$BP"'
+echo "=== paperwork only warns, with or without --owner (her ruling 22 Dec 2026; the old auto-intent switch is retired) ==="
 bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE")" ""
-check "control: the same no-class PR without auto intent or --owner still stops (rc 1)" [ "$BRC" -eq 1 ]
+check "no --owner: a no-class PR with no Outcome, Self-review or Not built lands (rc 0), each line only warns" eval '[ "$BRC" -eq 0 ] && grep -q "^SELF_REVIEW_MISSING" <<<"$BP" && grep -q "^OUTCOME_UNDECLARED" <<<"$BP" && grep -q "^NOT_BUILT_UNDECLARED" <<<"$BP"'
+check "…and none of those three is in the PROBLEMS half (only in the warnings)" eval '! sed "/^==WARNINGS==/,\$d" <<<"$BP" | grep -q "^SELF_REVIEW_MISSING\|^OUTCOME_UNDECLARED\|^NOT_BUILT_UNDECLARED"'
+bg "$(FAST=1 NOREVIEW=1 meta 'Fixes a page.' "$SITE")" 1
+check "--owner: the same body lands (rc 0), SELF_REVIEW_MISSING warned, the Outcome proof inferred after the land" eval '[ "$BRC" -eq 0 ] && grep -q "^SELF_REVIEW_MISSING" <<<"$BP" && grep -q "infer" <<<"$BP"'
+bg "$(FAST=1 NOREVIEW=1 meta 'Bumps CI.' "$WF" | jq -c '.body += "\nOutcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n## Not built\nNothing cut."')" ""
+check "a protected (.github/) PR with no --owner and no PASS: REVIEW_REQUIRED still stops (rc 1): a real-risk stop is kept" eval '[ "$BRC" -eq 1 ] && grep -q "^REVIEW_REQUIRED" <<<"$BP"'
 echo "=== protected: the exact git diff of the head (verified_workflow_paths), deletes and renames included ==="
 # shellcheck disable=SC2034 # VW and VRC are read by the eval'd check lines below
 vwp() { # head -> VRC, VW (from_git_github, or empty)

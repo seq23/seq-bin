@@ -19,8 +19,8 @@
 #
 #   land            # the PR for the current branch
 #   land 96         # that PR number
-#   land 96 --owner="<her words>"  # HER bypass (21 Nov 2026): skips the review, click-through and patch
-#                      # sign-offs; CI, the safety checks, deploy and smoke still run. Only when SHE says ship it.
+#   land 96 --owner="<her words>"  # HER bypass (21 Nov 2026): skips the review and patch sign-offs; CI, the
+#                      # safety stops (see STOP OR WARN at LAND_STOP_CODES), deploy and smoke still run. Only when SHE says ship it.
 #                      # Once green, `ENG-CHECK DUE <repo>#<pr> <sha>` goes into ~/Work/tasks/post-land-checks.md (same-day review),
 #                      # as it does for EVERY land with no fresh reviewer's PASS (Fast PRs: the day's batched check).
 #   land --check 96    # READ-ONLY: every description gate at once; prints ALL that is missing, each with the line to
@@ -31,14 +31,14 @@
 # DONE MEANS CHECKED (her order 24 Nov 2026, after Noelle landed green and acted on 0 of 11 decisions: "u said
 # nothing yesterday"). Every PR states `Outcome:` and `## Not built`, or land stops by name. ONE file carries the
 # exact form of every line land can ask for: pr-body-template.md, beside this script. A description that lacks
-# several is told ALL of them in one run, each with the line to add, then stopped once: NAMED STOP
-# [OUTCOME_UNDECLARED], [NOT_BUILT_UNDECLARED], [FORMS_UNDECLARED] and the rest of LAND_BODY_CODES; a check that is not
-# runnable with no shell and no logins (`outcome-read --explain` says why) → NAMED STOP [OUTCOME_CHECK_NOT_READ_ONLY]. land prints Not built
+# several is told ALL of them in one run, each with the line to add. Since 22 Dec 2026 only LAND_STOP_CODES (the review a
+# class needs, and a form's proof) stop; every other line (Outcome, Not built, Self-review, Mutation proof, ...) is a
+# WARNING with or without --owner, and a check that is not runnable with no shell and no logins
+# (`outcome-read --explain` says why) warns [OUTCOME_CHECK_NOT_READ_ONLY] and is never run. land prints Not built
 # word for word, and on a green land with a real Outcome writes `OUTCOME-CHECK DUE <repo>#<pr> <sha> — task:<slug>
 # by:<day> …` into ~/Work/tasks/post-land-checks.md; post-land-check runs that check after its by-day and only its PASS makes the
-# work "working" (land-after's sheet says LANDED-UNCHECKED until then, DONE after). Her bypass is held to the Outcome
-# and Self-review lines too (her ruling 10 Dec 2026: every PR lands on her bypass after the coordinator's hand review, so
-# a bypass that skipped them would skip them for every PR).
+# work "working" (land-after's sheet says LANDED-UNCHECKED until then, DONE after). An undeclared Outcome is still OWED its
+# check: the warning path records an inferred one (OUTCOME_DUE "infer"), so no land escapes post-land-check (22 Dec 2026).
 #
 # MERGE QUEUE (15 Nov 2026): before merging, a post-merge e2e or deploy run still going on main is
 # waited for (bounded), never merged over and cancelled; another PR landed on the repo in the last 30
@@ -190,6 +190,8 @@ done
 if [ "$MODE" = land ]; then
   # Her words (22 Dec 2026, after a buyer read written "none" stopped her bypass: "stupid petty rules"): with her
   # --owner words, a missing or badly worded read only warns (rule meaning-not-phrasing: a missing line never stops her words).
+  # Without her words the read is the evidence that a person (or the hand reviewer) looked at the PR before a land nobody
+  # watches, so it STAYS a stop: this is the "hand review when no --owner was given" stop (kept, 22 Dec 2026).
   if ! RP="$(node "${LAND_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/pov-gates.mjs" reads "$READS" 2>&1)"; then
     if [ -n "$OWNER_WORDS" ]; then echo "     WARNING [READS_MISSING] ${RP#READS_MISSING: } (her words given: landing anyway)" >&2
     else die "NAMED STOP [READS_MISSING] ${RP#READS_MISSING: } (land <pr> --reads=\"expert: … | buyer: … | lawyer: …\")"; fi
@@ -1577,10 +1579,15 @@ REVIEW_CLASSES="money|private-data|delete|store|launch|outreach"
 LAND_TEMPLATE="${LAND_DIR:-$HOME/bin}/pr-body-template.md"
 LAND_BODY_CODES="REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING FORMS_UNDECLARED OUTCOME_UNDECLARED OUTCOME_CHECK_NOT_READ_ONLY OUTCOME_CHECK_NOT_THIS_REPO NOT_BUILT_UNDECLARED NOT_CLICKED_THROUGH ASKED_FOR_UNDECLARED ASKED_FOR_NOT_HER_WORDS ASKED_FOR_UNREAD BUYER_READ_MISSING BUYER_READ_UNREAD SELF_REVIEW_MISSING JOURNEYS_UNDECLARED"
 LAND_STATE_CODES="LAND_SURFACES_UNREAD STACKED_PR"
-# Of LAND_BODY_CODES, the ones that only WARN (her yes to the redo plan, 4 Dec 2026): every other code still stops.
-# NOT_CLICKED_THROUGH is not one (coordinator's ruling on the #245 review): it is raised only when the diff changes a
-# screen people operate, and there a real click is the check, so it stops; a PR with no screen change is asked nothing.
-LAND_WARN_CODES="MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING NOT_BUILT_UNDECLARED JOURNEYS_UNDECLARED"
+# STOP OR WARN (her words 22 Dec 2026: "u need to do a hostile review of the landing function and take out all of the
+# stupidity"; rules meaning-not-phrasing and no-petty-tests). Of LAND_BODY_CODES only these STOP, because each is a real
+# risk and not a sentence: the review a review class needs (money, private data, delete, store, launch, outreach, a protected
+# PR) and a form the diff touches without its TEST submission. With her --owner words the five review ones also only warn
+# (the coordinator's hand review stands in); FORMS_UNDECLARED never does (a safety proof). Every other code is paperwork or
+# wording (Outcome, Not built, Asked for, Buyer read, Self-review, Mutation proof, Patch or rebuild, click-through,
+# Journeys): it WARNS, with or without --owner, printed with the line that would fix it. Never a stop.
+LAND_STOP_CODES="REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING FORMS_UNDECLARED NOT_CLICKED_THROUGH"
+LAND_WARN_CODES=""; for _c in $LAND_BODY_CODES; do case " $LAND_STOP_CODES " in *" $_c "*) ;; *) LAND_WARN_CODES="${LAND_WARN_CODES:+$LAND_WARN_CODES }$_c" ;; esac; done; unset _c
 problem() { # $1 code  $2 what is wrong -> one "CODE<TAB>reason" line
   printf '%s\t%s\n' "$1" "$(printf '%s' "$2" | tr '\n\t' '  ')"
 }
@@ -1955,8 +1962,8 @@ gate_forms() { # $1 PR  $2 PR body + owner comments -> rc 0 (stdout: the forms t
 # NOTHING IS "DONE" UNTIL ITS REAL OUTPUT WAS SEEN LIVE, AND NOTHING CUT IS HIDDEN (her order 24 Nov 2026, after
 # boss-os #557/#561 landed on green CI and reviewer PASSes, her first Noelle run acted on 0 of 11 decisions, and the
 # "levers: the follow-up PR" cut was never told to her: "i do not fucking undersrtand how we can do all that work we
-# did yesterday and this shit still be fucked up and u said nothing yesterday"). Two SAFETY gates, read under her
-# bypass too (her bypass is never blocked by them: it records UNDECLARED and the check is still owed). Structure
+# did yesterday and this shit still be fucked up and u said nothing yesterday"). Since 22 Dec 2026 these are
+# WARNINGS (the check is still owed: UNDECLARED is recorded and post-land-check infers it). Structure
 # only here; whether the words are honest is the reviewer's and the engineering check's call (a model reads meaning).
 # Every PR body (or an owner-account comment) carries ONE Outcome line:
 #   Outcome: none — docs-only   (or: Outcome: none — test-only; the only two none forms, 5 Dec 2026, and only on a docs- or test-only diff: live_files)
@@ -2141,7 +2148,7 @@ pr_live_files() { # stdin: PR view JSON -> the files that change live behaviour 
 }
 post_land_dues() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "" | why undeclared is let through  $5 body + owner comments  $6 base sha
   local out rc formfiles jobs today live repo text="$5" base="$6"
-  # Forms (gate_forms): a safety check, read under her bypass too. NO FORMS LINE IS NOT A STOP BY ITSELF (her words
+  # Forms (gate_forms): a safety STOP, read under her bypass too (one of the six LAND_STOP_CODES). NO FORMS LINE IS NOT A STOP BY ITSELF (her words
   # 27 Nov 2026: "not eveyrhting has a fucking form and does not need a test"): a PR whose diff touches no form needs
   # no Forms: line and no form test. Only a PR whose diff DOES touch a form and says nothing is stopped.
   out="$(gate_forms "$1" "$text")"; rc=$?
@@ -2161,8 +2168,8 @@ post_land_dues() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "" | why undeclared
      && [ -z "$(journeys_lines <<<"$text")" ]; then
     body_add JOURNEYS_UNDECLARED "the repo has journeys.json and the diff changes what a customer meets ($(jq -r '.files[]?.path' <<<"$3" | live_files | customer_files | head -3 | paste -sd' ' -)), but the body has no Journeys: line."
   fi
-  # Outcome and Not built (outcome_parse, gate_not_built): safety checks, read under her bypass too, which is held to
-  # the Outcome (10 Dec 2026). Only a merged PR's re-run records UNDECLARED, and a job PR still gets its next-day check.
+  # Outcome and Not built (outcome_parse, gate_not_built): WARNINGS since 22 Dec 2026, with or without her bypass; the
+  # check is still owed (10 Dec 2026). Only a merged PR's re-run records UNDECLARED, and a job PR still gets its next-day check.
   jobs="$(jq -r '.files[]?.path' <<<"$3" | job_files "$2" "$base")"
   [ "$(jq -r '(.files | length) < (.changedFiles // 0)' <<<"$3")" = true ] && jobs="${jobs:+$jobs
 }(GitHub cut the file list short: unread files count as a job)"
@@ -2207,8 +2214,8 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
   elif [ -n "$bypass" ]; then NOT_BUILT="UNDECLARED (owner bypass)"
   else body_add NOT_BUILT_UNDECLARED "$out"; fi
   # ASKED FOR → DONE and BUYER READ (her yes 6 Dec 2026, after 5 of 5 buyer reads said a WKYS Blueprint was not worth
-  # $1,500): quality-gates.mjs names each problem; they stop the land under her bypass too (they are what the work is
-  # judged on, not a review). PRs opened before the checks existed are not asked.
+  # $1,500): quality-gates.mjs names each problem; they only WARN since 22 Dec 2026 (rule meaning-not-phrasing:
+  # a missing line never stops her words). PRs opened before the checks existed are not asked.
   local qf qline; qf="$(mktemp)"; printf '%s' "$text" >"$qf"
   while IFS= read -r qline; do
     case "$qline" in
@@ -2238,33 +2245,29 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
     out="$(clicked_or_rendered "$1" "$3" "$2")"; rc=$?
     case "$rc" in
       0) body_note "$out" ;;
-      75) BODY_UNREAD="PR #$1's rendered: PASS could not be checked against its head"; return 75 ;;
+      75) body_add NOT_CLICKED_THROUGH "PR #$1 changes screens people operate and its rendered: PASS could not be checked against its head, so the click-through is unconfirmed" ;;
       *) body_add NOT_CLICKED_THROUGH "PR #$1 changes screens people operate ($(head -3 <<<"$ui" | tr '\n' ' ')) and carries no \"Clicked through:\" line, and no fresh reviewer's Ship-ready PASS line saying rendered:. Click every changed path in a real browser at 390 px with the console open (hostile-review step 4), then comment the line (gh pr comment $1 --body '<the line>') and land again." ;;
     esac
   fi
-  # LIGHTER GATES (her yes to the redo plan, 4 Dec 2026, item 9: "missing description lines warn instead of blocking";
-  # 3 green PRs sat blocked only by these that day). A missing description line WARNS; only the review class, the
-  # reviewer's PASS a class needs, the outcome, a form the diff touches and a live change's Self-review still stop the land.
-  # INTENT, NOT WORDING (her words 11 Dec 2026: "its about intent not petty wording"; 497 PRs' last stops read that day:
-  # about 80% were description wording, about 15 were real CI or deploy faults). On her words (--owner) every description
-  # line is a warning, printed with the line that would fix it; only a form the diff touches without its TEST submission
-  # still stops, because that is a safety proof, not wording. CI, the tested-tree merge and the deploy watch are untouched.
+  # STOP ONLY FOR RISK (her words 22 Dec 2026: "take out all of the stupidity"; earlier: "its about intent not petty wording",
+  # 497 PRs' last stops read 11 Dec: about 80% were description wording, about 15 real CI or deploy faults). A paperwork or wording
+  # code (LAND_WARN_CODES: Outcome, Not built, Asked for, Buyer read, Self-review, Mutation proof, Patch or rebuild, click-through,
+  # Journeys) is a warning printed with the line that would fix it, with or without --owner. Only LAND_STOP_CODES stop: the review a
+  # review class needs and a form the diff touches without its TEST submission. On her words (--owner) the review codes warn too (the
+  # coordinator's hand review stands in); only FORMS_UNDECLARED, a safety proof, still stops. CI, the tested-tree merge and the
+  # deploy watch are untouched. (The old LAND_AUTO_INTENT path, which downgraded these only for land-after, is retired: they now
+  # warn for every caller.)
   local warn_codes="$LAND_WARN_CODES"
-  # AUTO INTENT (speed plan item 6, her "go all" 11 Dec 2026): land-after sets LAND_AUTO_INTENT=1. A PR
-  # in no review class, not protected, touching no form without its proof, whose Asked for row quotes words she really
-  # wrote (quality-gates found them in her messages), lands on those words as if run with --owner. Anything risky still
-  # stops for the coordinator's hand review.
-  if [ -z "$bypass" ] && [ -n "${LAND_AUTO_INTENT:-}" ] && [ -n "$BODY_PROBLEMS" ] \
-     && ! grep -qE "^(REVIEW_[A-Z_]+|STALE_PASS|LAUNCH_PASS_MISSING|ASKED_FOR_[A-Z_]+|FORMS_UNDECLARED|NOT_CLICKED_THROUGH)	" <<<"$BODY_PROBLEMS"; then
-    bypass=auto; body_note "auto intent: no review class, her words verified in its Asked for row; description lines only warn"
-    if grep -qE "^OUTCOME_(UNDECLARED|CHECK_NOT_READ_ONLY|CHECK_NOT_THIS_REPO)	" <<<"$BODY_PROBLEMS"; then
-      OUTCOME_DUE="$(python3 -c 'import datetime,sys; print(datetime.date.fromisoformat(sys.argv[1]) + datetime.timedelta(days=1))' "${LAND_TODAY:-$(TZ=America/Chicago date +%F)}")	infer	UNDECLARED (auto intent)	infer"
-      body_note "Outcome: UNDECLARED (auto intent): post-land-check infers the proof"
-    fi
-  fi
   [ -z "$bypass" ] || warn_codes="$(tr ' ' '\n' <<<"$LAND_BODY_CODES" | grep -vx FORMS_UNDECLARED | paste -sd' ' -)"
-  BODY_WARNINGS="$(grep -E "^($(tr ' ' '|' <<<"$warn_codes"))	" <<<"$BODY_PROBLEMS" || true)"
+  BODY_WARNINGS="${BODY_WARNINGS:+$BODY_WARNINGS
+}$(grep -E "^($(tr ' ' '|' <<<"$warn_codes"))	" <<<"$BODY_PROBLEMS" || true)"
+  BODY_WARNINGS="$(grep . <<<"$BODY_WARNINGS" || true)"
   BODY_PROBLEMS="$(grep -vE "^($(tr ' ' '|' <<<"$warn_codes"))	" <<<"$BODY_PROBLEMS" || true)"
+  # A warned Outcome is still owed its check: post-land-check infers the proof from what the PR changed, the next day.
+  if [ -z "$OUTCOME_DUE" ] && grep -qE "^OUTCOME_(UNDECLARED|CHECK_NOT_READ_ONLY|CHECK_NOT_THIS_REPO)	" <<<"$BODY_WARNINGS"; then
+    OUTCOME_DUE="$(python3 -c 'import datetime,sys; print(datetime.date.fromisoformat(sys.argv[1]) + datetime.timedelta(days=1))' "${LAND_TODAY:-$(TZ=America/Chicago date +%F)}")	infer	UNDECLARED (warned)	infer"
+    body_note "Outcome: UNDECLARED (warned): post-land-check infers the proof"
+  fi
   [ -z "$BODY_WARNINGS" ] || ! grep -q '^NOT_BUILT_UNDECLARED	' <<<"$BODY_WARNINGS" || NOT_BUILT="UNDECLARED (warned: the PR body has no ## Not built)"
   [ -z "$BODY_PROBLEMS" ]
 }
@@ -2919,6 +2922,7 @@ if [ -n "$OWNER_WORDS" ] && trusted_review_required <<<"$PRMETA"; then
   say "    owner override on a protected PR (a noelle/ branch or a change under .github/): lands on her words and the coordinator's hand review of head $(sha_name "$HEAD")"
 fi
 if [ -n "$OWNER_WORDS" ]; then
+  # KEPT as a stop (22 Dec 2026 review): the bypass clears protected paths, so it must carry her own sentence, never a bare flag an agent can type.
   [ "$(wc -w <<<"$OWNER_WORDS" | tr -d ' ')" -ge 3 ] || die "--owner needs her own words (3+), e.g. --owner=\"land it deploy it finish it\""
   OBODY="$(gh pr view "$PR" --json body -q .body 2>/dev/null)" || die "PR #$PR's body could not be read to record the owner override"
   if ! owner_override <<<"$OBODY"; then

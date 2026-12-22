@@ -39,7 +39,7 @@ Clicked through: <what you clicked, at 390 px, console clean>
 <!-- land:BUYER_READ_MISSING,BUYER_READ_UNREAD — only for a repo that sells something (business map offers[].repos). A fresh reader opens the real output as the paying buyer; or n/a for a change no buyer sees. -->
 Buyer read: <yes|no> — <YYYY-MM-DD> — <why, as the buyer>   (or: Buyer read: n/a — <why no buyer sees this change>)
 
-<!-- land:SELF_REVIEW_MISSING — the builder's own proof, one line per check and per claim; the reviewer re-runs each command. land stops a PR that changes live behaviour (anything but docs or tests) without it. -->
+<!-- land:SELF_REVIEW_MISSING — the builder's own proof, one line per check and per claim; the reviewer re-runs each command. land warns when a PR that changes live behaviour (anything but docs or tests) lacks it; it never stops the merge. -->
 ## Self-review
 - <what is true>: `<the command you ran>` → <what it printed>
 - <check>: n/a — <why, 4+ words>

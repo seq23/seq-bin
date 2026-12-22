@@ -188,7 +188,12 @@ done
 # (lawyer may be "n/a — <why>"); the buyer's may cite a customer-read panel run (customer-read:<id>), which must have
 # passed. Checked by pov-gates.mjs, the one module brief-gate and ai-run use. Not a PR-body gate.
 if [ "$MODE" = land ]; then
-  RP="$(node "${LAND_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/pov-gates.mjs" reads "$READS" 2>&1)" || die "NAMED STOP [READS_MISSING] ${RP#READS_MISSING: } (land <pr> --reads=\"expert: … | buyer: … | lawyer: …\")"
+  # Her words (22 Dec 2026, after a buyer read written "none" stopped her bypass: "stupid petty rules"): with her
+  # --owner words, a missing or badly worded read only warns (rule meaning-not-phrasing: a missing line never stops her words).
+  if ! RP="$(node "${LAND_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/pov-gates.mjs" reads "$READS" 2>&1)"; then
+    if [ -n "$OWNER_WORDS" ]; then echo "     WARNING [READS_MISSING] ${RP#READS_MISSING: } (her words given: landing anyway)" >&2
+    else die "NAMED STOP [READS_MISSING] ${RP#READS_MISSING: } (land <pr> --reads=\"expert: … | buyer: … | lawyer: …\")"; fi
+  fi
 fi
 [ "$MODE" != check ] || { [ -z "$OWNER_WORDS" ] && [ -z "$RUN_E2E" ]; } || die "land --check only reads: it takes a PR number and nothing else (--owner writes her bypass onto the PR; give it to land itself)"
 if [ -n "$TARGET" ]; then

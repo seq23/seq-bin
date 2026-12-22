@@ -1,0 +1,804 @@
+#!/usr/bin/env python3
+"""night-shift: when she approves a plan and goes quiet, fresh headless Claude sessions keep working it (her words
+22 Dec 2026: "build 1-5 now"; "this should work for any claude account im working in or anything").
+
+WHY (21-22 Dec 2026): a session ended its turn on "NEEDS YOU: upgrade Cloudflare" at 21:57 and sat idle 8 hours while most plan
+steps did not depend on that blocker. A Claude Code session acts only when a message or a background task wakes it, so the
+waking is done here, by a script, with a FRESH `claude -p` per step (the "Ralph loop": plan file + progress log, one unit of work
+per fresh session, stop conditions decided by the script, never by the model).
+
+THE PLAN lives in the job's task sheet ~/Work/tasks/<job>.md (the existing store; no second one). Its lines:
+    STATUS: building|review|landing|PASS|FAIL <pr> <sha> <date>      (line 1; only `building` is worked)
+    Dir: /abs/path            where a step runs (the worktree)
+    Approved: <iso time>      when she approved the plan (a plan older than plan_max_age_days is not worked)
+    - [todo|doing|done|parked] <id> | waits: none|her|outside:<what> | <step text> | after: <id,id> | proof: <how it is proven> | why: <why parked>
+A step is INDEPENDENT (night-shift may run it) when status is todo, waits is none and every `after:` step is done.
+A step that waits on her says in its text the page or click (it goes on the morning list).
+
+Commands (one file; python3 stdlib only):
+  night-shift plan <job> --dir D --goal G --step "text [@her|@outside:x] [@after:s1]" ...   write/extend the plan
+  night-shift mark <job> <id> todo|doing|done|parked [--proof P] [--why W] [--waits W]
+  night-shift run [--reason R] [--config-dir D] [--job J]     the supervisor (one at a time; lock)
+  night-shift hook                                            the Stop hook (JSON on stdin)
+  night-shift report                                          write the morning report (the 06:30 launchd job)
+  night-shift install [--config-dir D ...|--all] [--check]    wire the Stop hook into Claude Code config dirs
+  night-shift status                                          open steps, night mode, lock
+
+Env for tests only: NIGHT_SHIFT_{HOME,TASKS,NOW,TZ,CLAUDE,CONFIG,MORNING,QUIET_SECONDS,SPAWN_LOG,SCRIPT}.
+Seat: the headless runs use the config dir of the session that started them (CLAUDE_CONFIG_DIR, else read off the transcript
+path), on her plan login; ANTHROPIC_API_KEY and other API/cloud routes are removed from their environment.
+"""
+import argparse
+import datetime as dt
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+HOME = os.path.expanduser("~")
+SELF = os.environ.get("NIGHT_SHIFT_SCRIPT") or os.path.abspath(__file__)
+DEFAULTS = {
+    "zone": "auto",            # "auto" = the Mac's own zone (never hard-coded CST/EST), or an IANA name
+    "night_start": "22:00", "night_end": "06:30",
+    "quiet_minutes": 30,       # after a "NEEDS YOU" turn, no reply for this long = night mode
+    "max_runs": 12,            # fresh sessions per shift
+    "step_minutes": 45,        # one session's wall cap
+    "max_hours": 10,           # a shift's wall cap when it starts in the daytime
+    "fail_limit": 2,           # the same step failing this many times is parked with the error
+    "systemic_fail_limit": 3,  # this many failed runs in a row (any steps) = the seat or the plan is broken: stop
+    "plan_max_age_days": 3,
+    "model": "",
+}
+T0 = time.monotonic()
+SHEET_MAX_LINES = 40
+STEP_RE = re.compile(r"^- \[(todo|doing|done|parked)\] (\S+)(?: \| (.*))?$")
+NEEDS_RE = re.compile(r"^\W*🔴\W*NEEDS YOU\b", re.I)
+# What a night session may and may not use. dontAsk denies everything not allowed; the deny list wins over any allow in her settings.
+ALLOWED = ("Read,Edit,Write,Glob,Grep,Bash,Task,TodoWrite,NotebookEdit,WebFetch,WebSearch")
+DENIED = [
+    "mcp__claude-in-chrome", "mcp__claude_ai_Gmail", "mcp__claude_ai_Gmail_da442830",
+    "mcp__claude-artifacts__publish_files", "mcp__claude-artifacts__publish_version", "mcp__claude-artifacts__delete_artifact",
+    "mcp__claude-artifacts__delete_asset", "mcp__claude-artifacts__db_write", "mcp__claude-artifacts__db_str_replace",
+    "Bash(sendmail:*)", "Bash(mail:*)", "Bash(mailx:*)", "Bash(osascript:*)", "Bash(stripe:*)", "Bash(security:*)",
+    "Bash(launchctl:*)", "Bash(gh repo delete:*)", "Bash(gh api -X DELETE:*)", "Bash(gh api --method DELETE:*)",
+    "Bash(wrangler delete:*)", "Bash(wrangler secret:*)", "Bash(npx wrangler delete:*)", "Bash(npx wrangler secret:*)",
+    "Bash(curl -X POST:*)", "Bash(curl -X PUT:*)", "Bash(curl -X DELETE:*)", "Bash(curl -X PATCH:*)",
+    "Bash(curl * -X POST*)", "Bash(curl * -X PUT*)", "Bash(curl * -X DELETE*)", "Bash(curl * -X PATCH*)",
+    "Bash(curl * --data*)", "Bash(curl * -d *)", "Bash(curl * -F *)", "Bash(curl * --form*)",
+    "Bash(land --owner:*)", "Bash(land * --owner*)", "Bash(land-after * --owner*)", "Bash(~/bin/land * --owner*)",
+    "Bash(npm run -s vault:set:*)", "Bash(npm run vault:set:*)",
+]
+# Environment a night session must NOT inherit: any API/cloud route (plan seat only) and the parent session's identity.
+DROP_ENV = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL",
+            "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+            "CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_BRIDGE_SESSION_ID",
+            "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS", "CLAUDE_EFFORT"}
+SEAT_DOWN_RE = re.compile(r"usage limit|limit reached|hit your limit|not logged in|please run /login|invalid api key|authentication_error|credit balance", re.I)
+
+
+# ---------------------------------------------------------------- config, clock, paths
+def cfg():
+    c = dict(DEFAULTS)
+    path = os.environ.get("NIGHT_SHIFT_CONFIG") or os.path.join(os.path.dirname(SELF), "night-shift.json")
+    try:
+        with open(path) as f:
+            c.update({k: v for k, v in json.load(f).items() if k in DEFAULTS})
+    except (OSError, ValueError):
+        pass
+    return c
+
+
+def home_dir():
+    return os.environ.get("NIGHT_SHIFT_HOME") or os.path.join(HOME, "Work", "night-shift")
+
+
+def tasks_dir():
+    return os.environ.get("NIGHT_SHIFT_TASKS") or os.path.join(HOME, "Work", "tasks")
+
+
+def morning_dir():
+    return os.environ.get("NIGHT_SHIFT_MORNING") or os.path.join(HOME, ".boss-os", "morning")
+
+
+def zone():
+    from zoneinfo import ZoneInfo
+    name = os.environ.get("NIGHT_SHIFT_TZ") or cfg()["zone"]
+    if name in ("", "auto"):
+        try:
+            link = os.path.realpath("/etc/localtime")
+            name = link.split("zoneinfo/", 1)[1]
+        except (IndexError, OSError):
+            return dt.datetime.now().astimezone().tzinfo
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        return dt.datetime.now().astimezone().tzinfo
+
+
+def now():
+    z = zone()
+    forced = os.environ.get("NIGHT_SHIFT_NOW")
+    if not forced:
+        return dt.datetime.now(z)
+    base = dt.datetime.fromisoformat(forced)
+    base = base.replace(tzinfo=z) if base.tzinfo is None else base.astimezone(z)
+    return base + dt.timedelta(seconds=time.monotonic() - T0)   # a forced clock still moves
+
+
+def hm(s):
+    h, m = s.split(":")
+    return int(h), int(m)
+
+
+def is_night(t, c=None):
+    c = c or cfg()
+    s, e = hm(c["night_start"]), hm(c["night_end"])
+    cur = (t.hour, t.minute)
+    return (cur >= s or cur < e) if s > e else (s <= cur < e)
+
+
+def deadline(t, c=None):
+    """The next 06:30 (zone clock) after t, and never more than max_hours away."""
+    c = c or cfg()
+    e = hm(c["night_end"])
+    cand = dt.datetime.combine(t.date(), dt.time(e[0], e[1]), tzinfo=t.tzinfo)
+    if cand <= t:
+        cand = dt.datetime.combine(t.date() + dt.timedelta(days=1), dt.time(e[0], e[1]), tzinfo=t.tzinfo)
+    return min(cand, t + dt.timedelta(hours=c["max_hours"]))
+
+
+def say(msg):
+    print("%s %s" % (now().strftime("%Y-%m-%d %H:%M:%S"), msg), flush=True)
+
+
+# ---------------------------------------------------------------- the task sheet
+def clean(s, n=240):
+    s = re.sub(r"\s+", " ", str(s or "")).strip().replace(" | ", " / ")
+    return s[:n]
+
+
+def parse_step(line):
+    m = STEP_RE.match(line.rstrip("\n"))
+    if not m:
+        return None
+    st = {"status": m.group(1), "id": m.group(2), "waits": "none", "text": "", "after": [], "proof": "", "why": ""}
+    segs = (m.group(3) or "").split(" | ")
+    for i, seg in enumerate(segs):
+        if i == 0 and seg.startswith("waits:"):
+            st["waits"] = seg[6:].strip()
+        elif seg.startswith("after:"):
+            st["after"] = [x.strip() for x in seg[6:].split(",") if x.strip()]
+        elif seg.startswith("proof:"):
+            st["proof"] = seg[6:].strip()
+        elif seg.startswith("why:"):
+            st["why"] = seg[4:].strip()
+        elif not st["text"]:
+            st["text"] = seg.strip()
+    if not (st["waits"] == "none" or st["waits"] == "her" or st["waits"].startswith("outside:")):
+        st["waits"] = "her"     # a plan line we cannot read is never run unattended
+    return st
+
+
+def fmt_step(st):
+    out = "- [%s] %s | waits: %s | %s" % (st["status"], st["id"], st["waits"], clean(st["text"], 300))
+    if st["after"]:
+        out += " | after: " + ",".join(st["after"])
+    if st["proof"]:
+        out += " | proof: " + clean(st["proof"], 240)
+    if st["why"]:
+        out += " | why: " + clean(st["why"], 240)
+    return out
+
+
+def read_sheet(path):
+    try:
+        with open(path, errors="replace") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        return None
+    if lines and lines[-1] == "":
+        lines.pop()
+    sh = {"path": path, "job": os.path.basename(path)[:-3], "lines": lines, "steps": [], "dir": "", "approved": None, "status": "",
+          "night_off": False, "goal": ""}
+    m = re.match(r"^STATUS:\s*(\w+)", lines[0]) if lines else None
+    sh["status"] = m.group(1) if m else ""
+    for i, ln in enumerate(lines):
+        st = parse_step(ln)
+        if st:
+            st["line"] = i
+            sh["steps"].append(st)
+        elif ln.startswith("Dir:"):
+            sh["dir"] = ln[4:].strip()
+        elif ln.startswith("Goal:"):
+            sh["goal"] = ln[5:].strip()
+        elif ln.startswith("Approved:"):
+            try:
+                a = dt.datetime.fromisoformat(ln[9:].strip())
+                sh["approved"] = a if a.tzinfo else a.replace(tzinfo=zone())
+            except ValueError:
+                pass
+        elif re.match(r"^Night:\s*off\b", ln, re.I):
+            sh["night_off"] = True
+    return sh
+
+
+def sheets(c=None, only=None):
+    c = c or cfg()
+    out = []
+    try:
+        names = sorted(os.listdir(tasks_dir()))
+    except OSError:
+        return out
+    for n in names:
+        if not n.endswith(".md") or (only and n[:-3] != only):
+            continue
+        sh = read_sheet(os.path.join(tasks_dir(), n))
+        if sh and sh["steps"]:
+            out.append(sh)
+    return out
+
+
+def eligible(sh, t, c):
+    """A plan the night may work: building, approved recently, not switched off, with a place to run."""
+    if sh["status"] != "building" or sh["night_off"] or not sh["approved"]:
+        return False
+    if t - sh["approved"] > dt.timedelta(days=c["plan_max_age_days"]):
+        return False
+    return bool(sh["dir"])
+
+
+def independent(sh, st):
+    if st["status"] != "todo" or st["waits"] != "none":
+        return False
+    done = {s["id"] for s in sh["steps"] if s["status"] == "done"}
+    return all(a in done for a in st["after"])
+
+
+def open_steps(c=None, t=None, only=None):
+    c, t = c or cfg(), t or now()
+    return [(sh, st) for sh in sheets(c, only) if eligible(sh, t, c) for st in sh["steps"] if independent(sh, st)]
+
+
+def write_lock():
+    os.makedirs(home_dir(), exist_ok=True)
+    f = open(os.path.join(home_dir(), "sheet.lock"), "a")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    return f
+
+
+def edit_step(job, sid, fn):
+    """Read-modify-write ONE step line under a lock; the rest of the sheet is untouched."""
+    lk = write_lock()
+    try:
+        path = os.path.join(tasks_dir(), job + ".md")
+        sh = read_sheet(path)
+        if not sh:
+            raise SystemExit("night-shift: no task sheet %s" % path)
+        hit = [s for s in sh["steps"] if s["id"] == sid]
+        if not hit:
+            raise SystemExit("night-shift: %s has no step %s" % (job, sid))
+        st = hit[0]
+        fn(st)
+        sh["lines"][st["line"]] = fmt_step(st)
+        atomic_write(path, "\n".join(sh["lines"]) + "\n")
+        return st
+    finally:
+        lk.close()
+
+
+def atomic_write(path, text):
+    d = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".ns-")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    try:
+        os.chmod(tmp, os.stat(path).st_mode & 0o777)
+    except OSError:
+        os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def cmd_mark(a):
+    def fn(st):
+        st["status"] = a.status
+        if a.status == "done":
+            if not clean(a.proof):
+                raise SystemExit("night-shift: a step is done only with --proof (the command you ran and what it printed)")
+            st["proof"], st["why"] = a.proof, ""
+        if a.status == "parked":
+            st["why"] = a.why or st["why"] or "parked"
+        if a.proof and a.status != "done":
+            st["proof"] = a.proof
+        if a.waits:
+            st["waits"] = a.waits
+    edit_step(a.job, a.id, fn)
+    print("marked %s %s %s" % (a.job, a.id, a.status))
+
+
+def cmd_plan(a):
+    path = os.path.join(tasks_dir(), a.job + ".md")
+    lk = write_lock()
+    try:
+        os.makedirs(tasks_dir(), exist_ok=True)
+        sh = read_sheet(path)
+        if sh is None:
+            head = ["STATUS: building - %s" % now().strftime("%Y-%m-%d"), "Goal: %s" % (a.goal or a.job),
+                    "Dir: %s" % os.path.abspath(a.dir or os.getcwd()),
+                    "Approved: %s" % now().isoformat(timespec="seconds"), "PLAN (night-shift works the independent todo steps):"]
+            lines = head
+        else:
+            lines = sh["lines"]
+            if a.dir:
+                lines = [("Dir: " + os.path.abspath(a.dir)) if l.startswith("Dir:") else l for l in lines]
+            if not any(l.startswith("Approved:") for l in lines):
+                lines.insert(1, "Approved: %s" % now().isoformat(timespec="seconds"))
+        existing = {parse_step(l)["id"] for l in lines if parse_step(l)}
+        n = len(existing)
+        for text in a.step or []:
+            waits, after = "none", []
+            while True:
+                m = re.search(r"\s@(her|outside:\S+|after:\S+)\s*$", text)
+                if not m:
+                    break
+                tag = m.group(1)
+                if tag.startswith("after:"):
+                    after = [x for x in tag[6:].split(",") if x]
+                else:
+                    waits = tag
+                text = text[:m.start()]
+            n += 1
+            while "s%d" % n in existing:
+                n += 1
+            sid = "s%d" % n
+            existing.add(sid)
+            lines.append(fmt_step({"status": "todo", "id": sid, "waits": waits, "text": text.strip(), "after": after, "proof": "", "why": ""}))
+            print("added %s %s" % (a.job, sid))
+        if len(lines) > SHEET_MAX_LINES:
+            raise SystemExit("night-shift: the sheet would be %d lines; a task sheet is at most %d (trim Done/Next, keep the plan)" % (len(lines), SHEET_MAX_LINES))
+        atomic_write(path, "\n".join(lines) + "\n")
+    finally:
+        lk.close()
+
+
+# ---------------------------------------------------------------- ledger and report
+def ledger_path(day):
+    return os.path.join(home_dir(), "%s.json" % day)
+
+
+def ledger_load(day):
+    try:
+        with open(ledger_path(day)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"date": day, "runs": [], "stops": []}
+
+
+def ledger_save(day, led):
+    os.makedirs(home_dir(), exist_ok=True)
+    atomic_write(ledger_path(day), json.dumps(led, indent=1))
+
+
+def morning_date(t, c):
+    """The morning a shift started at t reports to: the date of the next 06:30 after t."""
+    e = hm(c["night_end"])
+    return (t.date() if (t.hour, t.minute) < e else t.date() + dt.timedelta(days=1)).isoformat()
+
+
+def last_morning(t, c):
+    """The morning whose 06:30 has most recently passed (what the 06:30 report job closes)."""
+    e = hm(c["night_end"])
+    return (t.date() if (t.hour, t.minute) >= e else t.date() - dt.timedelta(days=1)).isoformat()
+
+
+def build_report(day, c, t):
+    led = ledger_load(day)
+    lines = ["# Night shift - morning of %s" % day, ""]
+    done = [r for r in led["runs"] if r["outcome"] == "done"]
+    failed = [r for r in led["runs"] if r["outcome"] in ("failed", "timeout", "no-proof")]
+    stops = led.get("stops", [])
+    mine = sheets(c)
+    her, todo, parkfail = [], [], []
+    for sh in mine:
+        if not eligible(sh, t, c):      # another job's old or finished plan is not this shift's list
+            continue
+        for st in sh["steps"]:
+            if st["status"] == "done":
+                continue
+            if st["status"] == "parked" and st["why"].startswith("night-shift:"):
+                parkfail.append((sh, st))
+            elif st["waits"] != "none" or st["status"] == "parked":
+                her.append((sh, st))
+            elif st["status"] in ("todo", "doing") and eligible(sh, t, c):
+                todo.append((sh, st))
+    lines.append("%d done with proof, %d waiting on you, %d failed and parked, %d not reached. Sessions ran on config dir(s): %s." % (
+        len(done), len(her), len(parkfail), len(todo), ", ".join(sorted({r.get("config_dir", "?") for r in led["runs"]})) or "none"))
+    lines += ["", "## Done (with proof)"]
+    lines += ["- %s %s: %s -- proof: %s (log %s)" % (r["job"], r["step"], r["text"], r["proof"], r.get("log", "")) for r in done] or ["- nothing"]
+    lines += ["", "## Waiting on you (the page or click is in each line)"]
+    lines += ["- %s %s [%s]: %s%s" % (sh["job"], st["id"], st["waits"] if st["waits"] != "none" else st["status"], st["text"],
+                                      (" -- " + st["why"]) if st["why"] else "") for sh, st in her] or ["- nothing"]
+    lines += ["", "## Failed (cause)"]
+    lines += ["- %s %s: %s" % (sh["job"], st["id"], st["why"]) for sh, st in parkfail] or ["- nothing"]
+    lines += ["- %s %s attempt failed (%s): %s (log %s)" % (r["job"], r["step"], r["outcome"], r.get("error", ""), r.get("log", "")) for r in failed
+              if not any(sh["job"] == r["job"] and st["id"] == r["step"] for sh, st in parkfail)]
+    lines += ["", "## Not reached"]
+    lines += ["- %s %s: %s" % (sh["job"], st["id"], st["text"]) for sh, st in todo] or ["- nothing"]
+    lines += ["", "## Why the shift stopped"]
+    lines += ["- [%s] %s (%s)" % (s["reason"], s.get("detail", ""), s["at"]) for s in stops] or ["- still running or never started"]
+    return "\n".join(lines) + "\n", dict(done=len(done), her=len(her), failed=len(parkfail), todo=len(todo), runs=len(led["runs"]),
+                                         her_lines=["%s: %s" % (sh["job"], st["text"]) for sh, st in her][:3])
+
+
+def write_report(day, c=None, t=None):
+    c, t = c or cfg(), t or now()
+    text, n = build_report(day, c, t)
+    os.makedirs(home_dir(), exist_ok=True)
+    path = os.path.join(home_dir(), "%s.md" % day)
+    atomic_write(path, text)
+    if n["runs"]:     # a morning with no night work adds nothing to her email
+        write_morning_section(n, path, t)
+    return path, n
+
+
+def write_morning_section(n, path, t):
+    """Her morning email reads ~/.boss-os/morning/<section>.json (boss-os mail/morning.mjs). One section, lines only."""
+    lines = ["Night shift: %d step(s) finished with proof, %d waiting on you, %d failed and parked, %d not reached. Full report: %s" % (
+        n["done"], n["her"], n["failed"], n["todo"], path)] + ["Waiting on you - %s" % x for x in n["her_lines"]]
+    d = morning_dir()
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, "night_shift.json")
+    body = json.dumps({"section": "night_shift", "title": "🌙 Night shift: what got done while you slept", "at": t.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"), "decide": [], "lines": lines})
+    atomic_write(p, body)
+
+
+def cmd_report(a):
+    c, t = cfg(), now()
+    path, n = write_report(a.date or last_morning(t, c), c, t)
+    print("OUTPUT %d night-shift runs reported -> %s" % (n["runs"], path))
+    return 0
+
+
+# ---------------------------------------------------------------- the supervisor
+def child_env(config_dir, job, sid):
+    env = {k: v for k, v in os.environ.items() if k not in DROP_ENV}
+    env.update(CLAUDE_CONFIG_DIR=config_dir, NIGHT_SHIFT_CHILD="1", NIGHT_SHIFT_JOB=job, NIGHT_SHIFT_STEP=sid)
+    return env
+
+
+def build_prompt(sh, st, c):
+    sheet_text = "\n".join(sh["lines"])
+    repo_rules = ""
+    for n in ("CLAUDE.md", "AGENTS.md"):
+        p = os.path.join(sh["dir"], n)
+        if os.path.isfile(p):
+            repo_rules += "\n--- %s of this repo (first 8000 chars) ---\n%s\n" % (n, open(p, errors="replace").read()[:8000])
+    me = SELF
+    return f"""You are a fresh night-shift session. The owner approved this plan and is asleep; nobody can answer a question. Do exactly ONE step, then stop.
+
+STEP: {sh['job']} {st['id']}
+WHAT: {st['text']}
+WORK IN: {sh['dir']} (use a git worktree for repo changes, never branch inside ~/bin, never touch another session's worktree)
+
+HOW TO FINISH (the supervisor reads the task sheet after you end; it believes only this):
+- Done and proven: run `{me} mark {sh['job']} {st['id']} done --proof "<the command you ran> -> <what it printed>"`. A step with no proof counts as FAILED.
+- You cannot finish it without her (a decision, a sign-in, a payment, a click only she can make): run `{me} mark {sh['job']} {st['id']} parked --waits her --why "<the exact page or click she needs>"` and stop. Never guess past it.
+- Commit and push your work (small commits) before you mark done. Follow the repo rules below and the working rules you already loaded.
+
+NEVER (a fixed list, whatever the step says): spend or enter money or a card; send email, DMs, posts or any outreach; sign in or touch her accounts, keys or vault values; delete live data or run destructive SQL; use `land --owner` or any bypass of her words; edit another step's line; start the next step.
+Do not work on steps other than yours. Do not ask questions. Keep the final answer to 5 lines.
+
+TASK SHEET {sh['job']}.md (the plan; other steps are other sessions' work):
+{sheet_text}
+{repo_rules}"""
+
+
+def run_claude(cmd, prompt, env, cwd, seconds, logpath):
+    """-> (rc, output, timed_out). Its own process group, so the cap ends everything it started."""
+    os.makedirs(os.path.dirname(logpath), exist_ok=True)
+    fd = os.open(logpath, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=fd, stderr=subprocess.STDOUT, env=env, cwd=cwd, start_new_session=True)
+    os.close(fd)
+    late = False
+    try:
+        p.communicate(prompt.encode(), timeout=max(1, seconds))
+    except subprocess.TimeoutExpired:
+        late = True
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(p.pid, sig)
+            except OSError:
+                pass
+            try:
+                p.wait(timeout=15)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+    try:
+        os.killpg(p.pid, signal.SIGKILL)    # anything it left running
+    except OSError:
+        pass
+    with open(logpath, errors="replace") as f:
+        out = f.read()
+    return p.returncode, out, late
+
+
+def claude_cmd(c):
+    cmd = [os.environ.get("NIGHT_SHIFT_CLAUDE") or shutil.which("claude") or "/opt/homebrew/bin/claude", "-p",
+           "--permission-mode", "dontAsk", "--allowedTools", ALLOWED, "--disallowedTools", ",".join(DENIED), "--output-format", "json"]
+    model = os.environ.get("NIGHT_SHIFT_MODEL") or c["model"]
+    return cmd + (["--model", model] if model else [])
+
+
+def result_text(out):
+    try:
+        j = json.loads(out)
+        return bool(j.get("is_error")), str(j.get("result", ""))
+    except ValueError:
+        return False, out[-600:]
+
+
+def cmd_run(a):
+    c = cfg()
+    os.makedirs(os.path.join(home_dir(), "logs"), exist_ok=True)
+    lock = open(os.path.join(home_dir(), "run.lock"), "a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        say("NAMED STOP [ALREADY_RUNNING] another night-shift holds the lock")
+        return 73
+    lock.seek(0)
+    lock.truncate()
+    lock.write("%d\n" % os.getpid())
+    lock.flush()
+    if shutil.which("caffeinate") and not os.environ.get("NIGHT_SHIFT_NO_CAFFEINATE"):    # a sleeping Mac runs nothing
+        subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    config_dir = os.path.abspath(os.path.expanduser(a.config_dir or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")))
+    start = now()
+    end = deadline(start, c)
+    day = morning_date(start, c)
+    led = ledger_load(day)
+    attempts, streak, stop = {}, 0, None
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(143)))
+    say("night-shift start reason=%s config_dir=%s until %s" % (a.reason, config_dir, end.isoformat(timespec="minutes")))
+    # A step left "doing" by a shift that died is put back (this shift holds the lock, so nobody is on it).
+    for sh in sheets(c, a.job):
+        for st in sh["steps"]:
+            if st["status"] == "doing" and eligible(sh, start, c):
+                edit_step(sh["job"], st["id"], lambda s: s.update(status="todo"))
+    try:
+        runs_before = len(led["runs"])
+        while True:
+            t = now()
+            if len(led["runs"]) - runs_before >= c["max_runs"]:
+                stop = ("RUN_CAP", "%d sessions run this shift" % c["max_runs"])
+            elif t >= end:
+                stop = ("WALL_CLOCK", "the %s clock reached %s" % (c["night_end"], end.isoformat(timespec="minutes")))
+            else:
+                todo = open_steps(c, t, a.job)
+                if not todo:
+                    stop = ("DONE", "every step is done, parked or waiting on her")
+            if stop:
+                break
+            sh, st = todo[0]
+            sid, key = st["id"], "%s/%s" % (sh["job"], st["id"])
+            attempts[key] = attempts.get(key, 0) + 1
+            edit_step(sh["job"], sid, lambda s: s.update(status="doing"))
+            log = os.path.join(home_dir(), "logs", "%s-%s-%s-%d.log" % (day, sh["job"], sid, attempts[key]))
+            say("RUN %s %s attempt %d: %s" % (sh["job"], sid, attempts[key], st["text"][:80]))
+            secs = min(c["step_minutes"] * 60, max(60, (end - t).total_seconds()))
+            rc, out, late = run_claude(claude_cmd(c), build_prompt(sh, st, c), child_env(config_dir, sh["job"], sid), sh["dir"] if os.path.isdir(sh["dir"]) else HOME, secs, log)
+            is_err, text = result_text(out)
+            after = read_sheet(sh["path"])
+            cur = next((s for s in after["steps"] if s["id"] == sid), None) if after else None
+            rec = {"job": sh["job"], "step": sid, "text": st["text"], "at": t.isoformat(timespec="seconds"), "rc": rc, "log": log, "config_dir": config_dir}
+            if cur and cur["status"] == "done" and cur["proof"]:
+                rec.update(outcome="done", proof=cur["proof"])
+                streak = 0
+            elif cur and cur["status"] == "parked":
+                rec.update(outcome="parked", why=cur["why"])
+                streak = 0
+            else:
+                if (rc != 0 or is_err) and SEAT_DOWN_RE.search(out):
+                    edit_step(sh["job"], sid, lambda s: s.update(status="todo"))
+                    attempts[key] -= 1
+                    stop = ("SEAT_UNAVAILABLE", "the plan seat refused the run (limit or login): %s" % clean(text or out[-200:], 160))
+                    break
+                why = "timed out after %d min" % (secs // 60) if late else ("done without proof" if cur and cur["status"] == "done" else
+                      ("session error rc=%s: %s" % (rc, clean(text or out[-200:], 160)) if rc != 0 or is_err else "session ended without marking the step"))
+                rec.update(outcome="timeout" if late else ("no-proof" if cur and cur["status"] == "done" else "failed"), error=why)
+                streak += 1
+                if attempts[key] >= c["fail_limit"]:
+                    edit_step(sh["job"], sid, lambda s: s.update(status="parked", why="night-shift: failed %d times, last: %s" % (attempts[key], why), proof=""))
+                else:
+                    edit_step(sh["job"], sid, lambda s: s.update(status="todo", proof=""))
+            led["runs"].append(rec)
+            ledger_save(day, led)
+            say("RESULT %s %s %s" % (sh["job"], sid, rec["outcome"]))
+            if streak >= c["systemic_fail_limit"]:
+                stop = ("SYSTEMIC", "%d sessions in a row ended unfinished: the seat, the config dir or the plan is broken" % streak)
+                break
+    except SystemExit as e:
+        stop = ("KILLED", "night-shift was ended (%s)" % e)
+    finally:
+        stop = stop or ("CRASH", "night-shift ended unexpectedly")
+        led.setdefault("stops", []).append({"reason": stop[0], "detail": stop[1], "at": now().isoformat(timespec="seconds")})
+        ledger_save(day, led)
+        path, n = write_report(day, c, now())
+        say("NAMED STOP [%s] %s" % stop if stop[0] != "DONE" else "DONE %s" % stop[1])
+        say("OUTPUT %d steps done this shift; report %s" % (n["done"], path))
+    return 0 if stop[0] == "DONE" else 75
+
+
+# ---------------------------------------------------------------- hooks
+def config_dir_of(data):
+    """The account this session runs in: its transcript lives under <config dir>/projects/, so that is read first; else the env."""
+    m = re.match(r"^(.*?)/projects/", (data or {}).get("transcript_path", "") or "")
+    if m:
+        return m.group(1)
+    d = os.environ.get("CLAUDE_CONFIG_DIR")
+    return os.path.abspath(os.path.expanduser(d)) if d else os.path.join(HOME, ".claude")
+
+
+def lock_free():
+    os.makedirs(home_dir(), exist_ok=True)
+    f = open(os.path.join(home_dir(), "run.lock"), "a+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return True
+    except OSError:
+        return False
+    finally:
+        f.close()
+
+
+def spawn(args):
+    """Start a detached copy of this script; tests record the argv instead."""
+    rec = os.environ.get("NIGHT_SHIFT_SPAWN_LOG")
+    if rec:
+        with open(rec, "a") as f:
+            f.write(" ".join(args) + "\n")
+        return
+    os.makedirs(home_dir(), exist_ok=True)
+    out = open(os.path.join(home_dir(), "night-shift.log"), "a")
+    env = {k: v for k, v in os.environ.items() if k not in DROP_ENV}
+    subprocess.Popen([sys.executable, SELF] + args, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True, env=env)
+
+
+def cmd_hook(a):
+    if os.environ.get("NIGHT_SHIFT_CHILD"):     # a night session's own Stop: never start another shift from inside one
+        return 0
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    c, t = cfg(), now()
+    todo = open_steps(c, t)
+    if not todo:        # no plan, or every step done/parked/waiting on her: nothing to wake anyone for
+        return 0
+    cdir = config_dir_of(data)
+    needs = bool(NEEDS_RE.match(((data.get("last_assistant_message") or "").strip().split("\n") or [""])[-1].strip()))
+    names = "; ".join("%s %s: %s" % (sh["job"], st["id"], st["text"][:80]) for sh, st in todo[:6])
+    if is_night(t, c):
+        if lock_free():
+            spawn(["run", "--reason", "night", "--config-dir", cdir])
+        print(json.dumps({"systemMessage": "night-shift: %d open step(s) need nothing from her; fresh sessions are working them." % len(todo)}))
+        return 0
+    if not needs:
+        return 0
+    if not data.get("stop_hook_active"):
+        print(json.dumps({"decision": "block", "reason": (
+            "night-shift: %d plan step(s) do not wait on her and are still open: %s. Work them now (a fresh agent per step), or mark one "
+            "`%s mark <job> <id> parked --waits her --why \"<page or click>\"` if it truly cannot go on. Then end with the 🔴 NEEDS YOU line "
+            "for only what is hers. (This check blocks once.)" % (len(todo), names, SELF))}))
+        return 0
+    # She was asked and the turn ended anyway: if she stays quiet, night-shift takes over (watcher polls a file, never a model).
+    spawn(["watch", "--session", data.get("session_id", "x"), "--transcript", data.get("transcript_path", ""), "--config-dir", cdir])
+    return 0
+
+
+def cmd_watch(a):
+    c = cfg()
+    quiet = float(os.environ.get("NIGHT_SHIFT_QUIET_SECONDS") or c["quiet_minutes"] * 60)
+    os.makedirs(home_dir(), exist_ok=True)
+    wl = open(os.path.join(home_dir(), "watch-%s.lock" % re.sub(r"\W", "", a.session)), "a+")
+    try:
+        fcntl.flock(wl, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0        # this session already has a watcher
+    def mtime():
+        try:
+            return os.stat(a.transcript).st_mtime
+        except OSError:
+            return 0.0
+    base = mtime()
+    began = time.time()
+    poll = min(60.0, max(0.2, quiet / 5))
+    while time.time() - began < 12 * 3600:
+        time.sleep(poll)
+        if mtime() > base + 1:      # the session moved: she replied, or it is working again
+            return 0
+        if not open_steps(c):
+            return 0
+        if time.time() - max(base, began) >= quiet:
+            say("watch: no reply for %d s after NEEDS YOU: starting the shift" % quiet)
+            return cmd_run(argparse.Namespace(reason="quiet", config_dir=a.config_dir, job=None))
+    return 0
+
+
+# ---------------------------------------------------------------- installer
+def hook_command():
+    return "python3 %s hook" % SELF
+
+
+def cmd_install(a):
+    dirs = [os.path.abspath(os.path.expanduser(d)) for d in (a.config_dir or [])]
+    if a.all:
+        dirs += [os.path.join(HOME, n) for n in sorted(os.listdir(HOME)) if re.match(r"^\.claude(-[\w.-]+)?$", n) and os.path.isdir(os.path.join(HOME, n))]
+    if not dirs:
+        dirs = [os.path.abspath(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"))]
+    bad = 0
+    for d in dict.fromkeys(dirs):
+        sp = os.path.join(d, "settings.json")
+        try:
+            s = json.load(open(sp)) if os.path.exists(sp) else {}
+        except ValueError:
+            print("NAMED STOP [SETTINGS_UNREADABLE] %s is not valid JSON; left untouched" % sp)
+            bad = 1
+            continue
+        stop = s.setdefault("hooks", {}).setdefault("Stop", [])
+        have = any("night-shift" in h.get("command", "") and " hook" in h.get("command", "") for g in stop for h in g.get("hooks", []))
+        if a.check:
+            print("%s: %s" % (d, "installed" if have else "MISSING"))
+            bad |= 0 if have else 1
+            continue
+        if have:
+            print("%s: already installed" % d)
+            continue
+        os.makedirs(d, exist_ok=True)
+        bk = None
+        if os.path.exists(sp):
+            bk = "%s.bak-night-shift-%s" % (sp, now().strftime("%Y%m%d-%H%M%S"))
+            shutil.copy2(sp, bk)
+        stop.append({"hooks": [{"type": "command", "command": hook_command(), "timeout": 30}]})
+        atomic_write(sp, json.dumps(s, indent=2, ensure_ascii=False) + "\n")
+        print("%s: installed (backup %s)" % (d, bk or "none, new file"))
+    return bad
+
+
+def cmd_status(a):
+    c, t = cfg(), now()
+    print("now %s zone %s night=%s until %s lock_free=%s" % (t.isoformat(timespec="minutes"), t.tzinfo, is_night(t, c), deadline(t, c).isoformat(timespec="minutes"), lock_free()))
+    for sh, st in open_steps(c, t):
+        print("open %s %s %s" % (sh["job"], st["id"], st["text"][:80]))
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(prog="night-shift")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("plan"); s.add_argument("job"); s.add_argument("--dir"); s.add_argument("--goal"); s.add_argument("--step", action="append")
+    s = sub.add_parser("mark"); s.add_argument("job"); s.add_argument("id"); s.add_argument("status", choices=["todo", "doing", "done", "parked"])
+    s.add_argument("--proof", default=""); s.add_argument("--why", default=""); s.add_argument("--waits")
+    s = sub.add_parser("run"); s.add_argument("--reason", default="manual"); s.add_argument("--config-dir"); s.add_argument("--job")
+    sub.add_parser("hook")
+    s = sub.add_parser("watch"); s.add_argument("--session", default="x"); s.add_argument("--transcript", default=""); s.add_argument("--config-dir")
+    s = sub.add_parser("report"); s.add_argument("--date")
+    s = sub.add_parser("install"); s.add_argument("--config-dir", action="append"); s.add_argument("--all", action="store_true"); s.add_argument("--check", action="store_true")
+    sub.add_parser("status")
+    a = p.parse_args()
+    if a.cmd == "mark" and a.waits and not (a.waits in ("none", "her") or a.waits.startswith("outside:")):
+        raise SystemExit("night-shift: --waits is none, her or outside:<what>")
+    fn = {"plan": cmd_plan, "mark": cmd_mark, "run": cmd_run, "hook": cmd_hook, "watch": cmd_watch, "report": cmd_report, "install": cmd_install, "status": cmd_status}[a.cmd]
+    return fn(a) or 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

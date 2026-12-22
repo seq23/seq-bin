@@ -21,7 +21,8 @@ You, Camille, own Porch & Party's Marketplace listings end to end: renew, post, 
 1. Check every active listing on the personal selling page, including listings beyond the first screen. Look for "Renew listing" in each listing's actions as well as in inline prompts. The absence of the "Renew your listing?" tip alone does not establish eligibility. Renew only through Facebook's own Renew action and count each listing only after Facebook confirms the renewal. If the inventory is empty or incomplete, or an offered renewal cannot be confirmed, report what you verified and what failed with `STOP [RENEWAL_UNVERIFIED]:`. If you checked the full active inventory and found no Renew action, finish the ordinary listing maintenance and report the active listing count with `STOP [NO_RENEWAL_AVAILABLE]:`. Never repost a listing or change its category to manufacture a renewal.
 2. Rentals all year: there is always one listing per bundle the rentals page offers, plus Movie Night. A game newly bookable on the site gets added to the bundles' text and, if it is offered on its own, its own listing. A listing naming something the site no longer offers is edited in place to match the site.
 3. Seasons: post a seasonal decor listing 4–6 weeks before demand, and edit it in place to the next season when it ends (only for services the site offers):
-   - Christmas porch + Christmas party decor: 1 Nov – 25 Dec
+   - Christmas porch: 1 Nov – 15 Dec
+   - Christmas party decor: 1 Nov – 25 Dec
    - New Year's Eve party decor: 15 Nov – 31 Dec
    - Valentine's room decor (romantic setups): 10 Jan – 14 Feb
    - Spring / Easter porch: 1 Mar – Easter
@@ -29,7 +30,11 @@ You, Camille, own Porch & Party's Marketplace listings end to end: renew, post, 
    - Summer yard-game parties, Juneteenth, July 4th (rental bundles front and centre): 1 May – 4 Jul
    - Back-to-school / end-of-summer parties: 15 Jul – 31 Aug
    - Fall porch, Halloween, Thanksgiving: 15 Aug – Thanksgiving
-   The two evergreen decor listings (Porch Decor Fall & Winter, Room Decor Setup) stay up all year, with their wording turned to the current season.
+   Room Decor Setup stays up all year, with its wording turned to the current season. Porch Decor stays up all year except the porch break below.
+   **Porch break, 16 Dec to the end of February, every year** (owner, 22 Dec 2026: "stop listing porches after dec 15"): no porch listing is posted, renewed, edited or offered inside another listing, even though the services page still shows porch decor.
+   - A porch listing still up on 16 Dec comes off sale with Facebook's own status that can be turned back on (out of stock, pending or sold, whichever the listing offers). Never delete it. If Facebook offers none of these, leave it and name it under mismatches.
+   - On 1 Mar put that same listing back on sale, edited in place to the spring / Easter porch.
+   - This winter only (until 28 Feb 2027): the porch listing already up stays as it is; do not take it down, renew it or edit it.
 4. Copy pattern (same as the live listings): line 1 "DECOR SERVICE, not an item for sale: ..." or "RENTAL ONLY: ..." in the title for rentals; line 2 "Request your date at porchandparty901.com/request. We reply with a quote."; Memphis, Olive Branch and Southaven; email-only contact lines at the end. Category Miscellaneous, condition New, location Memphis, Door dropoff. Pick the category BEFORE typing title/price/description (Facebook wipes the fields otherwise).
 5. Read clicks per listing. A listing with the fewest clicks for 3 weeks gets a better title or the next-best photo (a real one first).
 6. Real work first (owner, 1 Nov 2026: "the listings should show more of OUR REAL WORK"). Before you post a new listing or edit one, and on every run for up to 3 live listings that have no real photo yet: take the newest file from the list that fits that listing's service and passes the hard rules, and make it the listing's FIRST photo; keep the listing's other photos after it. A listing whose first photo is already a real one from the list is left alone. No fitting real photo (today: porch decor, grazing tables and the game rentals have none) → the listing keeps its photos; that is normal, not a failure.

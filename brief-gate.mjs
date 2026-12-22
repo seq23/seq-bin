@@ -63,7 +63,11 @@ export function parkedProblem(txt, mapPath = process.env.QG_MAP || join(homedir(
   if (r.ok) return r.forPaused ? msg(` (a model read the brief: ${r.why || 'the work is for it'})`) : null;
   return msg(` (word match only, the model could not be reached: ${r.why})`);
 }
-const PARKED_SECS = () => Math.min(Number(process.env.QG_PARKED_SECS) || 8, 9);
+// The hook that runs this file is cut off at 10 s, and a cut-off hook lets the brief through unchecked. Both model reads
+// share one 9 s budget from start-up; a read left with too little time times out and the word-list fallback answers.
+const T0 = Date.now();
+const LEFT = () => Math.max(1, Math.floor(9 - (Date.now() - T0) / 1000));
+const PARKED_SECS = () => Math.min(Number(process.env.QG_PARKED_SECS) || 8, LEFT());
 // The answer is strict: the whole reply (one optional ``` fence aside) is a JSON object with a boolean for_paused_business.
 // Anything else, including prose around JSON that a brief tried to plant, is no answer.
 export const parseParkedAnswer = (text) => {
@@ -115,7 +119,7 @@ const DESCRIBES=/\b(briefs?|PRs?|tests?|gates?|checks?|launchers?)\s+(that\s+|wh
 export const talkRead=(asked)=>{
   if(process.env.QG_NO_MODEL==='1'||!asked.length)return null;
   const words=asked.map(a=>`- "${a.replace(/"/g,"'")}"`).join('\n');
-  const a=askModel(`You read the quoted words of Sequoia, the owner, from a brief for a build. Decide whether her words ask for something to be built or changed now (BUILD), or only ask to discuss, research, diagnose, explore or hear thoughts before anything is built (TALK). Judge what she means in context, not single words: "research the best sites and add them" asks for a build; "lets discuss noelle" does not.\nHer words:\n${words}\nAnswer JSON only: {"verdict":"build"|"talk","why":"<one short sentence>"}`,{priv:PRIVATE_TEXT.test(asked.join(' ')),secs:Number(process.env.QG_TALK_SECS||120)});
+  const a=askModel(`You read the quoted words of Sequoia, the owner, from a brief for a build. Decide whether her words ask for something to be built or changed now (BUILD), or only ask to discuss, research, diagnose, explore or hear thoughts before anything is built (TALK). Judge what she means in context, not single words: "research the best sites and add them" asks for a build; "lets discuss noelle" does not.\nHer words:\n${words}\nAnswer JSON only: {"verdict":"build"|"talk","why":"<one short sentence>"}`,{priv:PRIVATE_TEXT.test(asked.join(' ')),secs:Math.min(Number(process.env.QG_TALK_SECS)||8,LEFT())});
   if(!a.ok)return null;
   const m=String(a.text).match(/\{[\s\S]*\}/);let j=null;try{j=m&&JSON.parse(m[0])}catch{j=null}
   return j&&(j.verdict==='build'||j.verdict==='talk')?{verdict:j.verdict,why:String(j.why||'').slice(0,160)}:null};

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- Low-space guard (22 Dec 2026: free fell 27 GB -> 2.7 GB in one day, the daily sweep at 11:25 CT was too late).
+     Every 30 minutes `disk-sweep.sh` with its if-low flag reads free space once: at or above 15 GB it prints one line and exits;
+     under 15 GB it runs the SAME full sweep as com.seq.disk-sweep (one lock keeps the two apart). df unreadable is
+     NAMED STOP [DF_UNREADABLE], never "low". ANY class (boss-os Schedule row disk-sweep-low): it must also run at night,
+     when the heavy jobs fill the disk; install-launchd.sh wraps it in `mac-window run ANY` (poll mode).
+     Install: ~/bin/install-launchd.sh com.seq.disk-sweep-low -->
+<dict>
+	<key>Label</key>
+	<string>com.seq.disk-sweep-low</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/zsh</string>
+		<string>-lc</string>
+		<string>/Users/sequoiataylor/bin/disk-sweep.sh --if-low</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartInterval</key>
+	<integer>1800</integer>
+	<key>StandardOutPath</key>
+	<string>/Users/sequoiataylor/Library/Logs/disk-sweep.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/sequoiataylor/Library/Logs/disk-sweep.log</string>
+</dict>
+</plist>

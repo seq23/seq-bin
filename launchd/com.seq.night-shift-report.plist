@@ -9,6 +9,7 @@
 	<string>com.seq.night-shift-report</string>
 	<key>ProgramArguments</key>
 	<array>
+		<string>/Users/sequoiataylor/bin/mac-window</string><string>run</string><string>ANY</string><string>com.seq.night-shift-report</string><string>--</string>
 		<string>/bin/zsh</string>
 		<string>-lc</string>
 		<string>python3 /Users/sequoiataylor/bin/night-shift report</string>

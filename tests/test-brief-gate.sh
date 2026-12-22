@@ -77,6 +77,10 @@ runm "sh $T/talk.sh" 2 "$(b "$research")" "the model reads her words as talk: re
 runm "sh $T/talk.sh" 0 "$(b "$research HER YES: “ok build it now”")" "talk read with a separate yes to build passes"
 runm 'exit 3' 2 "$(b "$talk")" "the model gives no read: the word list stops a build on her discuss words"
 runm 'exit 3' 0 "$(b "$min fix the footer")" "the model gives no read and the word list finds no talk: passes"
+# The hook is cut off at 10 s and a cut-off hook lets the brief through, so a slow talk read (no QG_TALK_SECS set) must
+# give up inside the gate's own 9 s budget and fall back to the word list, which stops the discuss-words build.
+printf '%s\n' 'cat >/dev/null; sleep 30; echo "{\\"verdict\\":\\"build\\"}"' > "$T/talk-slow.sh"
+TK_T=$SECONDS; runm "sh $T/talk-slow.sh" 2 "$(b "$talk")" "a slow talk read falls back to the word list inside the hook's limit"; [ $((SECONDS-TK_T)) -lt 10 ] || { echo "FAIL a slow talk read held the hook past its 10 s limit"; fail=1; }
 # Review of #245, fail 1: "Build" is a creating verb, a negation holds only in its own clause, singular per-business,
 # a yes must affirm the thing, and every agent type with all tools is screened.
 run 2 "$(b "$min Build: a new seat for West Peek leads.")" "a Build: header item creating a new seat refused"

@@ -590,7 +590,9 @@ Check: <the check>
 Expect: >= <the smallest count that means it is really happening, at least 1>
 If no check built from those tools can see this PR's output, answer instead with the one line:
 Check: none — <why, in plain words, one sentence>
-Never count a test run, a merged PR or green CI as the outcome. Every repo is public: no names, emails or secrets.
+Never count a test run, a merged PR, green CI, which commit main is on, or that a function, file or line exists in the
+repo as the outcome: those pass or fail without the change ever working live (21 Dec 2026: a "main is on the merge
+commit" check failed #290 the moment the next PR landed). Every repo is public: no names, emails or secrets.
 EOF
 }
 infer_source() { # $1 the PR as text (with diff) $2 task sheet text

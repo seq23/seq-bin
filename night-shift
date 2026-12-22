@@ -406,6 +406,8 @@ def build_report(day, c, t):
     mine = sheets(c)
     her, todo, parkfail = [], [], []
     for sh in mine:
+        if not eligible(sh, t, c):      # another job's old or finished plan is not this shift's list
+            continue
         for st in sh["steps"]:
             if st["status"] == "done":
                 continue

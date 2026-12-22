@@ -19,6 +19,7 @@ done
 out="$(cd "$T" && "$ROOT/land" 5 2>&1)"; rc=$?; has 'NAMED STOP \[READS_MISSING\]' "$out" "land with no --reads stops by name"; want 1 $rc "land with no --reads exits 1"
 out="$(cd "$T" && "$ROOT/land" 5 --reads="expert: fine | buyer: ok" 2>&1)"; has 'READS_MISSING.*no lawyer: read' "$out" "land names the missing lawyer read"
 out="$(cd "$T" && "$ROOT/land" 5 --reads="$GOOD" 2>&1)"; n=$((n+1)); grep -q READS_MISSING <<<"$out" && { echo "FAIL land refused full reads: $out"; fail=$((fail+1)); }
+out="$(cd "$T" && "$ROOT/land" 5 --reads="expert: fine read here | buyer: none" --owner="ship it" 2>&1)"; n=$((n+1)); grep -q "NAMED STOP \[READS_MISSING\]" <<<"$out" && { echo "FAIL her --owner words were stopped by a read wording: $out"; fail=$((fail+1)); }; has "WARNING \[READS_MISSING\]" "$out" "with her words a bad read only warns"
 has 'not in a git repo' "$out" "with full reads land goes on to its next step"
 out="$(cd "$T" && "$ROOT/land" --check 2>&1)"; n=$((n+1)); grep -q READS_MISSING <<<"$out" && { echo "FAIL land --check (read-only) asks for reads"; fail=$((fail+1)); }
 out="$(LAND_AFTER_LAND=/bin/true "$ROOT/land-after" 5 --task t1 2>&1)"; has 'READS_MISSING' "$out" "land-after with no --reads refuses before anything starts"

@@ -224,6 +224,7 @@ printf '%s\n' 'cat >/dev/null; echo "Sure. {\"for_paused_business\":false}"' > "
 printf '%s\n' 'cat >/dev/null; echo "{\"for_paused_business\":\"false\"}"' > "$T/pk-notbool.sh"
 printf '%s\n' 'cat >/dev/null; exit 1' > "$T/pk-down.sh"
 printf '%s\n' 'cat >/dev/null; sleep 6; echo "{\"for_paused_business\":false}"' > "$T/pk-slow.sh"
+# shellcheck disable=SC2069  # stderr is the message under test, stdout is dropped
 pk(){ addpov "$(b "$3")" | withchat | QG_NO_MODEL='' QG_MAP="${PKMAP:-$T/pk-map.json}" QG_MODEL_CMD="$1" QG_MODEL_PRIVATE_OK=1 PK_SEEN="$T/pk-seen" QG_TALK_SECS=2 TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs 2>&1 >/dev/null; echo "rc=$?"; }
 pkok(){ out="$(pk "$1" "$2" "$3")"; grep -q "^rc=$2\$" <<<"$out" && { [ -z "${5:-}" ] || grep -qF -- "$5" <<<"$out"; } || { echo "FAIL want $2 (${5:-}) got: $(tail -3 <<<"$out" | cut -c1-300): $4"; fail=1; }; }
 upload='ASKED FOR: “add upload to the creator studios video platform” SCOPE: 1. the creator studios upload to YouTube REVIEW CLASS: none — internal tooling'

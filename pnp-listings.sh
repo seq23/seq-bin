@@ -2,7 +2,7 @@
 # Camille's Boss OS duty: own the Porch & Party Marketplace listings (job description: ~/bin/pnp-listings-job.md).
 # launchd com.seq.boss-fb-renew runs this daily at 13:40 Central (spread away from the morning jobs).
 # The model runs ONLY when there is work: a renewal day (every 7 days from 23 Oct 2026), the site's
-# rentals or services page changed since the last run, or FORCE=1. Other days cost nothing.
+# rentals or services page changed since the last run, a porch season turns (16 Dec off, 1 Mar on), or FORCE=1. Other days cost nothing.
 # 13 Nov 2026 (owner: a failed read retries itself; she is emailed only with a real to-do):
 #  - the site read retries, and a read that still fails never counts as "the site changed";
 #  - a run with no RESULT is tried once more after 10 minutes, then again on the next day's run
@@ -29,7 +29,8 @@ changed=0
 if [ $read_ok = 1 ]; then [ "$sig" != "$(cat $STATE/site.sig 2>/dev/null)" ] && changed=1
 else echo "$today NOTE [SITE_NOT_READ] the site pages could not be read after 3 tries; not counted as a change, read again on the next run" >> "$LOG"; fi
 retry=0; [ -f $STATE/retry ] && retry=1
-[ "${FORCE:-0}" = 1 ] || [ $renew_day = 1 ] || [ $changed = 1 ] || [ $retry = 1 ] || { echo "$today nothing due: no weekly renewal check, detected site change or pending retry" | tee -a "$LOG"; exit 0; }
+season_day=0; case "$today" in *-12-16|*-03-01) season_day=1;; esac   # porch break starts and ends that day, not at the next weekly check
+[ "${FORCE:-0}" = 1 ] || [ $renew_day = 1 ] || [ $changed = 1 ] || [ $retry = 1 ] || [ $season_day = 1 ] || { echo "$today nothing due: no weekly renewal check, detected site change or pending retry" | tee -a "$LOG"; exit 0; }
 # Real work first (owner, 1 Nov 2026: "the listings should show more of OUR REAL WORK"): bring the
 # newest real job photos and clips onto this Mac before the model runs (~/bin/pnp-real-work.mjs,
 # read-only, through the vault). A source that cannot be read is a NAMED STOP in the log and the

@@ -262,6 +262,13 @@ check "13a. idle exits zero and identifies the absent triggers" \
   bash -c 'test "$1" -eq 0 && grep -q "nothing due:.*weekly.*site change.*retry" "$2"' _ "$idle_rc" "$CASE_LOG"
 check "13b. no model run or alert on a skipped day" test ! -s "$CASE_CALLS" -a ! -s "$CASE_NOTIFY"
 
+for turn in 2027-12-16 2027-03-01; do
+  setup_case "season-$turn" "RESULT: renewed 0, posted none, edited Porch Decor, mismatches none, top none (0), real photos 0"
+  rm "$CASE_STATE/retry"
+  run_case 14 "$turn"
+  check "13c. the porch season turn on $turn wakes the job by itself" test -s "$CASE_CALLS"
+done
+
 echo "=== 14. An off-cycle maintenance day may renew nothing ==="
 setup_case offcycle "RESULT: renewed 0, posted none, edited Game Night, mismatches none, top Game Night (12), real photos 0"
 run_case 14 2026-12-12

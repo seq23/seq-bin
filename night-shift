@@ -454,7 +454,7 @@ def write_morning_section(n, path, t):
     d = morning_dir()
     os.makedirs(d, exist_ok=True)
     p = os.path.join(d, "night_shift.json")
-    body = json.dumps({"section": "night_shift", "at": t.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"), "decide": [], "lines": lines})
+    body = json.dumps({"section": "night_shift", "title": "🌙 Night shift: what got done while you slept", "at": t.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"), "decide": [], "lines": lines})
     atomic_write(p, body)
 
 

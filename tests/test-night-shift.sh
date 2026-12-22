@@ -133,7 +133,7 @@ check "run output says DONE" has "$W/run.out" "DONE every step is done"
 check "morning-email section written" test -f "$W/morning/night_shift.json"
 check "morning section has the shape boss-os reads" python3 -c "
 import json,sys; d=json.load(open('$W/morning/night_shift.json'))
-assert d['section']=='night_shift' and d['decide']==[] and d['at'].endswith('Z') and any('2 step' in l for l in d['lines']) and any('Cloudflare' in l for l in d['lines'])"
+assert d['section']=='night_shift' and d['title'].strip() and d['decide']==[] and d['at'].endswith('Z') and any('2 step' in l for l in d['lines']) and any('Cloudflare' in l for l in d['lines'])"
 python3 "$NS" run --reason test > "$W/run2.out" 2>&1; check "a second run with nothing open starts no session" eq "$(wc -l < "$W/calls.log" | tr -d ' ')" 2
 
 # ---- dependency order, run cap, wall clock

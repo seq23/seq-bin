@@ -1,0 +1,258 @@
+#!/bin/bash
+# night-shift against a fake `claude`, fake task sheets, a forced clock and scratch dirs: offline, no model, no money.
+# Proves: the Stop hook blocks ONCE on "NEEDS YOU" with open independent steps and never with no plan, all parked, all waiting on
+# her, a stale plan, a finished plan or inside a night session; night mode starts a detached shift only when the lock is free;
+# the night window follows the Mac's zone; the supervisor runs a FRESH session per step on the plan seat (no API key, the
+# starting session's config dir), works dependent steps in order, leaves her step alone and puts it on the morning list, parks a
+# step after two failures (error kept), stops at the run cap, the 06:30 wall clock, a systemic failure and a refused seat
+# (each a NAMED STOP, never "done"), takes no second shift while one holds the lock, counts done-without-proof as failed,
+# writes the report and the morning-email section; `install` appends to Stop hooks, backs up, is idempotent, and leaves an
+# unreadable settings.json alone.
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")/.." && pwd)"; NS="${NS_UNDER_TEST:-$HERE/night-shift}"
+W="${KEEP_W:-$(mktemp -d)}"; [ -n "${KEEP_W:-}" ] || trap 'rm -rf "$W"' EXIT
+fails=0; passes=0
+check() { local label="$1"; shift; if "$@"; then passes=$((passes+1)); else echo "  FAIL $label"; fails=$((fails+1)); fi; }
+has() { grep -qF -- "$2" "$1"; }
+hasnt() { ! grep -qF -- "$2" "$1"; }
+eq() { [ "$1" = "$2" ]; }
+count() { grep -c -- "$2" "$1" 2>/dev/null || true; }
+
+export NIGHT_SHIFT_HOME="$W/home" NIGHT_SHIFT_TASKS="$W/tasks" NIGHT_SHIFT_MORNING="$W/morning" NIGHT_SHIFT_CONFIG="$W/cfg.json"
+export NIGHT_SHIFT_TZ="America/Chicago" NIGHT_SHIFT_CLAUDE="$W/bin/claude" NIGHT_SHIFT_SPAWN_LOG="$W/spawn.log" NIGHT_SHIFT_NO_CAFFEINATE=1
+export NIGHT_SHIFT_SCRIPT="$NS" NS CLAUDE_CONFIG_DIR="$W/cfgdir-a" ANTHROPIC_API_KEY="sk-test-never-used" W
+unset NIGHT_SHIFT_NOW NIGHT_SHIFT_CHILD NIGHT_SHIFT_QUIET_SECONDS
+NIGHT="2026-12-22T23:00:00"; DAY="2026-12-22T14:00:00"; APPROVED="2026-12-22T16:00:00"
+mkdir -p "$W/bin" "$W/beh" "$W/scratch"
+# The fake session: reads the prompt on stdin, finds its STEP, then behaves as told by $W/beh/<job>-<step>.
+cat > "$W/bin/claude" <<'FAKE'
+#!/bin/bash
+prompt="$(cat)"
+line="$(printf '%s\n' "$prompt" | grep -m1 '^STEP: ')"; job="$(echo "$line" | awk '{print $2}')"; sid="$(echo "$line" | awk '{print $3}')"
+echo "$job $sid cfg=${CLAUDE_CONFIG_DIR:-unset} key=${ANTHROPIC_API_KEY:-unset} child=${NIGHT_SHIFT_CHILD:-unset} cwd=$(pwd) args=$*" >> "$W/calls.log"
+printf '%s' "$prompt" > "$W/last-prompt.txt"
+beh="$(cat "$W/beh/$job-$sid" 2>/dev/null || echo ok)"
+case "$beh" in
+  ok) echo "ran $sid" > "out-$sid.txt"; python3 "$NS" mark "$job" "$sid" done --proof "echo ran -> out-$sid.txt" >/dev/null; echo '{"result":"ok","is_error":false}';;
+  park) python3 "$NS" mark "$job" "$sid" parked --waits her --why "open the Cloudflare billing page and click Upgrade" >/dev/null; echo '{"result":"parked","is_error":false}';;
+  fail) echo '{"result":"boom: tool crashed","is_error":true}'; exit 1;;
+  limit) echo '{"result":"You have hit your usage limit","is_error":true}'; exit 1;;
+  sleep) sleep 30;;
+  noproof) sed -i.bak "s/^- \[doing\] $sid /- [done] $sid /" "$NIGHT_SHIFT_TASKS/$job.md"; echo '{"result":"claimed","is_error":false}';;
+  slowok) sleep 2; echo "ran $sid" > "out-$sid.txt"; python3 "$NS" mark "$job" "$sid" done --proof "echo ran" >/dev/null; echo '{"result":"ok"}';;
+esac
+FAKE
+chmod +x "$W/bin/claude"
+
+reset() { rm -rf "${W:?}/home" "$W/tasks" "$W/morning" "$W/beh" "$W/calls.log" "$W/spawn.log" "$W/scratch"; mkdir -p "$W/tasks" "$W/beh" "$W/scratch"; echo '{}' > "$W/cfg.json"; unset NIGHT_SHIFT_NOW; }
+# sheet <job> <STATUS word> <approved> <step lines...>
+sheet() { local job="$1" st="$2" ap="$3"; shift 3; { echo "STATUS: $st - 2026-12-22"; echo "Goal: test plan"; echo "Dir: $W/scratch"; [ -z "$ap" ] || echo "Approved: $ap"; printf '%s\n' "$@"; } > "$W/tasks/$job.md"; }
+hook() { printf '%s' "$1" | python3 "$NS" hook; }
+NEEDS='{"stop_hook_active":false,"last_assistant_message":"done for now\n\n🔴 NEEDS YOU: upgrade Cloudflare","transcript_path":"'"$W"'/cfgdir-b/projects/p/s.jsonl","session_id":"s1"}'
+NEEDS_ACTIVE="${NEEDS/\"stop_hook_active\":false/\"stop_hook_active\":true}"
+NONEEDS='{"stop_hook_active":false,"last_assistant_message":"all good\n\n✅ nothing needed from you","transcript_path":"'"$W"'/cfgdir-b/projects/p/s.jsonl","session_id":"s1"}'
+S1='- [todo] s1 | waits: none | write the first file'
+S2='- [todo] s2 | waits: none | write the second file'
+SHER='- [todo] s3 | waits: her | upgrade Cloudflare: open the billing page and click Upgrade'
+holdlock() { python3 - "$W/home/run.lock" <<'PY' &
+import fcntl, sys, time
+f = open(sys.argv[1], "a+"); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(8)
+PY
+}
+
+# ---- the Stop hook, daytime backstop
+reset; export NIGHT_SHIFT_NOW="$DAY"
+out="$(hook "$NEEDS")"; check "no plan: no block" eq "$out" ""
+sheet j building "$APPROVED" "$S1" "$SHER"; out="$(hook "$NEEDS")"
+check "open step + NEEDS YOU: blocks" has <(echo "$out") '"decision": "block"'
+check "block names the open step" has <(echo "$out") "j s1: write the first file"
+check "block does not list her step" hasnt <(echo "$out") "Cloudflare"
+rm -f "$W/spawn.log"; out="$(hook "$NEEDS_ACTIVE")"; check "stop_hook_active: no second block (never loops)" eq "$out" ""
+check "active turn arms the quiet watcher, once" has "$W/spawn.log" "watch --session s1"
+check "watcher gets the session's own config dir" has "$W/spawn.log" "--config-dir $W/cfgdir-b"
+rm -f "$W/spawn.log"; out="$(hook "$NONEEDS")"; check "turn not ending on NEEDS YOU: no block by day" eq "$out" ""
+check "turn not ending on NEEDS YOU: no watcher by day" test ! -s "$W/spawn.log"
+sheet j building "$APPROVED" '- [parked] s1 | waits: none | x | why: no' '- [done] s2 | waits: none | y | proof: z' "$SHER"
+out="$(hook "$NEEDS")"; check "all parked/done/her: no block" eq "$out" ""
+sheet j building "$APPROVED" '- [todo] s1 | waits: maybe | unreadable wait value' '- [todo] s2 | waits: outside:cloudflare | x'
+out="$(hook "$NEEDS")"; check "unknown or outside wait is never independent" eq "$out" ""
+sheet j building "$APPROVED" "$S1"; echo '- [todo] s9 | waits: none | needs s1 first | after: s1' >> "$W/tasks/j.md"
+out="$(hook "$NEEDS")"; check "a step behind an open step is not listed" hasnt <(echo "$out") "s9"
+sheet j PASS "$APPROVED" "$S1"; out="$(hook "$NEEDS")"; check "a finished job (STATUS PASS) is not worked" eq "$out" ""
+sheet j building "" "$S1"; out="$(hook "$NEEDS")"; check "no Approved line: not worked" eq "$out" ""
+sheet j building "2026-12-17T10:00:00" "$S1"; out="$(hook "$NEEDS")"; check "a plan approved 5 days ago is not worked" eq "$out" ""
+sheet j building "$APPROVED" "$S1"; echo "Night: off" >> "$W/tasks/j.md"; out="$(hook "$NEEDS")"; check "Night: off is respected" eq "$out" ""
+sheet j building "$APPROVED" "$S1"; out="$(NIGHT_SHIFT_CHILD=1 hook "$NEEDS")"; check "inside a night session the hook does nothing" eq "$out" ""
+out="$(hook 'not json')"; check "garbage on stdin: no block" eq "$out" ""
+
+# ---- night mode, the clock and the zone
+reset; sheet j building "$APPROVED" "$S1"
+NIGHT_SHIFT_NOW="2026-12-22T22:00:00" python3 "$NS" status > "$W/st.txt"; check "22:00 is night" has "$W/st.txt" "night=True"
+NIGHT_SHIFT_NOW="2026-12-23T06:29:00" python3 "$NS" status > "$W/st.txt"; check "06:29 is night" has "$W/st.txt" "night=True"
+NIGHT_SHIFT_NOW="2026-12-23T06:30:00" python3 "$NS" status > "$W/st.txt"; check "06:30 is day" has "$W/st.txt" "night=False"
+NIGHT_SHIFT_NOW="2026-12-22T21:59:00" python3 "$NS" status > "$W/st.txt"; check "21:59 is day" has "$W/st.txt" "night=False"
+NIGHT_SHIFT_NOW="2026-12-23T04:00:00+00:00" python3 "$NS" status > "$W/st.txt"; check "04:00 UTC = 22:00 the day before in Chicago: night" has "$W/st.txt" "night=True"
+NIGHT_SHIFT_NOW="2026-12-22T15:00:00+00:00" python3 "$NS" status > "$W/st.txt"; check "15:00 UTC = 09:00 in Chicago: day" has "$W/st.txt" "night=False"
+NIGHT_SHIFT_TZ="Asia/Tokyo" NIGHT_SHIFT_NOW="2026-12-22T15:00:00+00:00" python3 "$NS" status > "$W/st.txt"; check "same instant in Tokyo (00:00): night (zone is read, not hard-coded)" has "$W/st.txt" "night=True"
+NIGHT_SHIFT_TZ="America/New_York" NIGHT_SHIFT_NOW="2026-12-23T05:45:00-06:00" python3 "$NS" status > "$W/st.txt"; check "the same 05:45 CST is 06:45 in New York: day" has "$W/st.txt" "night=False"
+export NIGHT_SHIFT_NOW="$NIGHT"; rm -f "$W/spawn.log"
+out="$(hook "$NONEEDS")"
+check "night + open step: allows the stop (a shift starts instead)" hasnt <(echo "$out") '"decision"'
+check "night: starts a detached run" has "$W/spawn.log" "run --reason night --config-dir $W/cfgdir-b"
+sheet j building "$APPROVED" '- [parked] s1 | waits: none | x | why: no'; rm -f "$W/spawn.log"; hook "$NONEEDS" >/dev/null
+check "night + everything parked: nothing is started" test ! -s "$W/spawn.log"
+sheet j building "$APPROVED" "$S1"; rm -f "$W/spawn.log"; mkdir -p "$W/home"
+holdlock; holder=$!; sleep 1; hook "$NONEEDS" >/dev/null
+check "night + a shift already running: no second one is spawned" test ! -s "$W/spawn.log"
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+
+# ---- the supervisor: the live-proof shape (2 independent steps + 1 waiting on her)
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j building "$APPROVED" "$S1" "$S2" "$SHER"
+python3 "$NS" run --reason test --config-dir "$W/cfgdir-a" > "$W/run.out" 2>&1; rc=$?
+check "run exits 0 when the independent steps are all done" eq "$rc" 0
+check "step 1 done with its own proof" has "$W/tasks/j.md" "- [done] s1 | waits: none | write the first file | proof: echo ran -> out-s1.txt"
+check "step 2 done" has "$W/tasks/j.md" "- [done] s2 "
+check "her step untouched" has "$W/tasks/j.md" "- [todo] s3 | waits: her |"
+check "both scratch files were written" test -f "$W/scratch/out-s1.txt" -a -f "$W/scratch/out-s2.txt"
+check "a FRESH session per step (two calls)" eq "$(wc -l < "$W/calls.log" | tr -d ' ')" 2
+check "session runs in the plan's Dir" has "$W/calls.log" "cwd=$(cd "$W/scratch" && pwd -P)"
+check "session sees NO API key (plan seat only)" hasnt "$W/calls.log" "sk-test-never-used"
+check "session uses the starting session's config dir" has "$W/calls.log" "cfg=$W/cfgdir-a"
+check "session is marked as a night child" has "$W/calls.log" "child=1"
+check "session runs dontAsk" has "$W/calls.log" "--permission-mode dontAsk"
+check "session cannot use Chrome" has "$W/calls.log" "mcp__claude-in-chrome"
+check "session cannot use either Gmail" has "$W/calls.log" "mcp__claude_ai_Gmail_da442830"
+check "session cannot use land --owner" has "$W/calls.log" "Bash(land --owner:*)"
+check "prompt carries the safety rules" has "$W/last-prompt.txt" "NEVER (a fixed list"
+check "prompt carries the task sheet" has "$W/last-prompt.txt" "upgrade Cloudflare"
+rep="$W/home/2026-12-23.md"
+check "morning report written for the morning it ends" test -f "$rep"
+check "report lists done with proof" has "$rep" "j s1: write the first file -- proof: echo ran -> out-s1.txt"
+check "report lists her step with the page and click" has "$rep" "open the billing page and click Upgrade"
+check "run output says DONE" has "$W/run.out" "DONE every step is done"
+check "morning-email section written" test -f "$W/morning/night_shift.json"
+check "morning section has the shape boss-os reads" python3 -c "
+import json,sys; d=json.load(open('$W/morning/night_shift.json'))
+assert d['section']=='night_shift' and d['decide']==[] and d['at'].endswith('Z') and any('2 step' in l for l in d['lines']) and any('Cloudflare' in l for l in d['lines'])"
+python3 "$NS" run --reason test > "$W/run2.out" 2>&1; check "a second run with nothing open starts no session" eq "$(wc -l < "$W/calls.log" | tr -d ' ')" 2
+
+# ---- dependency order, run cap, wall clock
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j building "$APPROVED" '- [todo] s2 | waits: none | second | after: s1' "$S1"
+python3 "$NS" run --reason test > "$W/run.out" 2>&1
+check "s1 runs before s2 although s2 is listed first" eq "$(awk '{print $2}' "$W/calls.log" | tr '\n' ' ')" "s1 s2 "
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; echo '{"max_runs":1}' > "$W/cfg.json"; sheet j building "$APPROVED" "$S1" "$S2"
+python3 "$NS" run --reason test > "$W/run.out" 2>&1; rc=$?
+check "run cap: exit 75, not 0" eq "$rc" 75
+check "run cap: NAMED STOP RUN_CAP" has "$W/run.out" "NAMED STOP [RUN_CAP]"
+check "run cap: exactly one session ran" eq "$(wc -l < "$W/calls.log" | tr -d ' ')" 1
+check "run cap: the unreached step is reported as not reached" has "$W/home/2026-12-23.md" "j s2: write the second file"
+reset; export NIGHT_SHIFT_NOW="2026-12-23T06:29:58"; sheet j building "2026-12-23T01:00:00" "$S1" "$S2"; echo slowok > "$W/beh/j-s1"
+python3 "$NS" run --reason test > "$W/run.out" 2>&1; rc=$?
+check "06:30 wall clock: exit 75" eq "$rc" 75
+check "06:30 wall clock: NAMED STOP WALL_CLOCK" has "$W/run.out" "NAMED STOP [WALL_CLOCK]"
+check "06:30 wall clock: the second step was not started" eq "$(wc -l < "$W/calls.log" | tr -d ' ')" 1
+
+# ---- failures: two fails parks the step with the error; systemic; seat; no proof; timeout
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j building "$APPROVED" "$S1" "$S2"; echo fail > "$W/beh/j-s1"
+python3 "$NS" run --reason test > "$W/run.out" 2>&1; rc=$?
+check "same step failing twice: parked" has "$W/tasks/j.md" "- [parked] s1 "
+check "parked step keeps the error" has "$W/tasks/j.md" "night-shift: failed 2 times, last: session error rc=1: boom: tool crashed"
+check "the step was tried exactly twice" eq "$(count "$W/calls.log" '^j s1 ')" 2
+check "the next independent step still ran" has "$W/tasks/j.md" "- [done] s2 "
+check "failure is in the report with its cause" has "$W/home/2026-12-23.md" "failed 2 times"
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j building "$APPROVED" "$S1" "$S2" '- [todo] s4 | waits: none | fourth'; for s in s1 s2 s4; do echo fail > "$W/beh/j-$s"; done
+python3 "$NS" run --reason test > "$W/run.out" 2>&1; rc=$?
+check "three unfinished sessions in a row: SYSTEMIC stop, exit 75" eq "$rc.$(count "$W/run.out" 'NAMED STOP \[SYSTEMIC\]')" "75.1"
+check "systemic: the later step was not burned" has "$W/tasks/j.md" "- [todo] s4 "
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j building "$APPROVED" "$S1" "$S2"; echo limit > "$W/beh/j-s1"
+python3 "$NS" run --reason test > "$W/run.out" 2>&1; rc=$?
+check "usage limit: SEAT_UNAVAILABLE, exit 75" eq "$rc.$(count "$W/run.out" 'NAMED STOP \[SEAT_UNAVAILABLE\]')" "75.1"
+check "usage limit: the step goes back to todo, not charged a failure" has "$W/tasks/j.md" "- [todo] s1 | waits: none | write the first file"
+check "usage limit: no second session was tried" eq "$(wc -l < "$W/calls.log" | tr -d ' ')" 1
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j building "$APPROVED" "$S1"; echo noproof > "$W/beh/j-s1"
+python3 "$NS" run --reason test > "$W/run.out" 2>&1
+check "done with no proof is a failure, never a pass (parked after two)" has "$W/tasks/j.md" "- [parked] s1 "
+check "no-proof cause is named" has "$W/tasks/j.md" "done without proof"
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; echo '{"step_minutes":0.03}' > "$W/cfg.json"; sheet j building "$APPROVED" "$S1"; echo sleep > "$W/beh/j-s1"
+python3 "$NS" run --reason test > "$W/run.out" 2>&1
+check "a session past its cap is killed and the step parked with the cause" has "$W/tasks/j.md" "timed out after"
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j building "$APPROVED" "$S1" "$S2"; echo park > "$W/beh/j-s1"
+python3 "$NS" run --reason test > "$W/run.out" 2>&1
+check "a session that parks its step for her: step waits her with the click" has "$W/tasks/j.md" "- [parked] s1 | waits: her | write the first file | why: open the Cloudflare billing page and click Upgrade"
+check "a parked step is not retried" eq "$(count "$W/calls.log" '^j s1 ')" 1
+check "and it lands on the morning list" has "$W/home/2026-12-23.md" "open the Cloudflare billing page"
+
+# ---- the lock: a held lock stops a second shift before any session
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j building "$APPROVED" "$S1"; mkdir -p "$W/home"
+holdlock; holder=$!; sleep 1
+python3 "$NS" run --reason test > "$W/run.out" 2>&1; rc=$?
+check "lock held: exit 73 ALREADY_RUNNING" eq "$rc.$(count "$W/run.out" 'NAMED STOP \[ALREADY_RUNNING\]')" "73.1"
+check "lock held: no session started" test ! -e "$W/calls.log"
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+
+# ---- the real path: the hook itself starts a detached shift that works the step (no spawn log)
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j building "$APPROVED" "$S1"; unset NIGHT_SHIFT_SPAWN_LOG
+hook "$NONEEDS" >/dev/null
+for _ in $(seq 1 40); do grep -q "^- \[done\] s1 " "$W/tasks/j.md" 2>/dev/null && break; sleep 0.5; done
+check "hook at night really starts a shift that finishes the step" has "$W/tasks/j.md" "- [done] s1 "
+check "that shift used the transcript's config dir" has "$W/calls.log" "cfg=$W/cfgdir-b"
+export NIGHT_SHIFT_SPAWN_LOG="$W/spawn.log"
+# the quiet watcher: starts the shift when nobody touches the transcript, stands down when someone does
+reset; export NIGHT_SHIFT_NOW="$DAY"; sheet j building "$APPROVED" "$S1"; mkdir -p "$W/tr"; : > "$W/tr/s.jsonl"
+NIGHT_SHIFT_QUIET_SECONDS=2 python3 "$NS" watch --session w1 --transcript "$W/tr/s.jsonl" --config-dir "$W/cfgdir-a" > "$W/watch.out" 2>&1
+check "quiet after NEEDS YOU: the watcher starts the shift and the step is done" has "$W/tasks/j.md" "- [done] s1 "
+reset; export NIGHT_SHIFT_NOW="$DAY"; sheet j building "$APPROVED" "$S1"; mkdir -p "$W/tr"; : > "$W/tr/s.jsonl"
+( sleep 1; echo reply >> "$W/tr/s.jsonl" ) &
+NIGHT_SHIFT_QUIET_SECONDS=4 python3 "$NS" watch --session w2 --transcript "$W/tr/s.jsonl" --config-dir "$W/cfgdir-a" > "$W/watch.out" 2>&1; wait
+check "she replied: the watcher stands down and starts nothing" has "$W/tasks/j.md" "- [todo] s1 "
+
+# ---- plan and mark
+reset; export NIGHT_SHIFT_NOW="$DAY"
+python3 "$NS" plan p1 --dir "$W/scratch" --goal "demo" --step "first thing" --step "upgrade billing: open the page @her" --step "third after the first @after:s1" > "$W/plan.out" 2>&1
+check "plan writes steps with ids" has "$W/tasks/p1.md" "- [todo] s1 | waits: none | first thing"
+check "plan understands @her" has "$W/tasks/p1.md" "- [todo] s2 | waits: her | upgrade billing: open the page"
+check "plan understands @after" has "$W/tasks/p1.md" "| after: s1"
+check "plan stamps Approved and Dir" eq "$(grep -c '^Approved: \|^Dir: ' "$W/tasks/p1.md")" 2
+check "plan line 1 is the STATUS line" eq "$(head -1 "$W/tasks/p1.md" | cut -c1-16)" "STATUS: building"
+python3 "$NS" mark p1 s1 "done" > "$W/mark.out" 2>&1; rc=$?
+check "mark done without proof is refused" eq "$rc.$(count "$W/tasks/p1.md" '^- \[done\] s1')" "1.0"
+python3 "$NS" mark p1 s1 "done" --proof "ls out -> 1 file" > /dev/null; check "mark done with proof" has "$W/tasks/p1.md" "- [done] s1 | waits: none | first thing | proof: ls out -> 1 file"
+python3 "$NS" mark p1 s9 "done" --proof x > "$W/mark.out" 2>&1; check "mark an unknown step is refused" test $? -ne 0
+args=(); for i in $(seq 1 45); do args+=(--step "step $i"); done
+python3 "$NS" plan big --dir "$W/scratch" "${args[@]}" > "$W/plan.out" 2>&1; check "a sheet over 40 lines is refused" has "$W/plan.out" "at most 40"
+check "and no half-sheet is left" test ! -e "$W/tasks/big.md"
+
+# ---- install: every config dir, appended, backed up, idempotent
+reset; A="$W/cfg-a"; B="$W/cfg-b"; C="$W/cfg-c"; D="$W/cfg-d"; mkdir -p "$A" "$B" "$D"
+printf '{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"node reply-check.mjs"}]}],"PreToolUse":[{"matcher":"Bash","hooks":[]}]}}' > "$A/settings.json"
+printf '{"theme":"dark"}' > "$B/settings.json"; printf '{broken' > "$D/settings.json"
+python3 "$NS" install --config-dir "$A" --config-dir "$B" --config-dir "$C" --config-dir "$D" > "$W/inst.out" 2>&1; rc=$?
+check "install: an unreadable settings.json makes exit 1 and is named" eq "$rc.$(count "$W/inst.out" 'SETTINGS_UNREADABLE')" "1.1"
+check "install: the broken file is untouched" eq "$(cat "$D/settings.json")" "{broken"
+check "install: existing Stop hook kept, ours appended after it" python3 -c "
+import json; s=json.load(open('$A/settings.json')); st=s['hooks']['Stop']
+assert len(st)==2 and 'reply-check' in st[0]['hooks'][0]['command'] and 'night-shift' in st[1]['hooks'][0]['command'] and st[1]['hooks'][0]['command'].endswith(' hook')
+assert s['theme']=='dark' and 'PreToolUse' in s['hooks']"
+check "install: a file with no hooks key gets one" python3 -c "
+import json; s=json.load(open('$B/settings.json')); assert len(s['hooks']['Stop'])==1 and s['theme']=='dark'"
+check "install: a missing config dir gets a settings.json" python3 -c "
+import json; assert len(json.load(open('$C/settings.json'))['hooks']['Stop'])==1"
+check "install: backup of the old settings written first" eq "$(find "$A" -name 'settings.json.bak-night-shift-*' | wc -l | tr -d ' ')" 1
+check "install: backup holds the OLD content (no night-shift)" hasnt "$(find "$A" -name 'settings.json.bak-night-shift-*' | head -1)" "night-shift"
+python3 "$NS" install --config-dir "$A" --config-dir "$B" --config-dir "$C" > "$W/inst.out" 2>&1
+check "install again: no duplicate hook" eq "$(python3 -c "import json; print(len(json.load(open('$A/settings.json'))['hooks']['Stop']))")" 2
+check "install again: no second backup" eq "$(find "$A" -name 'settings.json.bak-night-shift-*' | wc -l | tr -d ' ')" 1
+python3 "$NS" install --check --config-dir "$A" --config-dir "$D" > "$W/inst.out" 2>&1; check "install --check: exit 1 when a dir is not wired" test $? -ne 0
+HOME_FAKE="$W/fakehome"; mkdir -p "$HOME_FAKE/.claude" "$HOME_FAKE/.claude-wp" "$HOME_FAKE/.claude-westpeek" "$HOME_FAKE/.claudeX" "$HOME_FAKE/other"
+HOME="$HOME_FAKE" python3 "$NS" install --all > "$W/inst.out" 2>&1
+check "install --all wires every ~/.claude and ~/.claude-<name> dir" eq "$(grep -c ': installed' "$W/inst.out")" 3
+check "install --all leaves other dirs alone" test ! -e "$HOME_FAKE/other/settings.json" -a ! -e "$HOME_FAKE/.claudeX/settings.json"
+
+# ---- the report command is idempotent and a night with no shift writes nothing to her email
+reset; export NIGHT_SHIFT_NOW="$DAY"; sheet j building "$APPROVED" "$S1"
+python3 "$NS" report > "$W/rep.out" 2>&1; check "report with no shift: no morning section" test ! -e "$W/morning/night_shift.json"
+check "report with no shift still writes the file, honestly empty" has "$W/home/2026-12-22.md" "0 done with proof"
+
+if [ "$fails" -gt 0 ]; then echo "FAIL: $fails failed, $passes passed"; exit 1; fi
+if [ "$passes" -lt 90 ]; then echo "FAIL: only $passes checks ran (expected 90+): a run that checks nothing is not a pass"; exit 1; fi
+echo "PASS: $passes checks"

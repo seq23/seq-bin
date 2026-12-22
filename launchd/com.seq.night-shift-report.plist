@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- night-shift's morning report (22 Dec 2026, her ask: "build 1-5 now"). 06:30 Central, window class ANY (a few-millisecond read of
+     ~/Work/tasks and the night's ledger; it starts no model). Writes ~/Work/night-shift/<date>.md and the night_shift section of
+     the Boss OS morning email (read at 06:40). A Mac asleep at 06:30 runs it on wake. Nothing here is scheduled 07:00-10:00. -->
+<dict>
+	<key>Label</key>
+	<string>com.seq.night-shift-report</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/zsh</string>
+		<string>-lc</string>
+		<string>python3 /Users/sequoiataylor/bin/night-shift report</string>
+	</array>
+	<key>StartCalendarInterval</key>
+	<dict><key>Hour</key><integer>6</integer><key>Minute</key><integer>30</integer></dict>
+	<key>StandardOutPath</key>
+	<string>/Users/sequoiataylor/Library/Logs/night-shift-report.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/sequoiataylor/Library/Logs/night-shift-report.log</string>
+</dict>
+</plist>

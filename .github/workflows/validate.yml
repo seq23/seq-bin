@@ -285,6 +285,10 @@ jobs:
       - name: quiet helpers (ci-status, test-quiet, pr-brief) never hide a failure
         run: ./tests/test-quiet-helpers.sh
 
+      # 22 Dec 2026 (night-shift): a plan the owner approved is worked overnight by fresh headless sessions.
+      - name: night-shift hook blocks once, runs fresh plan-seat sessions, stops by name, and installs without replacing hooks
+        run: ./tests/test-night-shift.sh
+
       # 28 Nov 2026 token cuts: token-report never prints message text, an email or a key (fixture holds both),
       # stops by name on no transcripts or an unreadable format, reads a failed Boss OS read as "not read", and
       # --compare calls a cut WORKING only at a third or more, on the baseline's mix of roles.

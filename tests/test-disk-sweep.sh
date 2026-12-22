@@ -149,7 +149,7 @@ DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
 for b in dirty unpushed unmerged; do alive "$b" || bad "critical run removed the $b worktree"; done
 
 # No temp folder: named stop, never a green run.
-DISK_SWEEP_TEMP="$T/nope" bash "$S" >"$T/out" 2>&1; rc=$?
+DISK_SWEEP_DF_PATH="$T" DISK_SWEEP_TEMP="$T/nope" bash "$S" >"$T/out" 2>&1; rc=$?
 [ "$rc" = 2 ] && grep -q "NAMED STOP \[NO_TEMP_DIR\]" "$T/out" || bad "missing temp dir was not NAMED STOP exit 2 (rc $rc)"
 
 [ "$fail" = 0 ] && echo "PASS: disk-sweep.sh behaviour (dry run, clones, fixtures, worktrees, alert once, refused alert)"

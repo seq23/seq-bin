@@ -27,11 +27,15 @@ setup() {
   echo z >"$T/w/gh/.wt-unmerged/c"; "${G[@]}" -C "$T/w/gh/.wt-unmerged" add c; "${G[@]}" -C "$T/w/gh/.wt-unmerged" commit -qm pushed; "${G[@]}" -C "$T/w/gh/.wt-unmerged" push -q origin unmerged 2>/dev/null
   for b in merged dirty unpushed unmerged; do old "$("${G[@]}" -C "$T/w/gh/.wt-$b" rev-parse --path-format=absolute --git-path index)"; done
   printf '#!/bin/sh\nexit 0\n' >"$T/w/gh-stub"; chmod +x "$T/w/gh-stub"
+  printf '#!/bin/sh\necho "$@" >>"%s/w/gh-calls"\nexit 0\n' "$T" >"$T/w/gh-stub"
+  printf '#!/bin/sh\necho "n/somewhere/else"\n' >"$T/w/lsof-ok"; chmod +x "$T/w/lsof-ok"
+  printf '#!/bin/sh\necho "n%s/w/gh/.wt-merged/sub"\n' "$T" >"$T/w/lsof-inside"; chmod +x "$T/w/lsof-inside"
+  printf '#!/bin/sh\nexit 1\n' >"$T/w/lsof-fail"; chmod +x "$T/w/lsof-fail"
   printf '#!/bin/sh\necho "$1" >>"%s/w/sent"\nexit "${NOTIFY_RC:-0}"\n' "$T" >"$T/w/notify-stub"; chmod +x "$T/w/notify-stub"
 }
 run() { DISK_SWEEP_TEMP="$T/w/temp" DISK_SWEEP_CLONES="$T/w/X/clones" DISK_SWEEP_GITHUB="$T/w/gh" \
-  DISK_SWEEP_STATE="$T/w/state" DISK_SWEEP_DF_PATH="$T" DISK_SWEEP_GH="$T/w/gh-stub" \
-  DISK_SWEEP_NOTIFY="$T/w/notify-stub" DISK_SWEEP_TODAY=2026-11-07 bash "$S" "$@" >"$T/out" 2>&1; echo $? >"$T/rc"; }
+  DISK_SWEEP_STATE="$T/w/state" DISK_SWEEP_DF_PATH="${DF_OVERRIDE:-$T}" DISK_SWEEP_GH="$T/w/gh-stub" \
+  DISK_SWEEP_NOTIFY="$T/w/notify-stub" DISK_SWEEP_LSOF="${LSOF_STUB:-$T/w/lsof-ok}" DISK_SWEEP_TODAY=2026-11-07 bash "$S" "$@" >"$T/out" 2>&1; echo $? >"$T/rc"; }
 
 # Dry run: nothing removed, but it names what it would remove.
 setup; DISK_SWEEP_LOW_GB=0 run --dry-run
@@ -73,6 +77,74 @@ DISK_SWEEP_LOW_GB=999999 run
 [ "$(wc -l <"$T/w/sent")" -eq 1 ] || bad "a second alert was sent the same day"
 setup; NOTIFY_RC=5 DISK_SWEEP_LOW_GB=999999 run
 [ "$(cat "$T/rc")" = 9 ] && grep -q "NAMED STOP \[UPDATE_REFUSED\]" "$T/out" || bad "a refused alert was not NAMED STOP exit 9 (rc $(cat "$T/rc"))"
+
+# --- 22 Dec 2026: low-space guard, node_modules symlink worktrees, critical space ---
+# A merged worktree <name> that also has a node_modules symlink (to a shared folder with a file in it).
+addlink() { # name [extra]
+  "${G[@]}" -C "$T/w/gh/repo" worktree add -q "$T/w/gh/.wt-$1" -b "$1" origin/main 2>/dev/null
+  mkdir -p "$T/w/shared-nm"; echo keep >"$T/w/shared-nm/pkg"; ln -s "$T/w/shared-nm" "$T/w/gh/.wt-$1/node_modules"
+  old "$("${G[@]}" -C "$T/w/gh/.wt-$1" rev-parse --path-format=absolute --git-path index)"
+}
+alive() { [ -d "$T/w/gh/.wt-$1" ]; }
+
+# --if-low with space fine: one df, nothing swept, no gh call, no alert, exit 0.
+setup; DISK_SWEEP_LOW_GB=0 run --if-low
+[ "$(cat "$T/rc")" = 0 ] && tail -1 "$T/out" | grep -q '^OUTPUT freed 0.0 GB, free .* GB (low-space check: .*nothing done)$' || bad "--if-low with space fine: $(cat "$T/rc") $(tail -1 "$T/out")"
+[ -d "$T/w/X/clones/code_sign_clone.a" ] && [ -d "$T/w/temp/repair-fixture-old" ] && alive merged || bad "--if-low removed something while space was fine"
+[ ! -e "$T/w/gh-calls" ] && [ ! -s "$T/w/sent" ] || bad "--if-low with space fine called gh or sent an alert"
+# --if-low with space low: the full sweep runs.
+setup; DISK_SWEEP_LOW_GB=999999 run --if-low
+[ "$(cat "$T/rc")" = 0 ] && [ ! -d "$T/w/X/clones/code_sign_clone.a" ] && [ ! -d "$T/w/temp/repair-fixture-old" ] && ! alive merged || bad "--if-low with space low did not sweep"
+[ "$(wc -l <"$T/w/sent")" -eq 1 ] || bad "--if-low low sweep did not send its one alert"
+# df unreadable is unknown: NAMED STOP exit 2, nothing swept (never read as low, never as fine).
+for m in --if-low ""; do
+  setup; DF_OVERRIDE="$T/no-such-volume" DISK_SWEEP_LOW_GB=999999 run $m
+  [ "$(cat "$T/rc")" = 2 ] && grep -q "NAMED STOP \[DF_UNREADABLE\]" "$T/out" && [ -d "$T/w/X/clones/code_sign_clone.a" ] && alive merged || bad "df unreadable ($m) was not an untouched NAMED STOP exit 2 (rc $(cat "$T/rc"))"
+done
+# An unknown flag is refused (a typo never turns into a full sweep).
+setup; run --iflow; [ "$(cat "$T/rc")" = 2 ] && grep -q "NAMED STOP \[BAD_ARG\]" "$T/out" && alive merged || bad "unknown flag was not refused"
+# One sweep at a time: a live lock means nothing is done; a stale (3 h+) lock is cleared; the lock is released after a run.
+setup; mkdir "$T/w/state/lock"; DISK_SWEEP_LOW_GB=0 run
+[ "$(cat "$T/rc")" = 0 ] && grep -q "another sweep is running" "$T/out" && alive merged && [ -d "$T/w/X/clones/code_sign_clone.a" ] || bad "a live lock did not stop a second sweep"
+setup; mkdir "$T/w/state/lock"; old "$T/w/state/lock"; DISK_SWEEP_LOW_GB=0 run
+! alive merged && [ ! -d "$T/w/state/lock" ] || bad "a stale lock blocked the sweep or the lock was left behind"
+
+# node_modules symlink worktrees count as clean: removed (no --force), the link's target untouched.
+setup; addlink linked; DISK_SWEEP_LOW_GB=0 run
+! alive linked || bad "merged worktree with only a node_modules symlink was kept ($(grep 'wt-linked' "$T/out" | head -1))"
+[ -f "$T/w/shared-nm/pkg" ] || bad "removing the worktree deleted the symlink's TARGET"
+# ...but a symlink plus a real untracked file, a real node_modules folder, or a tracked change keep it.
+setup; addlink linkfile; echo w >"$T/w/gh/.wt-linkfile/notes.txt"; DISK_SWEEP_LOW_GB=0 run
+alive linkfile && grep -q "left alone: .wt-linkfile (uncommitted" "$T/out" && [ -L "$T/w/gh/.wt-linkfile/node_modules" ] || bad "a symlink plus a real untracked file was not kept intact"
+setup; "${G[@]}" -C "$T/w/gh/repo" worktree add -q "$T/w/gh/.wt-realnm" -b realnm origin/main 2>/dev/null; mkdir "$T/w/gh/.wt-realnm/node_modules"; echo d >"$T/w/gh/.wt-realnm/node_modules/f"
+old "$("${G[@]}" -C "$T/w/gh/.wt-realnm" rev-parse --path-format=absolute --git-path index)"; DISK_SWEEP_LOW_GB=0 run
+alive realnm && [ -f "$T/w/gh/.wt-realnm/node_modules/f" ] || bad "a REAL untracked node_modules folder was removed"
+setup; addlink linkunm; echo y >"$T/w/gh/.wt-linkunm/c"; "${G[@]}" -C "$T/w/gh/.wt-linkunm" add c; "${G[@]}" -C "$T/w/gh/.wt-linkunm" commit -qm local
+old "$("${G[@]}" -C "$T/w/gh/.wt-linkunm" rev-parse --path-format=absolute --git-path index)"; DISK_SWEEP_LOW_GB=0 run
+alive linkunm && [ -L "$T/w/gh/.wt-linkunm/node_modules" ] || bad "an unpushed worktree with a node_modules symlink was removed or touched"
+# Dry run never deletes the link.
+setup; addlink drylink; DISK_SWEEP_LOW_GB=0 run --dry-run
+alive drylink && [ -L "$T/w/gh/.wt-drylink/node_modules" ] && grep -q "would remove (merged worktree.*wt-drylink" "$T/out" || bad "dry run touched or missed the symlink worktree"
+
+# Critical space (under 5 GB): a worktree used 20 min ago goes, with the 6 h rule skipped...
+recent() { touch -t "$(date -v-20M +%Y%m%d%H%M)" "$("${G[@]}" -C "$T/w/gh/.wt-merged" rev-parse --path-format=absolute --git-path index)"; }
+setup; recent; DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
+! alive merged || bad "under 5 GB a clean merged worktree used 20 min ago was kept ($(grep wt-merged "$T/out" | head -1))"
+# ...with space fine the same worktree stays (6 h rule kept)...
+setup; recent; DISK_SWEEP_CRIT_GB=0 DISK_SWEEP_LOW_GB=0 run
+alive merged || bad "with space fine the 6 h rule stopped holding a worktree used 20 min ago"
+# ...touched seconds ago it stays even when critical (grace)...
+setup; touch "$("${G[@]}" -C "$T/w/gh/.wt-merged" rev-parse --path-format=absolute --git-path index)"; DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
+alive merged && grep -q "left alone: .wt-merged (used in the last 10 min)" "$T/out" || bad "critical run removed a worktree touched seconds ago"
+# ...a process with its cwd inside, or an unreadable process list, keeps it...
+setup; recent; LSOF_STUB="$T/w/lsof-inside" DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
+alive merged && grep -q "a running process is inside it" "$T/out" || bad "critical run removed a worktree a process is inside"
+setup; recent; LSOF_STUB="$T/w/lsof-fail" DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
+alive merged && grep -q "could not check running processes" "$T/out" || bad "critical run removed a worktree while lsof was unreadable"
+# ...and critical never touches dirty, unpushed or unmerged work.
+setup; for b in dirty unpushed unmerged; do touch -t "$(date -v-20M +%Y%m%d%H%M)" "$("${G[@]}" -C "$T/w/gh/.wt-$b" rev-parse --path-format=absolute --git-path index)"; done
+DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
+for b in dirty unpushed unmerged; do alive "$b" || bad "critical run removed the $b worktree"; done
 
 # No temp folder: named stop, never a green run.
 DISK_SWEEP_TEMP="$T/nope" bash "$S" >"$T/out" 2>&1; rc=$?

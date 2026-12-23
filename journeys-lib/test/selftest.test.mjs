@@ -24,8 +24,8 @@ const routes = {
   "/": () => steady(`<a href="/steady">Next</a>`),
   "/steady": () => steady(),
   // a fixed header and a fixed bottom dock that leave room for the footer are fine (no false alarm)
-  // a site that animates every script scroll (html{scroll-behavior:smooth}): a person scrolling with a wheel is not animated, so this is green in both browsers
-  "/smooth": () => steady("", { style: "html{scroll-behavior:smooth}" }),
+  // a smooth-scroll library: scrollBy() starts 120 ms late and then glides for 200 ms (a person's wheel or finger is not affected)
+  "/slow-scroll": () => steady(`<script>window.scrollBy=function(o){var d=o.top,s=scrollY;setTimeout(function(){var t0=Date.now();(function g(){var p=Math.min(1,(Date.now()-t0)/200);scrollTo(0,s+d*p);if(p<1)requestAnimationFrame(g)})()},120)}</script>`),
   "/steady-fixed": () => steady(`<div style="position:fixed;top:0;left:0;right:0;height:56px;background:#eee">Header</div><div style="position:fixed;bottom:0;left:0;right:0;height:64px;background:#ddd">Dock</div>`, { style: "body{padding-top:56px;padding-bottom:64px}" }),
   // ---- SCROLL_JUMP defects ----
   // a banner is inserted above the content once the person scrolls: layout shift, a taller page and a moved position
@@ -191,8 +191,8 @@ test("an allow-listed name does not excuse a different error on the same page", 
   assert.equal(o.code, 1, o.out);
 });
 
-test("green: a site with scroll-behavior smooth is not double-scrolled in WebKit or Chromium", async () => {
-  const o = await walkPage("/smooth", { extra: [] });
+test("green: a smooth-scroll library that starts late is waited for, never scrolled twice (WebKit and Chromium)", async () => {
+  const o = await walkPage("/slow-scroll", { extra: [] });
   assert.equal(o.code, 0, o.out);
   assert.match(o.out, /x chromium\+webkit = 8 runs/);
   assert.ok(!/FAIL SCROLL_JUMP/.test(o.out), o.out);

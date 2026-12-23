@@ -29,9 +29,6 @@ export function judgeCls(sum) {
 export const pageSlug = (u) => { try { const p = new URL(u).pathname.replace(/^\/+|\/+$/g, ""); return (p || "home").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").slice(0, 50) || "home"; } catch { return "page"; } };
 
 export const CLS_INIT = () => {
-  // a person scrolling with a wheel or finger is never animated by the site's scroll-behavior: smooth (it only animates scripts), so keep our own scrollBy instant too; set through the style OBJECT, which a strict style-src does not block
-  const instant = () => { try { document.documentElement.style.setProperty("scroll-behavior", "auto", "important"); } catch {} };
-  instant(); addEventListener("DOMContentLoaded", instant);
   window.__cls = { sum: 0, ok: false };
   // the furthest the page was ever scrolled (each way) since the last reset: a page that bounces back is still proof the gesture worked
   window.__reach = { hi: 0, lo: 0 };

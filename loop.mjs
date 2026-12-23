@@ -116,7 +116,7 @@ export async function client(origin, passcode) {
     if (!r.ok) throw new Stop("LOOP_REFUSED", `Boss OS said ${r.status}: ${[j?.error, j?.hint].filter((x) => typeof x === "string" && x).join(" — ") || "no reason given"}`);
     return { r, j };
   };
-  const u = await call("/api/boss/auth/unlock", { method: "POST", body: JSON.stringify({ passcode }) });
+  const u = await call("/api/boss/auth/unlock", { method: "POST", body: JSON.stringify({ passcode, jobKey: process.env.BOSS_JOB_KEY }) });
   const cookie = (u.r.headers.get("set-cookie") ?? "").split(";")[0];
   if (!cookie) throw new Stop("LOOP_REFUSED", "Boss OS gave no session");
   return (path, init = {}) => call(`/api/boss${path}`, { ...init, headers: { cookie } });

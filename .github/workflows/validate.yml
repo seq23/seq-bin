@@ -125,6 +125,8 @@ jobs:
 
       - name: loop changes Open Loops in one line and never exits 0 on a refusal or an outage
         run: node --test tests/test-loop.mjs
+      - name: every Boss OS sign-in sends the jobs' own key, and works without one
+        run: node --test tests/test-job-key.mjs
 
       - name: open-loops-proof closes a proving row on PASS, returns it on FAIL, and never closes one on an outage
         run: node --test tests/test-open-loops-proof.mjs

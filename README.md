@@ -208,6 +208,7 @@ tests, so a test that needs one goes red and the list gets the file.
 | --- | --- |
 | `tests/test-validate-parts.py` | Every test file in `tests/` is run by exactly one part; a step that runs one holds only test commands and a few listed setup commands (so no `set +e`, early `exit` or `\|\| true`); no `shell:`, `defaults:`, folded or carried-over `run:`; no part is skipped or forgiven except `mac-snapshot` on the word of `tests/mac-needed.sh`; `validate` needs every part and judges each result with `tests/validate-gate.sh`. It then breaks the workflow and the results on purpose and requires each break to be refused. |
 | `tests/test-mac-needed.sh` | `tests/mac-needed.sh` says the Mac job is not needed only for a pull request whose changed files are all off `tests/mac-reads.txt`; a push, a manual run, an empty change or a renamed or deleted listed file runs it, and an unreadable change is red. |
+| `tests/test-job-key.mjs` | Every tool here that signs in to Boss OS sends the jobs' own key (`BOSS_JOB_KEY`) beside the passcode, and sends the passcode alone when no key is set. |
 | `tests/lint-shell.sh` | Every `*.sh` parses (`bash -n`) and passes `shellcheck` at the warning gate. Hard-fails if it finds no scripts. |
 | `tests/test-audit-guard.sh` | `ci-sweep-audit.sh` catches eight distinct weakenings in added lines, clears a genuine fix, and does not flag a diff that *removes* a weakening. |
 | `tests/test-probe-convergence.sh` | `ci-sweep-probe.sh` maps lane states to the exit codes the convergence loop reads, and refuses an empty input set. |

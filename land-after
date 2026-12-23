@@ -304,12 +304,13 @@ worker() {
   local start out red pending n prc
   start="$(now_s)"
   while :; do
-    out="$(patient $((start + CHECKS_MAX)) '^\[' pr checks "$PR" -R "$REPO" --json name,bucket)"; prc=$?
+    out="$(patient $((start + CHECKS_MAX)) '^\[' pr checks "$PR" -R "$REPO" --json name,bucket,workflow)"; prc=$?
     if [ "$prc" -eq 0 ]; then
       n="$(jq length <<<"$out")"
-      red="$(jq -r '[.[] | select(.bucket == "fail" or .bucket == "cancel") | .name] | join(", ")' <<<"$out")"
+      # the iPhone test is land's to start and judge (device-gate-merge): not waited for, not read as red here
+      red="$(jq -r '[.[] | select(.workflow != "Device gate (Simulator)") | select(.bucket == "fail" or .bucket == "cancel") | .name] | join(", ")' <<<"$out")"
       [ -z "$red" ] || fail "checks red: $red"
-      pending="$(jq '[.[] | select(.bucket == "pending")] | length' <<<"$out")"
+      pending="$(jq '[.[] | select(.workflow != "Device gate (Simulator)") | select(.bucket == "pending")] | length' <<<"$out")"
       [ "$n" -gt 0 ] && [ "$pending" -eq 0 ] && { echo "checks green ($n)"; break; }
       [ "$n" -gt 0 ] || [ $(( $(now_s) - start )) -lt "$APPEAR_MAX" ] || { echo "no checks appeared in $((APPEAR_MAX / 60)) min; land decides"; break; }
     elif [ "$prc" -eq 3 ]; then

@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""device-gate-merge: an app change merges only on a green iPhone test of its exact commit.
+
+The device gate ("Device gate (Simulator)", about an hour) no longer starts on every push, so land asks here
+before it merges. Run from the repo's checkout or a worktree of it.
+
+  device-gate-merge wait --pr N --head SHA   pass when this head has a green `merge` result (every group);
+                                             follow a run already going; else start ONE and wait for it
+  device-gate-merge runs --pr N              the ids of the device-gate runs on the PR's head (land does not
+                                             judge those runs as ordinary checks: `wait` judges them)
+
+Which files need the test is read from the repo's own .github/workflows/device-gate.yml, at the PR head AND at
+origin/main (either one saying yes is yes). There is no second list anywhere.
+
+exit 0 passed or not needed; 1 a NAMED STOP; 75 could not find out (never a pass).
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+WF = ".github/workflows/device-gate.yml"
+WF_FILE = "device-gate.yml"
+NOT_ACQUIRED = re.compile(r"job was not acquired by Runner", re.I)
+RERUNS = 3  # "not acquired by Runner": GitHub had no Mac; the run is re-run this many times, then a named stop
+
+
+def env_secs(name, default):
+    return float(os.environ.get(name) or default)
+
+
+class Stop(Exception):
+    """A named stop (exit 1): we know the answer and it is no."""
+
+
+class Unsure(Exception):
+    """We could not find out (exit 75): never a pass."""
+
+
+def note(msg):
+    print("     device gate: " + msg, file=sys.stderr, flush=True)
+
+
+def run(cmd, stdin=None):
+    try:
+        p = subprocess.run(cmd, input=stdin, capture_output=True, text=True)
+    except OSError as e:
+        raise Unsure(f"{cmd[0]} could not be run ({e})")
+    return p.returncode, p.stdout, p.stderr
+
+
+def git(*args):
+    rc, out, err = run(["git", *args])
+    if rc != 0:
+        raise Unsure(f"git {' '.join(args)} failed: {err.strip()[:200]}")
+    return out
+
+
+def gh(*args, tries=4):
+    """A read. Retried, then "could not find out"."""
+    err = ""
+    for i in range(tries):
+        rc, out, err = run(["gh", *args])
+        if rc == 0:
+            return out
+        if i + 1 < tries:
+            time.sleep(env_secs("DEVICE_GATE_RETRY_SECS", 5) * (i + 1))
+    raise Unsure(f"GitHub could not be read (gh {' '.join(args[:2])}): {err.strip()[:200]}")
+
+
+def gh_json(*args):
+    out = gh(*args)
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise Unsure(f"GitHub's answer to gh {' '.join(args[:2])} was not JSON: {out.strip()[:120]!r}")
+
+
+# --- which changes need the test ------------------------------------------------------------------
+
+def show_workflow(rev):
+    """The workflow's text at a commit, None when that commit has none."""
+    if not git("ls-tree", rev, "--", WF).strip():
+        return None
+    return git("show", f"{rev}:{WF}")
+
+
+def parse_workflow(text):
+    rc, out, err = run(["ruby", "-ryaml", "-rjson", "-e",
+                        "puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true))"], stdin=text)
+    if rc != 0:
+        raise Unsure(f"{WF} could not be parsed: {err.strip().splitlines()[-1][:200] if err.strip() else rc}")
+    doc = json.loads(out)
+    if not isinstance(doc, dict):
+        raise Unsure(f"{WF} is not a workflow")
+    return doc
+
+
+def path_lists(doc):
+    """The `paths` list of each push / pull_request trigger. None = it cannot be narrowed: every change needs it."""
+    on = doc.get("on", doc.get("true"))  # YAML 1.1 reads the bare key `on` as true
+    if not isinstance(on, dict):
+        return None
+    lists = []
+    for event in ("push", "pull_request"):
+        if event not in on:
+            continue
+        cfg = on[event]
+        if not isinstance(cfg, dict) or "paths-ignore" in cfg or not isinstance(cfg.get("paths"), list):
+            return None
+        lists.append([str(p) for p in cfg["paths"]])
+    return lists or None
+
+
+def glob_re(pattern):
+    """GitHub's filter pattern as a regex; None when it uses something not understood here."""
+    out, i, can_repeat = [], 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i, can_repeat = i + 3, False
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i, can_repeat = i + 2, False
+        elif c == "*":
+            out.append("[^/]*")
+            i, can_repeat = i + 1, False
+        elif c in "?+":
+            if not can_repeat:
+                return None
+            out.append(c)
+            i, can_repeat = i + 1, False
+        elif c == "[":
+            end = pattern.find("]", i + 1)
+            if end < 0:
+                return None
+            out.append(pattern[i:end + 1])
+            i, can_repeat = end + 1, True
+        elif c == "\\" and i + 1 < len(pattern):
+            out.append(re.escape(pattern[i + 1]))
+            i, can_repeat = i + 2, True
+        else:
+            out.append(re.escape(c))
+            i, can_repeat = i + 1, True
+    try:
+        return re.compile("".join(out))
+    except re.error:
+        return None
+
+
+def listed(path, patterns):
+    """Is this file in the list? Later patterns win, `!` takes a file out. A pattern not understood = yes."""
+    state = False
+    for p in patterns:
+        neg = p.startswith("!")
+        rx = glob_re(p[1:] if neg else p)
+        if rx is None:
+            return True
+        if rx.fullmatch(path):
+            state = not neg
+    return state
+
+
+def have_commit(sha):
+    return run(["git", "cat-file", "-e", f"{sha}^{{commit}}"])[0] == 0
+
+
+def fetch_main():
+    git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+
+
+def fetch_head(pr, head):
+    if not have_commit(head):
+        run(["git", "fetch", "-q", "origin", f"refs/pull/{pr}/head"])
+    if not have_commit(head):
+        run(["git", "fetch", "-q", "origin", head])
+    if not have_commit(head):
+        raise Unsure(f"the PR's head commit {head[:12]} could not be fetched")
+
+
+def needed(pr, head):
+    """(why, head workflow or None). why == "" means this change does not need the test."""
+    base_text = show_workflow("origin/main")
+    if base_text is None:  # no gate on main: this repo has no iPhone test to hold a change to
+        return "", None
+    fetch_head(pr, head)
+    head_text = show_workflow(head)
+    base_commit = git("merge-base", "origin/main", head).strip()
+    changed = [f for f in git("diff", "--name-only", "--no-renames", "-z", base_commit, head).split("\0") if f]
+    head_doc = parse_workflow(head_text) if head_text is not None else None
+    for doc in (head_doc, parse_workflow(base_text)):
+        if doc is None:
+            continue
+        lists = path_lists(doc)
+        if lists is None:
+            return "its device gate lists no paths that can be read, so every change needs it", head_doc
+        for f in changed:
+            if any(listed(f, patterns) for patterns in lists):
+                return f"it changes {f}", head_doc
+    return "", head_doc
+
+
+def merge_job_name(doc):
+    jobs = (doc or {}).get("jobs") or {}
+    for key, job in jobs.items():
+        if isinstance(job, dict) and "device-gate/.github/workflows/gate.yml@" in str(job.get("uses", "")):
+            return f"{job.get('name') or key} / merge"
+    raise Stop(f"NAMED STOP [DEVICE_GATE_MISSING] this change needs the iPhone test, but the PR's own {WF} "
+               "is gone or no longer calls seq23/device-gate, so nothing can test it. Put the gate back.")
+
+
+def pr_info(pr):
+    info = gh_json("pr", "view", str(pr), "--json", "url,headRefName,headRefOid,baseRefName,isCrossRepository")
+    m = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/", str(info.get("url", "")))
+    if not m or not info.get("headRefOid") or not info.get("headRefName"):
+        raise Unsure(f"PR #{pr} could not be read in full")
+    info["repo"] = m.group(1)
+    return info
+
+
+def check_pr(info, pr):
+    if info.get("baseRefName") != "main":
+        raise Stop(f"NAMED STOP [STACKED_PR] PR #{pr} merges into {info.get('baseRefName')}, not main.")
+    if info.get("isCrossRepository") is not False:
+        raise Stop(f"NAMED STOP [DEVICE_GATE_FORK] PR #{pr} comes from a fork and changes app files. A fork's "
+                   "own workflow could report anything, and it cannot be started here. Push the branch to this "
+                   "repo, open the PR from it, and land that.")
+
+
+# --- the runs -------------------------------------------------------------------------------------
+
+def list_runs(repo, head):
+    data = gh_json("api", f"repos/{repo}/actions/workflows/{WF_FILE}/runs?head_sha={head}&per_page=100")
+    runs = data.get("workflow_runs")
+    if not isinstance(runs, list) or data.get("total_count", 0) > len(runs):
+        raise Unsure(f"the device-gate runs of {head[:12]} could not be read in full")
+    # exact commit, this repo's own branch: a stale sha or a fork's run never counts
+    return [r for r in runs
+            if r.get("head_sha") == head and (r.get("head_repository") or {}).get("full_name") == repo]
+
+
+def run_jobs(repo, r):
+    data = gh_json("api", f"repos/{repo}/actions/runs/{r['id']}/attempts/{r.get('run_attempt', 1)}/jobs?per_page=100")
+    jobs = data.get("jobs")
+    if not isinstance(jobs, list) or data.get("total_count", 0) > len(jobs):
+        raise Unsure(f"the jobs of run {r['id']} could not be read in full")
+    return jobs
+
+
+def not_acquired(repo, job):
+    if job.get("conclusion") not in ("cancelled", "failure") or job.get("steps"):
+        return False
+    notes = gh_json("api", f"repos/{repo}/check-runs/{job['id']}/annotations")
+    return any(NOT_ACQUIRED.search(str(a.get("message", ""))) for a in notes)
+
+
+def classify(repo, r, merge_name):
+    """running | green | red | unstarted (no Mac) | cancelled | partial. Only green is a pass."""
+    if r.get("status") != "completed":
+        return "running"
+    jobs = run_jobs(repo, r)
+    merge = [j for j in jobs if j.get("name") == merge_name]
+    if r.get("conclusion") == "success":
+        return "green" if merge and all(j.get("conclusion") == "success" for j in merge) else "partial"
+    unstarted = [j for j in jobs if not_acquired(repo, j)]
+    failed = [j for j in jobs if j.get("conclusion") not in ("success", "skipped", "neutral", "cancelled")
+              and j not in unstarted and j.get("name") != merge_name]
+    if unstarted and not failed:
+        return "unstarted"
+    if failed:
+        return "red"
+    if r.get("conclusion") == "cancelled":
+        return "cancelled"
+    if any(j.get("conclusion") == "failure" for j in merge):
+        return "red"
+    return "partial" if r.get("conclusion") in ("skipped", "neutral") else "failed"
+
+
+def started(r):
+    return (str(r.get("run_started_at") or r.get("created_at") or ""), r.get("id", 0))
+
+
+def new_starts(runs, seen):
+    """Runs that appeared since `seen` and are a test of this head: a hand start, or one still going. (A push's
+    skipped run is neither.)"""
+    return [r for r in runs if r["id"] not in seen
+            and (r.get("event") == "workflow_dispatch" or r.get("status") != "completed")]
+
+
+def lock_file(repo, head):
+    d = os.environ.get("DEVICE_GATE_LOCK_DIR") or os.path.expanduser("~/.cache/land/device-gate")
+    try:
+        os.makedirs(d, exist_ok=True)
+        return open(os.path.join(d, f"{repo.replace('/', '_')}-{head}.lock"), "w")
+    except OSError as e:
+        raise Unsure(f"the start lock could not be made ({e})")
+
+
+def dispatch(repo, pr, head, branch, seen):
+    """Start ONE run for this head, holding a lock so two lands on this Mac cannot both start one.
+    Returns when a run for the head is listed (ours, or one a peer started while we waited for the lock)."""
+    with lock_file(repo, head) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if new_starts(list_runs(repo, head), seen):
+            return False
+        now = pr_info(pr)
+        if now["headRefOid"] != head:
+            raise Stop(f"NAMED STOP [DEVICE_GATE_HEAD_MOVED] PR #{pr} was pushed to ({head[:7]} -> "
+                       f"{now['headRefOid'][:7]}): nothing was started or merged. Land it again.")
+        note(f"starting it on {branch} at {head[:7]}")
+        rc, _, err = run(["gh", "workflow", "run", WF_FILE, "-R", repo, "--ref", branch,
+                          "-f", "group=all", "-f", "mutate=none"])
+        # the answer can be lost after the run was made: look for it either way
+        until = time.time() + env_secs("DEVICE_GATE_APPEAR_SECS", 180)
+        while True:
+            if new_starts(list_runs(repo, head), seen):
+                return True
+            if time.time() >= until:
+                break
+            time.sleep(env_secs("DEVICE_GATE_APPEAR_POLL", 5))
+        moved = pr_info(pr)["headRefOid"]
+        why = err.strip()[:200] if rc != 0 else "GitHub took the request but no run of this commit appeared"
+        if moved != head:
+            why = f"the PR was pushed to meanwhile ({head[:7]} -> {moved[:7]})"
+        raise Stop(f"NAMED STOP [DEVICE_GATE_NOT_STARTED] the iPhone test could not be started for {head[:7]}: {why}. "
+                   f"Nothing was merged. By hand: gh workflow run {WF_FILE} -R {repo} --ref {branch}, then land {pr} again.")
+
+
+def wait(pr, head):
+    fetch_main()
+    why, head_doc = needed(pr, head)
+    if not why:
+        note("not needed (no gate on main, or no file it lists changed)")
+        return False
+    merge_name = merge_job_name(head_doc)
+    info = pr_info(pr)
+    check_pr(info, pr)
+    if info["headRefOid"] != head:
+        raise Stop(f"NAMED STOP [DEVICE_GATE_HEAD_MOVED] PR #{pr} was pushed to ({head[:7]} -> "
+                   f"{info['headRefOid'][:7]}): the new commit needs its own test. Land it again.")
+    repo, branch = info["repo"], info["headRefName"]
+    note(f"needed at {head[:7]} because {why}")
+    max_wait = env_secs("DEVICE_GATE_WAIT_SECS", 3 * 3600)
+    deadline = time.time() + max_wait
+    os.environ["GH_SHARE_UNTIL"] = str(int(deadline))  # ~/bin/gh may wait out a spent allowance inside this wait
+    ours = False      # this invocation has started its one run
+    asked = {}        # (run id, attempt) -> polls since its re-run was asked for
+    last_said = ""
+    while True:
+        runs = sorted(list_runs(repo, head), key=started)
+        states = [(r, classify(repo, r, merge_name)) for r in runs]
+        by = {}
+        for r, s in states:
+            by.setdefault(s, []).append(r)
+        green, red = by.get("green"), by.get("red", []) + (by.get("failed", []) if ours else [])
+        if green and not any(started(r) > started(green[-1]) for r in red):
+            note(f"green on {head[:7]}: {green[-1].get('html_url')}")
+            return True
+        if by.get("running"):
+            url = by["running"][-1].get("html_url")
+            if url != last_said:
+                note(f"waiting for {url}")
+                last_said = url
+        elif red:
+            r = red[-1]
+            raise Stop(f"NAMED STOP [DEVICE_GATE_RED] the iPhone test failed on {head[:7]}: {r.get('html_url')}. "
+                       f"Nothing was merged. Fix it and push, or, if it was a flake: gh run rerun {r['id']} -R {repo} "
+                       f"--failed, then land {pr} again.")
+        elif by.get("unstarted"):
+            r = by["unstarted"][-1]
+            key = (r["id"], r.get("run_attempt", 1))
+            if key not in asked and key[1] <= RERUNS:
+                note(f"GitHub gave it no Mac; re-run {key[1]} of {RERUNS}: {r.get('html_url')}")
+                rc, _, err = run(["gh", "api", "-X", "POST", f"repos/{repo}/actions/runs/{r['id']}/rerun-failed-jobs"])
+                if rc != 0:
+                    note(f"the re-run call was refused ({err.strip()[:160]}); reading again")
+                asked[key] = 0
+            elif key[1] > RERUNS or asked[key] >= 10:
+                raise Stop(f"NAMED STOP [DEVICE_GATE_NO_MAC] GitHub had no free Mac for the iPhone test on {head[:7]} "
+                           f"(attempt {key[1]}, {RERUNS} re-runs allowed): {r.get('html_url')}. The app was not tested "
+                           f"and nothing was merged. Land {pr} again later.")
+            else:
+                asked[key] += 1
+        elif ours:
+            mine = [r for r in runs if r.get("event") == "workflow_dispatch"]
+            r = mine[-1] if mine else {}
+            raise Stop(f"NAMED STOP [DEVICE_GATE_CANCELLED] the iPhone test started for {head[:7]} ended without "
+                       f"testing everything ({r.get('conclusion', 'gone')}): {r.get('html_url', repo)}. Nothing was "
+                       f"merged, and no second one is started. Land {pr} again.")
+        else:
+            ours = dispatch(repo, pr, head, branch, {r["id"] for r in runs})
+            continue
+        if time.time() >= deadline:
+            raise Stop(f"NAMED STOP [DEVICE_GATE_PENDING] the iPhone test of {head[:7]} is still not done after "
+                       f"{int(max_wait // 60)} min. Nothing was merged; land {pr} again and it picks up the same run.")
+        time.sleep(env_secs("DEVICE_GATE_POLL", 60))
+
+
+def list_ids(pr):
+    fetch_main()
+    if show_workflow("origin/main") is None:
+        return  # not an app repo: no GitHub call at all
+    info = pr_info(pr)
+    head = info["headRefOid"]
+    why, _ = needed(pr, head)
+    if not why:
+        return
+    check_pr(info, pr)
+    for r in list_runs(info["repo"], head):
+        print(r["id"])
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cmd", choices=["wait", "runs"])
+    ap.add_argument("--pr", required=True, type=int)
+    ap.add_argument("--head")
+    a = ap.parse_args()
+    try:
+        if a.cmd == "runs":
+            list_ids(a.pr)
+        else:
+            if not re.fullmatch(r"[0-9a-f]{40}", a.head or ""):
+                raise Unsure("wait needs --head with the full 40-character commit")
+            if wait(a.pr, a.head):
+                print(f"GREEN {a.head}")  # land reads the PR again after a needed test; nothing printed = not needed
+    except Stop as e:
+        print(e)
+        return 1
+    except Unsure as e:
+        print(f"the iPhone test (device gate) could not be verified: {e}")
+        return 75
+    except Exception as e:  # anything unexpected is "could not find out", never a pass
+        print(f"the iPhone test (device gate) could not be verified: {type(e).__name__}: {e}")
+        return 75
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

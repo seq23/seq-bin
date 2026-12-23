@@ -338,15 +338,33 @@ merge_clean() { # sets STATE; dies unless PR $PR is MERGEABLE and CLEAN|HAS_HOOK
 # every check green, the head still the one verified, the merge state clean. Red, a new head or a dirty state
 # stops (exit 1); an unread answer is "could not verify" (75). The try itself is the same pinned merge: never
 # --admin, never --auto, never past branch protection.
-still_ready() { # after a race: rc 0 when PR $PR is still green, at $HEAD and clean; dies otherwise
-  local c ng h
+# THE IPHONE TEST IS JUDGED BY ITS OWN STEP (her yes 22 Dec 2026: the full simulator test runs once, on the final
+# version of a change). An app change merges only on a green device gate of its exact head: device-gate-merge reads
+# the file list from the repo's own workflow, follows or starts the one run, and waits. Its runs on the head are not
+# judged as ordinary checks, so an old cancelled or unfinished one neither blocks nor passes anything.
+device_gate() { "${LAND_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/device-gate-merge" "$@"; }
+gate_fail() { # $1 device-gate-merge's exit, $2 what it said: 1 is a named stop, anything else is "could not verify"
+  [ "$1" -eq 1 ] && die "$2"
+  unverified network "${2:-device-gate-merge did not answer (exit $1), so the iPhone test could not be verified}"
+}
+gate_mask() { # $1 the checks JSON of PR $PR -> the same, its head's device-gate runs marked skipping; fails with the reason
+  local ids rc
+  ids="$(device_gate runs --pr "$PR")"; rc=$?
+  [ "$rc" -eq 0 ] || { printf '%s\n' "$ids"; return "$rc"; }
+  jq -c --arg ids "$ids" '($ids | split("\n") | map(select(. != ""))) as $g
+    | map(if ((.link // "") as $l | any($g[]; . as $i | $l | contains("/actions/runs/\($i)/")))
+          then .bucket = "skipping" | .link = "" | .name += " (device gate, judged by its own step)" else . end)' <<<"$1"
+}
+still_ready() { # after a race ($1 words it): rc 0 when PR $PR is still green, at $HEAD and clean; dies otherwise
+  local c ng h why="${1:-main moved under the merge}"
   c="$(gh_read '^\[' pr checks "$PR" --json name,bucket,link)" \
-    || unverified "$(gh_kind "$(gh_err)")" "main moved under the merge, and PR #$PR's checks could not be read again: $(gh_err)"
+    || unverified "$(gh_kind "$(gh_err)")" "$why, and PR #$PR's checks could not be read again: $(gh_err)"
+  c="$(gate_mask "$c")" || gate_fail "$?" "$c"
   ng="$(not_green "$c")"
-  [ -z "$ng" ] || die "main moved under the merge, and PR #$PR is no longer green — $(tr '\n' ';' <<<"$ng"). Nothing was merged."
+  [ -z "$ng" ] || die "$why, and PR #$PR is no longer green — $(tr '\n' ';' <<<"$ng"). Nothing was merged."
   h="$(gh_read '^[0-9a-f]{40}$' pr view "$PR" --json headRefOid -q .headRefOid)" \
-    || unverified "$(gh_kind "$(gh_err)")" "main moved under the merge, and PR #$PR's head could not be read again: $(gh_err)"
-  [ "$h" = "$HEAD" ] || die "main moved under the merge, and PR #$PR's head moved from ${HEAD:0:7} to ${h:0:7}. Nothing was merged: land $PR again so the new head is verified."
+    || unverified "$(gh_kind "$(gh_err)")" "$why, and PR #$PR's head could not be read again: $(gh_err)"
+  [ "$h" = "$HEAD" ] || die "$why, and PR #$PR's head moved from ${HEAD:0:7} to ${h:0:7}. Nothing was merged: land $PR again so the new head is verified."
   merge_clean
 }
 merge_pr() { # merges PR $PR, pinned to $HEAD: returns when it is MERGED, dies (1) or says could-not-verify (75) otherwise
@@ -2716,6 +2734,7 @@ batch_check() { # land --check --batch: read-only. Every PR's description gates 
   for pr in "${PRS[@]}"; do
     out="$(batch_child "$pr" --check 2>&1)"; rc=$?
     c="$(gh_read '^\[' pr checks "$pr" --json name,bucket,link)" || c=""
+    [ -z "$c" ] || c="$(PR="$pr" gate_mask "$c")" || c=""   # read-only: nothing is started
     if [ -z "$c" ]; then ng="its checks could not be read"; else ng="$(not_green "$c" | tr '\n' ';')"; fi
     n="$(sed $'s/\033\\[[0-9;]*m//g' <<<"$out" | grep -a -m1 -E 'MISSING|NAMED STOP|STOPPED|missing' | cut -c1-160)"
     if [ "$rc" -eq 0 ] && [ -z "$ng" ]; then echo "  #$pr  ready: description gates clean, CI green"; ok="$ok $pr"
@@ -2859,6 +2878,7 @@ while :; do
   # on Cloudflare; a leftover Netlify link only posted previews that hung pending or failed header rules and held
   # merges. Its checks (their links point at app.netlify.com) are not read as checks at all.
   CHECKS="$(jq -c '[.[] | select((.link // "") | test("^https://app\\.netlify\\.com/") | not)]' <<<"$CHECKS")"
+  CHECKS="$(gate_mask "$CHECKS")" || gate_fail "$?" "$CHECKS"
   PENDING="$(jq -r '.[] | select(.bucket == "pending") | .name' <<<"$CHECKS")"
   [ -n "$PENDING" ] || break
   jq -e 'any(.[]; .bucket == "fail" or .bucket == "cancel")' <<<"$CHECKS" >/dev/null && break
@@ -2968,6 +2988,15 @@ if ! pr_owner_override <<<"$PRMETA" && review_text <<<"$PRMETA" | signoff Launch
     else say "    launch: $LREPO stays off live-repos.json, its Launch-ready PASS does not count: $LMSG"; fi
   fi
 fi
+# THE IPHONE TEST, ON THE FINAL VERSION (her yes 22 Dec 2026), after every cheaper gate and before any merge, land
+# --batch's children included. Her --owner words do not clear it: it is a test of the app, not a review.
+EXPECT="a green iPhone test (device gate) of PR #$PR at ${HEAD:0:7}"; LOOK="gh run list --workflow device-gate.yml -c $HEAD"
+GATE_SAID="$(device_gate wait --pr "$PR" --head "$HEAD")" || gate_fail "$?" "$GATE_SAID"
+if [ -n "$GATE_SAID" ]; then   # it can take an hour: a fresh deadline for ~/bin/gh, and the PR is verified again
+  export GH_SHARE_UNTIL=$(( $(date +%s) + ${LAND_RATE_WAIT:-3900} ))
+  still_ready "the iPhone test was waited for"
+fi
+
 if [ -n "$GATE_ONLY" ]; then   # land --batch: every gate above has passed for this head; nothing below (D1, merge) is this run's
   FORMS_DUE=""; OUTCOME_DUE=""; LIVE_ADD=""; LAND_ENG_DUE=""   # the exit trap writes no post-land line for a PR that is not merged
   BATCH_SOLO=""   # a PR whose migrations go to D1 BEFORE its merge (d1_premerge) is landed by itself: unreadable paths count as migrations

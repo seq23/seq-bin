@@ -98,6 +98,9 @@ case "$1 $2" in
         n=$(grep -c '^pr checks' "$F/gh-log"); [ "$n" -gt 2 ] || { echo "error connecting to api.github.com: dial tcp: i/o timeout" >&2; exit 1; }
         echo '[{"name":"ci","bucket":"pass"}]' ;;
       red) echo '[{"name":"ci","bucket":"fail"}]'; exit 1 ;;
+      gate) # the iPhone test's own rows (a red one and a queued one) beside green CI
+        echo '[{"name":"ci","bucket":"pass","workflow":"CI"},{"name":"gate / merge","bucket":"fail","workflow":"Device gate (Simulator)"},{"name":"gate / run a","bucket":"pending","workflow":"Device gate (Simulator)"}]'; exit 1 ;;
+      gate-red-ci) echo '[{"name":"ci","bucket":"fail","workflow":"CI"},{"name":"gate / merge","bucket":"pass","workflow":"Device gate (Simulator)"}]'; exit 1 ;;
       pending-once) if [ -f "$F/checked" ]; then echo '[{"name":"ci","bucket":"pass"}]'; else : > "$F/checked"; echo '[{"name":"ci","bucket":"pending"}]'; exit 8; fi ;;
       *) echo '[{"name":"ci","bucket":"pass"}]' ;;
     esac ;;
@@ -605,6 +608,14 @@ check "job-usage: a transcript untouched 30+ days is not read" \
 check "job-usage: whole names only: PR 1 is not PR 12, branch span is not span-job" \
   eval 'JOB_USAGE_DIR="$U" node "$HERE/../job-usage.mjs" span t/r 1 | grep -qE "^Used: unknown \(.+\)$"'
 check "job-usage: nothing matches -> unknown, never a number" eval 'JOB_USAGE_DIR="$U" node "$HERE/../job-usage.mjs" nobranch t/r 1 | grep -qE "^Used: unknown \(.+\)$"'
+
+echo "=== the iPhone test's rows are land's to judge (her yes 22 Dec 2026) ==="
+reset; mkdir -p "$T"; echo gate > "$FAKE/checks-mode"; la 7 --task gaterows
+lockgone
+check "a red or queued device-gate row is neither waited for nor read as red: land is run, to start and judge the test" eval '[ -f "$FAKE/land-ran" ] && line1 "$T/done/gaterows.md" | grep -q "^STATUS: PASS" && [ "$(grep -c "^pr checks" "$FAKE/gh-log")" -eq 1 ]'
+reset; echo gate-red-ci > "$FAKE/checks-mode"; la 7 --task gatered
+lockgone
+check "…every other red check still fails it: land is never run" eval '[ ! -f "$FAKE/land-ran" ] && line1 "$T/gatered.md" | grep -q "^STATUS: FAIL"'
 
 echo
 echo "land-after: $pass passed, $failn failed"

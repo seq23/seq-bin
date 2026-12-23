@@ -28,6 +28,7 @@ W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 export LAND_DIR="$W/landdir"; mkdir -p "$LAND_DIR"; printf '{"live": ["o/live"]}\n' > "$LAND_DIR/live-repos.json"   # the list beside land (its re-exec sets LAND_DIR)
 cp "$(dirname "$0")/../quality-gates.mjs" "$LAND_DIR/"   # land runs its quality checks from beside itself
 cp "$(dirname "$0")/../outcome-read" "$LAND_DIR/"   # the one reader land asks about every real Outcome check
+cp "$(dirname "$0")/../device-gate-merge" "$LAND_DIR/"   # land asks it for the iPhone test (same LAND_DIR); a repo with no gate answers nothing
 cp "$HERE/pr-body-template.md" "$LAND_DIR/"   # the ONE template, beside land: where every "add:" line comes from
 export GIT_AUTHOR_NAME=builder GIT_AUTHOR_EMAIL=builder@example.test GIT_COMMITTER_NAME=builder GIT_COMMITTER_EMAIL=builder@example.test
 fails=0; passes=0

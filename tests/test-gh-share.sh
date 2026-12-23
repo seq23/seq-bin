@@ -314,4 +314,31 @@ gh run list --json databaseId --all >/dev/null; gh run list -L 200 --json databa
 [ "$(grep -c '^run list' "$T/calls")" = 4 ] || fail "run list the api cannot say exactly (--all, --limit 200, an unknown workflow, no --json) did not go to gh: $(cat "$T/calls")"
 pass=$((pass + 1))
 
+# 26. BOOKKEEPING NEVER REACHES THE ANSWER (23 Dec 2026, land #323: a run's conclusion came back as "1798045235 1" +
+#     "1798045236 5168 miss api repos/…", the wrapper's own charge and log lines, and land stopped "main is <that>").
+#     Whatever the cause (a descriptor a parent swapped, a log path that resolves to the caller's stdout), the two
+#     appends open their files with stdout and stderr already on /dev/null. Here both files are links to the
+#     caller's stdout: the answer must still be exactly the answer, on a miss, a 304 and a sweep.
+fresh; export GH_SHARE_TTL=0 GH_SHARE_SWEEP_EVERY=100000000
+mkdir -p "$T/share/callers"; ln -s /dev/stdout "$T/share/calls.log"
+ln -s /dev/stdout "$T/share/callers/$(ps -o pgid= -p $$ | tr -d ' ')"
+export FAKE_ETAG=same
+for round in 1 2 3; do
+  got="$(gh api repos/o/r/actions/runs/26 --jq '.conclusion' 2>&1)"
+  grep -Eq '^[0-9]{10} ' <<<"$got" && fail "round $round: the wrapper's own bookkeeping came back as the answer: '$got'"
+  [ "$(grep -c . <<<"$got")" = 1 ] || fail "round $round: the answer is not one line: '$got'"
+done
+unset FAKE_ETAG GH_SHARE_SWEEP_EVERY
+pass=$((pass + 1))
+
+# 27. the sweep drops lines that are not log lines (two stderr lines and two file names sat in calls.log for good:
+#     "$1 > c" compares text, so a word is "after" every number), and keeps real ones
+fresh; export GH_SHARE_TTL=0 GH_SHARE_SWEEP_EVERY=1
+mkdir -p "$T/share"; printf 'rate limit: NAMED STOP [X] stray\nscripts/threads/x.mjs\n%s 99 miss api old\n' "$(( $(date +%s) - 100 ))" > "$T/share/calls.log"
+gh api repos/o/r/x27 >/dev/null
+grep -q 'NAMED STOP\|scripts/threads' "$T/share/calls.log" && fail "stray non-log lines survived the sweep: $(head -3 "$T/share/calls.log")"
+grep -q ' 99 miss api old' "$T/share/calls.log" || fail "the sweep dropped a real log line"
+unset GH_SHARE_SWEEP_EVERY
+pass=$((pass + 1))
+
 echo "test-gh-share: $pass cases passed — one shared cache, never stale, waits for the reset, writes never held and drop the cache, watchers poll through it, a share per poller, an unreadable allowance stops, login shells find it"

@@ -152,7 +152,54 @@ main_run 10
 [ "$CONC" = success ] || { echo "FAIL: an unwritable sheet changed the result"; fail=1; }
 echo cancelled > "$W/old"; main_run 4 cancelled; [ "$CONC" = success ] || { echo "FAIL: a re-run's old conclusion was read as its result: '$CONC'"; fail=1; }
 main_run 4; [ "$CONC" = cancelled ] || { echo "FAIL: a cancelled run was waited past: '$CONC'"; fail=1; }
-rm -f "$W/old"; touch "$W/mute"; main_run 4; [ -z "$CONC" ] || { echo "FAIL: GitHub silent is not unreadable: '$CONC'"; fail=1; }
+# NOT A GITHUB WORD IS NOT AN ANSWER (23 Dec 2026, #323): the read once returned ~/bin/gh's own bookkeeping lines; land read
+# them as "main is <garbage>", red, on a queued run. The wait goes on past it, and never ends on it.
+printf '1798045235 1\n1798045236 5168 miss api repos/{owner}/{repo}/actions/runs/903\n' > "$W/old"
+main_run 4; [ "$CONC" = success ] || { echo "FAIL: a garbage answer ended the wait as a conclusion: '$CONC'"; fail=1; }
+main_run 999; { [ "$CONC" = still-running ] && ! grep -q 'miss api' "$W/mainrun"; } || { echo "FAIL: a run answering garbage forever was not left as still-running: '$CONC'"; fail=1; }
+for word in queued in_progress completed waiting pending requested "yes" "SUCCESS" "success failure"; do
+  printf '%s\n' "$word" > "$W/old"; main_run 4
+  [ "$CONC" = success ] || { echo "FAIL: '$word' was read as a conclusion: '$CONC'"; fail=1; }
+done
+for word in success failure cancelled skipped timed_out neutral action_required stale startup_failure; do
+  known_conclusion "$word" || { echo "FAIL: GitHub's own conclusion '$word' is not known"; fail=1; }
+done
+for word in "" queued in_progress completed "1798045235 1" "main is red"; do
+  ! known_conclusion "$word" || { echo "FAIL: '$word' counted as a conclusion"; fail=1; }
+done
+# the bounded wait (deploy and e2e runs) and the queue wait ignore garbage the same way
+cat > "$W/bin/gh" <<'SH'
+#!/bin/bash
+n=$(( $(cat "$STATE/reads2" 2>/dev/null || echo 0) + 1 )); echo $n > "$STATE/reads2"
+if [ "$n" -ge 3 ]; then echo failure; else printf '1798045235 1\n'; fi
+SH
+chmod +x "$W/bin/gh"; rm -f "$W/reads2"
+out="$(wait_run_bounded 904 100000)"; { [ "$out" = failure ] && [ "$(cat "$W/reads2")" -eq 3 ]; } || { echo "FAIL: wait_run_bounded ended on garbage: '$out'"; fail=1; }
+rm -f "$W/reads2"; E2E_WF="e2e"; last_duration() { echo 600; }
+cat > "$W/bin/gh" <<'SH'
+#!/bin/bash
+case "$*" in
+  "run list"*) if [ "$(cat "$STATE/reads2" 2>/dev/null || echo 0)" -lt 3 ]; then printf '905\te2e\tabcdef1234567\n'; fi ;;
+  *) n=$(( $(cat "$STATE/reads2" 2>/dev/null || echo 0) + 1 )); echo $n > "$STATE/reads2"
+     if [ "$n" -ge 3 ]; then echo success; else echo "1798045236 5168 miss"; fi ;;
+esac
+SH
+chmod +x "$W/bin/gh"
+cp "$W/bin/date" "$W/date.fast"; printf '#!/bin/bash\nif [ "$1" = "+%%s" ]; then echo 1000; else /bin/date "$@"; fi\n' > "$W/bin/date"   # a frozen clock: the ceiling is not the subject here
+out="$(queue_wait)"; { grep -q 'finished: success' <<<"$out" && ! grep -q 'finished: 1798' <<<"$out" && [ "$(cat "$W/reads2")" -eq 3 ]; } || { echo "FAIL: the queue wait ended on garbage: $out"; fail=1; }
+cp "$W/date.fast" "$W/bin/date"
+rm -f "$W/old" "$W/reads2"
+cat > "$W/bin/gh" <<'SH'
+#!/bin/bash
+[ -e "$STATE/mute" ] && exit 1
+case "$*" in
+  *"actions/runs/903 --jq .status"*) echo in_progress ;;
+  *"actions/runs/903 --jq .conclusion"*) n=$(( $(cat "$STATE/reads" 2>/dev/null || echo 0) + 1 )); echo $n > "$STATE/reads"
+    if [ "$n" -ge "$(cat "$STATE/ends-at")" ]; then echo success; else cat "$STATE/old" 2>/dev/null; fi ;;
+esac
+SH
+chmod +x "$W/bin/gh"
+touch "$W/mute"; main_run 4; [ -z "$CONC" ] || { echo "FAIL: GitHub silent is not unreadable: '$CONC'"; fail=1; }
 rm -f "$W/mute" "$W/bin/date"
 [ $fail -eq 0 ] && echo "test-land-queue: ok"
 exit $fail

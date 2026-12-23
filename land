@@ -443,6 +443,7 @@ case "$NAME" in
   901johnsons-site)     DEPLOY="" ; SELF="deploys itself through Cloudflare Pages on push to main (901johnsons.com)" ;;
   # Cloudflare Pages deploys every push to main; Deploy Distribution (IndexNow/GSC) fires on green.
   sprylabs-hpc-site)    DEPLOY="" ; SELF="deploys itself through Cloudflare Pages on push to main" ;;
+  spry-vc)              DEPLOY="" ; SELF="deploys itself through Cloudflare Pages on push to main (spryvc.com)" ;;
   # Same shape as the hpc site (wrangler.toml pages_build_output_dir = dist); Deploy Distribution
   # (IndexNow/GSC) fires on a completed green Validate Repo. Added 21 Sep 2026 with PR #140.
   # One build feeds five Cloudflare Pages projects (Git integration: check-runs "Cloudflare Pages:

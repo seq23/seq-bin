@@ -52,11 +52,28 @@ chmod +x "$T/fake-gh"
 export GH_SHARE_REAL="$T/fake-gh" FAKE_LOG="$T/calls" FAKE_REM=4000 FAKE_RESET=$(( $(date +%s) + 600 ))
 pass=0
 fail() { echo "FAIL: $*"; exit 1; }
+# Every case prints a line when it starts, and a case still running after CASE_MAX_SECS (default 120; the whole file
+# takes about a minute) is a named FAIL that kills the file and every process under it (23 Dec 2026: one case read
+# /dev/stdout on a pipe, hung on Linux and CI said nothing for 14 minutes before the job timeout cancelled it).
+CASE_MAX_SECS="${CASE_MAX_SECS:-120}"
+MAIN_PID=$$
+descendants() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do descendants "$c"; echo "$c"; done; }
+case_start() { echo "case $1"; echo "$1 $(date +%s)" > "$T/case.now"; }
+( while sleep 5; do
+    read -r n t < "$T/case.now" 2>/dev/null || continue
+    if [ $(( $(date +%s) - t )) -gt "$CASE_MAX_SECS" ]; then
+      echo "FAIL: case $n still running after ${CASE_MAX_SECS}s (hung): stopped it and everything under it"
+      kill -KILL $(descendants "$MAIN_PID") 2>/dev/null; kill -KILL "$MAIN_PID" 2>/dev/null; exit 0
+    fi
+  done ) &
+WATCHDOG=$!
+trap 'pkill -P "$WATCHDOG" 2>/dev/null; kill "$WATCHDOG" 2>/dev/null; rm -rf "$T"' EXIT
 fresh() { rm -rf "$T/share" "$T/calls"; touch "$T/calls"; export GH_SHARE_DIR="$T/share"; unset GH_SHARE_WATCH_SECS FAKE_DONE_AT FAKE_CONCL FAKE_EARLY FAKE_RL_FAIL GH_SHARE_TTL GH_SHARE_FLOOR GH_SHARE_MAX_WAIT GH_SHARE_PER_CALLER GH_SHARE_UNTIL GH_SHARE_SWEEP_EVERY FAKE_RC FAKE_GQL_REM FAKE_GQL_RESET FAKE_SLOW FAKE_ETAG FAKE_RUNS FAKE_WORKFLOWS; export FAKE_REM=4000 FAKE_RESET=$(( $(date +%s) + 600 )); }
 real_calls() { grep -vc '^api rate_limit' "$T/calls"; }
 GH_UNDER_TEST="${GH_SHARE_UNDER_TEST:-$HERE/gh}"
 gh() { "$GH_UNDER_TEST" "$@" </dev/null; }
 
+case_start 1
 # 1. ten agents asking the same thing inside the TTL cost GitHub one call
 fresh
 first="$(gh run view 123 --json conclusion)"; for _ in 1 2 3 4 5 6 7 8 9; do again="$(gh run view 123 --json conclusion)"; done
@@ -64,6 +81,7 @@ first="$(gh run view 123 --json conclusion)"; for _ in 1 2 3 4 5 6 7 8 9; do aga
 [ "$first" = "$again" ] || fail "a cached read answered differently: '$first' vs '$again'"
 pass=$((pass + 1))
 
+case_start 2
 # 2. never served stale past its TTL: an expired answer is fetched again, and a failed fetch is returned
 fresh; export GH_SHARE_TTL=1
 gh pr checks 7 >/dev/null; sleep 2
@@ -73,6 +91,7 @@ grep -q answer-1 <<<"$out" && fail "the old (expired) answer was served after a 
 out="$(gh pr checks 7)"; grep -q answer-1 <<<"$out" && fail "the failure left the old answer in the cache"
 pass=$((pass + 1))
 
+case_start 3
 # 3. pending checks (rc 8) are a real answer and are shared; a failed list (rc 1) is not kept
 fresh
 FAKE_RC=8 gh pr checks 9 >/dev/null; rc1=$?; gh pr checks 9 >/dev/null; rc2=$?
@@ -81,6 +100,7 @@ FAKE_RC=1 gh pr checks 10 >/dev/null; gh pr checks 10 >/dev/null
 [ "$(real_calls)" = 3 ] || fail "a failed answer was cached ($(real_calls) calls, want 3)"
 pass=$((pass + 1))
 
+case_start 4
 # 4. allowance at the floor: a read waits for the reset in one bounded sleep, then runs
 fresh; export FAKE_REM=0 FAKE_RESET=$(( $(date +%s) - 3 ))   # reset is "now" (+5 s margin -> ~2 s wait)
 t0=$(date +%s); out="$(gh api repos/x/y/actions/runs 2>"$T/err")"; rc=$?; t1=$(date +%s)
@@ -89,6 +109,7 @@ t0=$(date +%s); out="$(gh api repos/x/y/actions/runs 2>"$T/err")"; rc=$?; t1=$(d
 grep -q 'waits' "$T/err" || fail "the wait was not said on stderr"
 pass=$((pass + 1))
 
+case_start 5
 # 5. a write is never held: a merge at 0 allowance goes straight through
 fresh; export FAKE_REM=0 FAKE_RESET=$(( $(date +%s) + 3000 ))
 t0=$(date +%s); timeout 10 "$GH_UNDER_TEST" pr merge 5 --squash </dev/null >/dev/null; rc=$?; t1=$(date +%s)
@@ -97,12 +118,14 @@ grep -q '^pr merge 5' "$T/calls" || fail "the merge never reached gh"
 gh api -X POST repos/x/y/dispatches -f event_type=go >/dev/null || fail "a dispatch (POST) was held"
 pass=$((pass + 1))
 
+case_start 6
 # 6. a reset beyond the bounded wait is a named stop, exit 75, never a hang or a fake answer
 fresh; export FAKE_REM=0 FAKE_RESET=$(( $(date +%s) + 3000 )) GH_SHARE_MAX_WAIT=60
 out="$(timeout 10 "$GH_UNDER_TEST" run list </dev/null 2>"$T/err")"; rc=$?
 [ "$rc" = 75 ] && grep -q 'NAMED STOP \[GH_ALLOWANCE_SPENT\]' "$T/err" && [ -z "$out" ] || fail "spent allowance: rc $rc, want 75 + named stop and no answer"
 pass=$((pass + 1))
 
+case_start 7
 # 7. a watcher polls THROUGH the wrapper (22 Nov 2026: an exec'd watch polled GitHub uncounted): the real gh
 #    never sees "run watch" or "--watch", every poll is a logged read, the interval floor holds, and gh's
 #    exit codes come back (a failed run with --exit-status, failed checks, --fail-fast on an early fail)
@@ -131,6 +154,7 @@ timeout 10 "$GH_UNDER_TEST" run watch 57 </dev/null >/dev/null 2>"$T/err"; rc=$?
 [ "$rc" = 75 ] && grep -q GH_ALLOWANCE_SPENT "$T/err" && [ "$(real_calls)" = 0 ] || fail "a watch at a spent allowance polled anyway (rc $rc, $(real_calls) calls)"
 pass=$((pass + 1))
 
+case_start 8
 # 8. one poller cannot take more than its share: over it, it waits (bounded) before GitHub sees it
 fresh; export GH_SHARE_PER_CALLER=2 GH_SHARE_TTL=0 GH_SHARE_MAX_WAIT=2
 ( gh api a >/dev/null; gh api b >/dev/null; gh api c >/dev/null 2>"$T/err" )
@@ -147,6 +171,7 @@ fresh; export GH_SHARE_PER_CALLER=3 GH_SHARE_TTL=0 GH_SHARE_MAX_WAIT=2
 grep -q 'its share is 3' "$T/err" || fail "two run views (4 requests) passed a 3-request share: the share counts calls, not REST cost"
 pass=$((pass + 1))
 
+case_start 9
 # 9. fail toward working: no cache dir -> plain pass-through; GH_SHARE_OFF=1 -> plain pass-through
 fresh; mkdir -p "$T/ro"; chmod 500 "$T/ro"; export GH_SHARE_DIR="$T/ro/share"
 gh run view 1 >/dev/null && gh run view 1 >/dev/null; chmod 700 "$T/ro"
@@ -155,11 +180,13 @@ fresh; GH_SHARE_OFF=1 gh run view 1 >/dev/null; GH_SHARE_OFF=1 gh run view 1 >/d
 [ "$(real_calls)" = 2 ] || fail "GH_SHARE_OFF=1 still cached"
 pass=$((pass + 1))
 
+case_start 10
 # 10. every call is logged, so calls per hour are measured
 fresh; gh run view 2 >/dev/null; gh run view 2 >/dev/null; gh pr merge 2 >/dev/null
 [ "$(awk '{print $3}' "$T/share/calls.log" | sort | paste -sd, -)" = "hit,miss,write" ] || fail "calls.log: $(cat "$T/share/calls.log")"
 pass=$((pass + 1))
 
+case_start 11
 # 11. a write drops every kept answer: land's "did it merge?" read after the merge reaches GitHub
 fresh
 gh pr view 6 --json state >/dev/null; gh pr view 6 --json state >/dev/null
@@ -170,6 +197,7 @@ out="$(gh pr view 6 --json state)"
 [ "$(real_calls)" = 3 ] && ! grep -q answer-1 <<<"$out" || fail "a read after a merge was answered from before it ($(real_calls) calls): $out"
 pass=$((pass + 1))
 
+case_start 12
 # 12. (review F1) the branch is in the key: two worktrees of one repo on different branches never share
 #     "this branch's PR" (land with no number picks its PR this way)
 fresh; git init -q --bare "$T/remote.git"
@@ -180,6 +208,7 @@ a1="$(cd "$T/feat-a" && gh pr view --json number -q .number)"; b1="$(cd "$T/feat
 [ "$(real_calls)" = 2 ] || fail "the same branch asking again inside the TTL was not shared ($(real_calls) calls)"
 pass=$((pass + 1))
 
+case_start 13
 # 13. the GraphQL budget is guarded too: pr reads wait on it, REST reads do not; far away -> stop, rc 75
 fresh; export FAKE_GQL_REM=0 FAKE_GQL_RESET=$(( $(date +%s) - 3 ))
 gh pr checks 21 >/dev/null 2>"$T/err"; grep -q 'graphql allowance is down to 0' "$T/err" || fail "a pr read at a spent GraphQL budget did not wait: $(cat "$T/err")"
@@ -189,6 +218,7 @@ out="$(timeout 10 "$GH_UNDER_TEST" pr view 3 </dev/null 2>"$T/err")"; rc=$?
 [ "$rc" = 75 ] && [ -z "$out" ] && grep -q 'rate limit: NAMED STOP \[GH_ALLOWANCE_SPENT\]' "$T/err" || fail "spent GraphQL budget: rc $rc, want 75 + 'rate limit:' stop"
 pass=$((pass + 1))
 
+case_start 14
 # 14. one owner of waiting: a wait that would pass the caller's deadline (GH_SHARE_UNTIL) is not slept;
 #     it comes back at once as "rate limit:" (land matches that) with rc 75, for the reset and the share
 fresh; export FAKE_REM=0 FAKE_RESET=$(( $(date +%s) + 120 )) GH_SHARE_UNTIL=$(( $(date +%s) + 10 ))
@@ -200,12 +230,14 @@ t0=$(date +%s); timeout 20 bash -c '"$1" api a </dev/null >/dev/null; "$1" api b
 [ "$(cat "$T/rc")" = 75 ] && [ $((t1 - t0)) -le 3 ] && grep -q '^rate limit: .*its share is 1' "$T/err" || fail "a share hold past GH_SHARE_UNTIL: rc $(cat "$T/rc") after $((t1 - t0)) s"
 pass=$((pass + 1))
 
+case_start 15
 # 15. calls.log keeps the last 48 h, not forever
 fresh; mkdir -p "$T/share"; { echo "$(( $(date +%s) - 259200 )) 1 miss old"; echo "$(( $(date +%s) - 3600 )) 1 miss recent"; } > "$T/share/calls.log"
 GH_SHARE_SWEEP_EVERY=1 gh run view 15 >/dev/null
 ! grep -q ' old$' "$T/share/calls.log" && grep -q ' recent$' "$T/share/calls.log" && grep -q ' miss run view' "$T/share/calls.log" || fail "calls.log not trimmed to 48 h: $(cat "$T/share/calls.log")"
 pass=$((pass + 1))
 
+case_start 16
 # 16. a read in flight across a write is returned but not kept (it may be from before the merge)
 fresh
 ( FAKE_SLOW=2 gh pr view 16 --json state > "$T/slow" 2>&1 ) & slow=$!
@@ -215,6 +247,7 @@ grep -qx "answer-[0-9]* for pr view 16 --json state" "$T/slow" || fail "the read
 [ "$(real_calls)" = 3 ] || fail "a read that straddled a merge was kept and served after it ($(real_calls) calls, want 3)"
 pass=$((pass + 1))
 
+case_start 17
 # 17. a new commit in this checkout (a push) is a new key: the answer from before it is never reused
 fresh; git init -q "$T/c17"; git -C "$T/c17" -c user.email=t@t -c user.name=t commit -q --allow-empty -m one
 (cd "$T/c17" && gh pr checks >/dev/null)
@@ -223,6 +256,7 @@ git -C "$T/c17" -c user.email=t@t -c user.name=t commit -q --allow-empty -m two
 [ "$(real_calls)" = 2 ] || fail "checks after a new commit were answered from before it ($(real_calls) calls, want 2)"
 pass=$((pass + 1))
 
+case_start 18
 # 18. gh api graphql is held at a spent GraphQL budget like any pr read (never cached)
 fresh; export FAKE_GQL_REM=0 FAKE_GQL_RESET=$(( $(date +%s) + 3000 )) GH_SHARE_MAX_WAIT=60
 out="$(timeout 10 "$GH_UNDER_TEST" api graphql -f query='{viewer{login}}' </dev/null 2>"$T/err")"; rc=$?
@@ -231,6 +265,7 @@ fresh; gh api graphql -f query=q >/dev/null; gh api graphql -f query=q >/dev/nul
 [ "$(real_calls)" = 2 ] || fail "api graphql was cached ($(real_calls) calls, want 2)"
 pass=$((pass + 1))
 
+case_start 19
 # 19. OUTAGE: an allowance that cannot be read is a stop (rc 75, named), never a read sent uncounted;
 #     a write still goes through (the floor is the writes')
 fresh; export FAKE_RL_FAIL=1
@@ -239,6 +274,7 @@ out="$(timeout 15 "$GH_UNDER_TEST" run list </dev/null 2>"$T/err")"; rc=$?
 timeout 10 "$GH_UNDER_TEST" pr merge 19 --squash </dev/null >/dev/null || fail "a merge was held when the allowance was unreadable"
 pass=$((pass + 1))
 
+case_start 20
 # 20. login shells find the wrapper (22 Nov 2026: launchd's `bash -lc`, Codex's `zsh -lc` and every script they
 #     ran got Homebrew's gh, since path_helper and `brew shellenv` put /opt/homebrew/bin ahead of ~/bin)
 H20="$T/home"; mkdir -p "$H20/bin"; printf '#!/bin/sh\n' > "$H20/bin/gh"; chmod +x "$H20/bin/gh"
@@ -254,6 +290,7 @@ grep -q '^export PATH="/opt/homebrew/bin' "$H20/.zprofile" || fail "the installe
 GH_SHARE_HOME="$H20" "$INSTALL" >/dev/null; [ "$(grep -c 'gh-share:' "$H20/.zprofile")" = 1 ] || fail "a second install added the line twice"
 pass=$((pass + 1))
 
+case_start 21
 # 21. (hostile review F2) A 304 IS FREE: an expired api answer is asked again with its ETag; "unchanged" is
 #     served from the cache and charged to nobody, a changed one is a normal 200, a body gone missing is a
 #     full fetch (never an empty answer), and the ETag survives a write (the next read revalidates free)
@@ -272,6 +309,7 @@ a5="$(gh api repos/o/r/actions/runs/1)"
 [ -n "$a5" ] && grep -q '^answer' <<<"$a5" && ! grep -q 'If-None-Match' "$T/calls" || fail "a missing body with a kept ETag gave '$a5' ($(cat "$T/calls"))"
 pass=$((pass + 1))
 
+case_start 22
 # 22. (hostile review F3) the key names the question: the same `run view 123 -R o/r` from two checkouts on
 #     different branches and commits is one call (branch and HEAD count only for "this branch's PR")
 fresh; for b in k-a k-b; do git init -q "$T/$b"; git -C "$T/$b" checkout -q -b "$b"; git -C "$T/$b" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "$b"; done
@@ -279,6 +317,7 @@ fresh; for b in k-a k-b; do git init -q "$T/$b"; git -C "$T/$b" checkout -q -b "
 [ "$(real_calls)" = 1 ] || fail "one explicit read from two checkouts made $(real_calls) GitHub calls, want 1"
 pass=$((pass + 1))
 
+case_start 23
 # 23. (hostile review F5) the share is append only: 40 reads at once in one process group are 40 charges
 #     (the old awk + mv rewrite dropped the lines its siblings appended meanwhile)
 fresh; export GH_SHARE_TTL=0
@@ -286,6 +325,7 @@ for i in $(seq 1 40); do gh api "repos/o/r/x$i" >/dev/null & done; wait
 [ "$(cat "$T"/share/callers/* | grep -c .)" = 40 ] || fail "40 reads at once left $(cat "$T"/share/callers/* | grep -c .) charges, want 40"
 pass=$((pass + 1))
 
+case_start 24
 # 24. (hostile review F7) the TTL is 5 s by default (a 304 makes re-asking free, and a push is not a gh write):
 #     an answer 6 s old is asked again, never served
 fresh; gh pr checks 24 >/dev/null
@@ -294,6 +334,7 @@ gh pr checks 24 >/dev/null
 [ "$(real_calls)" = 2 ] || fail "an answer 6 s old was served from the cache ($(real_calls) calls, want 2): the default TTL is over 5 s"
 pass=$((pass + 1))
 
+case_start 25
 # 25. RUN LIST IS ONE api GET, free while unchanged: `gh run list --json` (2 REST, never a 304) is asked as
 #     …/actions/[workflows/<wf>/]runs; the answer keeps gh's shape (its field names, conclusion "" while
 #     running, -q applied); a workflow NAME is looked up once; what it cannot say exactly goes to gh itself
@@ -314,18 +355,21 @@ gh run list --json databaseId --all >/dev/null; gh run list -L 200 --json databa
 [ "$(grep -c '^run list' "$T/calls")" = 4 ] || fail "run list the api cannot say exactly (--all, --limit 200, an unknown workflow, no --json) did not go to gh: $(cat "$T/calls")"
 pass=$((pass + 1))
 
+case_start 26
 # 26. BOOKKEEPING NEVER REACHES THE ANSWER (23 Dec 2026, land #323: a run's conclusion came back as "1798045235 1" +
 #     "1798045236 5168 miss api repos/…", the wrapper's own charge and log lines, and land stopped "main is <that>").
 #     Whatever the cause (a descriptor a parent swapped, a log path that resolves to the caller's stdout), the two
-#     appends open their files with stdout and stderr already on /dev/null. Here both files are links to the
-#     caller's stdout: the answer must still be exactly the answer, on a miss, a 304 and a sweep.
+#     appends open their files with stdout and stderr already on /dev/null. Here the log is a link to the
+#     caller's stdout and the charge file a link to its stderr (both end in the answer, captured with 2>&1): the
+#     answer must still be exactly the answer, on a miss, a 304 and a sweep. The charge file is NOT linked to
+#     stdout: the wrapper reads it inside $(...) and a read of a pipe's own /dev/stdout blocks forever on Linux
+#     (CI hung 15 min twice on 23 Dec 2026), while /dev/stderr there is /dev/null (2>/dev/null) and reads empty.
 fresh; export GH_SHARE_TTL=0 GH_SHARE_SWEEP_EVERY=100000000
 mkdir -p "$T/share/callers"; ln -s /dev/stdout "$T/share/calls.log"
-ln -s /dev/stdout "$T/share/callers/$(ps -o pgid= -p $$ | tr -d ' ')"
+ln -s /dev/stderr "$T/share/callers/$(ps -o pgid= -p $$ | tr -d ' ')"
 export FAKE_ETAG=same
 for round in 1 2 3; do
-  # the answer goes to a plain file, not a pipe: the wrapper READS the caller's file to count charges, and a read of
-  # /dev/stdout on a pipe blocks forever on Linux (CI hung 15 min on 23 Dec 2026), while a file reads fine
+  # the answer goes to a plain file, not a pipe, so the log link to /dev/stdout is a file the sweep can also read
   gh api repos/o/r/actions/runs/26 --jq '.conclusion' >"$T/answer.26" 2>&1
   got="$(cat "$T/answer.26")"
   grep -Eq '^[0-9]{10} ' <<<"$got" && fail "round $round: the wrapper's own bookkeeping came back as the answer: '$got'"
@@ -334,6 +378,7 @@ done
 unset FAKE_ETAG GH_SHARE_SWEEP_EVERY
 pass=$((pass + 1))
 
+case_start 27
 # 27. the sweep drops lines that are not log lines (two stderr lines and two file names sat in calls.log for good:
 #     "$1 > c" compares text, so a word is "after" every number), and keeps real ones
 fresh; export GH_SHARE_TTL=0 GH_SHARE_SWEEP_EVERY=1

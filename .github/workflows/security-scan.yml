@@ -55,7 +55,7 @@ jobs:
           failed=0
           while IFS= read -r n; do
             git clone -q --depth 300 "https://github.com/seq23/$n.git" "$RUNNER_TEMP/repos/$n" 2>/dev/null \
-              || { echo "clone failed: $n"; failed=$((failed+1)); }
+              || failed=$((failed+1))
           done <"$RUNNER_TEMP/names.txt"
           echo "cloned $(find "$RUNNER_TEMP/repos" -mindepth 1 -maxdepth 1 -type d | wc -l) of $(wc -l <"$RUNNER_TEMP/names.txt") public repos, $failed failed"
       - name: run the three scans (each exit code is kept, none stops the others)
@@ -79,7 +79,7 @@ jobs:
         run: |
           out="$RUNNER_TEMP/report"
           {
-            echo "## Weekly security scan"
+            echo "## Weekly security scan (counts only: this repo is public, so no repo, path or site is named here; run the scripts locally with --detail for the list)"
             echo "trap-scan exit ${{ steps.scan.outputs.traps }}, github-alerts exit ${{ steps.scan.outputs.alerts }}, site-probe exit ${{ steps.scan.outputs.site }}, self-test exit ${{ steps.scan.outputs.selftest }} (0 clean, 1 findings, 3 not read)"
             for f in traps alerts site self-test; do echo; echo "### $f"; echo '```'; tail -n 80 "$out/$f.txt" 2>/dev/null || echo "(not run)"; echo '```'; done
           } >>"$GITHUB_STEP_SUMMARY"

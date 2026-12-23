@@ -10,6 +10,8 @@
 # exposed .env and .git/config, admin with no login, a key and a source map in a bundle, CORS *, missing headers
 # are caught; a single-page app that answers 200 to everything is NOT flagged; a closed port is exit 3.
 set -u
+# The scripts print counts only in CI, so the checks below that read each finding run locally-shaped (--detail); the CI-mode section sets CI itself.
+unset CI GITHUB_ACTIONS
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TS="$ROOT/security-scan/trap-scan.sh"; GA="$ROOT/security-scan/github-alerts.sh"; SP="$ROOT/security-scan/site-probe.sh"
 T=$(mktemp -d); SRV1=""; SRV2=""
@@ -85,7 +87,7 @@ printf 'fx-allow\tsrc/probe.js\tfixture: a probe that only checks the key prefix
 printf 'fx-allow\tsrc/probe.js\tfixture: a probe that only checks the key prefix\nfx-gone\tnothing.js\tthis file is gone\n' >"$T/allow-unused.tsv"
 printf 'fx-allow\tsrc/probe.js\n' >"$T/allow-bad.tsv"
 
-bash "$TS" --root "$T/root" --allowlist "$T/empty.tsv" --no-fetch --min-repos 4 >"$T/o1" 2>&1; rc=$?
+bash "$TS" --detail --root "$T/root" --allowlist "$T/empty.tsv" --no-fetch --min-repos 4 >"$T/o1" 2>&1; rc=$?
 code $rc 1 "trap-scan on the planted fixture exits 1"
 has "$T/o1" '^T1 fx-bad next\.config\.js:1 ' "T1 caught: source maps on"
 has "$T/o1" '^T2 fx-bad src/config\.js:1 .*sk_live_' "T2 caught: a live Stripe key shape in tracked code"
@@ -99,23 +101,23 @@ hasnt "$T/o1" 'QQQQQQQQ|ZZZZZZZZ' "no key value is printed"
 hasnt "$T/o1" 'NAMED STOP' "no stop on a normal run"
 has "$T/o1" '^trap-scan: 4 repos read' "the summary says how many repos were read"
 
-bash "$TS" --root "$T/root" --allowlist "$T/allow-ok.tsv" --no-fetch --min-repos 3 >"$T/o2" 2>&1
+bash "$TS" --detail --root "$T/root" --allowlist "$T/allow-ok.tsv" --no-fetch --min-repos 3 >"$T/o2" 2>&1
 hasnt "$T/o2" '^T2 fx-allow ' "the allowlist clears the known false positive"
 has "$T/o2" '1 cleared by the allowlist' "the summary counts what the allowlist cleared"
 has "$T/o2" '^T2 fx-bad src/config\.js' "the allowlist clears only its own repo and path"
-bash "$TS" --root "$T/root" --allowlist "$T/allow-unused.tsv" --no-fetch --min-repos 3 >"$T/o3" 2>&1
+bash "$TS" --detail --root "$T/root" --allowlist "$T/allow-unused.tsv" --no-fetch --min-repos 3 >"$T/o3" 2>&1
 has "$T/o3" '^note: allowlist entry fx-gone nothing\.js matched nothing' "an allowlist entry that matches nothing is noted"
-bash "$TS" --root "$T/root" --allowlist "$T/allow-bad.tsv" --no-fetch --min-repos 3 >"$T/o4" 2>&1; rc=$?
+bash "$TS" --detail --root "$T/root" --allowlist "$T/allow-bad.tsv" --no-fetch --min-repos 3 >"$T/o4" 2>&1; rc=$?
 code $rc 3 "an allowlist line with no reason is exit 3"; has "$T/o4" 'NAMED STOP \[ALLOWLIST_BAD\]' "...and names ALLOWLIST_BAD"
-bash "$TS" --root "$T/root" --allowlist "$T/nope.tsv" --no-fetch >"$T/o5" 2>&1; rc=$?
+bash "$TS" --detail --root "$T/root" --allowlist "$T/nope.tsv" --no-fetch >"$T/o5" 2>&1; rc=$?
 code $rc 3 "a missing allowlist is exit 3"; has "$T/o5" 'NAMED STOP \[ALLOWLIST_MISSING\]' "...and names ALLOWLIST_MISSING"
 mkdir -p "$T/emptyroot/notarepo"
-bash "$TS" --root "$T/emptyroot" --allowlist "$T/empty.tsv" --no-fetch >"$T/o6" 2>&1; rc=$?
+bash "$TS" --detail --root "$T/emptyroot" --allowlist "$T/empty.tsv" --no-fetch >"$T/o6" 2>&1; rc=$?
 code $rc 3 "a root with no repo is exit 3, never clean"; has "$T/o6" 'NAMED STOP \[READ_NOTHING\]' "...and names READ_NOTHING"
-bash "$TS" --root "$T/root" --allowlist "$T/empty.tsv" --no-fetch --min-repos 20 >"$T/o7" 2>&1; rc=$?
+bash "$TS" --detail --root "$T/root" --allowlist "$T/empty.tsv" --no-fetch --min-repos 20 >"$T/o7" 2>&1; rc=$?
 code $rc 3 "3 repos read against a floor of 20 is exit 3"; has "$T/o7" 'NAMED STOP \[BELOW_FLOOR\]' "...and names BELOW_FLOOR"
 mk fx-clean; printf 'x\n' >"$T/root/fx-clean/a.txt"; commit fx-clean "c"
-bash "$TS" --root "$T/root" --allowlist "$T/empty.tsv" --no-fetch --repo fx-clean --min-repos 1 >"$T/o8" 2>&1; rc=$?
+bash "$TS" --detail --root "$T/root" --allowlist "$T/empty.tsv" --no-fetch --repo fx-clean --min-repos 1 >"$T/o8" 2>&1; rc=$?
 code $rc 0 "a clean repo is exit 0"
 
 echo "== github-alerts"
@@ -128,26 +130,26 @@ printf 'HTTP/2.0 404 Not Found\n\n{"message":"no analysis found"}\n' >"$F/r-bad.
 for f in secret dependabot code; do printf 'HTTP/2.0 200 OK\n\n[]\n' >"$F/r-ok.$f.http"; done
 printf 'HTTP/2.0 403 Forbidden\n\n{"message":"Resource not accessible by integration"}\n' >"$F/r-unread.secret.http"
 printf 'HTTP/2.0 200 OK\n\n[]\n' >"$F/r-unread.dependabot.http"; printf 'HTTP/2.0 200 OK\n\n[]\n' >"$F/r-unread.code.http"
-GA_FAKE_DIR="$F" bash "$GA" --repo r-ok --min-repos 1 >"$T/g1" 2>&1; rc=$?
+GA_FAKE_DIR="$F" bash "$GA" --detail --repo r-ok --min-repos 1 >"$T/g1" 2>&1; rc=$?
 code $rc 0 "a repo with everything on and no alert is exit 0"
-GA_FAKE_DIR="$F" bash "$GA" --repo r-bad --min-repos 1 >"$T/g2" 2>&1; rc=$?
+GA_FAKE_DIR="$F" bash "$GA" --detail --repo r-bad --min-repos 1 >"$T/g2" 2>&1; rc=$?
 code $rc 1 "an open alert and an OFF feature are exit 1"
 has "$T/g2" '^GA r-bad: secret-scanning 1 open alert' "the open secret-scanning alert is reported"
 has "$T/g2" '^GA r-bad: code-scanning is OFF' "a feature that is OFF is a finding, not a silent skip"
 hasnt "$T/g2" "$SECRETVAL" "the alert's secret value is never printed"
-GA_FAKE_DIR="$F" bash "$GA" --repo r-unread --min-repos 1 >"$T/g3" 2>&1; rc=$?
+GA_FAKE_DIR="$F" bash "$GA" --detail --repo r-unread --min-repos 1 >"$T/g3" 2>&1; rc=$?
 code $rc 3 "a feature the token cannot read is exit 3"; has "$T/g3" 'NAMED STOP \[ALERTS_UNREAD\]' "...and names ALERTS_UNREAD"
 has "$T/g3" 'secret-scanning UNREAD' "...and says which feature was not read"
 printf '' >"$F/repos.tsv"
-GA_FAKE_DIR="$F" bash "$GA" --min-repos 1 >"$T/g4" 2>&1; rc=$?
+GA_FAKE_DIR="$F" bash "$GA" --detail --min-repos 1 >"$T/g4" 2>&1; rc=$?
 code $rc 3 "no repo listed is exit 3, never clean"; has "$T/g4" 'NAMED STOP \[NO_REPO_LIST\]' "...and names NO_REPO_LIST"
 printf 'r-bad\tPUBLIC\nr-ok\tPUBLIC\n' >"$F/repos.tsv"
-GA_FAKE_DIR="$F" bash "$GA" --min-repos 5 >"$T/g5" 2>&1; rc=$?
+GA_FAKE_DIR="$F" bash "$GA" --detail --min-repos 5 >"$T/g5" 2>&1; rc=$?
 code $rc 3 "2 repos read against a floor of 5 is exit 3"; has "$T/g5" 'NAMED STOP \[BELOW_FLOOR\]' "...and names BELOW_FLOOR"
 printf 'r-arch\tPUBLIC\n' >"$F/repos.tsv"
 printf 'HTTP/2.0 200 OK\n\n[]\n' >"$F/r-arch.secret.http"; printf 'HTTP/2.0 200 OK\n\n[]\n' >"$F/r-arch.code.http"
 printf 'HTTP/2.0 403 Forbidden\n\n{"message":"Dependabot alerts are not available for archived repositories."}\n' >"$F/r-arch.dependabot.http"
-GA_FAKE_DIR="$F" bash "$GA" --repo r-arch --min-repos 1 >"$T/g6" 2>&1; rc=$?
+GA_FAKE_DIR="$F" bash "$GA" --detail --repo r-arch --min-repos 1 >"$T/g6" 2>&1; rc=$?
 code $rc 0 "an archived repo (GitHub refuses Dependabot there) is a note, not unread and not a finding"; has "$T/g6" 'note: archived repo' "...and the note says why"
 
 echo "== site-probe"
@@ -189,7 +191,7 @@ for _ in $(seq 1 50); do [ -s "$T/port1" ] && [ -s "$T/port2" ] && break; sleep 
 P1=$(cat "$T/port1" 2>/dev/null); P2=$(cat "$T/port2" 2>/dev/null)
 [ -n "$P1" ] && [ -n "$P2" ] && ok "two local fixture servers are up" || bad "the fixture servers did not start"
 
-bash "$SP" --domain "127.0.0.1:$P1" --scheme http --delay 0 >"$T/s1" 2>&1; rc=$?
+bash "$SP" --detail --domain "127.0.0.1:$P1" --scheme http --delay 0 >"$T/s1" 2>&1; rc=$?
 code $rc 1 "site-probe on the planted site exits 1"
 has "$T/s1" 'FAIL exposed: /\.env serves an \.env file' "an exposed .env is caught"
 has "$T/s1" 'FAIL exposed: /\.git/config serves a git config' "an exposed .git/config is caught"
@@ -203,19 +205,56 @@ has "$T/s1" 'WARN headers: no Content-Security-Policy' "a missing CSP is a warni
 hasnt "$T/s1" 'FAIL exposed: /wp-admin|FAIL exposed: /backup' "files that do not exist are not flagged"
 hasnt "$T/s1" 'QQQQQQQQ|TTTTTTTT' "no key value is printed"
 
-bash "$SP" --domain "127.0.0.1:$P2" --scheme http --delay 0 >"$T/s2" 2>&1; rc=$?
+bash "$SP" --detail --domain "127.0.0.1:$P2" --scheme http --delay 0 >"$T/s2" 2>&1; rc=$?
 code $rc 0 "a single-page app that answers 200 to every path, with every header, is exit 0"
 has "$T/s2" ' 0 FAIL, 0 WARN, 0 UNREAD' "...with no fail and no warning"
-bash "$SP" --domain "127.0.0.1:1" --scheme http --delay 0 >"$T/s3" 2>&1; rc=$?
+bash "$SP" --detail --domain "127.0.0.1:1" --scheme http --delay 0 >"$T/s3" 2>&1; rc=$?
 code $rc 3 "a site that does not answer is exit 3, never clean"; has "$T/s3" 'NAMED STOP \[READ_NOTHING\]' "...and names READ_NOTHING"
 printf '{"sites":[{"id":"a","domains":["127.0.0.1:%s"]},{"id":"b","domains":["127.0.0.1:%s"]}]}\n' "$P2" "$P2" >"$T/sites.json"
-bash "$SP" --sites "$T/sites.json" --week 1 --scheme http --delay 0 >"$T/s4" 2>&1
+bash "$SP" --detail --sites "$T/sites.json" --week 1 --scheme http --delay 0 >"$T/s4" 2>&1
 has "$T/s4" 'ISO week 1, site 1 of 2: a' "one site per ISO week: week 1 is the first site"
-bash "$SP" --sites "$T/sites.json" --week 2 --scheme http --delay 0 >"$T/s5" 2>&1
+bash "$SP" --detail --sites "$T/sites.json" --week 2 --scheme http --delay 0 >"$T/s5" 2>&1
 has "$T/s5" 'ISO week 2, site 2 of 2: b' "...and week 2 is the second"
 printf '{"sites":[]}\n' >"$T/nosites.json"
-bash "$SP" --sites "$T/nosites.json" --all --scheme http >"$T/s6" 2>&1; rc=$?
+bash "$SP" --detail --sites "$T/nosites.json" --all --scheme http >"$T/s6" 2>&1; rc=$?
 code $rc 3 "an empty site list is exit 3, never clean"; has "$T/s6" 'NAMED STOP \[NO_SITES\]' "...and names NO_SITES"
+
+echo "== CI mode: counts only, nothing that names a repo, a path or a site (this repo is public)"
+# Every run above used --detail with CI unset. Here CI=true and no --detail, the way the weekly workflow runs the scripts,
+# against the same planted fixtures: the findings are real (exit 1, kind lines with counts), and the output names none of them.
+CI=true bash "$TS" --root "$T/root" --allowlist "$T/empty.tsv" --no-fetch --min-repos 4 >"$T/c1" 2>&1; rc=$?
+code $rc 1 "CI mode: trap-scan still finds the planted traps (exit 1)"
+has "$T/c1" '^  kind T1: [1-9][0-9]* hit' "CI mode: trap-scan reports a count for kind T1"
+has "$T/c1" '^  kind T2: [1-9][0-9]* hit' "CI mode: ...and for kind T2"
+has "$T/c1" '^  kind T2b: [1-9][0-9]* hit' "CI mode: ...and for kind T2b (history)"
+hasnt "$T/c1" 'fx-bad|fx-good|fx-clean|src/config\.js|ask\.js|users\.js|next\.config|old\.js|\.env|functions/' "CI mode: trap-scan names no repo, path or file"
+hasnt "$T/c1" 'QQQQQQQQ|ZZZZZZZZ' "CI mode: trap-scan prints no key value"
+CI=true bash "$TS" --root "$T/root" --allowlist "$T/allow-unused.tsv" --no-fetch --min-repos 3 >"$T/c7" 2>&1
+has "$T/c7" ', 1 unused allowlist entries' "CI mode: an unused allowlist entry is counted"
+hasnt "$T/c7" 'fx-gone|nothing\.js|fx-allow|probe\.js' "CI mode: the unused-entry note names no repo or path"
+printf 'r-bad\tPUBLIC\n' >"$F/repos.tsv"
+GA_FAKE_DIR="$F" CI=true bash "$GA" --repo r-bad --min-repos 1 >"$T/c2" 2>&1; rc=$?
+code $rc 1 "CI mode: github-alerts still finds the planted alert and OFF feature (exit 1)"
+has "$T/c2" '^  kind [a-z-]+: [1-9]' "CI mode: github-alerts reports counts per kind"
+hasnt "$T/c2" 'r-bad|r-ok|r-unread|src/x\.js|stripe_api_key|FAKE-ALERT-VALUE' "CI mode: github-alerts names no repo, path, alert type or value"
+CI=true bash "$SP" --domain "127.0.0.1:$P1" --scheme http --delay 0 >"$T/c3" 2>&1; rc=$?
+code $rc 1 "CI mode: site-probe still finds the planted site's failures (exit 1)"
+has "$T/c3" '^  kind FAIL-(admin|exposed): [1-9]' "CI mode: site-probe reports counts per severity and check"
+hasnt "$T/c3" '127\.0\.0\.1|/admin|/\.env|/\.git|app\.js|/api/data|sk_live' "CI mode: site-probe names no host, path or key kind"
+CI=true bash "$SP" --sites "$T/sites.json" --week 1 --scheme http --delay 0 >"$T/c4" 2>&1
+has "$T/c4" 'ISO week 1, site 1 of 2$' "CI mode: the week's site is a number, not a name"
+hasnt "$T/c4" 'site 1 of 2: a|127\.0\.0\.1' "CI mode: site-probe's rotation line names no site"
+# The refusal tests carry fixture-only arguments, so a refusal that broke would scan a fixture, never the real machine or network.
+for v in CI GITHUB_ACTIONS; do
+  env "$v=true" bash "$TS" --detail --root "$T/emptyroot" --no-fetch >"$T/c5" 2>&1; rc=$?
+  code $rc 3 "--detail is refused when $v=true (trap-scan)"; has "$T/c5" 'NAMED STOP \[DETAIL_REFUSED_IN_CI\]' "...and names DETAIL_REFUSED_IN_CI (trap-scan, $v)"
+  env "$v=true" GA_FAKE_DIR="$F" bash "$GA" --detail --repo r-bad --min-repos 1 >"$T/c5" 2>&1; rc=$?
+  code $rc 3 "--detail is refused when $v=true (github-alerts)"; has "$T/c5" 'NAMED STOP \[DETAIL_REFUSED_IN_CI\]' "...and names DETAIL_REFUSED_IN_CI (github-alerts, $v)"
+  env "$v=true" bash "$SP" --detail --domain "127.0.0.1:1" --scheme http --delay 0 >"$T/c5" 2>&1; rc=$?
+  code $rc 3 "--detail is refused when $v=true (site-probe)"; has "$T/c5" 'NAMED STOP \[DETAIL_REFUSED_IN_CI\]' "...and names DETAIL_REFUSED_IN_CI (site-probe, $v)"
+done
+bash "$TS" --root "$T/root" --allowlist "$T/empty.tsv" --no-fetch --min-repos 4 >"$T/c6" 2>&1
+hasnt "$T/c6" 'fx-bad|src/config\.js' "locally without --detail the default is counts too"
 
 echo "== the real files"
 jq -e '.sites | length >= 10' "$ROOT/security-scan/sites.json" >/dev/null 2>&1 && ok "sites.json lists at least 10 sites" || bad "sites.json is missing or short"

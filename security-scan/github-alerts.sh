@@ -5,19 +5,23 @@
 # It never enables anything (turning a setting on is her yes) and never prints an alert's secret value:
 # only the alert type, the file path and counts come out of the responses.
 # Exit 0 nothing found, 1 findings (an OFF feature or an open alert), 3 read nothing or a read failed.
-# Usage: github-alerts.sh [--owner seq23] [--repo NAME] [--public-only] [--min-repos N]
+# Usage: github-alerts.sh [--owner seq23] [--repo NAME] [--public-only] [--min-repos N] [--detail]
+# Default output is COUNTS per kind only: this repo is public, so a CI summary naming a repo would be a map for attackers.
+# --detail prints each finding (repo, alert type, path) and is refused when CI=true or GITHUB_ACTIONS=true (exit 3).
 # Test hook: GA_FAKE_DIR=<folder> reads <folder>/<repo>.<feature>.http instead of calling GitHub.
 set -u
-owner="seq23"; only=""; pub=0; minrepos=10
+owner="seq23"; only=""; pub=0; minrepos=10; detail=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --owner) owner="${2:-}"; shift 2 ;;
     --repo) only="${2:-}"; shift 2 ;;
     --public-only) pub=1; shift ;;
     --min-repos) minrepos="${2:-}"; shift 2 ;;
+    --detail) detail=1; shift ;;
     *) echo "NAMED STOP [BAD_ARG] github-alerts: unknown argument $1"; exit 3 ;;
   esac
 done
+if [ "$detail" -eq 1 ] && { [ "${CI:-}" = "true" ] || [ "${GITHUB_ACTIONS:-}" = "true" ]; }; then echo "NAMED STOP [DETAIL_REFUSED_IN_CI] github-alerts: --detail names repos and this repo is public, so it never runs in CI"; exit 3; fi
 command -v jq >/dev/null || { echo "NAMED STOP [NO_JQ] github-alerts: jq is not installed"; exit 3; }
 
 # repo list: "name<TAB>visibility"
@@ -43,8 +47,10 @@ call() {
 msg() { printf '%s' "$body" | jq -r '.message // empty' 2>/dev/null | head -c 100; }
 
 found=0; unread=0; read_n=0; off=0; open_n=0
-finding() { echo "GA $1: $2"; found=$((found+1)); }
-unreadl() { echo "GA $1: $2 UNREAD (HTTP $3: $4)"; unread=$((unread+1)); }
+kinds=""
+kindof() { local k="${1%% *}"; case "$1" in *" OFF"*) k="$k-OFF" ;; esac; printf '%s' "$k"; }
+finding() { kinds="$kinds $(kindof "$2")"; if [ "$detail" -eq 1 ]; then echo "GA $1: $2"; fi; found=$((found+1)); }
+unreadl() { kinds="$kinds unread-$2"; if [ "$detail" -eq 1 ]; then echo "GA $1: $2 UNREAD (HTTP $3: $4)"; fi; unread=$((unread+1)); }
 
 while IFS=$'\t' read -r r vis; do
   [ -n "$r" ] || continue
@@ -70,7 +76,7 @@ while IFS=$'\t' read -r r vis; do
            pk=$(printf '%s' "$body" | jq -r '[.[] | "\(.dependency.package.name // "?") \(.security_advisory.severity // "?")"] | unique | .[0:5] | join("; ")' 2>/dev/null)
            finding "$r" "dependabot $c open critical/high alert(s): $pk"; open_n=$((open_n+c))
          fi ;;
-    404|403) if msg | grep -qi 'archived repositories'; then echo "GA $r: note: archived repo, GitHub offers no Dependabot alerts for it (not a finding, not unread)"
+    404|403) if msg | grep -qi 'archived repositories'; then if [ "$detail" -eq 1 ]; then echo "GA $r: note: archived repo, GitHub offers no Dependabot alerts for it (not a finding, not unread)"; fi
              elif msg | grep -qi 'disabled\|not enabled'; then finding "$r" "dependabot alerts are OFF"; off=$((off+1)); else unreadl "$r" dependabot "$status" "$(msg)"; fi ;;
     *) unreadl "$r" dependabot "$status" "$(msg)" ;;
   esac
@@ -91,6 +97,7 @@ while IFS=$'\t' read -r r vis; do
 done <<<"$list"
 
 echo "github-alerts: $read_n repos read, $found findings ($off features OFF, $open_n open alerts), $unread reads failed"
+for k in $(printf '%s\n' $kinds | sort -u); do echo "  kind $k: $(printf '%s\n' $kinds | grep -cx "$k")"; done
 [ "$read_n" -eq 0 ] && { echo "NAMED STOP [READ_NOTHING] github-alerts: no repo was read, so this is not a clean result"; exit 3; }
 [ -z "$only" ] && [ "$read_n" -lt "$minrepos" ] && { echo "NAMED STOP [BELOW_FLOOR] github-alerts: read $read_n repos, the floor is $minrepos"; exit 3; }
 [ "$found" -gt 0 ] && exit 1

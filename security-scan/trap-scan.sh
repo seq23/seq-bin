@@ -9,10 +9,12 @@
 # T4 and T5 are file-level heuristics: they say "look here", never "broken".
 # A hit is cleared only by a line in the allowlist (repo, path, reason), never by editing the regex.
 # Exit 0 clean, 1 hits, 3 read nothing or less than the floor, or the allowlist is unreadable (Rule 0: never a pass).
-# Usage: trap-scan.sh [--root DIR] [--allowlist FILE] [--min-repos N] [--no-fetch] [--history-commits N] [--repo NAME]
+# Usage: trap-scan.sh [--root DIR] [--allowlist FILE] [--min-repos N] [--no-fetch] [--history-commits N] [--repo NAME] [--detail]
+# Default output is COUNTS per kind only: this repo is public, so a CI summary naming a repo, path or line would be a map for attackers.
+# --detail prints each hit (repo, path, line) and is refused when CI=true or GITHUB_ACTIONS=true (exit 3).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-root="$HOME/GitHub"; allow="$here/allowlist.tsv"; minrepos=20; dofetch=1; histn=2000; only=""
+root="$HOME/GitHub"; allow="$here/allowlist.tsv"; minrepos=20; dofetch=1; histn=2000; only=""; detail=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) root="${2:-}"; shift 2 ;;
@@ -21,9 +23,11 @@ while [ $# -gt 0 ]; do
     --no-fetch) dofetch=0; shift ;;
     --history-commits) histn="${2:-}"; shift 2 ;;
     --repo) only="${2:-}"; shift 2 ;;
+    --detail) detail=1; shift ;;
     *) echo "NAMED STOP [BAD_ARG] trap-scan: unknown argument $1"; exit 3 ;;
   esac
 done
+if [ "$detail" -eq 1 ] && { [ "${CI:-}" = "true" ] || [ "${GITHUB_ACTIONS:-}" = "true" ]; }; then echo "NAMED STOP [DETAIL_REFUSED_IN_CI] trap-scan: --detail names repos and paths and this repo is public, so it never runs in CI"; exit 3; fi
 [ -d "$root" ] || { echo "NAMED STOP [NO_ROOT] trap-scan: $root is not a folder"; exit 3; }
 
 # ---- allowlist: repo <TAB> path-or-glob <TAB> reason. A line without all three is a stop, never skipped.
@@ -40,7 +44,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   a_repo+=("$ar"); a_path+=("$ap"); a_used+=(0)
 done <"$allow"
 
-hits=0; cleared=0; read_n=0
+hits=0; cleared=0; read_n=0; kinds=""
 # hit TRAP REPO PATH LINE REASON: print unless the allowlist clears it
 hit() {
   local i
@@ -48,7 +52,8 @@ hit() {
     # shellcheck disable=SC2053
     if [ "${a_repo[$i]}" = "$2" ] && [[ "$3" == ${a_path[$i]} ]]; then a_used[$i]=1; cleared=$((cleared+1)); return 0; fi
   done
-  echo "$1 $2 $3:$4 - $5"; hits=$((hits+1))
+  hits=$((hits+1)); kinds="$kinds $1"
+  if [ "$detail" -eq 1 ]; then echo "$1 $2 $3:$4 - $5"; fi
 }
 
 SECRET_RE='(sk_live_[A-Za-z0-9]{10,}|rk_live_[A-Za-z0-9]{10,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----|whsec_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|(^|[^A-Za-z0-9])re_[A-Za-z0-9]{6,12}_[A-Za-z]{0,8}[0-9][A-Za-z0-9]{14,})'
@@ -204,10 +209,11 @@ done
 unused=0
 if [ -z "$only" ]; then
   for ((i=0; i<${#a_repo[@]}; i++)); do
-    [ "${a_used[$i]}" -eq 1 ] || { echo "note: allowlist entry ${a_repo[$i]} ${a_path[$i]} matched nothing this run (remove it if the file is gone)"; unused=$((unused+1)); }
+    [ "${a_used[$i]}" -eq 1 ] || { [ "$detail" -eq 1 ] && echo "note: allowlist entry ${a_repo[$i]} ${a_path[$i]} matched nothing this run (remove it if the file is gone)"; unused=$((unused+1)); }
   done
 fi
 echo "trap-scan: $read_n repos read (floor $minrepos), $hits hits, $cleared cleared by the allowlist, $unused unused allowlist entries"
+for k in $(printf '%s\n' $kinds | sort -u); do echo "  kind $k: $(printf '%s\n' $kinds | grep -cx "$k") hit(s)"; done
 if [ "$read_n" -eq 0 ]; then echo "NAMED STOP [READ_NOTHING] trap-scan: no repo was read, so this is not a clean result"; exit 3; fi
 if [ -z "$only" ] && [ "$read_n" -lt "$minrepos" ]; then echo "NAMED STOP [BELOW_FLOOR] trap-scan: read $read_n repos, the floor is $minrepos; a scan that saw too little is not clean"; exit 3; fi
 [ "$hits" -gt 0 ] && exit 1

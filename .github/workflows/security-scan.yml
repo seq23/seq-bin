@@ -48,12 +48,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.SECURITY_SCAN_TOKEN || github.token }}
         run: |
+          gh auth setup-git
           mkdir -p "$RUNNER_TEMP/repos"
           gh repo list seq23 --visibility public --limit 300 --json name -q '.[].name' >"$RUNNER_TEMP/names.txt"
           [ -s "$RUNNER_TEMP/names.txt" ] || { echo "NAMED STOP [NO_REPO_LIST] security-scan: gh listed no repo"; exit 1; }
           failed=0
           while IFS= read -r n; do
-            git clone -q --depth 300 "https://x-access-token:${GH_TOKEN}@github.com/seq23/$n.git" "$RUNNER_TEMP/repos/$n" 2>/dev/null \
+            git clone -q --depth 300 "https://github.com/seq23/$n.git" "$RUNNER_TEMP/repos/$n" 2>/dev/null \
               || { echo "clone failed: $n"; failed=$((failed+1)); }
           done <"$RUNNER_TEMP/names.txt"
           echo "cloned $(find "$RUNNER_TEMP/repos" -mindepth 1 -maxdepth 1 -type d | wc -l) of $(wc -l <"$RUNNER_TEMP/names.txt") public repos, $failed failed"

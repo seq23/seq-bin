@@ -97,6 +97,9 @@ test("allow_errors: only a name with a reason; never a blanket or the site itsel
   assert.match(checkAllowList([{ name: "*", reason: "everything is noise here" }], ["https://example.com"])[0], /name/);
   assert.match(checkAllowList([{ name: "http://", reason: "everything is noise here" }], ["https://example.com"])[0], /blanket|name/);
   assert.match(checkAllowList([{ name: "example.com", reason: "it is our own site, oops" }], ["https://example.com"])[0], /site itself/);
+  assert.match(checkAllowList([{ name: "ab", reason: "long enough reason here" }], [])[0], /at least 4 characters/);
+  assert.match(checkAllowList([{ name: "googletagmanager.com", reason: "too short" }], [])[0], /at least 10 characters/);
+  assert.match(checkAllowList([{ name: ".....", reason: "everything is noise here" }], [])[0], /blanket/);
   assert.match(checkAllowList({ name: "x" }, [])[0], /list/);
 });
 

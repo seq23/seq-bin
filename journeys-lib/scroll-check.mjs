@@ -30,6 +30,9 @@ export const pageSlug = (u) => { try { const p = new URL(u).pathname.replace(/^\
 
 export const CLS_INIT = () => {
   window.__cls = { sum: 0, ok: false };
+  // the furthest the page was ever scrolled (each way) since the last reset: a page that bounces back is still proof the gesture worked
+  window.__reach = { hi: 0, lo: 0 };
+  addEventListener("scroll", () => { const y = scrollY; if (y > window.__reach.hi) window.__reach.hi = y; if (y < window.__reach.lo) window.__reach.lo = y; }, { passive: true, capture: true });
   try {
     if (PerformanceObserver.supportedEntryTypes?.includes("layout-shift")) {
       window.__cls.ok = true;
@@ -186,11 +189,14 @@ export async function scrollRun({ browser, browserName, vpName, url, outDir, onP
     let prev = base0, wheelFallback = false;
     const move = async (dir, label) => {
       const before = await page.evaluate(PROBE);
+      await page.evaluate((y) => { window.__reach = { hi: y, lo: y }; }, before.y);
       const want = dir > 0 ? Math.min(before.y + step, before.maxY) : Math.max(before.y - step, 0);
       await scrollBy(dir * step);
       await stableY(page);
       let now = await page.evaluate(PROBE);
-      if (!wheelFallback && Math.abs(want - before.y) > LIMITS.jumpPx && Math.abs(now.y - before.y) < Math.abs(want - before.y) * 0.5) {
+      const reach = await page.evaluate(() => window.__reach);
+      const reached = dir > 0 ? reach.hi : reach.lo;
+      if (!wheelFallback && Math.abs(want - before.y) > LIMITS.jumpPx && Math.abs(reached - before.y) < Math.abs(want - before.y) * 0.5) {
         // the gesture did not move the page at all: try the other way once and say so
         wheelFallback = true; method = "scrollBy";
         await scrollBy(dir * step); await stableY(page); now = await page.evaluate(PROBE);

@@ -42,6 +42,10 @@ const routes = {
   "/shrink": () => steady(`<div id="h" style="position:fixed;top:0;left:0;right:0;height:96px;background:#eee;pointer-events:none">Header</div><script>addEventListener('scroll',function(){document.getElementById('h').style.height=scrollY>150?'48px':'96px'})</script>`, { style: "body{padding-top:96px}" }),
   // footer links too small to tap on a phone
   "/tiny-footer": () => steady("", { footer: `<footer style="padding:16px"><a href="/" style="font-size:11px;line-height:12px">Home</a> <a href="/steady" style="font-size:11px;line-height:12px">Steady</a></footer>` }),
+  // a footer link list taller than any phone screen: its top links sit above the screen at the page end, every link is whole and tappable (no false alarm)
+  "/tall-footer": () => steady("", { footer: `<footer style="padding:16px"><ul style="list-style:none;margin:0;padding:0">${Array.from({ length: 40 }, (_, i) => `<li><a href="/steady" style="display:block;padding:12px 0;min-height:48px;box-sizing:border-box">Guide ${i + 1}</a></li>`).join("")}</ul></footer>` }),
+  // a footer link pushed off the side of the screen: cut off
+  "/cut-footer": () => steady("", { footer: `<footer style="padding:16px;overflow:hidden"><a href="/" style="display:block;min-height:48px;margin-left:900px">Home</a></footer>` }),
   // ---- WALK_ERROR defects ----
   "/err-console": () => steady(`<script>console.error("checkout widget failed to start")</script>`),
   "/err-throw": () => steady(`<script>setTimeout(function(){throw new Error("boom: cart is undefined")},100)</script>`),
@@ -106,7 +110,7 @@ test("allow_errors: only a name with a reason; never a blanket or the site itsel
 });
 
 // ---- green: pages that do not blip must pass, in every viewport ----
-for (const p of ["/steady", "/steady-fixed"]) {
+for (const p of ["/steady", "/steady-fixed", "/tall-footer"]) {
   test(`green: ${p} scrolls clean at phone, tablet, desktop and 320 px, with a filmstrip and a video`, async () => {
     const o = await walkPage(p);
     assert.equal(o.code, 0, o.out);
@@ -131,6 +135,7 @@ const RED = [
   ["/dock-covers", "cover", /is covered by .* at every scroll position/],
   ["/shrink", "fixed-height", /changed height/],
   ["/tiny-footer", "footer", /px tall/],
+  ["/cut-footer", "footer", /footer link .* is cut off/],
 ];
 for (const [p, kind, re] of RED) {
   test(`red: ${p} fails SCROLL_JUMP with a ${kind} finding`, async () => {

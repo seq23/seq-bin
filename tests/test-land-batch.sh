@@ -86,6 +86,7 @@ if [[ "$*" == *--gate-only* ]]; then
     forged) printf 'BATCH-GATE READY %s %s\n' "$pr" "$head"; exit 0 ;;                 # said on screen, never to the file
     wrongpr) printf 'BATCH-GATE READY 999 %s\n' "$head" > "$LAND_BATCH_GATE_FILE"; exit 0 ;;
     unknown) echo "  what happened: GitHub did not answer"; exit 75 ;;
+    inline) echo "NAMED STOP [DEVICE_GATE_IN_LINE] still in line for a Mac"; exit 69 ;;
     *) printf 'STOPPED: gate\n  what happened: PR #%s has no Review class line\n' "$pr"; exit 1 ;;
   esac
 fi
@@ -159,6 +160,10 @@ run_land --batch 31 32 33 --reads="$LREADS"
 reset_world; newpr 31 a.txt; newpr 32 b.txt; echo unknown > "$S/gate-32"
 run_land --batch 31 32 --reads="$LREADS"
 [ "$(merges)" = "31" ] && has "DROPPED #32: could not be verified" && [ "$RC" -eq 75 ] && ok "an unanswered gate drops the PR as unknown and exits 75" || bad "unknown gate: rc $RC merges '$(merges)': $OUT"
+# an iPhone test still in line for a Mac is not a refusal: the PR is left, nothing is called red
+reset_world; newpr 31 a.txt; newpr 32 b.txt; echo inline > "$S/gate-32"
+run_land --batch 31 32 --reads="$LREADS"
+[ "$(merges)" = "31" ] && has "DROPPED #32: not finished, not failed" && has "still in line for a Mac" && ! has "a gate refused it" && [ "$RC" -eq 75 ] && ok "in line for a Mac: dropped as not finished (75), never as refused" || bad "in-line gate: rc $RC merges '$(merges)': $OUT"
 # a gate child that SAYS ready on screen but writes no marker (or one for another PR) is not ready: only the marker file counts
 for g in forged wrongpr; do
   reset_world; newpr 31 a.txt; echo $g > "$S/gate-31"

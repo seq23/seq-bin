@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """validate.yml is split into parallel parts. This holds what the split must never lose:
-every test file in tests/ is run by exactly one part, nothing in a part can be skipped or forgiven,
-and the job named `validate` needs every part and is red unless each one passed.
+every test file in tests/ is run by exactly one part; a step that runs one holds only test commands and the
+few setup commands listed here; no part has `if:`, `continue-on-error:`, `needs:` or a matrix, except that the
+Mac job may be left out when tests/mac-needed.sh says so; and the job named `validate` needs every part.
 Then it breaks the real workflow on purpose, one way at a time, and requires each break to be refused."""
 import json
 import os
@@ -17,7 +18,15 @@ NESTED = {"test_job_evidence.py": "test-sweep-daily.sh"}
 # run by a tool's own self-test: {test file: (the step's command, the tool that must still name the file)}
 ALIASES = {"test-land-after.sh": ("./land-after --self-test", "land-after")}
 # a command that runs test files, with nothing after them (`x.sh || true` does not count as running x.sh)
-RUN = re.compile(r"^(?:(?:zsh|bash|node|python3)(?: -{1,2}[\w-]+)* )?(?:\./)?tests/\S+(?: tests/\S+)*$")
+RUN = re.compile(r"^(?:(?:zsh|bash|node|python3)(?: -{1,2}[\w-]+)* )?(?:\./)?tests/[\w.-]+(?: tests/[\w.-]+)*$")
+# What else a step that runs a test may hold. Anything not here is refused, so `set +e`, an early `exit`, a
+# `trap` or a `|| true` cannot sit beside a test.
+SETUP = re.compile(r"^(?:set -euo pipefail|(?:shellcheck|npm ci|npx) [\w./ =-]+|\./[\w.-]+ --self-test)$")
+# a shell of its own, or a default one, drops GitHub's stop-on-first-error
+SHELL = re.compile(r"""^\s*(?:- )?["']?(?:shell|defaults)["']?\s*:""", re.M)
+# the one way the Mac job may be skipped, and the step that makes its list honest
+MAC_KEYS = {"needs": "[mac-needed]", "if": "${{ needs.mac-needed.outputs.needed != 'false' }}"}
+NARROW = "git sparse-checkout set --no-cone --stdin < tests/mac-reads.txt"
 
 
 def test_files():
@@ -25,20 +34,25 @@ def test_files():
     return sorted(found + ["validation-only.sh", "lint-shell.sh"])
 
 
-def tests_run(cmds):
-    """The test files a step really runs. `a && b` counts only on the step's last line: earlier, bash -e forgives a."""
-    ran = []
+def commands(cmds):
+    """A step's commands. `a && b` is two only on the step's last line: earlier, bash -e forgives a."""
     for i, line in enumerate(cmds):
-        for cmd in line.split(" && ") if i == len(cmds) - 1 else [line]:
-            if RUN.match(cmd):
-                ran += re.findall(r"tests/(\S+)", cmd)
-            ran += [f for f, (alias, _) in ALIASES.items() if cmd == alias]
+        yield from line.split(" && ") if i == len(cmds) - 1 else [line]
+
+
+def tests_run(cmds):
+    """The test files a step really runs."""
+    ran = []
+    for cmd in commands(cmds):
+        if RUN.match(cmd):
+            ran += re.findall(r"tests/([\w.-]+)", cmd)
+        ran += [f for f, (alias, _) in ALIASES.items() if cmd == alias]
     return ran
 
 
 def parse(text):
     """{job: {"keys": {key: value}, "steps": [{key: value, "cmds": [..]}]}}, read by indentation."""
-    jobs, job, step, block = {}, None, None, False
+    jobs, job, step, block, plain = {}, None, None, False, False
     in_jobs = False
     for line in text.split("\n"):
         if line == "jobs:":
@@ -50,6 +64,10 @@ def parse(text):
             step["cmds"].append(line.strip())
             continue
         block = False
+        if plain and line.startswith("          "):
+            step["carried"] = line.strip()
+            continue
+        plain = False
         if m := re.match(r"^  ([\w-]+):\s*$", line):
             job = jobs[m.group(1)] = {"keys": {}, "steps": []}
             step = None
@@ -65,6 +83,7 @@ def parse(text):
                 block = True
             elif key == "run":
                 step["cmds"].append(value)
+                plain = True
         elif step is not None and line.startswith("          "):
             key, _, value = line.strip().partition(":")
             step[f"env.{key}"] = value.strip()
@@ -76,17 +95,37 @@ def problems(text):
     found = []
     parts = [name for name in jobs if name != "validate"]
     runs = {}
+    if SHELL.search(text):
+        found.append("the workflow sets `shell:` or `defaults:`, which can switch off stop-on-first-error")
     for name in parts:
         job = jobs[name]
         for key in ("if", "continue-on-error", "needs", "strategy"):
-            if key in job["keys"]:
+            if key in job["keys"] and not (name == "mac-snapshot" and job["keys"][key] == MAC_KEYS.get(key)):
                 found.append(f"part {name} has `{key}:`, so it can be skipped, forgiven or run twice")
         for step in job["steps"]:
             ran = tests_run(step["cmds"])
             for f in ran:
                 runs.setdefault(f, []).append(name)
-            if ran and ("if" in step or "continue-on-error" in step):
-                found.append(f"{name}: the step running {ran[0]} has `if:` or `continue-on-error:`")
+            if step.get("run", "").startswith(">") or "carried" in step:
+                found.append(f"{name}: a `run:` is folded or carries on to a second line; use one line or `run: |`")
+            if step["cmds"] == [NARROW] or not any(ran) and not any("tests/" in c for c in step["cmds"]):
+                continue
+            label = ran[0] if ran else "a test"
+            if "if" in step or "continue-on-error" in step:
+                found.append(f"{name}: the step running {label} has `if:` or `continue-on-error:`")
+            for cmd in commands(step["cmds"]):
+                if not (RUN.match(cmd) or SETUP.match(cmd) or any(cmd == a for a, _ in ALIASES.values())):
+                    found.append(f"{name}: the step running {label} also holds `{cmd}`, which is not allowed there")
+    if "mac-snapshot" in jobs and "if" in jobs["mac-snapshot"]["keys"]:
+        picker = jobs.get("mac-needed", {"steps": []})["steps"]
+        if not any(s["cmds"] == ["./tests/mac-needed.sh"] and s.get("id") == "pick"
+                   and s.get("env.EVENT") == "${{ github.event_name }}" for s in picker):
+            found.append("mac-snapshot may be skipped only on the word of ./tests/mac-needed.sh, told the event")
+        if "\n      needed: ${{ steps.pick.outputs.needed }}\n" not in text:
+            found.append("mac-needed must pass on what that step said, as its `needed` output")
+        narrow = [s for s in jobs["mac-snapshot"]["steps"] if s["cmds"] == [NARROW] and "if" not in s]
+        if len(narrow) != 1 or jobs["mac-snapshot"]["steps"].index(narrow[0]) != 1:
+            found.append("mac-snapshot must narrow its checkout to tests/mac-reads.txt, right after checking out")
     files = test_files()
     if not parts or not runs:
         found.append("RULE 0 [EXAMINED_NOTHING] no part runs any test")
@@ -126,6 +165,10 @@ def gate_exit(results):
     return subprocess.run([str(TESTS / "validate-gate.sh")], env=env, capture_output=True).returncode
 
 
+def block(*lines):
+    return "        run: |\n" + "".join(f"          {line}\n" for line in lines)
+
+
 def self_test(text):
     step = "        run: ./tests/test-land-gates.sh\n"
     flow = "        run: ./tests/test-land-flow.sh\n"
@@ -138,6 +181,19 @@ def self_test(text):
         "a part left out of validate": text.replace("needs: [validate-gates, ", "needs: ["),
         "validate skipped on a red part": text.replace("if: ${{ always() }}", "if: ${{ !cancelled() }}"),
         "validate judging nothing": text.replace("run: ./tests/validate-gate.sh", "run: 'true'"),
+        "errors switched off": text.replace(step, block("set +e", "./tests/test-land-gates.sh")),
+        "an exit before the test": text.replace(step, block("exit 0", "./tests/test-land-gates.sh")),
+        "a shell of its own": text.replace(step, "        shell: bash {0}\n" + step),
+        "a shell for every step": text.replace("jobs:\n", "defaults:\n  run:\n    shell: bash {0}\njobs:\n", 1),
+        "a folded command": text.replace(step, "        run: >\n          set -euo pipefail\n"
+                                               "          ./tests/test-land-gates.sh\n"),
+        "a command carried to a second line": text.replace(step, step + "          || true\n"),
+        "a swallow hidden in an argument": text.replace(step, step.rstrip("\n") + " tests/;true\n"),
+        "the Mac job skipped on another word": text.replace("outputs.needed != 'false'", "outputs.needed == 'true'"),
+        "the Mac job's answer made up": text.replace("needed: ${{ steps.pick.outputs.needed }}", "needed: 'false'"),
+        "the Mac job's picker not told the event": text.replace("EVENT: ${{ github.event_name }}", "EVENT: pull_request"),
+        "the Mac job's list not enforced": text.replace(f"run: {NARROW}", "run: 'true'"),
+        "another part skippable": text.replace("  validate-flow:\n", "  validate-flow:\n    needs: [mac-needed]\n"),
     }
     bad = [name for name, new in broken.items() if new == text or not problems(new)]
     ok = {"a": {"result": "success"}, "b": {"result": "success"}}
@@ -149,6 +205,24 @@ def self_test(text):
     for junk in ("", "{}", "not json", "[]"):
         if gate_exit(junk) == 0:
             bad.append(f"gate passes {junk!r}")
+
+    def mac(picked, needed, result, other="success"):
+        return json.dumps({"a": {"result": other}, "mac-snapshot": {"result": result},
+                           "mac-needed": {"result": picked, "outputs": {"needed": needed} if needed else {}}})
+
+    if gate_exit(mac("success", "false", "skipped")) != 0:
+        bad.append("gate refuses a Mac job that was not needed")
+    for name, results in {
+        "the Mac job skipped though needed": mac("success", "true", "skipped"),
+        "the Mac job skipped with no answer": mac("success", "", "skipped"),
+        "the Mac job skipped after its picker failed": mac("failure", "false", "skipped"),
+        "the Mac job failed though not needed": mac("success", "false", "failure"),
+        "the Mac job cancelled though not needed": mac("success", "false", "cancelled"),
+        "another part red while the Mac job is not needed": mac("success", "false", "skipped", "failure"),
+        "another part skipped while the Mac job is not needed": mac("success", "false", "skipped", "skipped"),
+    }.items():
+        if gate_exit(results) == 0:
+            bad.append(f"gate passes {name}")
     return bad
 
 

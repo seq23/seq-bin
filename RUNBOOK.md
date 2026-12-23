@@ -50,6 +50,6 @@ Names only. The duty looks each up in the vault (exact name, then vendor prefix)
 
 - `./tests/lint-shell.sh` — parses (`bash -n` / `zsh -n`) and shellchecks (`-S warning`) every shell script in the repo (Rule 0: zero scripts is a failure).
 - `./tests/validation-only.sh` — proves `.github/workflows/validate.yml` stays validation-only with no deploy or credential surface.
-- `.github/workflows/validate.yml` (the `validate`, `validate-sweep`, `validate-browser`, and `mac-snapshot` jobs) — runs the repo's full test suite on every push to `main` and every pull request.
+- `.github/workflows/validate.yml` (the `validate-gates`, `validate-flow`, `validate-land`, `validate-rest`, `validate-sweep`, `validate-browser`, `mac-needed`, `mac-snapshot` and `validate` jobs) — runs the repo's test suite on every push to `main` and every pull request; on a pull request `mac-snapshot` runs only when a file in `tests/mac-reads.txt` changed.
 - `./tests/test-pnp-listings.sh` (in `mac-snapshot`) — drives `pnp-listings.sh` with stubs and pins typed stop codes (`STOP [BROWSER]` vs `STOP [OTHER]`), 3 same-day browser retries before 23:00, one closing note, the logged keyword last resort, and zero emails on team stops or silent runs.
 - `./tests/test-land-queue.sh` — verifies that `land` records extended main-run waits and their conclusion or ceiling in `~/Work/tasks/land-wait.md`.

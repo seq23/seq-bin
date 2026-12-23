@@ -1,0 +1,34 @@
+# What the Mac job (mac-snapshot in validate.yml) reads. One list, used twice, both times by git:
+#   - tests/mac-needed.sh runs that job on a pull request only when a changed file is on this list;
+#   - the job itself deletes every file not on this list before its tests run.
+# So a file the tests need and this list lacks turns the job red: add it here.
+/.github/workflows/validate.yml
+/tests/mac-reads.txt
+/tests/mac-needed.sh
+/tests/test-mac-snapshot.sh
+/tests/test-restore-drill.sh
+/tests/test-drive-backup-guards.sh
+/tests/test-mac-window.sh
+/tests/test-heavy.sh
+/tests/test-launchd-reload.sh
+/tests/test-paused-jobs.sh
+/tests/test-pause-job.sh
+/tests/test-duty-pause.mjs
+/tests/test-pnp-listings.sh
+/mac-snapshot.sh
+/restore-drill.sh
+/drive-backup.sh
+/mac-window
+/heavy
+/mac-memory
+/launchd-reload
+/apply-pauses
+/resume-paused
+/paused-jobs
+/pause-job
+/duty-pause.mjs
+/pnp-listings.sh
+/pnp-listings-job.md
+/pnp-real-work.mjs
+/job-evidence.py
+/launchd/

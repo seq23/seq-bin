@@ -1,0 +1,120 @@
+#!/usr/bin/python3
+"""mac-memory: one screen on why this Mac is slow. Read-only: it starts, stops, writes and deletes nothing.
+
+Free memory, swap and disk, the programs holding the most memory (the real footprint, compressed memory
+included, which is what `ps` RSS misses), and who holds or waits for the heavy turn (~/bin/heavy).
+
+  mac-memory
+"""
+import importlib.machinery
+import importlib.util
+import os
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+_loader = importlib.machinery.SourceFileLoader("heavy", os.path.join(os.path.dirname(os.path.realpath(__file__)), "heavy"))
+heavy = importlib.util.module_from_spec(importlib.util.spec_from_loader("heavy", _loader))
+_loader.exec_module(heavy)
+
+TOP = 8
+UNREAD = "cannot be read"
+
+
+def swap():
+    try:
+        out = subprocess.run(["/usr/sbin/sysctl", "-n", "vm.swapusage"], capture_output=True, text=True, timeout=10).stdout.split()
+        mb = lambda key: float(out[out.index(key) + 2].rstrip("M")) * 1024 ** 2
+        return "%s used of %s" % (heavy.size(int(mb("used"))), heavy.size(int(mb("total"))))
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return UNREAD
+
+
+def program(pid):
+    """The app a process belongs to, else its program's name."""
+    buf = heavy.ctypes.create_string_buffer(4096)
+    if heavy.libc.proc_pidpath(pid, buf, 4096) <= 0:          # the program's file is gone (updated while running)
+        return buf.value.decode("utf-8", "replace") if heavy.libc.proc_name(pid, buf, 64) > 0 else "unnamed"
+    path = buf.value.decode("utf-8", "replace")
+    if ".app/" in path:
+        return os.path.basename(path.split(".app/")[0])
+    return os.path.basename(path)
+
+
+def programs():
+    """[(bytes, processes, name)] biggest first; empty when the process list cannot be read."""
+    pids = (heavy.ctypes.c_int * 8192)()
+    n = heavy.libc.proc_listallpids(pids, heavy.ctypes.sizeof(pids))
+    total = {}
+    for pid in pids[:max(n, 0)]:
+        used = heavy.footprint(pid)
+        if used:
+            entry = total.setdefault(program(pid), [0, 0])
+            entry[0] += used
+            entry[1] += 1
+    return sorted(((b, c, name) for name, (b, c) in total.items()), reverse=True)
+
+
+def records(folder):
+    """[(name, record, file time)] of the files whose process is still alive."""
+    d, out = os.path.join(heavy.base_dir(), folder), []
+    try:
+        names = sorted(os.listdir(d))
+    except FileNotFoundError:
+        return out
+    for name in names:
+        rec = heavy.read(os.path.join(d, name))
+        try:
+            changed = os.path.getmtime(os.path.join(d, name))
+        except OSError:
+            continue
+        if rec and heavy.alive(rec):
+            out.append((name, rec, changed))
+    return out
+
+
+def who(name, rec, since):
+    what = rec.get("cmd") if name.startswith(heavy.MINE) or rec.get("cmd") else "scheduled job %s" % name
+    where = " in %s" % rec["cwd"] if rec.get("cwd") else ""
+    return "%s (pid %s, %s%s)" % (what, rec.get("pid"), heavy.age(rec.get("since") or since), where)
+
+
+def turn():
+    try:
+        held = [who(*r) for r in records("heavy")]
+        fresh = time.time() - heavy.STALE_TICKET
+        waiting = [who(*r) for r in records("heavy-queue") if r[2] >= fresh]
+    except OSError:
+        return ["heavy turn    " + UNREAD]
+    lines = ["heavy turn    %s" % ("held by: " + held[0] if held else "free")]
+    lines += ["              held by: " + h for h in held[1:]]
+    lines += ["              waiting: " + w for w in waiting[:5]] or ["              nothing waiting"]
+    if len(waiting) > 5:
+        lines.append("              and %d more waiting" % (len(waiting) - 5))
+    return lines
+
+
+def main(argv):
+    if argv:
+        print(__doc__.strip())
+        return 0 if argv[0] in ("-h", "--help") else 2
+    pct, disk = heavy.free_pct(), heavy.free_disk_gb()
+    print("mac-memory  %s" % time.strftime("%d %b %H:%M"))
+    print("free memory   %s (a heavy command waits under %d%%)" % (UNREAD if pct is None else "%d%%" % pct, heavy.MIN_FREE_PCT))
+    print("swap          %s" % swap())
+    print("free disk     %s (a heavy command waits under %.0f GB)" % (UNREAD if disk is None else "%.1f GB" % disk, heavy.MIN_DISK_GB))
+    print()
+    print("\n".join(turn()))
+    print()
+    top = programs()
+    print("top programs by true memory, compressed included (your own processes only)")
+    for used, count, name in top[:TOP]:
+        print("  %8s  %s%s" % (heavy.size(used), name, " (%d processes)" % count if count > 1 else ""))
+    if not top:
+        print("  " + UNREAD)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

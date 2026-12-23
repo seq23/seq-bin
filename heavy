@@ -8,8 +8,9 @@ compressed memory in a minute, beside two tsc runs, two vitest runs and an npm i
   ~/bin/heavy --check           can this Mac watch memory? (the command guard asks before refusing)
 
 Its turn: one heavy command across every session. It uses mac-window's slot records, so launchd heavy
-jobs count too, and a heavy command holds both slots. It also waits while free memory is under 25% or
-free disk is under 2 GB. Waiters go in the order they arrived; a dead holder is stepped over.
+jobs count too, and a heavy command holds both slots. A scheduled job that has held its slot for over
+10 minutes (night jobs run for hours) no longer holds the line: one command may then run beside it,
+never beside two. It also waits while free memory is under 25% or free disk is under 2 GB. Waiters go in the order they arrived; a dead holder is stepped over.
 
 Its limit: the physical footprint (compressed memory included, which rss leaves out) of the command and
 everything it starts. Over 3 GB the whole tree is killed. Nothing outside the tree is ever signalled.
@@ -41,6 +42,7 @@ MIN_FREE_PCT = 25
 MIN_DISK_GB = 2.0
 SLOTS = 2                # mac-window's MAX_HEAVY: a heavy command takes them all, so nothing heavy runs beside it
 MINE = "heavy-cmd."      # our slot records; every other record belongs to mac-window and is never touched
+JOB_SECS = 600           # a scheduled job gets the Mac to itself this long; after that one command runs beside it
 STALE_TICKET = 30        # a waiter that has not polled for this long (stopped, Ctrl-Z) no longer blocks the line
 
 libc = ctypes.CDLL(None, use_errno=True)
@@ -350,8 +352,14 @@ def take_turn(argv, queue):
                                 remove(path)
                             elif time.time() - os.path.getmtime(path) < STALE_TICKET:
                                 ahead += 1
-                        if held:
-                            name, rec = sorted(held.items())[0]
+                        ours = [(n, r) for n, r in sorted(held.items()) if n.startswith(MINE)]
+                        jobs = [(n, r) for n, r in sorted(held.items()) if not n.startswith(MINE)]
+                        used = sum(int(r.get("slots") or 1) for _, r in jobs)
+                        # Night jobs hold a slot for hours. Waiting that out would stall every session.
+                        young = [(n, r) for n, r in jobs if time.time() - (r.get("since") or time.time()) < num("HEAVY_JOB_SECS", JOB_SECS)]
+                        blocking = ours or young or (jobs if used >= SLOTS else [])
+                        if blocking:
+                            name, rec = blocking[0]
                             why = ("%s has had the turn for %s (pid %s)"
                                    % ('"%s"' % rec["cmd"] if rec.get("cmd") else "the scheduled job " + name,
                                       age(rec.get("since")), rec.get("pid")))
@@ -360,7 +368,10 @@ def take_turn(argv, queue):
                         else:
                             why = short_of()
                         if why is None:
-                            write(record, dict(mine, slots=SLOTS, since=time.time()))
+                            if jobs:
+                                name, rec = jobs[0]
+                                say("the scheduled job %s has run for %s; starting beside it" % (name, age(rec.get("since"))))
+                            write(record, dict(mine, slots=SLOTS - used, since=time.time()))
                 except BlockingIOError:
                     why = "the queue lock is held by another process"
                 except OSError as e:

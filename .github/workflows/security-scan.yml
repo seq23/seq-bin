@@ -6,12 +6,14 @@
 # line and the KIND of key only.
 # Real findings exit non-zero with a named stop, so the run is red until someone looks. A scan that read nothing is red too.
 #   NAMED STOP [TRAPS_FOUND] / [ALERTS_FOUND] / [SITE_FINDINGS]  a real finding
-#   NAMED STOP [ALERTS_UNREAD]   the token cannot read alerts: add the secret SECURITY_SCAN_TOKEN (read-only, see docs below)
+#   NAMED STOP [ALERTS_UNREAD]   a token is set but cannot read alerts: fix the secret SECURITY_SCAN_TOKEN (read-only, see docs below)
+#   alerts: NOT READ (no token)  exit 4, no SECURITY_SCAN_TOKEN: written in the summary as unknown (never a pass); the job is NOT
+#                                red for it (a missing token is not a finding), the other scans still gate
 #   NAMED STOP [READ_NOTHING] / [BELOW_FLOOR]  the scan saw nothing or too little, so it is not clean
 # SECURITY_SCAN_TOKEN (optional, added by her): a fine-grained token on seq23, read-only on all repositories, with
 # Metadata, Administration, Security events, Dependabot alerts and Secret scanning alerts. Without it the job uses the
 # built-in GITHUB_TOKEN, which can clone public repos but cannot read other repos' alerts, so github-alerts says
-# ALERTS_UNREAD (never a silent pass).
+# "alerts: NOT READ (no token)" (exit 4, never a silent pass, not a red job).
 name: security-scan
 on:
   schedule:
@@ -80,7 +82,8 @@ jobs:
           out="$RUNNER_TEMP/report"
           {
             echo "## Weekly security scan (counts only: this repo is public, so no repo, path or site is named here; run the scripts locally with --detail for the list)"
-            echo "trap-scan exit ${{ steps.scan.outputs.traps }}, github-alerts exit ${{ steps.scan.outputs.alerts }}, site-probe exit ${{ steps.scan.outputs.site }}, self-test exit ${{ steps.scan.outputs.selftest }} (0 clean, 1 findings, 3 not read)"
+            echo "trap-scan exit ${{ steps.scan.outputs.traps }}, github-alerts exit ${{ steps.scan.outputs.alerts }}, site-probe exit ${{ steps.scan.outputs.site }}, self-test exit ${{ steps.scan.outputs.selftest }} (0 clean, 1 findings, 3 not read, 4 NOT READ: no token)"
+            if [ "${{ steps.scan.outputs.alerts }}" = "4" ]; then echo; echo "**alerts: NOT READ (no token).** GitHub's alerts were not looked at this week: unknown, not clean. The other scans still gate."; fi
             for f in traps alerts site self-test; do echo; echo "### $f"; echo '```'; tail -n 80 "$out/$f.txt" 2>/dev/null || echo "(not run)"; echo '```'; done
           } >>"$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
@@ -94,7 +97,7 @@ jobs:
         run: |
           bad=0
           case "${{ steps.scan.outputs.traps }}" in 0) ;; 1) echo "NAMED STOP [TRAPS_FOUND] trap-scan has hits, see the summary"; bad=1 ;; *) echo "NAMED STOP [TRAPS_UNREAD] trap-scan read nothing or too little (exit ${{ steps.scan.outputs.traps }})"; bad=1 ;; esac
-          case "${{ steps.scan.outputs.alerts }}" in 0) ;; 1) echo "NAMED STOP [ALERTS_FOUND] github-alerts has findings, see the summary"; bad=1 ;; *) echo "NAMED STOP [ALERTS_UNREAD] github-alerts could not read every feature: add the SECURITY_SCAN_TOKEN secret (exit ${{ steps.scan.outputs.alerts }})"; bad=1 ;; esac
+          case "${{ steps.scan.outputs.alerts }}" in 0) ;; 4) echo "NOTE alerts: NOT READ (no token): github-alerts read nothing, so GitHub's alerts are unknown this week; the job is not red for it, the other scans still gate" ;; 1) echo "NAMED STOP [ALERTS_FOUND] github-alerts has findings, see the summary"; bad=1 ;; *) echo "NAMED STOP [ALERTS_UNREAD] github-alerts could not read every feature: add the SECURITY_SCAN_TOKEN secret (exit ${{ steps.scan.outputs.alerts }})"; bad=1 ;; esac
           case "${{ steps.scan.outputs.site }}" in 0) ;; 1) echo "NAMED STOP [SITE_FINDINGS] site-probe has failures, see the summary"; bad=1 ;; *) echo "NAMED STOP [SITE_UNREAD] site-probe could not read the site (exit ${{ steps.scan.outputs.site }})"; bad=1 ;; esac
           case "${{ steps.scan.outputs.selftest }}" in 0) ;; *) echo "NAMED STOP [SELF_TEST_FAILED] the scan's own test failed, so its result cannot be trusted"; bad=1 ;; esac
           exit "$bad"

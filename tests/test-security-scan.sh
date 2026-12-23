@@ -11,7 +11,7 @@
 # are caught; a single-page app that answers 200 to everything is NOT flagged; a closed port is exit 3.
 set -u
 # The scripts print counts only in CI, so the checks below that read each finding run locally-shaped (--detail); the CI-mode section sets CI itself.
-unset CI GITHUB_ACTIONS
+unset CI GITHUB_ACTIONS GH_TOKEN GITHUB_TOKEN
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TS="$ROOT/security-scan/trap-scan.sh"; GA="$ROOT/security-scan/github-alerts.sh"; SP="$ROOT/security-scan/site-probe.sh"
 T=$(mktemp -d); SRV1=""; SRV2=""
@@ -140,6 +140,23 @@ hasnt "$T/g2" "$SECRETVAL" "the alert's secret value is never printed"
 GA_FAKE_DIR="$F" bash "$GA" --detail --repo r-unread --min-repos 1 >"$T/g3" 2>&1; rc=$?
 code $rc 3 "a feature the token cannot read is exit 3"; has "$T/g3" 'NAMED STOP \[ALERTS_UNREAD\]' "...and names ALERTS_UNREAD"
 has "$T/g3" 'secret-scanning UNREAD' "...and says which feature was not read"
+# no token: the built-in Actions token (ghs_...) reads no other repo's alerts, so the answer is "NOT READ", never a pass, never red
+FAKETOK="ghs_FAKE$(printf 'z%.0s' $(seq 1 20))"
+GH_TOKEN="$FAKETOK" GA_FAKE_DIR="$F" bash "$GA" --repo r-ok --min-repos 1 >"$T/g3a" 2>&1; rc=$?
+code $rc 4 "only the built-in Actions token is exit 4, not 0 and not 3"
+has "$T/g3a" '^alerts: NOT READ \(no token\)$' "...and the cell says alerts: NOT READ (no token)"
+has "$T/g3a" 'NAMED STOP \[ALERTS_NOT_READ\]' "...and names ALERTS_NOT_READ"
+hasnt "$T/g3a" 'repos read|clean result' "...and reports no repo count that could be read as a pass"
+hasnt "$T/g3a" "$FAKETOK" "...and never prints the token"
+GITHUB_TOKEN="$FAKETOK" GA_FAKE_DIR="$F" bash "$GA" --repo r-ok --min-repos 1 >"$T/g3b" 2>&1; rc=$?
+code $rc 4 "the built-in token in GITHUB_TOKEN is exit 4 too"
+GH_TOKEN="github_pat_FAKE" GA_FAKE_DIR="$F" bash "$GA" --repo r-ok --min-repos 1 >"$T/g3c" 2>&1; rc=$?
+code $rc 0 "a real token (not ghs_) reads as before: exit 0 on a clean repo"
+GH_TOKEN="github_pat_FAKE" GA_FAKE_DIR="$F" bash "$GA" --detail --repo r-unread --min-repos 1 >"$T/g3d" 2>&1; rc=$?
+code $rc 3 "a real token that cannot read a feature is still red (exit 3)"
+WF="$ROOT/.github/workflows/security-scan.yml"
+has "$WF" '4\) echo "NOTE alerts: NOT READ \(no token\)' "the workflow's gate does not fail on exit 4 and says NOT READ"
+has "$WF" '"\*\*alerts: NOT READ \(no token\)\.\*\*' "the summary carries the NOT READ cell for exit 4"
 printf '' >"$F/repos.tsv"
 GA_FAKE_DIR="$F" bash "$GA" --detail --min-repos 1 >"$T/g4" 2>&1; rc=$?
 code $rc 3 "no repo listed is exit 3, never clean"; has "$T/g4" 'NAMED STOP \[NO_REPO_LIST\]' "...and names NO_REPO_LIST"

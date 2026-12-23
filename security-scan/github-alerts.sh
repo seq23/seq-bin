@@ -4,7 +4,7 @@
 # A feature that is OFF is a finding, never a silent skip. A read that failed is UNREAD, never "clean".
 # It never enables anything (turning a setting on is her yes) and never prints an alert's secret value:
 # only the alert type, the file path and counts come out of the responses.
-# Exit 0 nothing found, 1 findings (an OFF feature or an open alert), 3 read nothing or a read failed.
+# Exit 0 nothing found, 1 findings (an OFF feature or an open alert), 3 read nothing or a read failed, 4 NOT READ (no token: only the built-in Actions token is set; never a pass).
 # Usage: github-alerts.sh [--owner seq23] [--repo NAME] [--public-only] [--min-repos N] [--detail]
 # Default output is COUNTS per kind only: this repo is public, so a CI summary naming a repo would be a map for attackers.
 # --detail prints each finding (repo, alert type, path) and is refused when CI=true or GITHUB_ACTIONS=true (exit 3).
@@ -22,6 +22,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ "$detail" -eq 1 ] && { [ "${CI:-}" = "true" ] || [ "${GITHUB_ACTIONS:-}" = "true" ]; }; then echo "NAMED STOP [DETAIL_REFUSED_IN_CI] github-alerts: --detail names repos and this repo is public, so it never runs in CI"; exit 3; fi
+# No token (the built-in Actions token, ghs_..., can never read other repos' alerts): say so as a "not read" cell and exit 4.
+# Exit 4 is never a pass and never a finding: the weekly job does not turn red for it, the other scans still gate.
+case "${GH_TOKEN:-${GITHUB_TOKEN:-}}" in
+  ghs_*) echo "alerts: NOT READ (no token)"; echo "NAMED STOP [ALERTS_NOT_READ] github-alerts: only the built-in Actions token is set, which cannot read other repos' alerts, so nothing was read; this is unknown, not clean (add SECURITY_SCAN_TOKEN to read them)"; exit 4 ;;
+esac
 command -v jq >/dev/null || { echo "NAMED STOP [NO_JQ] github-alerts: jq is not installed"; exit 3; }
 
 # repo list: "name<TAB>visibility"

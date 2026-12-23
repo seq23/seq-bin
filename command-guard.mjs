@@ -19,6 +19,9 @@
 //                    `Patch or rebuild:` line naming that fix (her ruling 23 Nov 2026: asked when the PR opens,
 //                    not at merge; land's own check, run by ~/bin/pr-patch-check). Could not judge: let through.
 //
+// A command that passes all of these is then asked one more thing by heavy-guard.mjs: a heavy local command
+// (tests, typecheck, install, full build) must run through ~/bin/heavy. That rule is about memory, not damage.
+//
 // These are hard safety stops, so they are code (CLAUDE.md: "code handles structure and hard safety stops").
 // The hook runs only on an agent's own commands: the repos' scripts (land, deploy scripts, installers) run
 // these commands inside themselves and are not seen. She can always run a refused command in her own
@@ -309,7 +312,15 @@ async function main() {
   if (!line) return;
   let why = null;
   try { why = verdict(line, { cwd: input.cwd || process.cwd() }); } catch (e) { console.error(`command-guard: could not judge the command (${e.message}); let through`); return; }
-  if (!why) return;
+  if (!why) {
+    // Not dangerous. Is it heavy? (heavy-guard.mjs: loaded only now, and any fault there lets the command run.)
+    try {
+      const { heavyGate } = await import("./heavy-guard.mjs");
+      const answer = heavyGate(line, { cwd: input.cwd || process.cwd() });
+      if (answer) process.stdout.write(JSON.stringify(answer));
+    } catch (e) { console.error(`command-guard: could not check whether the command is heavy (${e.message}); let through`); }
+    return;
+  }
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: why } }));
 }
 

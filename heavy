@@ -1,0 +1,548 @@
+#!/usr/bin/python3
+"""heavy <command...> — run one heavy command at a time on this Mac, with a real memory limit.
+
+Her Mac has 8 GB and many agents work on it at once (22 Dec 2026: one node test grew to 108 GB of
+compressed memory in a minute, beside two tsc runs, two vitest runs and an npm install).
+
+  ~/bin/heavy npm test          waits for its turn, runs it, passes input, output and exit code through
+  ~/bin/heavy --check           can this Mac watch memory? (the command guard asks before refusing)
+
+Its turn: one heavy command across every session. It uses mac-window's slot records, so launchd heavy
+jobs count too, and a heavy command holds both slots. It also waits while free memory is under 25% or
+free disk is under 2 GB. Waiters go in the order they arrived; a dead holder is stepped over.
+
+Its limit: the physical footprint (compressed memory included, which rss leaves out) of the command and
+everything it starts. Over 3 GB the whole tree is killed. Nothing outside the tree is ever signalled.
+
+Named stops (each says so on stderr; any other exit code is the command's own):
+  75  HEAVY_WAITED_TOO_LONG   no turn within 30 minutes (HEAVY_WAIT_SECS)
+  79  HEAVY_OVER_MEMORY       the tree passed the limit and was killed
+  78  HEAVY_CANNOT_WATCH      --check only: memory cannot be measured here
+ 126 / 127                    the command cannot be run / does not exist
+
+Inside another heavy command it runs straight through (the outer one watches it). After the command ends,
+anything it left behind in its own process group is stopped; a process that must outlive it has to start
+its own session (setsid), as land-after does. When the queue cannot be written (the Codex sandbox) it
+says so and runs without a turn, still watching memory.
+"""
+import contextlib
+import ctypes
+import fcntl
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+LIMIT_MB = 3072          # a caller may lower it (HEAVY_LIMIT_MB), never raise it
+MIN_FREE_PCT = 25
+MIN_DISK_GB = 2.0
+SLOTS = 2                # mac-window's MAX_HEAVY: a heavy command takes them all, so nothing heavy runs beside it
+MINE = "heavy-cmd."      # our slot records; every other record belongs to mac-window and is never touched
+STALE_TICKET = 30        # a waiter that has not polled for this long (stopped, Ctrl-Z) no longer blocks the line
+
+libc = ctypes.CDLL(None, use_errno=True)
+
+
+def num(name, default):
+    try:
+        return float(os.environ[name])
+    except (KeyError, ValueError):
+        return default
+
+
+def say(line):
+    try:
+        print("heavy: " + line, file=sys.stderr, flush=True)
+    except OSError:
+        pass
+
+
+# ─── processes (libproc) ────────────────────────────────────────────────────
+def footprint(pid):
+    """Physical footprint in bytes, compressed memory included; None when it cannot be read."""
+    buf = (ctypes.c_uint64 * 40)()
+    if libc.proc_pid_rusage(int(pid), 2, ctypes.byref(buf)) != 0:   # RUSAGE_INFO_V2
+        return None
+    return buf[9]                                                    # ri_phys_footprint
+
+
+def info(pid):
+    """(parent pid, process group, start second, is a zombie) or None."""
+    buf = (ctypes.c_ubyte * 136)()                                   # struct proc_bsdinfo
+    if libc.proc_pidinfo(int(pid), 3, ctypes.c_uint64(0), ctypes.byref(buf), 136) != 136:
+        return None
+    raw = bytes(buf)
+    u32 = lambda at: int.from_bytes(raw[at:at + 4], sys.byteorder)
+    return u32(16), u32(100), int.from_bytes(raw[120:128], sys.byteorder), u32(4) == 5
+
+
+def children(pid):
+    buf = (ctypes.c_int * 2048)()
+    n = libc.proc_listchildpids(int(pid), buf, ctypes.sizeof(buf))   # returns a count
+    return [p for p in buf[:max(n, 0)] if p > 0]
+
+
+def group(pgid):
+    buf = (ctypes.c_int * 2048)()
+    n = libc.proc_listpids(2, int(pgid), buf, ctypes.sizeof(buf))    # PROC_PGRP_ONLY; returns bytes
+    return [p for p in buf[:max(n, 0) // 4] if p > 0]
+
+
+def ancestors():
+    seen, pid = set(), os.getppid()
+    while pid > 1 and pid not in seen:
+        seen.add(pid)
+        i = info(pid)
+        if not i:
+            break
+        pid = i[0]
+    return seen
+
+
+class Tree:
+    """The command and everything it started. A process seen once stays in it, so one whose parent died
+    (and was handed to launchd) is still counted and still stopped."""
+
+    def __init__(self, root, own_group):
+        self.root, self.own_group, self.seen = root, own_group, {}
+
+    def pids(self):
+        todo = [self.root]
+        todo += [p for p, start in self.seen.items() if (info(p) or (0, 0, None))[2] == start]
+        if self.own_group:
+            todo += group(self.root)
+        found = set()
+        while todo:
+            pid = todo.pop()
+            if pid in found or pid <= 1 or pid == os.getpid():
+                continue
+            i = info(pid)
+            if not i or i[3]:
+                continue
+            found.add(pid)
+            self.seen[pid] = i[2]
+            todo += children(pid)
+        return found
+
+    def send(self, sig, pids=None):
+        for pid in self.pids() if pids is None else pids:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+
+    def kill(self):
+        for _ in range(3):              # freeze first, so nothing grows or forks while the rest is found
+            self.send(signal.SIGSTOP)
+        self.send(signal.SIGKILL)
+
+    def stop(self, grace):
+        """TERM, then KILL whatever is still there after `grace` seconds. Returns how many there were."""
+        left = self.pids()
+        if not left:
+            return 0
+        self.send(signal.SIGTERM, left)
+        end = time.time() + grace
+        while time.time() < end and self.pids():
+            time.sleep(0.05)
+        self.kill()
+        return len(left)
+
+
+# ─── the queue (mac-window's slot records) ──────────────────────────────────
+def base_dir():
+    return os.environ.get("MAC_WINDOW_STATE") or os.path.expanduser("~/.local/state/mac-window")
+
+
+def started_text(sec):
+    """The start time as `ps -o lstart=` prints it, which is what mac-window compares (ps itself is not
+    allowed inside the Codex sandbox)."""
+    return time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(sec))
+
+
+def alive(rec):
+    """True unless that process is gone or its PID now belongs to another one. In doubt: alive."""
+    try:
+        pid = int(rec["pid"])
+        os.kill(pid, 0)
+    except PermissionError:
+        pass
+    except (KeyError, TypeError, ValueError, OSError):
+        return False
+    i = info(pid)
+    if not i:
+        return True
+    if i[3]:
+        return False
+    start = str(rec.get("start") or "")
+    if not start or start == started_text(i[2]):
+        return True
+    for fmt in ("%a %b %d %H:%M:%S %Y", "%a %d %b %H:%M:%S %Y"):
+        try:
+            return abs(time.mktime(time.strptime(start, fmt)) - i[2]) <= 1
+        except ValueError:
+            pass
+    return True
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            rec = json.load(f)
+        return rec if isinstance(rec, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write(path, rec):
+    tmp = os.path.join(base_dir(), ".tmp.%d" % os.getpid())
+    with open(tmp, "w") as f:
+        json.dump(rec, f)
+    os.replace(tmp, path)
+
+
+def remove(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def holders():
+    """{name: record} of the live slot holders. Our own dead records are removed; mac-window's are left for
+    mac-window, which starts a cut-off job again from them."""
+    d, live = os.path.join(base_dir(), "heavy"), {}
+    try:
+        names = os.listdir(d)
+    except FileNotFoundError:
+        return live
+    for name in names:
+        rec = read(os.path.join(d, name))
+        if rec and alive(rec):
+            if not rec.get("since"):            # mac-window's records carry no time of their own
+                with contextlib.suppress(OSError):
+                    rec["since"] = os.path.getmtime(os.path.join(d, name))
+            live[name] = rec
+        elif name.startswith(MINE):
+            remove(os.path.join(d, name))
+    return live
+
+
+@contextlib.contextmanager
+def lock(wait=10):
+    """mac-window's own lock, taken without blocking for ever."""
+    fd = os.open(os.path.join(base_dir(), "heavy.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        end = time.time() + wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.time() >= end:
+                    raise
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
+def describe(argv):
+    text = " ".join(argv)
+    text = re.sub(r"(?i)([A-Za-z_-]*(?:token|key|secret|passw(?:or)?d)[A-Za-z_-]*[= ])\S+", r"\1***", text)
+    text = " ".join(text.split())
+    return text if len(text) <= 70 else text[:67] + "..."
+
+
+def age(since):
+    s = max(0, int(time.time() - (since or time.time())))
+    return "%ds" % s if s < 90 else "%dm" % (s // 60)
+
+
+def free_pct():
+    """macOS's own free-memory percentage, or None."""
+    fake = os.environ.get("HEAVY_FREE_PCT_FILE")
+    try:
+        if fake:
+            with open(fake) as f:
+                return int(f.read().strip())
+        value, size = ctypes.c_int(), ctypes.c_size_t(4)
+        if libc.sysctlbyname(b"kern.memorystatus_level", ctypes.byref(value), ctypes.byref(size), None, ctypes.c_size_t(0)) == 0:
+            return value.value
+        out = subprocess.run(["/usr/bin/memory_pressure", "-Q"], capture_output=True, text=True, timeout=10).stdout
+        return int(out.rsplit("free percentage:", 1)[1].strip().rstrip("%"))
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
+def free_disk_gb():
+    path = os.environ.get("HEAVY_DISK_PATH") or os.path.expanduser("~")
+    try:
+        s = os.statvfs(path)
+    except OSError:
+        return None
+    return s.f_bavail * s.f_frsize / 1024 ** 3
+
+
+def size(n):
+    return "%.1f GB" % (n / 1024 ** 3) if n >= 1024 ** 3 else "%d MB" % (n // 1024 ** 2)
+
+
+def short_of():
+    """Why the Mac has no room to start something heavy, or None. A reading that fails is not room."""
+    pct = free_pct()
+    if pct is None:
+        return "free memory cannot be read"
+    if pct < MIN_FREE_PCT:
+        return "only %d%% of memory is free (needs %d%%)" % (pct, MIN_FREE_PCT)
+    gb = free_disk_gb()
+    if gb is None:
+        return "free disk space cannot be read"
+    if gb < MIN_DISK_GB:
+        return "only %.1f GB of disk is free (needs %.0f GB)" % (gb, MIN_DISK_GB)
+    return None
+
+
+def take_turn(argv, queue):
+    """Block until this command may start. With `queue`, returns the slot record it now holds; without,
+    only waits for memory and disk. None when the queue cannot be written."""
+    limit = num("HEAVY_WAIT_SECS", 1800)
+    poll = min(max(num("HEAVY_POLL_SECS", 1), 0.05), 5)
+    start, told, ticket = time.time(), 0.0, None
+    record = os.path.join(base_dir(), "heavy", "%s%d" % (MINE, os.getpid()))
+    mine = {"pid": os.getpid(), "start": started_text((info(os.getpid()) or (0, 0, time.time()))[2]),
+            "cmd": describe(argv), "cwd": os.path.basename(os.getcwd() if os.path.isdir(".") else "")}
+    line_dir = os.path.join(base_dir(), "heavy-queue")
+    try:
+        if queue:
+            try:
+                os.makedirs(os.path.join(base_dir(), "heavy"), exist_ok=True)
+                os.makedirs(line_dir, exist_ok=True)
+                ticket = os.path.join(line_dir, "%020d-%d" % (time.time_ns(), os.getpid()))
+                write(ticket, dict(mine, since=time.time()))
+                with lock():
+                    pass
+            except BlockingIOError:
+                pass
+            except OSError as e:
+                say("cannot write the turn queue (%s); running without waiting for a turn, memory still watched" % e.strerror)
+                queue, ticket = False, None
+        while True:
+            why = None
+            if queue:
+                try:
+                    with lock():
+                        if os.path.exists(ticket):
+                            os.utime(ticket)
+                        else:
+                            write(ticket, dict(mine, since=start))
+                        held = holders()
+                        ahead = 0
+                        for name in sorted(os.listdir(line_dir)):
+                            path = os.path.join(line_dir, name)
+                            if path == ticket:
+                                break
+                            rec = read(path)
+                            if not rec or not alive(rec):
+                                remove(path)
+                            elif time.time() - os.path.getmtime(path) < STALE_TICKET:
+                                ahead += 1
+                        if held:
+                            name, rec = sorted(held.items())[0]
+                            why = ("%s has had the turn for %s (pid %s)"
+                                   % ('"%s"' % rec["cmd"] if rec.get("cmd") else "the scheduled job " + name,
+                                      age(rec.get("since")), rec.get("pid")))
+                        elif ahead:
+                            why = "%d other heavy command(s) asked first" % ahead
+                        else:
+                            why = short_of()
+                        if why is None:
+                            write(record, dict(mine, slots=SLOTS, since=time.time()))
+                except BlockingIOError:
+                    why = "the queue lock is held by another process"
+                except OSError as e:
+                    say("cannot write the turn queue (%s); running without waiting for a turn, memory still watched" % e.strerror)
+                    queue = False
+                    continue
+            else:
+                why = short_of()
+            if why is None:
+                if told:
+                    say("your turn after %s; starting" % age(start))
+                return record if queue else None
+            if time.time() - start >= limit:
+                say("NAMED STOP [HEAVY_WAITED_TOO_LONG] \"%s\" did not start: after %s, %s. Nothing ran. "
+                    "See who holds the turn with ~/bin/mac-memory, then run it again."
+                    % (describe(argv), age(start), why))
+                sys.exit(75)
+            if not told or time.time() - told >= 300:
+                say("waiting: %s. It starts by itself (gives up after %s). If your tool stops sooner, run it in the background."
+                    % (why, "%d min" % (limit // 60) if limit >= 120 else "%ds" % limit))
+                told = time.time()
+            time.sleep(poll)
+    finally:
+        if ticket:
+            remove(ticket)
+
+
+# ─── running it ─────────────────────────────────────────────────────────────
+def start_reaper():
+    """A helper that outlives a killed wrapper (kill -9, a closed session) and stops the command's tree.
+    Returns (pid, pipe to it); it exits at once when the wrapper says "done"."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid:
+        os.close(r)
+        return pid, w
+    try:
+        os.setsid()
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):            # never hold the caller's pipes open
+            os.dup2(null, fd)
+        os.closerange(3, r)
+        os.closerange(r + 1, 256)
+        data = b""
+        while True:
+            chunk = os.read(r, 4096)
+            if not chunk:
+                break
+            data += chunk
+        words = data.split()
+        if words and words[-1] != b"done":
+            root, start, own = int(words[0]), int(words[1]), words[2] == b"1"
+            now = info(root)
+            if own or (now and now[2] == start):
+                Tree(root, own).stop(2)
+    finally:
+        os._exit(0)
+
+
+def run(argv, record, scheduled):
+    """Run argv, watching its tree. Returns the exit code (negative: died of that signal)."""
+    limit = min(num("HEAVY_LIMIT_MB", LIMIT_MB), LIMIT_MB) * 1024 ** 2
+    sample = min(max(num("HEAVY_SAMPLE_SECS", 0.25), 0.05), 1.0)
+    # Its own process group lets a whole tree be found and stopped. Not on a terminal (it must keep reading
+    # the keyboard) and not inside a mac-window job (its 06:55 stop signals one group).
+    own = not scheduled and not os.isatty(0)
+    env = dict(os.environ, HEAVY_HELD=str(os.getpid())) if record else dict(os.environ)
+    got = []
+    reaper, pipe = start_reaper()
+
+    def told(sig, _):
+        got.append(sig)
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, told)
+    try:
+        try:
+            child = subprocess.Popen(argv, env=env, close_fds=False, preexec_fn=os.setpgrp if own else None)
+        except FileNotFoundError:
+            say("command not found: %s (give the program and its arguments, not one quoted string)" % argv[0])
+            return 127
+        except OSError as e:
+            say("cannot run %s: %s" % (argv[0], e.strerror))
+            return 126
+        tree = Tree(child.pid, own)
+        os.write(pipe, ("%d %d %d\n" % (child.pid, (info(child.pid) or (0, 0, 0))[2], own)).encode())
+        sent, deadline, readable, blind = 0, None, False, 0
+        while child.poll() is None:
+            sizes = [footprint(p) for p in tree.pids()]
+            total = sum(s for s in sizes if s)
+            readable = readable or any(s is not None for s in sizes)
+            blind = 0 if readable or not sizes else blind + 1
+            if blind == 4:
+                say("cannot measure this command's memory here; it is running without a limit")
+            if total > limit:
+                tree.kill()
+                child.wait()
+                say("NAMED STOP [HEAVY_OVER_MEMORY] killed \"%s\": it and what it started held %s (limit %s). "
+                    "Running it again unchanged will be stopped again: run a smaller piece (one test file) or find what keeps growing."
+                    % (describe(argv), size(total), size(limit)))
+                return 79
+            if len(got) > sent:
+                sig, sent = got[sent], sent + 1
+                if sent > 1:
+                    tree.kill()
+                # A terminal already sends Ctrl-C to the whole group, so only an unshared group is told twice.
+                elif own or sig not in (signal.SIGINT, signal.SIGQUIT):
+                    tree.send(sig)
+                deadline = deadline or time.time() + num("HEAVY_GRACE_SECS", 10)
+            if deadline and time.time() >= deadline:
+                tree.kill()
+            try:
+                child.wait(timeout=sample)
+            except subprocess.TimeoutExpired:
+                pass
+        if own or got:
+            left = tree.stop(min(num("HEAVY_GRACE_SECS", 10), 2))
+            if left:
+                say("stopped %d process(es) the command left running" % left)
+        return child.returncode
+    finally:
+        try:
+            os.write(pipe, b"done\n")
+            os.close(pipe)
+            os.waitpid(reaper, 0)
+        except OSError:
+            pass
+
+
+def main(argv):
+    if argv[:1] == ["--check"]:
+        if footprint(os.getpid()) is None or info(os.getpid()) is None:
+            say("NAMED STOP [HEAVY_CANNOT_WATCH] memory cannot be measured here")
+            return 78
+        print("heavy: ok")
+        return 0
+    if argv[:1] in (["-h"], ["--help"]) or not argv or argv == ["--"]:
+        print(__doc__.strip())
+        return 0 if argv[:1] in (["-h"], ["--help"]) else 2
+    if argv[0] == "--":
+        argv = argv[1:]
+
+    above = ancestors()
+    try:
+        held = holders() if os.path.isdir(base_dir()) else {}
+    except OSError:
+        held = {}
+    ours = {int(r["pid"]) for n, r in held.items() if n.startswith(MINE)}
+    scheduled = any(int(r["pid"]) in above for n, r in held.items() if not n.startswith(MINE))
+    if ours & above:                       # heavy inside heavy: the outer one holds the turn and watches
+        try:
+            os.execvp(argv[0], argv)
+        except FileNotFoundError:
+            say("command not found: %s" % argv[0])
+            return 127
+        except OSError as e:
+            say("cannot run %s: %s" % (argv[0], e.strerror))
+            return 126
+
+    def stop_waiting(sig, _):
+        raise SystemExit(128 + sig)
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, stop_waiting)
+    # No turn needed under a holder we cannot exec under: a mac-window job (it holds the slot), or a process
+    # an outer heavy command detached (queueing behind its own parent would wait for ever).
+    inherited = os.environ.get("HEAVY_HELD", "")
+    queue = not scheduled and not (inherited.isdigit() and int(inherited) in ours)
+    record = take_turn(argv, queue)
+    try:
+        return run(argv, record, scheduled)
+    finally:
+        if record:
+            remove(record)
+
+
+if __name__ == "__main__":
+    code = main(sys.argv[1:])
+    if code < 0:
+        signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+        code = 128 - code
+    sys.exit(code)

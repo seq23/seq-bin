@@ -25,10 +25,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  validate:
+  # 23 Dec 2026: the one `validate` job reached its 20 min ceiling (17 to 21 min of tests) and GitHub cancelled
+  # it mid-step, which reads as red. It is now parallel parts; `validate` (at the end) is red unless every
+  # part passed. tests/test-validate-parts.py holds that every test file is run by exactly one part.
+  # land's gates (about 6 min)
+  validate-gates:
     runs-on: ubuntu-latest
-    # 20 Nov 2026: the ship-ready-baseline fixtures (a real browser, 16 sites) took the lane past 10 min.
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -42,24 +45,57 @@ jobs:
           shellcheck --version
           bash --version | head -1
 
-      - name: CI here must stay validation-only
-        run: ./tests/validation-only.sh
+      # 20 Nov 2026 (rows 6c, 6e, 20): land refuses a PR that changes what people see without a fresh
+      # reviewer's Ship-ready PASS (Launch-ready for something new; a red ship-ready-baseline check),
+      # and one that patches a function fixed in the last 30 days without "Patch or rebuild:".
+      - name: land's gates refuse what they should (ship-ready, launch-ready, baseline, patch history)
+        run: ./tests/test-land-gates.sh
 
-      - name: Rule 0 — the lint must hard-fail when it examines nothing
-        run: ./tests/test-rule-zero.sh
+  # her checkout and land-after (about 6 min)
+  validate-flow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Lint every shell script (shellcheck + bash -n)
-        run: ./tests/lint-shell.sh
-      - name: launchd jobs install at Central times
-        run: ./tests/test-launchd-central.sh
+      - name: Ensure shellcheck is present
+        run: |
+          set -euo pipefail
+          if ! command -v shellcheck >/dev/null 2>&1 || ! command -v zsh >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck zsh
+          fi
+          shellcheck --version
+          bash --version | head -1
 
-      - name: tz-watch keeps launchd on Central times when the Mac changes zone
-        run: ./tests/test-tz-watch.sh
+      # 26 Sep 2026: land aborted a sync in her dirty checkout AFTER merging (lgcv #159), merged on an
+      # empty head after a 401 (how-we-know #130), and refused a green PR on a TLS timeout (horse #35).
+      # Drives the whole of land against a fake gh and a real git origin.
+      - name: land must leave her checkout alone and never read could-not-check as an answer
+        run: ./tests/test-land-flow.sh
 
-      # 27 Nov 2026, her "Try one site only": Search for Agents on one zone, and a money guard that
-      # switches it off at 80% of the free AI Search allowance or after two days unable to read it.
-      - name: agent-search changes one zone only and its money guard never says "under" when it could not read
-        run: ./tests/test-agent-search.sh
+      # 22 Nov 2026 (her words: "Hand waiting to a script, not an agent"): land-after lands a PASSed PR
+      # detached and writes the result to the task sheet. Refuses no-PASS / twice / bad slugs; never PASS
+      # on an unread answer or a land that merged nothing; cleanup only done/ and logs/ past 14 days.
+      - name: land-after lands detached, refuses what it should, never reads could-not-check as PASS
+        run: ./land-after --self-test
+
+  # the other land, gate and proof tests
+  validate-land:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure shellcheck is present
+        run: |
+          set -euo pipefail
+          if ! command -v shellcheck >/dev/null 2>&1 || ! command -v zsh >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck zsh
+          fi
+          shellcheck --version
+          bash --version | head -1
 
       # Two workflows on one push to main (west-peek-os, 21 Sep 2026): land must watch the
       # gate run, never the journeys. Evals the pick_run block out of land against a fixture.
@@ -70,24 +106,32 @@ jobs:
       # land must wait for the run of its own merge commit before falling back to main's newest.
       - name: land must watch its own merge commit's run
         run: ./tests/test-land-merge-run.sh
+
       # 22 Nov 2026: land ships on the PR's green run only when the merge is byte-for-byte the tested tree.
       - name: land skips main's re-run only for the exact same code
         run: ./tests/test-land-same-tree.sh
+
       # 22 Nov 2026, west-peek-os #584: "main is green", then DEPLOY_RUN_NOT_FOUND, while CI was still queued.
       - name: land waits for main's CI before looking for the run CI triggers
         run: ./tests/test-land-gate-wait.sh
+
       # 22 Nov 2026: two overlapping local deploys filled the disk and both STOPPED over no error.
       - name: land's local release step names its error, runs one at a time, never on a full disk
         run: ./tests/test-land-local-ship.sh
+
       # 11 Dec 2026: the unknown-flag message's unescaped quotes ran `buyer:` and `her` as commands.
       - name: land's unknown-flag stop runs nothing else
         run: ./tests/test-land-unknown-flag.sh
+
       - name: land --batch plans, gates, merges, reverts a red main and finds the culprit
         run: ./tests/test-land-batch.sh
+
       - name: pass-line posts only a sign-off land will read, through land's own parser
         run: ./tests/test-pass-line.sh
+
       - name: loop changes Open Loops in one line and never exits 0 on a refusal or an outage
         run: node --test tests/test-loop.mjs
+
       - name: open-loops-proof closes a proving row on PASS, returns it on FAIL, and never closes one on an outage
         run: node --test tests/test-open-loops-proof.mjs
 
@@ -111,28 +155,21 @@ jobs:
       - name: land must re-raise a merge whose push event GitHub dropped
         run: ./tests/test-land-dropped-push.sh
 
-      # 26 Sep 2026: land aborted a sync in her dirty checkout AFTER merging (lgcv #159), merged on an
-      # empty head after a 401 (how-we-know #130), and refused a green PR on a TLS timeout (horse #35).
-      # Drives the whole of land against a fake gh and a real git origin.
-      - name: land must leave her checkout alone and never read could-not-check as an answer
-        run: ./tests/test-land-flow.sh
       # 22 Dec 2026 (her yes "ok go on iphone test"): the app repos' iPhone test starts once, at land, so land
       # itself must hold the merge: stale, skipped, cancelled, forked or unreadable is never a pass.
       - name: land must not merge an app change without a green device gate on its exact commit
         run: ./tests/test-device-gate-merge.sh
-      # 20 Nov 2026 (rows 6c, 6e, 20): land refuses a PR that changes what people see without a fresh
-      # reviewer's Ship-ready PASS (Launch-ready for something new; a red ship-ready-baseline check),
-      # and one that patches a function fixed in the last 30 days without "Patch or rebuild:".
-      - name: land's gates refuse what they should (ship-ready, launch-ready, baseline, patch history)
-        run: ./tests/test-land-gates.sh
+
       # 24 Nov 2026 (her words: "u said nothing yesterday"; Noelle, boss-os #557/#561, landed green and acted on 0 of
       # 11 decisions): land refuses a PR with no honest Outcome (none on a job file, no check, no floor, a write) or no
       # "## Not built"; the real #557 and #561 bodies are refused.
       - name: land refuses a PR that hides its outcome or what it cut (Outcome, Not built)
         run: ./tests/test-land-outcome.sh
+
       # 23 Nov 2026: a touched form needs a marked TEST submission on preview before land.
       - name: land's forms gate refuses an undeclared or unproved form
         run: ./tests/test-land-forms.sh
+
       # 27 Nov 2026 ("give a root fix to this ---is there a template followed?"; "everything doesnt fucking neeed a
       # reviewr"): `land --check` lists EVERY missing description line in one run, each with the line to add from the
       # ONE template (pr-body-template.md; red when land can ask for a line it does not carry); only her list waits on
@@ -140,6 +177,7 @@ jobs:
       # --check makes no write call.
       - name: land --check lists every missing line at once, from the one template; only her list waits on a reviewer
         run: ./tests/test-land-check.sh
+
       # post-land-check RUNS each due outcome check itself through outcome-read (rebuilt 27 Nov 2026): no shell, none of
       # her logins, only fixed read tools; a model with NO tools judges the output and code posts its verdict. It
       # refuses a PASS below the floor, and an outage, no verdict or ai-run down stays DUE, NOT CHECKED, exit non-zero.
@@ -148,41 +186,93 @@ jobs:
         env:
           WR_SKIP_BUILDER_MD: "1"
         run: ./tests/test-wait-runs.sh
+
       - name: post-land-check never calls an unchecked outcome working
         run: ./tests/test-post-land-check.sh
+
       - name: outcome-read runs a check with no shell and no logins, and refuses everything but its read tools
         run: ./tests/test-outcome-read.sh
+
       # Tests found with no CI step on 24 Nov 2026 (they guarded nothing): now each has one.
       - name: land names the repo from its GitHub remote
         run: ./tests/test-land-name.sh
+
       - name: land's queue lands one PR at a time
         run: ./tests/test-land-queue.sh
+
       - name: land never cancels a run that is waiting for a machine or still working
         run: ./tests/test-land-ceiling.sh
-      - name: build-phases sends a reviewer's fail back and is never READY while incomplete
-        run: ./tests/test-build-phases.sh
-      - name: the GitHub rate probe reads high, low and blind correctly
-        run: ./tests/test-probe-rate-floor.sh
-      # 22 Nov 2026: agents polling GitHub one by one spent the account's 5,000 REST calls an hour twice in a
-      # morning. ~/bin/gh shares one cache and one allowance; writes are never held and drop the cache.
-      - name: gh shares one GitHub allowance (cache, floor wait, writes never held, watchers back off)
-        run: ./tests/test-gh-share.sh
+
       # Build first, test in batches (26 Sep 2026): staging on every land, `land --promote` ships
       # the newest green. 2 Oct 2026: a small change ships on the fast check; a large one only
       # through the suite; a known-red or unread suite blocks a small change. Evals land's plan
       # and verdict blocks and carries five negative proofs.
       - name: land must ship a small change on the fast check, a large one only through the suite, and never past a known-red suite
         run: ./tests/test-land-plan.sh
+
       # On demand only, after a large change (2 Oct 2026): the e2e workflows are dispatch-only, so
       # land runs the suite itself when the PR is large. Evals land's large block: every threshold
       # at its edge, every path trigger, unreadable = large, with a negative proof — and the range
       # block: every commit production has not seen is judged by the same rule.
       - name: land must measure "large change", never guess it
         run: ./tests/test-land-large.sh
+
       # 30 Oct 2026, p-n-p #162: Pages deployed code needing D1 migration 0026 and nothing applied
       # it. Evals land's routes + d1 blocks: migrate BEFORE the merge, confirm none pending after.
       - name: land must migrate a self-deploying repo's D1 before the merge
         run: ./tests/test-land-d1.sh
+
+  # lint and every other job's tests
+  validate-rest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure shellcheck is present
+        run: |
+          set -euo pipefail
+          if ! command -v shellcheck >/dev/null 2>&1 || ! command -v zsh >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck zsh
+          fi
+          shellcheck --version
+          bash --version | head -1
+
+      # 23 Dec 2026: the split must never lose a test or let a red part read as green.
+      - name: every test is run by exactly one part and validate is red unless all passed
+        run: python3 -B tests/test-validate-parts.py
+
+      - name: CI here must stay validation-only
+        run: ./tests/validation-only.sh
+
+      - name: Rule 0 — the lint must hard-fail when it examines nothing
+        run: ./tests/test-rule-zero.sh
+
+      - name: Lint every shell script (shellcheck + bash -n)
+        run: ./tests/lint-shell.sh
+
+      - name: launchd jobs install at Central times
+        run: ./tests/test-launchd-central.sh
+
+      - name: tz-watch keeps launchd on Central times when the Mac changes zone
+        run: ./tests/test-tz-watch.sh
+
+      # 27 Nov 2026, her "Try one site only": Search for Agents on one zone, and a money guard that
+      # switches it off at 80% of the free AI Search allowance or after two days unable to read it.
+      - name: agent-search changes one zone only and its money guard never says "under" when it could not read
+        run: ./tests/test-agent-search.sh
+
+      - name: build-phases sends a reviewer's fail back and is never READY while incomplete
+        run: ./tests/test-build-phases.sh
+
+      - name: the GitHub rate probe reads high, low and blind correctly
+        run: ./tests/test-probe-rate-floor.sh
+
+      # 22 Nov 2026: agents polling GitHub one by one spent the account's 5,000 REST calls an hour twice in a
+      # morning. ~/bin/gh shares one cache and one allowance; writes are never held and drop the cache.
+      - name: gh shares one GitHub allowance (cache, floor wait, writes never held, watchers back off)
+        run: ./tests/test-gh-share.sh
 
       # 1 Nov 2026: the nightly housekeeping job turns unsaved work, backup stops and the monthly rules
       # clean-up into Boss OS Open Loops rows, against a stub intake; a failed post must be a named stop.
@@ -203,72 +293,86 @@ jobs:
 
       - name: the dangerous-command guard refuses each irreversible command and lets a harmless one through
         run: ./tests/test-command-guard.sh
+
       - name: a heavy local command is refused with the command to run instead, a light one passes, a broken heavy never blocks work
         run: node tests/test-heavy-guard.mjs
+
       - name: a PR that patches a fix of the last 30 days is refused at gh pr create until it says why patch, not rebuild
         run: ./tests/test-pr-patch-check.sh
+
       # 27 Nov 2026 (her row #17): the nightly lessons pass only DRAFTS check lines; a model down is never "no failures".
       - name: lessons-pass sorts the day's failures with a no-tools model, counts repeats in code and never touches a rule
         run: shellcheck lessons-pass && ./tests/test-lessons-pass.sh
+
       # 4 Dec 2026 (her ruling: repeats are adopted): each repeat becomes one PR; never twice, never CLAUDE.md.
       - name: lessons-adopt turns repeats into one PR each, never the same twice, never touching CLAUDE.md
         run: ./tests/test-lessons-adopt.sh
+
       # 27 Nov 2026 (her item 3): the weekly skill check. A limit, sign-out or empty answer is never a pass; 0 asks is exit 2.
       - name: skill-check passes only a right load, and an outage or 0 asks is never a pass
         run: ./tests/test-skill-check.sh
+
       # 12 Dec 2026 (task 31): the weekly Claude scout and the quarterly skills check.
       - name: claude-scout cards only new finds, and an outage, a missing card or an unread source is never a pass
         run: ./tests/test-claude-scout.sh && ./claude-scout --self-test
 
       - name: chatgpt-searches counts only a captured Temporary Chat; an outage or 0 questions is never a pass
         run: ./tests/test-chatgpt-searches.sh
+
       - name: the agent launch gate refuses general agents and full re-reviews of a failed PR, and never caps agents
         run: ./tests/test-brief-gate.sh
+
       # 11 Dec 2026 (her words: "what can we do to make sure u do the POVs and 5 lines and entails with and buyeer customer
       # will pay for it"): land --reads, the customer-read panel, the agent test sets and the buyer-reads fix list.
       - name: land needs the expert, buyer and lawyer reads; the customer read never passes on an outage; Noelle and Simone score 5/5
         run: bash tests/test-pov-gates.sh
+
       # 16 Dec 2026 (her words: "i just need something thta contains it all b/c its too overwhelming i need to know the
       # system handles it correctly"): the five lines at merge, read from every PR description by five-lines.yml.
       - name: the merge check refuses a PR description missing any of the five lines, and never reds a PR opened before it
         run: bash tests/test-pr-lines.sh
+
       # 10 Dec 2026: the Asked-for and Buyer read gates, and the her-words cache they read (it lost all but one day's lines
       # and land refused her true quotes); this file had no step, so it guarded nothing in CI.
       - name: quality gates read her real words from a cache that never loses them
         run: bash tests/test-quality-gates.sh
+
       # 10 Dec 2026 (her words: "we need to find out why this bullshit happened and fix it at the root"): the reply
       # checkpoint, incl. the hard LIVE_CLAIM check (a "live / taking payments" claim needs a real-sale PASS today).
       - name: the reply check refuses a live claim without a real-sale PASS today, and the ask hook flags a ruling
         run: ./tests/test-rules-checkpoints.sh
+
       # status reads every row live (launchd, Boss OS duties, task sheets, gh); an unread source is UNREAD, exit 3.
       - name: status prints last run, idle and last output from the systems, never a clean list on nothing read
         run: ./tests/test-status.sh
+
       # 1 Nov 2026 (owner: "the listings should show more of OUR REAL WORK"): the photo step of the
       # Marketplace listings job, against a stand-in for wrangler. A store it cannot read is a named stop.
       - name: pnp-real-work.mjs lists real job photos newest first and never passes quietly on an unread store
         run: ./tests/test-pnp-real-work.sh
+
       - name: disk-sweep.sh removes only leaked clones, old fixtures and merged worktrees, and alerts once when low
         run: ./tests/test-disk-sweep.sh
+
       # 9 Nov 2026: the compaction hook overwrote a hand-written Today status in ~/HANDOFF.md.
       - name: handoff-on-compact.sh keeps a same-day hand-written status and replaces only its own note
         run: ./tests/test-handoff-keeps-curated.sh
+
       # 27 Nov 2026 (her words: "its not overwrting too much and i still have a complete picture at the end of the
       # day"): each compaction replaced the session's note with a summary of the last stretch only, and a dropped
       # or rolled-over note was gone. Notes now build up, every note that leaves is archived by day, the
       # post-land-check lines live in their own list, and code checks the model's PR numbers and paths.
       - name: handoff-on-compact.sh builds a session's note up, archives every note that leaves, and never lets an outage or an invented PR number into HANDOFF
         run: ./tests/test-handoff-day-picture.sh
-      # 22 Nov 2026 (her words: "Hand waiting to a script, not an agent"): land-after lands a PASSed PR
-      # detached and writes the result to the task sheet. Refuses no-PASS / twice / bad slugs; never PASS
-      # on an unread answer or a land that merged nothing; cleanup only done/ and logs/ past 14 days.
-      - name: land-after lands detached, refuses what it should, never reads could-not-check as PASS
-        run: ./land-after --self-test
+
       # 10 Dec 2026 (P&P #267 sat green for hours unseen): every message she sends carries pr-watch's Stuck PRs list.
       - name: ask-hook puts the Stuck PRs list in front of the coordinator, and adds nothing when there is none
         run: node ask-hook.mjs --self-test
+
       # 11 Dec 2026 (task 20/22): every ai-run lane loads command-guard, brief-gate and reply-check; agy through a bridge.
       - name: ai-run-gates builds the gates for Claude and agy, and the agy bridge refuses what the gates refuse
         run: node ai-run-gates.mjs --self-test
+
       # 23 Nov 2026 (her question, boss-os #552 red 3 h: "how do we catch and stop this issue?"): the day watch
       # (pr-watch, folded into `whats-broken day` by task 12, 11 Dec 2026) names every quiet PR in HANDOFF, a
       # green one as waiting for the hand read (it lands nothing); an unreadable list is couldn't check, never "none
@@ -285,6 +389,7 @@ jobs:
       # lock, a spent worker lane and a failed check are each named, never silence.
       - name: night-repair fixes the nightly check's notes to a green PR, never merges, and never calls a claim fixed
         run: ./tests/test-night-repair.sh
+
       - name: whats-broken lists what waits for the hand read, hands red PRs to the workers, starts no land (the real land-after in the loop), and its list never says green unread
         run: ./tests/test-whats-broken.sh && ./tests/test-run-cause.sh
 
@@ -305,24 +410,33 @@ jobs:
 
       - name: a named job is tailed, her own replies included
         run: ./tests/test-scooter-watch-named.sh
+
       - name: a card a developer has taken over never launches a tail
         run: ./tests/test-scooter-watch-takeover.sh
+
       - name: a card parked on a dated plan-reset wait raises no stall tail
         run: ./tests/test-scooter-watch-stall-wait.sh
+
       - name: a card that recovered and waits on the partner raises no friction tail
         run: ./tests/test-scooter-watch-recovered.sh
+
       - name: a tail that cannot check for mail tells her, and its D1 calls carry the vault token
         run: ./tests/test-scooter-watch-fail.sh
+
       - name: A tail watchdog only stops its own agent
         run: ./tests/test-scooter-watch-watchdog.sh
+
       - name: a tail that died with no exit has its emails re-queued once
         run: ./tests/test-scooter-watch-dead-lock.sh
+
       - name: Partner tail runs with background tasks off
         run: ./tests/test-scooter-watch-foreground.sh
+
       - name: Partner tail gets its full 2 h and retries a capped email once
         run: ./tests/test-scooter-watch-cap.sh
 
-  # 22 Nov 2026 (her ask: land faster, same quality): the lane is three parallel jobs, so the merge gate
+
+  # 22 Nov 2026 (her ask: land faster, same quality): the lane is parallel jobs, so the merge gate
   # finishes inside her 5-minute rule. Same steps, none removed (each runs in exactly one job).
   validate-sweep:
     runs-on: ubuntu-latest
@@ -463,3 +577,17 @@ jobs:
       # 13 Dec 2026 (#299 live outcome repair): pnp-listings.sh uses BSD date -v+<n>M and -j -f, so it runs on macOS.
       - name: pnp-listings reads typed stop codes, retries browser failures up to 3 times before 23:00, and never emails her on team stops or silent runs
         run: ./tests/test-pnp-listings.sh
+
+  # THE check people and `land` read. always(): a skipped job reports success to GitHub, so this one must run
+  # even when a part failed or was cancelled, and say red.
+  validate:
+    needs: [validate-gates, validate-flow, validate-land, validate-rest, validate-sweep, validate-browser, mac-snapshot]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: every part of the lane passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: ./tests/validate-gate.sh

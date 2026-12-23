@@ -2,7 +2,7 @@
 // A stand-in for ~/bin/ai-run in tests/test-chatgpt-searches.sh. It answers the three prompts chatgpt-searches
 // sends (questions, the Chrome session, seeds) the way the real ones do, steered by FAKE_CSQ:
 //   ok · signedout · limit2 (LIMIT after 2 answers) · nochrome · zero (no tool call at all) · badinstall · offscript
-//   · nottemp · claudelimit · brand (questions name us) · ours (our domain read in every chat) · ours1 (only in Q1)
+//   · nottemp · claudelimit · noseeds (the seed writer answers no list) · brand (questions name us) · ours (our domain read in every chat) · ours1 (only in Q1)
 "use strict";
 const fs = require("fs");
 const prompt = fs.readFileSync(0, "utf8");
@@ -16,6 +16,7 @@ if (/Write exactly 5 questions/.test(prompt)) {
   console.log(JSON.stringify({ questions: qs })); process.exit(0);
 }
 if (/ChatGPT's own web searches/.test(prompt)) {
+  if (mode === "noseeds") { console.log("sorry"); process.exit(0); }
   const qs = [...prompt.matchAll(/^Q(\d+): /gm)].map((m) => Number(m[1]));
   console.log(JSON.stringify({ seeds: qs.map((q) => ({ q, query: `app for buyer need ${q} with no account`, wants: ["no account"] })) })); process.exit(0);
 }

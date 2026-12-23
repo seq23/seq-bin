@@ -374,7 +374,7 @@ function writeSeedList(site, gaps) {
     if (!bad.length) return last;
     problems = bad;
   }
-  return last || { seeds: [], refused: ["no answer"] };
+  return last || { seeds: [], refused: ["no answer"], silent: true };
 }
 
 const git = (cwd, args, opts = {}) => spawnSync(GIT, args, { cwd, encoding: "utf8", ...opts });
@@ -436,6 +436,7 @@ function seedsForSite(site, week, wk, { dry }) {
   if (open.status === 0 && open.stdout.trim()) return { status: "pr", url: open.stdout.trim(), why: "already opened this week", gaps: gaps.length };
   const written = writeSeedList(site, gaps);
   if (written.wall) return { status: "stopped", why: `seed writer: ${WALL_WORDS[written.wall] || written.wall}`, wall: written.wall, gaps: gaps.length };
+  if (written.silent) return { status: "stopped", why: "SEED_WRITER_NO_ANSWER: the seed writer gave no list twice", gaps: gaps.length };
   const existing = Array.isArray(cfg.seeds) ? cfg.seeds : [];
   const have = new Set(existing.map((s) => norm(typeof s === "string" ? s : s.query)));
   // Sites can share one config (local-guides: several guide sites, one search-loop.config.json). Seeds other open
@@ -630,12 +631,35 @@ async function main() {
     if (alive) throw new Stop(0, "ALREADY_RUNNING", `pid ${pid} holds ${lock}`); fs.rmSync(lock, { recursive: true, force: true }); fs.mkdirSync(lock); }
   fs.writeFileSync(path.join(lock, "pid.json"), JSON.stringify({ pid: process.pid }));
   try {
-    return await runNight({ sites, due, state, lastState, night, week, deadline, hand, dry });
+    return await runNight({ sites, due, state, lastState, only, night, week, deadline, hand, dry });
   } finally { fs.rmSync(lock, { recursive: true, force: true }); }
 }
 
-async function runNight({ sites, due, state, lastState, night, week, deadline, hand, dry }) {
+// A week can end part-checked (a wall on its last night). Its gaps are real, so last week's checked rows still become
+// seeds: on the next week's first run, with no browser. A stopped or waiting one is not recorded, so the next night
+// tries again (and Notices says so). BHPC's W51 gap was dropped this way.
+function carryOver({ sites, lastState, only, night, dry }) {
+  const week = prevWeekOf(night);
+  let wrote = false;
+  for (const site of sites) {
+    const wk = lastState?.sites?.[site.id];
+    if (!wk || wk.seeds || (only && !only.has(site.id)) || !Object.values(wk.asked || {}).some((r) => r.status === "CHECKED")) continue;
+    let seeds;
+    try { seeds = seedsForSite(site, week, wk, { dry }); } catch (e) { seeds = { status: "stopped", why: e.message }; }
+    if (seeds.wall) { say(`  seeds still owed for ${week} ${site.id}: ${seeds.why}; the next run tries again`); break; }
+    say(`  seeds carried from ${week}, ${site.id}: ${seedLine(seeds)}`);
+    if (seeds.status === "stopped" || seeds.status === "waiting") {
+      say(`  ${notice(`chatgpt-searches:${week}:${site.id}:seeds-owed`, `ChatGPT hidden searches: ${site.label}'s gaps from ${week} are not seeds yet (${seeds.why}); it is tried again each night this week.`)}`);
+    } else if (!dry) { wk.seeds = seeds; wrote = true; }
+  }
+  if (!wrote) return;
+  writeAtomic(weekFile(week), JSON.stringify(lastState, null, 1));
+  writeAtomic(path.join(OUT, `rollup-${week}.md`), rollup(sites, week, lastState, readJson(weekFile(prevWeekOf(addDays(night, -7))), null)));
+}
+
+async function runNight({ sites, due, state, lastState, only, night, week, deadline, hand, dry }) {
   const nightDir = path.join(OUT, night);
+  carryOver({ sites, lastState, only, night, dry });
   if (!due.length) {
     const line = `nothing due tonight: every site due by this night was checked this week`;
     state.nights.push({ night, verdict: "NOTHING_DUE", line, at: new Date().toISOString() });

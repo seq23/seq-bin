@@ -207,5 +207,40 @@ const full=c.seedRoom({existing:ex,fresh,pending:3});
 const ok=alone.add.length===3 && shared.add.length===1 && shared.waiting.length===2 && ex.length+2+shared.add.length===25 && full.add.length===0;
 process.exit(ok?0:1);' "$CSQ" || bad "shared config: pending seed PRs not counted against the 25"
 
+# 14. A week that ends part-checked (her row pj3han: BHPC's W51 gap was dropped): the next week's first run, a Monday
+# night with nothing due, turns last week's checked rows into one PR, once, without opening a chat.
+MON="2026-12-01T04:30:00Z"; TUE="2026-12-02T04:30:00Z"
+prs() { grep -c "pr create" "$T/$1/gh.txt" 2>/dev/null; }
+setup carry facts
+FAKE_CSQ=limit2 run carry --hand --sites keepmyproof >/dev/null
+D="$T/carry"
+grep -q "pr create" "$D/gh.txt" 2>/dev/null && bad "carry: a part-checked week opened a PR before it ended"
+: > "$D/calls.txt"
+rc=$(FAKE_CSQ=ok NOW="$MON" run carry)
+[ "$rc" = 0 ] || bad "carry: exit $rc ($(tail -3 "$D/run.txt"))"
+grep -q "pr create -R seq23/kmp-test --head chatgpt-seeds/keepmyproof-2026-W48" "$D/gh.txt" || bad "carry: no PR for last week's gaps ($(cat "$D/gh.txt" 2>/dev/null | tail -3))"
+grep -q "^chrome" "$D/calls.txt" && bad "carry: a chat was opened to carry seeds over"
+grep -q "| KeepMyProof | 2/5 |.*pull/7" "$D/out/rollup-2026-W48.md" || bad "carry: last week's rollup row does not show the PR"
+FAKE_CSQ=ok NOW="$TUE" run carry >/dev/null
+[ "$(prs carry)" = 1 ] || bad "carry: $(prs carry) PRs after a second night, want 1"
+
+# 14b. A seed writer that cannot answer (her Claude limit, or no list) stays owed: never recorded as done.
+for m in claudelimit noseeds; do
+  setup "carry-$m" facts
+  FAKE_CSQ=limit2 run "carry-$m" --hand --sites keepmyproof >/dev/null
+  D="$T/carry-$m"
+  FAKE_CSQ=$m NOW="$MON" run "carry-$m" >/dev/null
+  grep -q '"seeds":' "$D/state/week-2026-W48.json" && bad "carry $m: recorded as done with no seeds written"
+  FAKE_CSQ=ok NOW="$TUE" run "carry-$m" >/dev/null
+  [ "$(prs "carry-$m")" = 1 ] || bad "carry $m: not retried the next night ($(tail -3 "$D/run.txt"))"
+done
+grep -q "seeds-owed.*SEED_WRITER_NO_ANSWER" "$T/carry-noseeds/notices.txt" || bad "carry noseeds: no Notices line"
+
+# 14c. A week with nothing checked (signed out) has no gaps to carry: nothing is recorded or opened.
+setup carry-none facts
+FAKE_CSQ=signedout run carry-none --hand --sites keepmyproof >/dev/null
+FAKE_CSQ=ok NOW="$MON" run carry-none >/dev/null
+grep -q '"seeds":' "$T/carry-none/state/week-2026-W48.json" && bad "carry none: seeds recorded for a week with nothing checked"
+
 [ $fail -eq 0 ] && echo "chatgpt-searches: ok"
 exit $fail

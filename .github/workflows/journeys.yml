@@ -59,6 +59,10 @@ on:
         description: "walk only the journeys marked must:true"
         type: boolean
         default: false
+      timeout_minutes:
+        description: "how long the walk may run before the job is cancelled (default 20; a site whose scroll check covers 20+ pages in two browsers needs more)"
+        type: number
+        default: 20
       tool_ref:
         description: "seq-bin ref the tool is read from (keep it equal to the tag in `uses:`)"
         type: string
@@ -68,7 +72,7 @@ permissions:
 jobs:
   journeys:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/checkout@v6

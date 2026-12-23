@@ -29,7 +29,7 @@ const routes = {
   // a banner is inserted above the content once the person scrolls: layout shift, a taller page and a moved position
   "/blip": () => steady(`<script>var d=0;addEventListener('scroll',function(){if(!d&&scrollY>200){d=1;var b=document.createElement('div');b.style.cssText='height:400px;background:#fc0';b.textContent='Banner';document.querySelector('main').prepend(b)}})</script>`),
   // content moves 300px with no change to the page height or the scroll position: only the layout-shift check sees it
-  "/shift-only": () => steady(`<script>var d=0;addEventListener('scroll',function(){if(!d&&scrollY>200){d=1;document.getElementById('top').style.marginTop='300px';document.getElementById('under').style.marginTop='-300px'}})</script>`, { style: "html{overflow-anchor:none}body{overflow-anchor:none}" }).replace("<main style=\"padding:16px\">", `<main style="padding:16px"><div id="top" style="height:1px"></div><div id="under"></div>`),
+  "/shift-only": () => steady(`<script>var d=0;addEventListener('scroll',function(){if(!d&&scrollY>200){d=1;var s=document.createElement('style');s.textContent='main p{position:relative;top:300px}';document.head.appendChild(s)}})</script>`, { style: "html{overflow-anchor:none}body{overflow-anchor:none}" }),
   // the page sets its own scroll position back mid-scroll
   "/jump": () => steady(`<script>var d=0;addEventListener('scroll',function(){if(!d&&scrollY>500){d=1;setTimeout(function(){scrollTo(0,0)},50)}})</script>`),
   // the page grows while it is scrolled (lazy content)
@@ -117,8 +117,8 @@ for (const p of ["/steady", "/steady-fixed"]) {
 
 // ---- red: each defect has its own finding ----
 const RED = [
-  ["/blip", "cls", /layout shift/],
   ["/shift-only", "cls", /layout shift/],
+  ["/blip", "jump", /should be at/],
   ["/blip", "height", /page height moved/],
   ["/grows", "height", /page height moved/],
   ["/jump", "jump", /should be at/],
@@ -151,8 +151,8 @@ const ERR = [
   ["/err-request", "request", /127\.0\.0\.1:1\/never/],
   ["/err-404", "http", /missing\.json answered 404/],
   ["/err-img", "http", /missing\.png answered 404/],
-  ["/err-img", "image", /image did not load: \/missing\.png/],
-  ["/err-img-lie", "image", /image did not load: \/garbage\.png/],
+  ["/err-img", "image", /image did not load: .*\/missing\.png/],
+  ["/err-img-lie", "image", /image did not load: .*\/garbage\.png/],
 ];
 for (const [p, kind, re] of ERR) {
   test(`WALK_ERROR red: ${p} fails with a ${kind} finding that names the URL, the step and the message`, async () => {

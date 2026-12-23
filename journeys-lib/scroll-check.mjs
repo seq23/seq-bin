@@ -167,7 +167,9 @@ export async function scrollRun({ browser, browserName, vpName, url, outDir, onP
 
     // ---- scroll down in ~70% steps, then back up ----
     const step = Math.round(vp.height * LIMITS.stepFraction);
-    let method = vp.touch && browserName === "chromium" ? "touch" : "wheel";
+    // mobile WebKit supports neither a touch gesture nor mouse.wheel in Playwright: scrollBy there, said in a NOTE
+    let method = vp.touch && browserName === "chromium" ? "touch" : vp.touch ? "scrollBy" : "wheel";
+    if (method === "scrollBy") notes.push(`${browserName} ${vpName}: no real touch or wheel gesture exists in mobile WebKit; the page is scrolled with scrollBy`);
     let cdp = null;
     if (method === "touch") { try { cdp = await context.newCDPSession(page); } catch { method = "wheel"; } }
     await page.mouse.move(vp.width / 2, vp.height / 2);
@@ -175,7 +177,9 @@ export async function scrollRun({ browser, browserName, vpName, url, outDir, onP
       if (method === "touch") {
         try { await cdp.send("Input.synthesizeScrollGesture", { x: vp.width / 2, y: vp.height / 2, yDistance: -dy, speed: 1400, gestureSourceType: "touch", preventFling: true }); return; } catch { method = "wheel"; }
       }
-      if (method === "wheel") { await page.mouse.wheel(0, dy); return; }
+      if (method === "wheel") {
+        try { await page.mouse.wheel(0, dy); return; } catch { method = "scrollBy"; warn("method", `the ${vpName} wheel is not supported in ${browserName}; used scrollBy`); }
+      }
       await page.evaluate((d) => window.scrollBy(0, d), dy);
     };
     const pageHeights = [base0.pageH];

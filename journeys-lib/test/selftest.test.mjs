@@ -195,7 +195,7 @@ test("chromium and webkit both scroll the page; webkit says layout shift is meas
   assert.ok(fs.readdirSync(path.join(green.dir, "filmstrip")).some((f) => f.startsWith("steady-phone-webkit-")));
   const red = await walkPage("/jump", { extra: [] });
   assert.equal(red.code, 1, red.out);
-  assert.ok(scrollLines(red).some((l) => /\[[^\]]*webkit/.test(l) && /jump:/.test(l)), `webkit sees the jump too:\n${scrollLines(red).join("\n")}`);
+  assert.ok(scrollLines(red).some((l) => /\[[^\]]*webkit/.test(l) && /jump:/.test(l)), `webkit sees the jump too:\n${red.out.split("\n").filter((l) => /jump|webkit|WARN|scroll/i.test(l)).slice(0, 40).join("\n")}`);
 });
 test("zero findings is not enough on its own: a walk that reached no page to scroll fails", async () => {
   const o = await walkPage("/steady", { extra: ["--browsers", "chromium"], spec: { scroll_skip: [{ page: "/steady", reason: "skipping this one on purpose, as a test" }] } });

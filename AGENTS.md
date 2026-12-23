@@ -6,7 +6,7 @@ Before using a library, framework, API or cloud service, read its current offici
 
 ## Heavy commands on this Mac (8 GB)
 
-Run tests, typechecks, installs and full builds as `~/bin/heavy <command...>`: one at a time across all sessions, stopped over 3 GB. It may wait first, so give the call a timeout of 600000 ms or run it in the background. Light commands (git, gh, grep, a one-line script) run as usual. `~/bin/mac-memory` shows what is using the memory and who has the turn.
+Run tests, typechecks, installs and full builds as `~/bin/heavy <command...>`: one at a time across all sessions, stopped over 3 GB or after 45 minutes (exit 77, not a test failure). One command may ask for more, only when it really needs it: `HEAVY_LIMIT_MB=5120` or `HEAVY_MAX_SECS=7200` in front of `~/bin/heavy`. It may wait first, so give the call a timeout of 600000 ms or run it in the background. Light commands (git, gh, grep, a one-line script) run as usual. `~/bin/mac-memory` shows what is using the memory and who has the turn.
 
 ## Rules this repo's own checks enforce
 

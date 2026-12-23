@@ -12,7 +12,10 @@
 # What it removes, and only this:
 #   · code_sign_clone folders older than 1 h, never the newest one, never one a process has a file open in,
 #     never one made within 5 min of a Chrome that is still running (lsof cannot see that use: the clone's
-#     main program is a hard link to the installed Chrome). If lsof or ps cannot be read, none go.
+#     main program is a hard link to the installed Chrome). If lsof or ps cannot be read (or lsof hangs), none go.
+#     And only one that is clearly a Chrome copy: nothing in it but *.app bundles whose Info.plist names
+#     com.google.Chrome, and no profile file (Cookies, Login Data, Local State, Web Data, History) anywhere.
+#     Anything else is LISTED and left alone.
 #     They are APFS clones that share disk blocks, so `du` overstates them;
 #   · $TMPDIR/repair-fixture-* folders older than 24 h (then `git worktree prune` in sprylabs-hpc-site);
 #   · ~/GitHub/.wt-* worktrees whose `git status --short` is empty, nothing is unpushed and the branch
@@ -59,12 +62,14 @@ LOW_GB="${DISK_SWEEP_LOW_GB:-15}"
 CRIT_GB="${DISK_SWEEP_CRIT_GB:-5}"          # under this the 6 h rule is skipped (a short grace and a cwd check remain)
 GRACE_MIN="${DISK_SWEEP_GRACE_MIN:-10}"
 LSOF="${DISK_SWEEP_LSOF:-lsof}"
+LSOF_SECS="${DISK_SWEEP_LSOF_SECS:-120}"     # a hung lsof is "could not check", never a hung sweep
 GITHUB="${DISK_SWEEP_GITHUB:-$HOME/GitHub}"
 STATE="${DISK_SWEEP_STATE:-$HOME/.boss-os/disk-sweep}"
 DF_PATH="${DISK_SWEEP_DF_PATH:-/System/Volumes/Data}"
 GH="${DISK_SWEEP_GH:-gh}"
 TODAY="${DISK_SWEEP_TODAY:-$(TZ=America/Chicago date +%F)}"
 
+lsof_bounded() { perl -e 'alarm shift; exec @ARGV' "$LSOF_SECS" "$LSOF" "$@"; }
 free_kb() { df -Pk "$DF_PATH" 2>/dev/null | awk 'NR==2 {print $4}'; }
 gb() { awk -v k="$1" 'BEGIN { printf "%.1f", k / 1048576 }'; }
 size_kb() { du -sk "$1" 2>/dev/null | awk '{print $1+0}'; }
@@ -139,11 +144,23 @@ of_running_chrome() { # clone ages
   done
   return 1
 }
+# Why this folder is not to be removed as a browser copy; nothing when it clearly is one.
+not_a_chrome_copy() { # clone
+  local app found n=0
+  while IFS= read -r -d '' app; do
+    case "$app" in *.app|*.app.bundle) ;; *) echo "not clearly a Chrome copy"; return ;; esac
+    { [ -d "$app" ] && [ ! -L "$app" ] && grep -q 'com\.google\.Chrome' "$app/Contents/Info.plist" 2>/dev/null; } || { echo "not clearly a Chrome copy"; return; }
+    n=$((n + 1))
+  done < <(find "$1" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+  [ "$n" -gt 0 ] || { echo "not clearly a Chrome copy"; return; }
+  found="$(find "$1" \( -name Cookies -o -name 'Login Data*' -o -name 'Local State' -o -name 'Web Data' -o -name History \) -print 2>/dev/null)" || { echo "could not look inside it"; return; }
+  [ -z "$found" ] || echo "holds browser profile files"
+}
 if [ -d "$CLONES" ]; then
   newest="$(ls -1td "$CLONES"/*/ 2>/dev/null | head -1)"; newest="${newest%/}"
   old_clones="$(find "$CLONES" -mindepth 1 -maxdepth 1 -type d -mmin +"$CLONE_MIN" ! -path "$newest" 2>/dev/null)"
   if [ -n "$old_clones" ]; then
-    if ! ages="$(chrome_ages)" || ! open_files="$("$LSOF" -n -P -Fn 2>/dev/null)" || [ -z "$open_files" ]; then
+    if ! ages="$(chrome_ages)" || ! open_files="$(lsof_bounded -n -P -Fn 2>/dev/null)" || [ -z "$open_files" ]; then
       kept+=("Chrome clones (could not check which are in use)")
     else
       real="$(cd "$CLONES" && pwd -P)" # lsof prints real paths (/var is a link to /private/var)
@@ -151,6 +168,7 @@ if [ -d "$CLONES" ]; then
         # A here-string, not a pipe: with pipefail an early `grep -q` hit would read as "not open".
         if grep -qF -e "n$real/${d##*/}/" -e "n$d/" <<<"$open_files"; then kept+=("${d##*/} (a process has it open)")
         elif of_running_chrome "$d" "$ages"; then kept+=("${d##*/} (a running Chrome made it)")
+        elif why="$(not_a_chrome_copy "$d")" && [ -n "$why" ]; then kept+=("${d##*/} ($why)")
         else remove "$d" "Chrome clone" && n_clones=$((n_clones + 1)); fi
       done <<<"$old_clones"
     fi
@@ -180,7 +198,7 @@ CRIT=0; IN_USE="$IN_USE_MIN"; cwds=""; cwds_ok=1
 cur_kb="$(free_kb)"
 if num "$cur_kb" && below "$(gb "$cur_kb")" "$CRIT_GB"; then
   CRIT=1; IN_USE="$GRACE_MIN"
-  cwds="$("$LSOF" -d cwd -Fn 2>/dev/null)" || cwds_ok=0
+  cwds="$(lsof_bounded -d cwd -Fn 2>/dev/null)" || cwds_ok=0
   [ -n "$cwds" ] || cwds_ok=0
 fi
 cwd_inside() { printf '%s\n' "$cwds" | awk -v p="n$1" '$0 == p || index($0, p "/") == 1 { f = 1 } END { exit !f }'; }

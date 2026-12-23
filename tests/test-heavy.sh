@@ -1,6 +1,6 @@
 #!/bin/bash
 # Behaviour test for ~/bin/heavy and mac-memory (macOS only: it reads real process memory). Every run uses
-# its own turn folder. The "memory hog" is bounded at 300 MB by itself and is stopped at a limit of
+# its own turn folder and a fake HOME. The "memory hog" is bounded at 300 MB by itself and is stopped at a limit of
 # tens of MB, so this is safe on an 8 GB Mac even if heavy is broken.
 set -uo pipefail
 [ "$(uname)" = Darwin ] || { echo "FAIL: test-heavy.sh needs macOS"; exit 1; }
@@ -9,9 +9,10 @@ H="$ROOT/heavy"; M="$ROOT/mac-memory"
 T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
 # shellcheck disable=SC2154  # f is set by the loop inside the trap
 trap 'for f in "$T"/*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2>/dev/null; done; chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
-unset HEAVY_HELD HEAVY_LIMIT_MB
-export MAC_WINDOW_STATE="$T/st" HEAVY_FREE_PCT_FILE="$T/pct" HEAVY_POLL_SECS=0.1 HEAVY_WAIT_SECS=30
-echo 90 >"$T/pct"
+unset HEAVY_HELD HEAVY_LIMIT_MB HEAVY_MAX_SECS HEAVY_OVERDUE_SECS HEAVY_DISK_WAIT_SECS HEAVY_GRACE_SECS
+mkdir -p "$T/home"
+export HOME="$T/home" MAC_WINDOW_STATE="$T/st" HEAVY_FREE_PCT_FILE="$T/pct" HEAVY_FREE_GB_FILE="$T/gb" HEAVY_POLL_SECS=0.1 HEAVY_WAIT_SECS=30
+echo 90 >"$T/pct"; echo 10 >"$T/gb"
 fail=0; bad(){ echo "FAIL: $1"; fail=1; }
 until_true() { local _; for _ in $(seq 1 100); do eval "$1" && return 0; sleep 0.1; done; return 1; } # 10 s at most
 gone() { ! kill -0 "$1" 2>/dev/null; }
@@ -44,6 +45,7 @@ out="$(printf 'in\n' | "$H" bash -c 'read x; echo "got $x"; echo oops >&2; exit 
 bystander outside
 HEAVY_LIMIT_MB=80 "$H" python3 "$T/hog.py" 300 "$T/hog.pid" >/dev/null 2>"$T/err"; rc=$?
 [ "$rc" = 79 ] && grep -q 'NAMED STOP \[HEAVY_OVER_MEMORY\] killed "python3 .*held .* MB (limit 80 MB)' "$T/err" || bad "a hog over the limit was not a named stop (rc $rc: $(cat "$T/err"))"
+grep -q 'HEAVY_LIMIT_MB=5120 ~/bin/heavy' "$T/err" || bad "the memory stop did not name the one setting: $(cat "$T/err")"
 [ -s "$T/hog.pid" ] && gone "$(cat "$T/hog.pid")" || bad "the hog is still running"
 gone "$(cat "$T/outside.pid")" && bad "a process outside the command's tree was killed"
 # The limit is for the tree: two children, neither over it alone.
@@ -95,6 +97,65 @@ until_true 'gone "$(cat "$T/grand.pid")"' || bad "a grandchild outlived TERM"
 gone "$(cat "$T/left.pid")" && grep -q "stopped 1 process" "$T/err" || bad "a leftover background process was not stopped: $(cat "$T/err")"
 "$H" python3 -c 'import subprocess,sys; p=subprocess.Popen(["sleep","43"],start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); open(sys.argv[1],"w").write(str(p.pid))' "$T/own.pid"
 gone "$(cat "$T/own.pid")" && bad "a process that started its own session was stopped"
+# The same when the command stays up long enough to be seen as its parent.
+"$H" python3 -c 'import subprocess,sys,time; p=subprocess.Popen(["sleep","47"],start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); open(sys.argv[1],"w").write(str(p.pid)); time.sleep(1)' "$T/own2.pid"
+gone "$(cat "$T/own2.pid")" && bad "a helper in its own session was stopped when its parent stayed up a second"
+
+# ── a command that never ends does not keep the turn ─────────────────────────
+HEAVY_MAX_SECS=1 HEAVY_GRACE_SECS=1 HEAVY_WAIT_SECS=5 "$H" bash -c "sleep 44 & echo \$! >'$T/hung.pid'; wait" 2>"$T/err"; rc=$?
+[ "$rc" = 77 ] && grep -q 'NAMED STOP \[HEAVY_RAN_TOO_LONG\] stopped "bash .* for time .*not a test failure' "$T/err" || bad "a command past its time was not a named stop (rc $rc: $(cat "$T/err"))"
+[ -s "$T/hung.pid" ] && gone "$(cat "$T/hung.pid")" || bad "what the timed-out command started is still running"
+[ "$(records)" = 0 ] || bad "a timed-out command left a record behind"
+# A holder whose heavy is stopped (Ctrl-Z) cannot stop itself: the next one does, and takes the turn.
+HEAVY_MAX_SECS=1 "$H" bash -c "echo \$\$ >'$T/frozen.pid'; exec sleep 45" 2>/dev/null & a=$!
+until_true '[ -s "$T/frozen.pid" ]' || bad "the holder to freeze never started"
+kill -STOP "$a"
+out="$(HEAVY_OVERDUE_SECS=0 HEAVY_GRACE_SECS=1 HEAVY_WAIT_SECS=20 "$H" echo took-over 2>"$T/err")"; rc=$?
+[ "$rc" = 0 ] && [ "$out" = took-over ] && grep -q "past its time limit" "$T/err" || bad "a frozen holder kept the turn (rc $rc: $(cat "$T/err"))"
+kill -CONT "$a" 2>/dev/null; kill -KILL "$a" 2>/dev/null; wait $a 2>/dev/null
+until_true 'gone "$(cat "$T/frozen.pid")"' || bad "the frozen holder's command is still running"
+# A holder that ignores TERM is killed. One within its limit is never signalled.
+holder() { # pid max-seconds: a turn record for a process of this test
+  rm -rf "$T/st"; mkdir -p "$T/st/heavy"
+  printf '{"pid": %s, "start": "%s", "cmd": "fake hung", "slots": 2, "began": %s, "max": %s}' "$1" "$(LC_ALL=C ps -o lstart= -p "$1")" \
+    "$(/usr/bin/python3 -c 'import time; print(time.monotonic() - 100)')" "$2" >"$T/st/heavy/heavy-cmd.$1"; }
+bash -c "trap '' TERM; exec sleep 46" >/dev/null 2>&1 & echo $! >"$T/deaf.pid"; disown
+holder "$(cat "$T/deaf.pid")" 1000
+HEAVY_OVERDUE_SECS=0 HEAVY_WAIT_SECS=1 "$H" true 2>"$T/err"; rc=$?
+[ "$rc" = 75 ] && grep -q "stopped for time within" "$T/err" && ! gone "$(cat "$T/deaf.pid")" || bad "a holder inside its limit was touched (rc $rc: $(cat "$T/err"))"
+holder "$(cat "$T/deaf.pid")" 1
+out="$(HEAVY_OVERDUE_SECS=0 HEAVY_GRACE_SECS=1 HEAVY_WAIT_SECS=20 "$H" echo took-over 2>"$T/err")"; rc=$?
+[ "$rc" = 0 ] && [ "$out" = took-over ] && gone "$(cat "$T/deaf.pid")" || bad "an overdue holder that ignores TERM kept the turn (rc $rc: $(cat "$T/err"))"
+
+# ── a reused number never blocks ─────────────────────────────────────────────
+rm -rf "$T/st"; mkdir -p "$T/st/heavy"
+printf '{"pid": 1, "start": "Wed Jan  1 00:00:00 2020", "cmd": "long gone", "slots": 2}' >"$T/st/heavy/heavy-cmd.1"
+out="$(HEAVY_WAIT_SECS=2 "$H" echo free 2>"$T/err")"; rc=$?
+[ "$rc" = 0 ] && [ "$out" = free ] || bad "a record whose number now belongs to root's process blocked (rc $rc: $(cat "$T/err"))"
+printf '{"pid": 1, "start": "%s", "cmd": "still here", "slots": 2}' "$(LC_ALL=C ps -o lstart= -p 1)" >"$T/st/heavy/heavy-cmd.1"
+HEAVY_WAIT_SECS=1 "$H" true 2>"$T/err"; rc=$?
+[ "$rc" = 75 ] && grep -q "still here" "$T/err" || bad "a root process with the record's start time was called dead (rc $rc: $(cat "$T/err"))"
+rm -rf "$T/st"
+
+# ── one command's own limits ─────────────────────────────────────────────────
+cat >"$T/unit.py" <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("heavy", sys.argv[1])
+heavy = importlib.util.module_from_spec(importlib.util.spec_from_loader("heavy", loader))
+loader.exec_module(heavy)
+def got(**env):
+    for k in ("HEAVY_LIMIT_MB", "HEAVY_MAX_SECS"):
+        os.environ.pop(k, None)
+    os.environ.update(env)
+    return heavy.limits()
+assert got() == (3072, 2700), got()
+for junk in ("junk", "0", "-5", ""):
+    assert got(HEAVY_LIMIT_MB=junk, HEAVY_MAX_SECS=junk) == (3072, 2700), junk
+assert got(HEAVY_LIMIT_MB="4096", HEAVY_MAX_SECS="7200") == (4096, 7200), got(HEAVY_LIMIT_MB="4096", HEAVY_MAX_SECS="7200")
+assert got(HEAVY_LIMIT_MB="999999", HEAVY_MAX_SECS="999999") == (5120, 10800), "no ceiling"
+EOF
+/usr/bin/python3 -I "$T/unit.py" "$H" >"$T/err" 2>&1 || bad "limits: $(tail -1 "$T/err")"
 
 # A real terminal: keyboard input reaches the command and Ctrl-C ends it.
 cat >"$T/ttyrun.py" <<'EOF'
@@ -141,7 +202,16 @@ echo 24 >"$T/pct"; refused "started with 24% of memory free" "only 24% of memory
 echo 25 >"$T/pct"; HEAVY_WAIT_SECS=1 "$H" true 2>/dev/null || bad "refused with exactly 25% free"
 echo junk >"$T/pct"; refused "started when free memory could not be read" "free memory cannot be read"
 echo 90 >"$T/pct"
-refused "started when free disk could not be read" "free disk space cannot be read" HEAVY_DISK_PATH="$T/nowhere"
+refused "started when free disk could not be read" "free disk space cannot be read" HEAVY_FREE_GB_FILE= HEAVY_DISK_PATH="$T/nowhere"
+echo 0.9 >"$T/gb"; refused "started with 0.9 GB of disk" "only 0.9 GB of disk is free" HEAVY_DISK_WAIT_SECS=0
+echo junk >"$T/gb"; refused "started when the disk reading was junk" "free disk space cannot be read" HEAVY_DISK_WAIT_SECS=0
+echo 1.5 >"$T/gb"
+HEAVY_DISK_WAIT_SECS=1 HEAVY_WAIT_SECS=20 "$H" true 2>"$T/err"; rc=$?
+[ "$rc" = 0 ] && grep -q "waiting: only 1.5 GB" "$T/err" && grep -q "WARNING: only 1.5 GB of disk is free.*starting anyway" "$T/err" || bad "1.5 GB of disk did not wait and then run with a warning (rc $rc: $(cat "$T/err"))"
+HEAVY_DISK_WAIT_SECS=600 HEAVY_WAIT_SECS=1 "$H" true 2>"$T/err"; rc=$?
+[ "$rc" = 0 ] && grep -q "starting anyway" "$T/err" || bad "1.5 GB of disk refused when the caller's wait ran out (rc $rc: $(cat "$T/err"))"
+echo 2 >"$T/gb"; HEAVY_WAIT_SECS=1 "$H" true 2>"$T/err"; [ $? = 0 ] && [ ! -s "$T/err" ] || bad "2 GB of disk was not simply enough: $(cat "$T/err")"
+echo 10 >"$T/gb"
 
 # ── mac-window's scheduled jobs ──────────────────────────────────────────────
 bystander job1; bystander job2

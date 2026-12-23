@@ -264,7 +264,7 @@ export function heavyGate(line, { cwd, heavy = join(dirname(fileURLToPath(import
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
-      permissionDecisionReason: `Not run yet: ${what} is heavy, and this 8 GB Mac runs one heavy command at a time (~/bin/heavy waits for the turn and stops anything over 3 GB). Run exactly this instead:\n\n${fix.fixed}\n\nIt may wait for another session first, so give the call a timeout of 600000 ms or run it in the background.`,
+      permissionDecisionReason: `Not run yet: ${what} is heavy, and this 8 GB Mac runs one heavy command at a time (~/bin/heavy waits for the turn and stops anything over 3 GB or 45 minutes). Run exactly this instead:\n\n${fix.fixed}\n\nIt may wait for another session first, so give the call a timeout of 600000 ms or run it in the background.`,
     },
   };
 }

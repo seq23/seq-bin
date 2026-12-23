@@ -11,9 +11,14 @@ G=(git -c user.name=test -c user.email=test@example.invalid -c init.defaultBranc
 fail=0; bad(){ echo "FAIL: $1"; fail=1; }
 old(){ touch -t 202601010000 "$1"; }
 
+copy() { # name [bundle id]: one code-sign clone, shaped as Chrome leaves it
+  local d="$T/w/X/clones/code_sign_clone.$1"
+  mkdir -p "$d/Chrome.app/Contents"; head -c 2048 /dev/zero >"$d/Chrome.app/bin"
+  printf '<plist><dict><key>CFBundleIdentifier</key><string>%s</string></dict></plist>\n' "${2:-com.google.Chrome}" >"$d/Chrome.app/Contents/Info.plist"; }
+
 setup() {
   rm -rf "$T/w"; mkdir -p "$T/w/temp" "$T/w/X/clones" "$T/w/gh" "$T/w/state"
-  for c in a b c; do mkdir -p "$T/w/X/clones/code_sign_clone.$c/Chrome.app"; head -c 2048 /dev/zero >"$T/w/X/clones/code_sign_clone.$c/Chrome.app/bin"; done
+  for c in a b c; do copy "$c"; done
   old "$T/w/X/clones/code_sign_clone.a"; touch -t 202601020000 "$T/w/X/clones/code_sign_clone.b"   # both old; b newest
   printf '#!/bin/sh\necho "  01:00 /bin/zsh"\n' >"$T/w/ps-ok"; printf '#!/bin/sh\nexit 1\n' >"$T/w/ps-fail"; chmod +x "$T/w/ps-ok" "$T/w/ps-fail"
   mkdir -p "$T/w/temp/repair-fixture-old/tree" "$T/w/temp/repair-fixture-new" "$T/w/temp/other-old"
@@ -62,6 +67,26 @@ for b in dirty unpushed unmerged; do
 done
 [ ! -s "$T/w/sent" ] || bad "an alert was sent while space was fine"
 tail -1 "$T/out" | grep -q '^OUTPUT freed .* GB, free .* GB (clones 2, fixtures 1, worktrees 1 removed; 3 left alone)$' || bad "census wrong: $(tail -1 "$T/out")"
+
+# Only what is clearly a Chrome copy with no sign-in in it goes.
+setup
+for c in profile stray other bare empty real; do copy "$c"; done
+mkdir -p "$T/w/X/clones/code_sign_clone.profile/Chrome.app/Contents/Default"; echo x >"$T/w/X/clones/code_sign_clone.profile/Chrome.app/Contents/Default/Login Data"
+echo x >"$T/w/X/clones/code_sign_clone.stray/notes.txt"
+copy other com.example.editor
+rm "$T/w/X/clones/code_sign_clone.bare/Chrome.app/Contents/Info.plist"
+rm -rf "$T/w/X/clones/code_sign_clone.empty/Chrome.app"
+for c in profile stray other bare empty real; do old "$T/w/X/clones/code_sign_clone.$c"; done
+DISK_SWEEP_LOW_GB=0 run
+[ ! -d "$T/w/X/clones/code_sign_clone.real" ] || bad "a plain old Chrome copy was kept: $(grep code_sign_clone.real "$T/out")"
+grep -q "left alone: code_sign_clone.profile (holds browser profile files)" "$T/out" && [ -d "$T/w/X/clones/code_sign_clone.profile" ] || bad "a copy holding a sign-in file was not left alone"
+for c in stray other bare empty; do
+  [ -d "$T/w/X/clones/code_sign_clone.$c" ] && grep -q "left alone: code_sign_clone.$c (not clearly a Chrome copy)" "$T/out" || bad "$c: a folder that is not clearly a Chrome copy was not left alone"
+done
+# An lsof that hangs is "could not check", not a hung sweep.
+setup; printf '#!/bin/sh\nexec sleep 30\n' >"$T/w/lsof-hangs"; chmod +x "$T/w/lsof-hangs"
+began=$(date +%s); LSOF_STUB="$T/w/lsof-hangs" DISK_SWEEP_LOW_GB=0 DISK_SWEEP_LSOF_SECS=1 run; took=$(($(date +%s) - began))
+[ -d "$T/w/X/clones/code_sign_clone.a" ] && grep -q "left alone: Chrome clones (could not check which are in use)" "$T/out" && [ "$took" -lt 25 ] || bad "a hung lsof did not leave the clones (took ${took}s)"
 
 # A merged worktree an agent touched recently stays.
 setup; touch "$("${G[@]}" -C "$T/w/gh/.wt-merged" rev-parse --path-format=absolute --git-path index)"; DISK_SWEEP_LOW_GB=0 run

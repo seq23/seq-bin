@@ -103,7 +103,8 @@ def main(argv):
     print("mac-memory  %s" % time.strftime("%d %b %H:%M"))
     print("free memory   %s (a heavy command waits under %d%%)" % (UNREAD if pct is None else "%d%%" % pct, heavy.MIN_FREE_PCT))
     print("swap          %s" % swap())
-    print("free disk     %s (a heavy command waits under %.0f GB)" % (UNREAD if disk is None else "%.1f GB" % disk, heavy.MIN_DISK_GB))
+    print("free disk     %s (under %.0f GB a heavy command waits a while, under %.0f GB it never starts)"
+          % (UNREAD if disk is None else "%.1f GB" % disk, heavy.MIN_DISK_GB, heavy.FLOOR_DISK_GB))
     print()
     print("\n".join(turn()))
     print()

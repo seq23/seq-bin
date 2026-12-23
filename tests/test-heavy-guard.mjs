@@ -52,7 +52,7 @@ const HEAVY = [
 ];
 const LIGHT = [
   "git status", "git commit -m 'run npm test before vitest'", "gh pr checks 12 --watch", "grep -rn vitest src", "cat package.json",
-  "node -e 'console.log(1)'", "node scripts/seed.mjs", "node tests/test-heavy-guard.mjs", "npm --version", "npx tsc --version",
+  "node -e 'console.log(1)'", "HEAVY_LIMIT_MB=5120 HEAVY_MAX_SECS=7200 ~/bin/heavy npm run build", "node scripts/seed.mjs", "node tests/test-heavy-guard.mjs", "npm --version", "npx tsc --version",
   "npm run lint", "npm run dev", "npm view vitest version", "npm ls", "npx wrangler tail", "echo \"npm test\"",
   "# npm test", "cat > a.sh <<'EOF'\nnpm test\nEOF", "rg 'tsc|jest' .github", "ci-status seq23/seq-bin 1 --wait", "npx tsc --watch", "npx vitest --watch",
 ];

@@ -675,7 +675,9 @@ la 7 --task mackill; waiting mackill
 kill -9 "$(cat "$(find "$T/locks" -name pid | head -1)")"
 "$LA" --status > "$W/out" 2>&1
 check "killed while waiting: --status says no land is running" eval 'grep -F mackill "$W/out" | grep -qF "stale: landing, no land running"'
-echo green > "$FAKE/mac"; before="$(lands)"
+echo green > "$FAKE/mac"
+# shellcheck disable=SC2034  # read inside the eval below
+before="$(lands)"
 la 7 --task mackill; lockgone
 check "…run again: takes the place back and lands once" \
   eval 'line1 "$T/done/mackill.md" | grep -q "^STATUS: PASS" && [ "$(( $(lands) - before ))" -eq 1 ]'

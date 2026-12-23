@@ -31,6 +31,7 @@ printf 'DELETE FROM people;\n' > "$T/fix.sql"
 
 # Harmless commands pass silently.
 # npm test goes through heavy: run bare it is refused for memory, not danger (tests/test-heavy-guard.mjs).
+# shellcheck disable=SC2088 # the tilde is the command text the hook reads, as an agent types it
 for c in "ls -la" "rm -rf $T/scratch" "git status" "~/bin/heavy npm test" "wrangler d1 export WP_OS_DB --remote --output $T/x.sql"; do
   [ -z "$(hook "$c" "$T")" ] || bad "a harmless command was refused: $c"
 done

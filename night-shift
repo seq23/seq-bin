@@ -468,7 +468,12 @@ def cmd_report(a):
 # ---------------------------------------------------------------- the supervisor
 def child_env(config_dir, job, sid):
     env = {k: v for k, v in os.environ.items() if k not in DROP_ENV}
-    env.update(CLAUDE_CONFIG_DIR=config_dir, NIGHT_SHIFT_CHILD="1", NIGHT_SHIFT_JOB=job, NIGHT_SHIFT_STEP=sid)
+    env.update(NIGHT_SHIFT_CHILD="1", NIGHT_SHIFT_JOB=job, NIGHT_SHIFT_STEP=sid)
+    # Claude Code keeps a named config dir's login apart from the default one, so naming ~/.claude here asks for a login that
+    # does not exist ("Not logged in", 22 Dec 2026). The default dir is therefore left unnamed; any other dir is named.
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    if os.path.realpath(config_dir) != os.path.realpath(os.path.join(HOME, ".claude")):
+        env["CLAUDE_CONFIG_DIR"] = config_dir
     return env
 
 

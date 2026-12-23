@@ -60,6 +60,14 @@ f = open(sys.argv[1], "a+"); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(8)
 PY
 }
 
+# ---- the login each run uses (22 Dec 2026: naming the default dir made every run "Not logged in")
+reset; sheet j building "$APPROVED" "$S1"; export NIGHT_SHIFT_NOW="$NIGHT"
+python3 "$NS" run --config-dir "$HOME/.claude" --job j > /dev/null 2>&1
+check "default config dir: left unnamed, so its own login is found" has "$W/calls.log" "j s1 cfg=unset"
+reset; sheet j building "$APPROVED" "$S1"; export NIGHT_SHIFT_NOW="$NIGHT"
+python3 "$NS" run --config-dir "$W/cfgdir-b" --job j > /dev/null 2>&1
+check "any other config dir: named" has "$W/calls.log" "j s1 cfg=$W/cfgdir-b"
+
 # ---- the Stop hook, daytime backstop
 reset; export NIGHT_SHIFT_NOW="$DAY"
 out="$(hook "$NEEDS")"; check "no plan: no block" eq "$out" ""

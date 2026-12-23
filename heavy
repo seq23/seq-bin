@@ -294,11 +294,22 @@ def lock(wait=10):
         os.close(fd)
 
 
+def uptime():
+    """Seconds the Mac has been awake since it started: the same number in every process, still while it sleeps.
+    time.monotonic() is not that: Apple's Python 3.9 counts it from each process's own start, so a command that had
+    waited two hours read a holder that began a second ago as two hours over, and stopped it (23 Dec 2026). The record
+    says "awake", not the old "began", so a heavy from before this change is never judged on the wrong clock."""
+    try:
+        return time.clock_gettime(time.CLOCK_UPTIME_RAW)
+    except AttributeError:                  # not a Mac
+        return time.clock_gettime(time.CLOCK_MONOTONIC)
+
+
 def time_left(rec):
     """Seconds until our holder's limit (negative: past it), or None when the record does not say.
-    The monotonic clock is one for the whole Mac and stands still while it sleeps."""
+    Both sides must read one clock for the whole Mac, so uptime() and never time.monotonic()."""
     try:
-        return min(float(rec["max"]), CEILING_SECS) - (time.monotonic() - float(rec["began"]))
+        return min(float(rec["max"]), CEILING_SECS) - (uptime() - float(rec["awake"]))
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -466,7 +477,7 @@ def take_turn(argv, queue):
                             if jobs:
                                 name, rec = jobs[0]
                                 say("the scheduled job %s has run for %s; starting beside it" % (name, age(rec.get("since"))))
-                            write(record, dict(mine, slots=SLOTS - used, since=time.time(), began=time.monotonic(), max=max_secs))
+                            write(record, dict(mine, slots=SLOTS - used, since=time.time(), awake=uptime(), max=max_secs))
                 except BlockingIOError:
                     why = "the queue lock is held by another process"
                 except OSError as e:

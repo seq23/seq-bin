@@ -117,8 +117,8 @@ until_true 'gone "$(cat "$T/frozen.pid")"' || bad "the frozen holder's command i
 # A holder that ignores TERM is killed. One within its limit is never signalled.
 holder() { # pid max-seconds: a turn record for a process of this test
   rm -rf "$T/st"; mkdir -p "$T/st/heavy"
-  printf '{"pid": %s, "start": "%s", "cmd": "fake hung", "slots": 2, "began": %s, "max": %s}' "$1" "$(LC_ALL=C ps -o lstart= -p "$1")" \
-    "$(/usr/bin/python3 -c 'import time; print(time.monotonic() - 100)')" "$2" >"$T/st/heavy/heavy-cmd.$1"; }
+  printf '{"pid": %s, "start": "%s", "cmd": "fake hung", "slots": 2, "awake": %s, "max": %s}' "$1" "$(LC_ALL=C ps -o lstart= -p "$1")" \
+    "$(/usr/bin/python3 -c 'import time; print(time.clock_gettime(time.CLOCK_UPTIME_RAW) - 100)')" "$2" >"$T/st/heavy/heavy-cmd.$1"; }
 bash -c "trap '' TERM; exec sleep 46" >/dev/null 2>&1 & echo $! >"$T/deaf.pid"; disown
 holder "$(cat "$T/deaf.pid")" 1000
 HEAVY_OVERDUE_SECS=0 HEAVY_WAIT_SECS=1 "$H" true 2>"$T/err"; rc=$?
@@ -136,6 +136,11 @@ printf '{"pid": 1, "start": "%s", "cmd": "still here", "slots": 2}' "$(LC_ALL=C 
 HEAVY_WAIT_SECS=1 "$H" true 2>"$T/err"; rc=$?
 [ "$rc" = 75 ] && grep -q "still here" "$T/err" || bad "a root process with the record's start time was called dead (rc $rc: $(cat "$T/err"))"
 rm -rf "$T/st"
+
+# Every process reads one clock for the whole Mac. On a clock counted from each process's own start, a command that
+# had waited past the limit read a holder that began a second ago as overdue, and stopped it (23 Dec 2026).
+"$H" bash -c 'cat "$MAC_WINDOW_STATE"/heavy/heavy-cmd.*' >"$T/awake" 2>"$T/err"
+/usr/bin/python3 -c 'import json,sys,time; sys.exit(abs(json.load(open(sys.argv[1]))["awake"] - time.clock_gettime(time.CLOCK_UPTIME_RAW)) > 60)' "$T/awake" 2>>"$T/err" || bad "a turn's start is not on the Mac's own clock: $(cat "$T/awake" "$T/err")"
 
 # ── one command's own limits ─────────────────────────────────────────────────
 cat >"$T/unit.py" <<'EOF'

@@ -25,12 +25,12 @@ Her yes 23 Dec 2026, from a saved reel on what makes an AI-built site look cheap
 2. **One real photo or the real product** on the first screen. Never invented people shown as customers.
 3. **One accent colour, taken from that picture** or from the brand. The brand wins.
 4. **One main button per screen**, named for what happens next ("Get my plan", never "Learn more").
-5. **None of these**: a background or text gradient, a glow, an "AI-powered" badge, emoji cards, a row of identical cards.
+5. **None of these**: a background or text gradient, a glow, an "AI-powered" badge, emoji cards, a row of identical icon cards.
 6. **Glass or blur once at most.** The logo can simply be the name, set well.
 7. **No orphan word** alone on a headline's last line, at both sizes.
 8. **One made-by-hand detail**: words behind the subject, a fine corner detail, or one scroll moment that switches off with reduced motion.
 9. **Real numbers only**: one we can source, or none. "Spots left", timers and counts appear only when they are true and live.
-A brand's approved design wins over any line here except 1, 4 and 9.
+Lines 1, 2 and 4 are for selling pages (home, landing, product, pricing); question and article pages follow the page shape in `search.md`, and legal pages skip them. A brand's approved design and its locked headings win over any line here, except three that nothing overrides: no invented people shown as customers (2), motion off under reduced motion (8), and real numbers only (9). If a locked heading fails line 1, fix it in the line under it and tell the owner; never change the heading.
 
 ## 1. What comes first
 - **Line 1 answers "does anything need me?"**: `Sat 31 Oct · 6 need you · 1 of 6 done`. WHY: the old page "contradicts itself four times".

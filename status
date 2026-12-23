@@ -30,7 +30,7 @@ const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8'
 if (process.argv[2] === '--read-duties') {
   const pass = ENV.BOSS_PASSCODE;
   if (!pass) { console.error('BOSS_PASSCODE is not set'); process.exit(3); }
-  const u = await fetch(`${ORIGIN}/api/boss/auth/unlock`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ passcode: pass }) });
+  const u = await fetch(`${ORIGIN}/api/boss/auth/unlock`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ passcode: pass, jobKey: ENV.BOSS_JOB_KEY }) });
   if (!u.ok) { console.error(`unlock refused (${u.status})`); process.exit(3); }
   const cookie = (u.headers.get('set-cookie') ?? '').split(';')[0];
   const r = await fetch(`${ORIGIN}/api/boss/duties/runs`, { headers: { cookie } });

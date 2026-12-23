@@ -10,7 +10,7 @@
 // the asked state. Rule 0: an outage, a refused sign-in or a read-back that disagrees is never "done".
 // Exit: 0 done (or already so) · 1 NAMED STOP (Boss OS refused, unreachable, or the read-back disagrees) ·
 //   2 unknown duty or bad arguments · 3 no passcode (run it through the vault).
-// Env: BOSS_ORIGIN (tests; default https://boss.sequoiataylor.com), BOSS_PASSCODE (from the vault).
+// Env: BOSS_ORIGIN (tests; default https://boss.sequoiataylor.com), BOSS_PASSCODE and BOSS_JOB_KEY (both from the vault).
 
 const ID_RE = /^duty_[a-z0-9_]+$/;
 
@@ -22,7 +22,7 @@ export async function dutyPause(id, action, { origin = process.env.BOSS_ORIGIN |
   const why = (e) => e?.cause?.code ?? e?.name ?? "error";
   let cookie;
   try {
-    const u = await fetchFn(`${origin}/api/boss/auth/unlock`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ passcode }), signal: t() });
+    const u = await fetchFn(`${origin}/api/boss/auth/unlock`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ passcode, jobKey: process.env.BOSS_JOB_KEY }), signal: t() });
     cookie = (u.headers.get("set-cookie") ?? "").split(";")[0];
     if (!u.ok || !cookie) return { code: 1, line: `NAMED STOP [BOSS_SIGNIN_REFUSED] Boss OS sign-in answered HTTP ${u.status}; ${id} was not changed` };
   } catch (e) { return { code: 1, line: `NAMED STOP [BOSS_UNREACHABLE] Boss OS could not be reached (${why(e)}); ${id} was not changed` }; }

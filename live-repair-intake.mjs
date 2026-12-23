@@ -26,7 +26,7 @@ async function request(path, body) {
 
 async function main() {
   if (!passcode) throw new Error("The vault did not provide access to repair intake");
-  const unlock = await request("auth/unlock", { passcode });
+  const unlock = await request("auth/unlock", { passcode, jobKey: process.env.BOSS_JOB_KEY });
   cookie = unlock.headers.get("set-cookie")?.split(";", 1)[0];
   if (!cookie) throw new Error("Boss OS did not return a session");
   const { data } = await (await request("tasks")).json();

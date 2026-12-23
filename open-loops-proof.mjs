@@ -119,7 +119,7 @@ function args(argv) {
 /** Sign in and read every row. Returns { cookie, loops } or { why } (never a list on unknown). */
 async function readLoops(O) {
   try {
-    const u = await fetch(`${O}/api/boss/auth/unlock`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ passcode: process.env.BOSS_PASSCODE ?? "" }), signal: AbortSignal.timeout(20000) });
+    const u = await fetch(`${O}/api/boss/auth/unlock`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ passcode: process.env.BOSS_PASSCODE ?? "", jobKey: process.env.BOSS_JOB_KEY }), signal: AbortSignal.timeout(20000) });
     const cookie = (u.headers.get("set-cookie") ?? "").split(";")[0];
     if (!u.ok || !cookie) return { why: `sign-in answered HTTP ${u.status}` };
     const r = await fetch(`${O}/api/boss/open-loops`, { headers: { cookie }, signal: AbortSignal.timeout(20000) });

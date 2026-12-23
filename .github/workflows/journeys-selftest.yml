@@ -1,0 +1,34 @@
+# Self-test of the shared walk checks (SCROLL_JUMP and WALK_ERROR in journeys-lib), in Chromium AND WebKit.
+# A fixture site with pages that blip, throw, log an error or 404 an image must turn the walk red, each with its own
+# finding; pages that do not must stay green. Runs only when the tool changes. Validation only: no deploy, no secrets.
+name: journeys-selftest
+on:
+  pull_request:
+    paths:
+      - "journeys-lib/**"
+      - ".github/workflows/journeys.yml"
+      - ".github/workflows/journeys-selftest.yml"
+  push:
+    branches: [main]
+    paths:
+      - "journeys-lib/**"
+permissions:
+  contents: read
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Install the tool and both browsers
+        run: |
+          set -euo pipefail
+          npm ci --prefix journeys-lib --no-audit --no-fund
+          npx --prefix journeys-lib playwright install --with-deps chromium webkit
+      - name: Self-test (scroll and walk-error fixtures)
+        run: node --test --test-concurrency=1 journeys-lib/test/selftest.test.mjs
+      - name: Self-test (the existing journey walker, scroll off)
+        run: node --test tests/test-journeys.mjs

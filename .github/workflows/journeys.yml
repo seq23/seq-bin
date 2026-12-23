@@ -18,6 +18,12 @@
 #         dead_ends: true     # crawl for unlinked cards and dead pages: warnings
 #         strict: false       # true: an unlinked grid or a dead-end page fails the check
 #
+# Every page a journey reaches is also scrolled in Chromium and WebKit at phone, tablet and desktop width (and 320 px for
+# the first screen) and checked for jumps, layout shift, covered buttons and links and small footer links (SCROLL_JUMP),
+# and watched for console errors, uncaught errors, failed requests, 4xx/5xx answers and broken images (WALK_ERROR). A page
+# may opt out of the scroll with `scroll_skip` and third-party noise may be allowed with `allow_errors`, each only with a
+# written reason in journeys.json. A caller gets this only when its `uses:` tag (v1) moves to a commit that has it.
+#
 # Exit codes and named stops are in journeys-lib/README.md. The tool is checked out from this repo at `tool_ref`
 # (default v1, keep it equal to the tag in `uses:`). report.md, report.json and the failing step's screenshot are the
 # `journeys-report` artifact. Validation only: no deploy, no secrets (tests/validation-only.sh holds that).
@@ -78,7 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --prefix .journeys-tool/journeys-lib --no-audit --no-fund
-          npx --prefix .journeys-tool/journeys-lib playwright install --with-deps chromium
+          npx --prefix .journeys-tool/journeys-lib playwright install --with-deps chromium webkit
       - name: Start the site (only with server_command)
         if: inputs.server_command != ''
         env:
@@ -115,6 +121,17 @@ jobs:
         if: always()
         with:
           name: journeys-report
-          path: journeys-out
+          path: |
+            journeys-out
+            !journeys-out/filmstrip
           if-no-files-found: warn
+          retention-days: 5
+      # the filmstrip of the scroll check (one frame per scroll step, per page, viewport and browser, plus a video of each
+      # run), named <page>-<viewport>-<browser>-<step>.png: look at it before calling a walk done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: journeys-filmstrip
+          path: journeys-out/filmstrip
+          if-no-files-found: ignore
           retention-days: 5

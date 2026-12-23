@@ -34,6 +34,26 @@ Install once: `npm ci --prefix ~/bin/journeys-lib && npx --prefix ~/bin/journeys
 `0` all pass. `1` `JOURNEY_FAILED <id> step <n>` (with the step, what it saw, a screenshot path in `journeys-out/`), `ZERO_JOURNEYS`, `DEAD_END_FOUND` (with `--strict`), `ZERO_PAGES_CRAWLED`. `2` `JOURNEYS_FILE_MISSING`, `JOURNEYS_FILE_INVALID`, `JOURNEY_UNSAFE`, usage. An unreachable site is a failed journey ("couldn't reach"), never a pass. Every wait has a named timeout.
 Report: `journeys-out/report.md` and `report.json`.
 
+## Every walk scrolls and watches (SCROLL_JUMP, WALK_ERROR)
+No change to a site's journeys.json is needed: every page a journey reaches is scrolled and watched. Opt out only with a written reason.
+
+**SCROLL_JUMP** (`scroll-check.mjs`): each page is scrolled down in steps of 70% of the screen height with a 250 ms pause, then back up once, in Chromium and WebKit (`--browsers`, default both) at phone 390x844 (touch), tablet 820x1180 (touch) and desktop 1440x900, plus 320x640 for the first screen only. FAIL on:
+- layout shift above 0.1 (0.05 to 0.1 only warns; Chromium only: WebKit has no layout-shift entries, so there the report says so and position, height and covering still apply);
+- the scroll position more than 24 px off where it was put (when not at the bottom), or the page height moving by more than 24 px;
+- a fixed or sticky element covering an input, a primary button or a footer link at every scroll position, or changing height by more than 8 px;
+- a footer link covered, cut off, or under 33 px tall on phone or tablet (33 to 44 px warns).
+`journeys-out/filmstrip/` holds `<page>-<viewport>-<browser>-<step>.png` and a `.webm` video per run (CI artifact `journeys-filmstrip`). `--no-scroll` turns it off, `--scroll-cap n` limits pages (default 40).
+
+**WALK_ERROR** (`walk-watch.mjs`): on every journey step and every scrolled page, a console error, an uncaught error or unhandled rejection, a failed request, a same-site subresource answer of 400 or more, or a broken image (`complete` with `naturalWidth` 0) fails with the URL, the step and the message. Third-party noise is allowed only by name with a reason, never a blanket:
+```json
+"allow_errors": [{ "name": "googletagmanager.com", "reason": "analytics tag the browser blocks; no effect on the page" }]
+```
+A name under 4 characters, a missing reason, a bare scheme or `*`, or the site's own host is refused (`JOURNEYS_FILE_INVALID`). An allowed finding is still printed as `ALLOWED`. Hydration and React warnings are covered only as console errors.
+
+**scroll_skip** (a page that must not be scrolled, e.g. an ad slot that loads on purpose): `"scroll_skip": [{ "page": "/path", "reason": "why, 10+ characters" }]`; the report prints a `SKIP` line.
+Named stops: `SCROLL_JUMP`, `WALK_ERROR` (exit 1), `SCROLL_ZERO_PAGES` (nothing was scrolled), `SCROLL_BROWSER_MISSING` (exit 2: install webkit with `npx playwright install --with-deps chromium webkit`).
+Self-test: `node --test journeys-lib/test/selftest.test.mjs` (workflow `journeys-selftest.yml`).
+
 ## --dead-ends
 Crawls "/" of each site, every page a journey visited, and sitemap.xml (cap 200 pages, same host). Warnings; `--strict` fails (a) and (b).
 - (a) a grid of 4+ siblings with big images where half are not inside a link or button (the card-designs miss). Opt out one block with `data-journeys-ignore`.

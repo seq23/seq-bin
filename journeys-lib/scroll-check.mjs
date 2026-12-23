@@ -1,0 +1,249 @@
+// scroll-check: the SCROLL_JUMP check, run on every page a journey reaches (her words 23 Dec 2026: "make the scroll check a
+// rule for every walk"). Born from the pitch.joinwestpeek.com blip: a founder on an iPhone scrolled and the page jumped, and
+// a walk that never scrolled had passed it. Spec: ~/Work/tasks/walk-scroll-standard.md.
+//
+// One run = one page, one browser, one viewport: load, wait for fonts and network idle, scroll down in steps of ~70% of the
+// viewport height with a 250 ms pause, then back up once, with a screenshot per step and a video. FAIL on: layout shift
+// above 0.1 (0.05-0.1 warns), a scroll position that is not where the step should have put it, a page height that moves,
+// a fixed/sticky element that covers an input, primary button or footer link at EVERY scroll position or changes height,
+// a footer that is cut off, covered or too small to tap. WebKit has no layout-shift entries: its layout check is the
+// position, height and covering checks, and the report says so.
+import fs from "node:fs";
+import path from "node:path";
+
+export const LIMITS = { clsFail: 0.1, clsWarn: 0.05, jumpPx: 24, heightPx: 8, pageHeightPx: 24, tapPx: 44, tapWarnPx: 33, stepFraction: 0.7, pauseMs: 250, maxSteps: 60 };
+export const VIEWPORTS = {
+  phone: { width: 390, height: 844, touch: true, full: true },
+  tablet: { width: 820, height: 1180, touch: true, full: true },
+  desktop: { width: 1440, height: 900, touch: false, full: true },
+  small: { width: 320, height: 640, touch: true, full: false }, // first screen only
+};
+
+// 0.05 to 0.1 only warns (the 25% margin rule); above 0.1 fails.
+export function judgeCls(sum) {
+  if (!(sum >= 0)) return "unknown";
+  if (sum > LIMITS.clsFail) return "fail";
+  if (sum >= LIMITS.clsWarn) return "warn";
+  return "pass";
+}
+export const pageSlug = (u) => { try { const p = new URL(u).pathname.replace(/^\/+|\/+$/g, ""); return (p || "home").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").slice(0, 50) || "home"; } catch { return "page"; } };
+
+export const CLS_INIT = () => {
+  window.__cls = { sum: 0, ok: false };
+  try {
+    if (PerformanceObserver.supportedEntryTypes?.includes("layout-shift")) {
+      window.__cls.ok = true;
+      new PerformanceObserver((l) => { for (const e of l.getEntries()) if (!e.hadRecentInput) window.__cls.sum += e.value; }).observe({ type: "layout-shift", buffered: true });
+    }
+  } catch {}
+};
+
+// Runs in the page. Returns where we are, how tall the page is, and every fixed / pinned-sticky element's box.
+const PROBE = () => {
+  const vw = innerWidth, vh = innerHeight, y = scrollY;
+  const root = document.documentElement;
+  const maxY = Math.max(0, Math.max(root.scrollHeight, document.body ? document.body.scrollHeight : 0) - vh);
+  const vis = (el, r, cs) => r.width > 0 && r.height > 0 && cs.display !== "none" && cs.visibility !== "hidden" && Number(cs.opacity) > 0;
+  const pins = [];
+  let n = 0;
+  for (const el of document.querySelectorAll("body *")) {
+    const cs = getComputedStyle(el);
+    if (cs.position !== "fixed" && cs.position !== "sticky") continue;
+    const r = el.getBoundingClientRect();
+    if (!vis(el, r, cs)) continue;
+    if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) continue;
+    if (cs.position === "sticky") { // only while it is stuck (pinned to its edge), otherwise it is just part of the page
+      const t = parseFloat(cs.top), b = parseFloat(cs.bottom);
+      const stuck = (!isNaN(t) && Math.abs(r.top - t) <= 1 && y > 0) || (!isNaN(b) && Math.abs(vh - r.bottom - b) <= 1 && y < maxY);
+      if (!stuck) continue;
+    }
+    if (!el.dataset.jrId) el.dataset.jrId = "jr" + Math.random().toString(36).slice(2, 8);
+    const name = (el.tagName.toLowerCase() + (el.id ? "#" + el.id : "") + (typeof el.className === "string" && el.className ? "." + el.className.trim().split(/\s+/)[0] : "")).slice(0, 50);
+    pins.push({ id: el.dataset.jrId, name, kind: cs.position, l: r.left, t: r.top, r: r.right, b: r.bottom, h: r.height });
+    if (++n > 20) break;
+  }
+  return { y, maxY, vw, vh, pageH: root.scrollHeight, pins, cls: window.__cls || { sum: 0, ok: false } };
+};
+
+// Runs in the page, given the pins seen during the scroll. Targets: inputs, buttons, footer links.
+const TARGETS = ({ pins, phoneLike, footerOnly, firstScreen }) => {
+  const vw = innerWidth, vh = innerHeight, y0 = scrollY;
+  const root = document.documentElement;
+  const maxY = Math.max(0, Math.max(root.scrollHeight, document.body ? document.body.scrollHeight : 0) - vh);
+  const inPinned = (el) => { for (let e = el; e && e !== document.body; e = e.parentElement) { const p = getComputedStyle(e).position; if (p === "fixed" || p === "sticky") return true; } return false; };
+  const visible = (el) => { const r = el.getBoundingClientRect(), cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.display !== "none" && cs.visibility !== "hidden" && Number(cs.opacity) > 0 && !el.closest("[hidden],[inert],[aria-hidden=true]"); };
+  const label = (el) => ((el.innerText || el.value || el.getAttribute("aria-label") || el.placeholder || el.name || el.tagName) + "").trim().replace(/\s+/g, " ").slice(0, 40);
+  const footers = [...document.querySelectorAll("footer,[role=contentinfo]")];
+  const footerLinks = footers.flatMap((f) => [...f.querySelectorAll("a[href]")]).filter(visible);
+  const others = footerOnly ? [] : [...document.querySelectorAll('input:not([type=hidden]),select,textarea,button,input[type=submit],[role=button]')].filter((el) => visible(el) && !inPinned(el) && !el.disabled);
+  const overlap = (a, b) => Math.min(a.r, b.r) - Math.max(a.l, b.l) > 2 && Math.min(a.b, b.b) - Math.max(a.t, b.t) > 2;
+  const out = { covered: [], footer: [], footerCount: footerLinks.length };
+  const seen = new Set();
+  for (const el of [...others, ...footerLinks.filter((l) => !inPinned(l))]) {
+    if (seen.has(el)) continue; seen.add(el);
+    const r = el.getBoundingClientRect();
+    if (r.height > vh * 0.9) continue;
+    const doc = { l: r.left, r: r.right, t: r.top + y0, b: r.bottom + y0 };
+    let clear = false;
+    if (firstScreen) { if (doc.t >= vh || r.bottom < 0) continue; clear = !pins.some((p) => overlap({ l: doc.l, r: doc.r, t: doc.t - y0, b: doc.b - y0 }, p)); }
+    for (let y = 0; !firstScreen && y <= maxY + 4 && !clear; y += 4) {
+      const yy = Math.min(y, maxY), box = { l: doc.l, r: doc.r, t: doc.t - yy, b: doc.b - yy };
+      if (box.t < 0 || box.b > vh) continue;
+      if (!pins.some((p) => overlap(box, p))) clear = true;
+    }
+    if (!clear) {
+      const by = pins.filter((p) => { const box = { l: doc.l, r: doc.r, t: doc.t - maxY, b: doc.b - maxY }; return overlap(box, p) || overlap({ ...box, t: doc.t, b: doc.b }, p); }).map((p) => p.name)[0] || pins.find((p) => overlap({ l: doc.l, r: doc.r, t: doc.t - y0, b: doc.b - y0 }, p))?.name || "a fixed element";
+      out.covered.push({ what: `${el.tagName.toLowerCase()} "${label(el)}"`, by });
+    }
+  }
+  // The footer at the bottom of the page (the caller has scrolled there): reachable and tappable.
+  for (const a of footerLinks) {
+    const r = a.getBoundingClientRect();
+    const li = a.closest("li"); const lr = li && li.querySelectorAll("a[href]").length === 1 ? li.getBoundingClientRect() : null;
+    const tapH = Math.max(r.height, lr ? lr.height : 0);
+    const cut = r.left < -1 || r.right > vw + 1 || r.top < -1 || r.bottom > vh + 1;
+    let coveredBy = null;
+    if (!cut) {
+      const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (e && !(a.contains(e) || e.contains(a))) { const pe = e.closest("*"); coveredBy = (pe.tagName.toLowerCase() + (pe.id ? "#" + pe.id : "")).slice(0, 50); }
+      else if (!e) coveredBy = "nothing (outside the screen)";
+    }
+    out.footer.push({ what: `footer link "${label(a)}"`, cut, coveredBy, tapH: Math.round(tapH), w: Math.round(r.width) });
+  }
+  out.phoneLike = phoneLike;
+  return out;
+};
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function stableY(page, maxMs = 1500) {
+  let last = await page.evaluate(() => scrollY), t0 = Date.now();
+  while (Date.now() - t0 < maxMs) { await sleep(60); const y = await page.evaluate(() => scrollY); if (Math.abs(y - last) < 1) return y; last = y; }
+  return last;
+}
+
+// One run. `browserName` is "chromium" or "webkit"; `browser` is launched by the caller. `watch` is called with each new page
+// so the WALK_ERROR check listens during the scroll too. Returns { findings, notes, cls, steps, video }.
+export async function scrollRun({ browser, browserName, vpName, url, outDir, onPage, onStep }) {
+  const vp = VIEWPORTS[vpName];
+  const slug = pageSlug(url), base = `${slug}-${vpName}-${browserName}`;
+  fs.mkdirSync(outDir, { recursive: true });
+  const videoDir = fs.mkdtempSync(path.join(outDir, ".video-"));
+  const context = await browser.newContext({
+    viewport: { width: vp.width, height: vp.height }, isMobile: vp.touch, hasTouch: vp.touch,
+    recordVideo: { dir: videoDir, size: { width: vp.width, height: vp.height } },
+  });
+  await context.addInitScript(CLS_INIT);
+  const findings = [], notes = [];
+  const fail = (kind, message) => findings.push({ level: "fail", kind, message });
+  const warn = (kind, message) => findings.push({ level: "warn", kind, message });
+  let page, video = null, clsDelta = null, steps = 0;
+  try {
+    page = await context.newPage();
+    video = page.video();
+    const ctx = { step: "scroll check", aborted: new Set() };
+    const w = onPage ? onPage(page, ctx) : null;
+    const resp = await page.goto(url, { waitUntil: "load", timeout: 20000 }).catch((e) => { fail("load", `couldn't open ${url}: ${e.message.split("\n")[0]}`); return null; });
+    if (!resp) return { findings, notes, cls: null, steps: 0 };
+    if (resp.status() >= 400) { fail("load", `${url} answered ${resp.status()}`); return { findings, notes, cls: null, steps: 0 }; }
+    await page.evaluate(() => document.fonts && document.fonts.ready).catch(() => {});
+    await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+    await sleep(400);
+    const shot = async (name) => { steps++; await page.screenshot({ path: path.join(outDir, `${base}-${name}.png`) }).catch(() => {}); onStep && onStep(); };
+    const clsReady = (await page.evaluate(PROBE)).cls.ok;
+    const base0 = await page.evaluate(PROBE);
+    const pinsSeen = new Map(), heights = new Map();
+    const takePins = (p) => { for (const q of p.pins) { pinsSeen.set(q.id, { ...q, t: q.t + p.y, b: q.b + p.y, _viewport: q }); const hs = heights.get(q.id) || { name: q.name, min: q.h, max: q.h }; hs.min = Math.min(hs.min, q.h); hs.max = Math.max(hs.max, q.h); heights.set(q.id, hs); } };
+    takePins(base0);
+    const pinBoxes = () => [...pinsSeen.values()].map((q) => q._viewport).map((q) => ({ id: q.id, name: q.name, l: q.l, r: q.r, t: q.t, b: q.b }));
+
+    await shot("00");
+    if (!vp.full) { // 320 px: the first screen only
+      const t = await page.evaluate(TARGETS, { pins: pinBoxes(), phoneLike: true, footerOnly: false, firstScreen: true });
+      const first = t.covered;
+      for (const c of first) fail("cover", `${c.what} is covered by ${c.by} on the first screen (320 px wide)`);
+      if (w) await w.checkImages();
+      return { findings, notes, cls: null, steps, w };
+    }
+
+    // ---- scroll down in ~70% steps, then back up ----
+    const step = Math.round(vp.height * LIMITS.stepFraction);
+    let method = vp.touch && browserName === "chromium" ? "touch" : "wheel";
+    let cdp = null;
+    if (method === "touch") { try { cdp = await context.newCDPSession(page); } catch { method = "wheel"; } }
+    await page.mouse.move(vp.width / 2, vp.height / 2);
+    const scrollBy = async (dy) => {
+      if (method === "touch") {
+        try { await cdp.send("Input.synthesizeScrollGesture", { x: vp.width / 2, y: vp.height / 2, yDistance: -dy, speed: 1400, gestureSourceType: "touch", preventFling: true }); return; } catch { method = "wheel"; }
+      }
+      if (method === "wheel") { await page.mouse.wheel(0, dy); return; }
+      await page.evaluate((d) => window.scrollBy(0, d), dy);
+    };
+    const pageHeights = [base0.pageH];
+    let prev = base0, wheelFallback = false;
+    const move = async (dir, label) => {
+      const before = await page.evaluate(PROBE);
+      const want = dir > 0 ? Math.min(before.y + step, before.maxY) : Math.max(before.y - step, 0);
+      await scrollBy(dir * step);
+      await stableY(page);
+      let now = await page.evaluate(PROBE);
+      if (!wheelFallback && Math.abs(want - before.y) > LIMITS.jumpPx && Math.abs(now.y - before.y) < Math.abs(want - before.y) * 0.5) {
+        // the gesture did not move the page at all: try the other way once and say so
+        wheelFallback = true; method = "scrollBy";
+        await scrollBy(dir * step); await stableY(page); now = await page.evaluate(PROBE);
+        warn("method", `the ${vpName} gesture did not scroll the page; used scrollBy for the rest of the run`);
+      }
+      await sleep(LIMITS.pauseMs);
+      now = await page.evaluate(PROBE);
+      takePins(now); pageHeights.push(now.pageH);
+      const atEnd = want >= now.maxY - LIMITS.jumpPx || want <= LIMITS.jumpPx;
+      const expected = dir > 0 ? Math.min(before.y + step, now.maxY) : Math.max(before.y - step, 0);
+      if (!(dir > 0 ? want >= now.maxY - 1 : want <= 1) && Math.abs(now.y - expected) > LIMITS.jumpPx && !atEnd) fail("jump", `scroll ${label}: the page should be at ${Math.round(expected)} px and is at ${Math.round(now.y)} px (off by ${Math.round(Math.abs(now.y - expected))}, limit ${LIMITS.jumpPx})`);
+      prev = now;
+      await shot(label);
+      return now;
+    };
+    let n = 0, now = base0;
+    while (n < LIMITS.maxSteps) {
+      n++;
+      now = await move(1, String(n).padStart(2, "0"));
+      if (now.y >= now.maxY - 1) break;
+    }
+    if (n >= LIMITS.maxSteps && now.y < now.maxY - 1) fail("jump", `the page never reached its bottom in ${LIMITS.maxSteps} steps (page keeps growing: ${pageHeights[0]} px to ${now.pageH} px)`);
+    // at the bottom: footer + covering
+    await sleep(300);
+    const bottom = await page.evaluate(PROBE); takePins(bottom);
+    const t = await page.evaluate(TARGETS, { pins: pinBoxes(), phoneLike: vp.touch, footerOnly: false });
+    const seenCover = new Set();
+    for (const c of t.covered) { const k = c.what + c.by; if (seenCover.has(k)) continue; seenCover.add(k); fail("cover", `${c.what} is covered by ${c.by} at every scroll position`); }
+    for (const f of t.footer) {
+      if (f.cut) fail("footer", `${f.what} is cut off at the bottom of the page`);
+      else if (f.coveredBy) fail("footer", `${f.what} is covered by ${f.coveredBy} at the bottom of the page`);
+      else if (vp.touch && f.tapH < LIMITS.tapWarnPx) fail("footer", `${f.what} is ${f.tapH} px tall (a finger needs ${LIMITS.tapPx})`);
+      else if (vp.touch && f.tapH < LIMITS.tapPx) warn("footer", `${f.what} is ${f.tapH} px tall (a finger needs ${LIMITS.tapPx}; inside the 25% margin)`);
+    }
+    // back up once
+    let u = 0;
+    while (u < LIMITS.maxSteps) { u++; const r = await move(-1, `up${String(u).padStart(2, "0")}`); if (r.y <= 1) break; }
+    await page.evaluate(() => scrollTo(0, 0)); await sleep(150);
+    // page height and fixed-element height
+    const hMin = Math.min(...pageHeights), hMax = Math.max(...pageHeights);
+    if (hMax - hMin > LIMITS.pageHeightPx) fail("height", `the page height moved from ${hMin} px to ${hMax} px during the scroll (limit ${LIMITS.pageHeightPx})`);
+    for (const h of heights.values()) if (h.max - h.min > LIMITS.heightPx) fail("fixed-height", `${h.name} (fixed or sticky) changed height from ${Math.round(h.min)} px to ${Math.round(h.max)} px during the scroll (limit ${LIMITS.heightPx})`);
+    // layout shift
+    const end = await page.evaluate(PROBE);
+    if (clsReady && end.cls.ok) {
+      clsDelta = end.cls.sum - base0.cls.sum;
+      const j = judgeCls(clsDelta);
+      if (j === "fail") fail("cls", `layout shift ${clsDelta.toFixed(3)} during the scroll (limit ${LIMITS.clsFail})`);
+      else if (j === "warn") warn("cls", `layout shift ${clsDelta.toFixed(3)} during the scroll (warns from ${LIMITS.clsWarn}, fails above ${LIMITS.clsFail})`);
+    } else if (browserName === "chromium") fail("cls", "this browser reports no layout-shift entries, so the layout-shift check was blind");
+    else notes.push(`${browserName} reports no layout-shift entries: layout checked by scroll position, page height and covering only`);
+    if (w) await w.checkImages();
+    return { findings, notes, cls: clsDelta, steps, w };
+  } finally {
+    const vpath = video ? await video.path().catch(() => null) : null;
+    await context.close().catch(() => {});
+    if (vpath && fs.existsSync(vpath)) { try { fs.renameSync(vpath, path.join(outDir, `${base}.webm`)); } catch {} }
+    fs.rmSync(videoDir, { recursive: true, force: true });
+  }
+}

@@ -87,7 +87,11 @@ NOW="$(date +%s)"
 CALLER="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')"; [ -n "$CALLER" ] || CALLER=$$
 
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
-log() { printf '%s %s %s %s\n' "$(date +%s)" "$CALLER" "$1" "${2:-}" >> "$DIR/calls.log" 2>/dev/null || true; }
+# BOOKKEEPING NEVER REACHES THE ANSWER (23 Dec 2026, land #323: a run's "conclusion" came back as this wrapper's own
+# charge and log lines, and land read it as a red main). Both appends run with stdout and stderr already pointed at
+# /dev/null, so a path that resolves to the caller's stdout (a symlink, a descriptor swapped by a parent) opens
+# /dev/null instead of the answer. Only the answer is ever written to the caller's stdout.
+log() { { printf '%s %s %s %s\n' "$(date +%s)" "$CALLER" "$1" "${2:-}" >> "$DIR/calls.log"; } >/dev/null 2>&1 || true; }
 
 # --- classify: read (cacheable) | watch | graphql | write ---------------------------------------------
 classify() { # args -> one word
@@ -203,7 +207,7 @@ share_check() { # $1 cost: holds (bounded) while this caller's last hour plus th
     sleep "$secs"; NOW="$(date +%s)"
   fi
 }
-share_charge() { echo "$NOW $1" >> "$DIR/callers/$CALLER"; }   # $1 cost; one small append (atomic)
+share_charge() { { echo "$NOW $1" >> "$DIR/callers/$CALLER"; } >/dev/null 2>&1 || true; }   # $1 cost; one small append (atomic); never to the answer
 
 # the generation: any write moves it (a unique token, so two writes at once still both move it)
 gen() { cat "$DIR/gen" 2>/dev/null; }
@@ -447,6 +451,6 @@ fi
 # lines a day)
 if [ $(( NOW % ${GH_SHARE_SWEEP_EVERY:-50} )) -eq 0 ]; then
   find "$DIR/resp" "$DIR/callers" "$DIR/tmp" -type f -mmin +60 -delete 2>/dev/null
-  awk -v c=$(( NOW - 172800 )) '$1 > c' "$DIR/calls.log" > "$DIR/calls.log.$$" 2>/dev/null && mv -f "$DIR/calls.log.$$" "$DIR/calls.log"
+  awk -v c=$(( NOW - 172800 )) '$1 ~ /^[0-9]+$/ && $1 > c' "$DIR/calls.log" > "$DIR/calls.log.$$" 2>/dev/null && mv -f "$DIR/calls.log.$$" "$DIR/calls.log"
 fi
 exit "$rc"

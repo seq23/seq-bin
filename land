@@ -974,8 +974,21 @@ ran_kind() { # $1 a check bucket or run conclusion -> whether a test failed or t
 # deadlines turn a run that is never read into a named stop, never a pass).
 POLL_SECS="${LAND_POLL_SECS:-60}"
 MAIN_WAIT_SECS="${LAND_MAIN_WAIT_SECS:-2700}" # how long main's check run (or a deploy's gate run) is waited for
-run_conclusion() { # $1 run id -> its conclusion, empty while it runs or when unreadable
-  gh api "repos/{owner}/{repo}/actions/runs/$1" --jq '.conclusion // ""' 2>/dev/null
+# A CONCLUSION IS ONE OF GITHUB'S NINE WORDS, NOTHING ELSE (23 Dec 2026, #323: ~/bin/gh's own bookkeeping lines came back
+# where the word should be; "any non-empty answer" read them as a finished run and land stopped "main is <garbage>",
+# red, on a run that was only queued). Anything that is not one of the words is "not known yet": the callers keep
+# waiting, and their own deadline turns a run that is never read into a named, non-red stop.
+known_conclusion() { # $1 a candidate conclusion -> rc 0 only for a value GitHub documents
+  case "$1" in
+    success|failure|cancelled|skipped|timed_out|neutral|action_required|stale|startup_failure) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+run_conclusion() { # $1 run id -> its conclusion, empty while it runs, when unreadable, or when the answer is not a conclusion
+  local out
+  out="$(gh api "repos/{owner}/{repo}/actions/runs/$1" --jq '.conclusion // ""' 2>/dev/null)" || out=""
+  if known_conclusion "$out"; then printf '%s\n' "$out"; fi
+  return 0
 }
 # A LONG RUN IS NOT AN UNANSWERED ONE (13 Dec 2026, aplayer-mode #179, seq-bin #334). Main's phone-simulator
 # gate takes 37-110 min. At 45 min land stopped with "could not read whether main is green (API error)", which was false:
@@ -1072,7 +1085,7 @@ wait_run_bounded() { # $1 run id  $2 ceiling seconds -> conclusion | cancelled-a
   while :; do
     conc="$(UNREADABLE_STOP=RUN_UNREADABLE UNREADABLE_WHY="the result of run $rid is unknown, so it was not cancelled and nothing was decided on it" \
             queue_gh api "repos/{owner}/{repo}/actions/runs/$rid" --jq '.conclusion // ""')" || { echo unreadable; return 75; }
-    [ -n "$conc" ] && break
+    known_conclusion "$conc" && break
     now="$(date +%s)"
     if [ $((now - start)) -ge "$ceil" ]; then
       last="$(run_last_step "$rid")" || last=unknown
@@ -1345,7 +1358,7 @@ queue_wait() { # waits for every in-flight post-merge run on main; 0 clear | 1 o
     echo "     queue: $wf run $rid on main ${sha:0:7} is still running — waiting for it before merging (ceiling $((ceil / 60)) min)"
     deadline=$(( $(date +%s) + ceil ))
     # one read per poll (#146: the run's own api row, a 304 is free), through queue_gh: a refused read is a stop, never "still running"
-    while concl="$(queue_gh api "repos/{owner}/{repo}/actions/runs/$rid" --jq '.conclusion // ""')" || return 75; [ -z "$concl" ]; do
+    while concl="$(queue_gh api "repos/{owner}/{repo}/actions/runs/$rid" --jq '.conclusion // ""')" || return 75; ! known_conclusion "$concl"; do
       [ "$(date +%s)" -lt "$deadline" ] || { echo "NAMED STOP [QUEUE_RUN_PAST_CEILING] $wf run $rid on main ran past $((ceil / 60)) min; nothing was merged. Read it: gh run view $rid"; return 1; }
       sleep "$POLL_SECS"
     done
@@ -3347,7 +3360,8 @@ case "$CONC" in
         success) ;;
         still-running) die "the re-run $RID was still going after $((MAIN_RUN_MAX_SECS / 60)) min (left running). #$PR IS MERGED and NOT deployed. Re-run 'land $PR' when it finishes." ;;
         "") die "could not read the re-run's conclusion. #$PR IS MERGED and NOT deployed. Check: gh run view $RID" ;;
-        *) batch_verdict "$CONC"; die "main is $CONC on the re-run after merging #$PR ($(ran_kind "$CONC")). Not deploying. Fix main first." ;;
+        *) known_conclusion "$CONC" || die "could not read the re-run's conclusion (not a GitHub conclusion). #$PR IS MERGED and NOT deployed. Check: gh run view $RID"
+           batch_verdict "$CONC"; die "main is $CONC on the re-run after merging #$PR ($(ran_kind "$CONC")). Not deploying. Fix main first." ;;
       esac
     else
     # SUPERSEDED IS NOT BROKEN. `ci.yml` sets concurrency with cancel-in-progress, so merging a
@@ -3366,6 +3380,7 @@ case "$CONC" in
     fi
     ;;
   *)
+    known_conclusion "$CONC" || die "could not read whether main is green: run $RID answered something that is not a GitHub conclusion. #$PR IS MERGED. Nothing was deployed — this is NOT a failing build, it is an unanswered question. Check: gh run view $RID"
     batch_verdict "$CONC"
     die "main is $CONC after merging #$PR ($(ran_kind "$CONC")). Not deploying. Fix main first."
     ;;

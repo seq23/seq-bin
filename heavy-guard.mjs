@@ -106,7 +106,7 @@ const operand = (args, valued = []) => {
   }
   return args.length;
 };
-const SERVERS = /^(dev|start|serve|preview|watch|deploy)([:\-_]|$)/;   // they never end, or go through land
+const SERVERS = /^(dev|start|serve|preview|deploy)([:\-_]|$)|(^|[:\-_])watch([:\-_]|$)/;   // they never end, or go through land
 const HEAVY_SCRIPTS = /^(t|test|tests|typecheck|type-check|tsc|build|e2e)([:\-_]|$)/;
 
 function packageScript(dir, name) {

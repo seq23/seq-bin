@@ -324,7 +324,10 @@ mkdir -p "$T/share/callers"; ln -s /dev/stdout "$T/share/calls.log"
 ln -s /dev/stdout "$T/share/callers/$(ps -o pgid= -p $$ | tr -d ' ')"
 export FAKE_ETAG=same
 for round in 1 2 3; do
-  got="$(gh api repos/o/r/actions/runs/26 --jq '.conclusion' 2>&1)"
+  # the answer goes to a plain file, not a pipe: the wrapper READS the caller's file to count charges, and a read of
+  # /dev/stdout on a pipe blocks forever on Linux (CI hung 15 min on 23 Dec 2026), while a file reads fine
+  gh api repos/o/r/actions/runs/26 --jq '.conclusion' >"$T/answer.26" 2>&1
+  got="$(cat "$T/answer.26")"
   grep -Eq '^[0-9]{10} ' <<<"$got" && fail "round $round: the wrapper's own bookkeeping came back as the answer: '$got'"
   [ "$(grep -c . <<<"$got")" = 1 ] || fail "round $round: the answer is not one line: '$got'"
 done

@@ -198,9 +198,16 @@ The checks run as parallel parts, about 6 minutes at the longest. The job named
 `validate` waits for all of them and is red unless every one passed (failed,
 cancelled or did not run are all red). A new test file needs a step in one part.
 
+One part may be left out: `mac-snapshot`, the only one that needs one of the few Macs. On
+a pull request `tests/mac-needed.sh` runs it only when a changed file is listed in
+`tests/mac-reads.txt`; it always runs on `main`. When it is left out, `validate` says
+"not needed" for it, which is not a pass. The job deletes every unlisted file before its
+tests, so a test that needs one goes red and the list gets the file.
+
 | Check | What it proves |
 | --- | --- |
-| `tests/test-validate-parts.py` | Every test file in `tests/` is run by exactly one part; no part or test step can be skipped or forgiven; `validate` needs every part and judges each result with `tests/validate-gate.sh`. It then breaks the workflow and the results on purpose and requires each break to be refused. |
+| `tests/test-validate-parts.py` | Every test file in `tests/` is run by exactly one part; a step that runs one holds only test commands and a few listed setup commands (so no `set +e`, early `exit` or `\|\| true`); no `shell:`, `defaults:`, folded or carried-over `run:`; no part is skipped or forgiven except `mac-snapshot` on the word of `tests/mac-needed.sh`; `validate` needs every part and judges each result with `tests/validate-gate.sh`. It then breaks the workflow and the results on purpose and requires each break to be refused. |
+| `tests/test-mac-needed.sh` | `tests/mac-needed.sh` says the Mac job is not needed only for a pull request whose changed files are all off `tests/mac-reads.txt`; a push, a manual run, an empty change or a renamed or deleted listed file runs it, and an unreadable change is red. |
 | `tests/lint-shell.sh` | Every `*.sh` parses (`bash -n`) and passes `shellcheck` at the warning gate. Hard-fails if it finds no scripts. |
 | `tests/test-audit-guard.sh` | `ci-sweep-audit.sh` catches eight distinct weakenings in added lines, clears a genuine fix, and does not flag a diff that *removes* a weakening. |
 | `tests/test-probe-convergence.sh` | `ci-sweep-probe.sh` maps lane states to the exit codes the convergence loop reads, and refuses an empty input set. |

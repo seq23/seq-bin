@@ -243,6 +243,9 @@ jobs:
       - name: every test is run by exactly one part and validate is red unless all passed
         run: python3 -B tests/test-validate-parts.py
 
+      - name: the Mac job is left out only when no file it reads changed
+        run: ./tests/test-mac-needed.sh
+
       - name: CI here must stay validation-only
         run: ./tests/validation-only.sh
 
@@ -537,14 +540,36 @@ jobs:
           npx --prefix journeys-lib playwright install --with-deps chromium
           node --test tests/test-journeys.mjs
 
+  # Says whether mac-snapshot has anything to test: always on main, on a pull request only for its own files.
+  mac-needed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.pick.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: does a changed file sit on the Mac's list
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+        run: ./tests/mac-needed.sh
+
   # The encrypted snapshot needs hdiutil, so its fixture run is on a macOS runner (no secrets, no network).
   mac-snapshot:
     # macos-latest (Apple chip) stood queued 15 min and was cancelled twice on 14 Dec 2026: GitHub annotated
     # "capacity constraints" on macOS arm64. The Intel pool is separate; these tests need a Mac, not a chip.
+    # A Mac is scarce (waits of up to 14 minutes), so a pull request takes one only when a file these tests read
+    # changed. Anything unsure runs it: only the word false skips.
+    needs: [mac-needed]
+    if: ${{ needs.mac-needed.outputs.needed != 'false' }}
     runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: keep only the files tests/mac-reads.txt names, so the list cannot fall behind the tests
+        run: git sparse-checkout set --no-cone --stdin < tests/mac-reads.txt
       - name: Install rclone
         # rclone's own build, not brew: on the Intel pool `brew install` ran past the 10-minute cap (14 Dec 2026).
         run: |
@@ -581,7 +606,7 @@ jobs:
   # THE check people and `land` read. always(): a skipped job reports success to GitHub, so this one must run
   # even when a part failed or was cancelled, and say red.
   validate:
-    needs: [validate-gates, validate-flow, validate-land, validate-rest, validate-sweep, validate-browser, mac-snapshot]
+    needs: [validate-gates, validate-flow, validate-land, validate-rest, validate-sweep, validate-browser, mac-needed, mac-snapshot]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

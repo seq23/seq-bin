@@ -11,15 +11,17 @@
 //
 // Exit 0 all pass | 1 a journey failed, zero journeys, a strict dead end, zero pages crawled | 2 file missing,
 // invalid or unsafe, bad usage.
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
+import { checkAllowList, watchPage, distinct, open as openFindings, line as walkLine } from "./walk-watch.mjs";
+import { scrollRun, VIEWPORTS, LIMITS } from "./scroll-check.mjs";
 
 const STOP = (code, msg, rc) => { console.log(`NAMED STOP [${code}] ${msg}`); process.exit(rc); };
 
 // ---- arguments ---------------------------------------------------------------------------------
 const args = process.argv.slice(2);
-const opt = { file: "journeys.json", out: "journeys-out", bases: {}, only: [], deadEnds: false, strict: false, mustOnly: false, stepSecs: 15, journeySecs: 120, cap: 200 };
+const opt = { file: "journeys.json", out: "journeys-out", bases: {}, only: [], deadEnds: false, strict: false, mustOnly: false, stepSecs: 15, journeySecs: 120, cap: 200, scroll: true, browsers: ["chromium", "webkit"], scrollCap: 40 };
 for (let i = 0; i < args.length; i++) {
   const a = args[i], next = () => args[++i];
   if (a === "--file") opt.file = next();
@@ -32,10 +34,13 @@ for (let i = 0; i < args.length; i++) {
   else if (a === "--step-timeout") opt.stepSecs = Number(next());
   else if (a === "--journey-timeout") opt.journeySecs = Number(next());
   else if (a === "--cap") opt.cap = Number(next());
-  else if (a === "-h" || a === "--help") { console.log("journeys [--file journeys.json] [--base <site>=<url>]... [--only <id>]... [--must-only] [--dead-ends [--strict]] [--out dir] [--step-timeout s] [--journey-timeout s] [--cap n]"); process.exit(0); }
+  else if (a === "--no-scroll") opt.scroll = false;
+  else if (a === "--browsers") opt.browsers = String(next()).split(",").map((x) => x.trim()).filter(Boolean);
+  else if (a === "--scroll-cap") opt.scrollCap = Number(next());
+  else if (a === "-h" || a === "--help") { console.log("journeys [--file journeys.json] [--base <site>=<url>]... [--only <id>]... [--must-only] [--dead-ends [--strict]] [--no-scroll] [--browsers chromium,webkit] [--scroll-cap n] [--out dir] [--step-timeout s] [--journey-timeout s] [--cap n]"); process.exit(0); }
   else STOP("USAGE", `unknown option ${a}`, 2);
 }
-for (const [k, v] of [["step-timeout", opt.stepSecs], ["journey-timeout", opt.journeySecs], ["cap", opt.cap]]) if (!(v > 0)) STOP("USAGE", `--${k} must be a number above 0`, 2);
+for (const [k, v] of [["step-timeout", opt.stepSecs], ["journey-timeout", opt.journeySecs], ["cap", opt.cap], ["scroll-cap", opt.scrollCap]]) if (!(v > 0)) STOP("USAGE", `--${k} must be a number above 0`, 2);
 
 // ---- the file ---------------------------------------------------------------------------------
 // What a pay or send button says. A SAFETY stop, not a reading of meaning: it only ever refuses to press.
@@ -51,6 +56,17 @@ if (!spec || typeof spec !== "object" || Array.isArray(spec)) bad("the top level
 if (!spec.sites || typeof spec.sites !== "object" || !Object.keys(spec.sites).length) bad('"sites" must name at least one site and its base url');
 if (!Array.isArray(spec.journeys)) bad('"journeys" must be a list');
 if (spec.journeys.length === 0) STOP("ZERO_JOURNEYS", `${opt.file} lists no journeys. A site with no customer journeys is a site nobody has said what a customer must be able to do on.`, 1);
+if (!opt.browsers.length || opt.browsers.some((b) => !["chromium", "webkit"].includes(b))) STOP("USAGE", "--browsers takes chromium and/or webkit, comma separated", 2);
+// WALK_ERROR allow-list: third-party noise only, by name, with the reason beside it. No blanket ignore.
+for (const p of checkAllowList(spec.allow_errors, Object.values(spec.sites))) bad(p);
+const allowErrors = spec.allow_errors ?? [];
+// scroll_skip: a page may leave the scroll check only with a written reason.
+if (spec.scroll_skip !== undefined && !Array.isArray(spec.scroll_skip)) bad('"scroll_skip" must be a list of {"page": "/path", "reason": "..."}');
+const scrollSkip = (spec.scroll_skip ?? []).map((s, i) => {
+  if (!s || typeof s.page !== "string" || !s.page.startsWith("/")) bad(`scroll_skip #${i + 1}: "page" must be a path starting with /`);
+  if (typeof s.reason !== "string" || s.reason.trim().length < 10) bad(`scroll_skip #${i + 1} (${s.page}): a page leaves the scroll check only with a written "reason" (at least 10 characters)`);
+  return { page: s.page.replace(/\/+$/, "") || "/", reason: s.reason.trim() };
+});
 const buyPaths = spec.buy_paths ?? [];
 if (!Array.isArray(buyPaths) || buyPaths.some((p) => typeof p !== "string" || !p.startsWith("/"))) bad('"buy_paths" must be a list of paths starting with /');
 const seen = new Set();
@@ -87,6 +103,7 @@ const norm = (s) => String(s).normalize("NFC").replace(/\s+/g, " ").trim().toLoc
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const slug = (s) => s.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").slice(0, 60);
 class StepFail extends Error {}
+const walkSink = []; // every WALK_ERROR finding (journey steps and the scroll phase), see walk-watch.mjs
 fs.mkdirSync(opt.out, { recursive: true });
 
 async function settle(page, ms) { await page.waitForLoadState("load", { timeout: ms }).catch(() => {}); await page.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => {}); }
@@ -160,24 +177,27 @@ async function walk(browser, journey) {
   const base = baseOf[journey.site];
   const desktop = journey.viewport === "desktop";
   const context = await browser.newContext({ viewport: desktop ? { width: 1280, height: 800 } : { width: 390, height: 844 }, isMobile: !desktop, hasTouch: !desktop, ignoreHTTPSErrors: false });
-  const ctx = { base, leftSite: null, navStatus: 0, visited: [], endUrl: null };
+  const ctx = { base, leftSite: null, navStatus: 0, visited: [], endUrl: null, step: "load", aborted: new Set() };
   await context.route("**/*", (route) => {
     const req = route.request();
     let u; try { u = new URL(req.url()); } catch { return route.continue(); }
-    if (req.method() !== "GET" && req.method() !== "HEAD" && PAYMENT_HOSTS.test(u.hostname)) return route.abort(); // belt and braces: never a payment call
-    if (req.isNavigationRequest() && !allowedHosts.has(u.host) && u.protocol.startsWith("http")) { ctx.leftSite = u.host; return route.abort(); } // stop at Stripe or any other host: no page of it is loaded or pressed
+    if (req.method() !== "GET" && req.method() !== "HEAD" && PAYMENT_HOSTS.test(u.hostname)) { ctx.aborted.add(req.url()); return route.abort(); } // belt and braces: never a payment call
+    if (req.isNavigationRequest() && !allowedHosts.has(u.host) && u.protocol.startsWith("http")) { ctx.leftSite = u.host; ctx.aborted.add(req.url()); return route.abort(); } // stop at Stripe or any other host: no page of it is loaded or pressed
     return route.continue();
   });
   const page = await context.newPage();
+  const watch = watchPage(page, { allowedHosts, ctx, sink: walkSink, allow: allowErrors });
   page.on("response", (r) => { try { if (r.request().isNavigationRequest() && r.request().frame() === page.mainFrame()) ctx.navStatus = r.status(); } catch {} });
   const ms = opt.stepSecs * 1000, t0 = Date.now();
   const result = { id: journey.id, site: journey.site, who: journey.who, must: journey.must, steps: journey.steps.length, status: "pass" };
   for (let i = 0; i < journey.steps.length; i++) {
     const step = journey.steps[i], [kind] = Object.keys(step);
+    ctx.step = `${journey.id} step ${i + 1}: ${kind} ${JSON.stringify(step[kind])}`;
     try {
       if (Date.now() - t0 > opt.journeySecs * 1000) throw new StepFail(`the journey ran past ${opt.journeySecs}s in total`);
       if (ctx.leftSite && kind !== "stop_before") throw new StepFail(`the journey left the site for ${ctx.leftSite} before this step; end it there (the walker stops at another host)`);
       await runStep(page, ctx, step, ms);
+      if (!ctx.leftSite) { await sleep(150); await watch.checkImages(); } // a broken image is a finding on the page the step landed on
       if (!ctx.leftSite) {
         const u = page.url();
         if (u.startsWith("http") && !allowedHosts.has(new URL(u).host)) { ctx.leftSite = new URL(u).host; await page.goto("about:blank").catch(() => {}); } // a server redirect the route did not see
@@ -280,6 +300,32 @@ async function crawl(browser, journeyVisits, ends) {
   return { findings, unreachable, crawled, listed: list.length, over };
 }
 
+// ---- scroll phase -------------------------------------------------------------------------------
+// Every page a journey reached, in every viewport, in Chromium and WebKit (SCROLL_JUMP). A site cannot add or remove a page
+// here: only `scroll_skip` with a written reason leaves one out. Chromium and WebKit run side by side.
+async function scrollPhase(launched, visitedUrls) {
+  const filmDir = path.join(opt.out, "filmstrip");
+  fs.mkdirSync(filmDir, { recursive: true });
+  const byPath = new Map();
+  for (const u of visitedUrls) { try { const x = new URL(u); x.hash = ""; const k = x.pathname.replace(/\/+$/, "") || "/"; if (!byPath.has(k)) byPath.set(k, x.toString()); } catch {} }
+  const skipped = [], pages = [];
+  for (const [p, u] of byPath) { const s = scrollSkip.find((x) => x.page === p); if (s) skipped.push(s); else pages.push({ path: p, url: u }); }
+  const over = Math.max(0, pages.length - opt.scrollCap), list = pages.slice(0, opt.scrollCap);
+  const findings = [], notes = new Set(); let runs = 0, steps = 0;
+  await Promise.all(Object.entries(launched).map(async ([bname, b]) => {
+    for (const pg of list) for (const vpName of Object.keys(VIEWPORTS)) {
+      let r;
+      try {
+        r = await scrollRun({ browser: b, browserName: bname, vpName, url: pg.url, outDir: filmDir, onStep: () => { steps++; }, onPage: (page, ctx) => { ctx.step = `scroll check, ${vpName}, ${bname}`; return watchPage(page, { allowedHosts, ctx, sink: walkSink, allow: allowErrors }); } });
+      } catch (e) { r = { findings: [{ level: "fail", kind: "crash", message: `the scroll check itself broke: ${e.message.split("\n")[0]}` }], notes: [] }; }
+      runs++;
+      for (const f of r.findings) findings.push({ ...f, page: pg.path, vp: vpName, browser: bname });
+      for (const n of r.notes) notes.add(n);
+    }
+  }));
+  return { pages: list.map((p) => p.path), skipped, over, runs, steps, findings, notes: [...notes], filmDir };
+}
+
 // ---- run ---------------------------------------------------------------------------------------
 let chosen = spec.journeys;
 if (opt.mustOnly) chosen = chosen.filter((j) => j.must);
@@ -287,11 +333,18 @@ if (opt.only.length) { const miss = opt.only.filter((id) => !spec.journeys.some(
 if (!chosen.length) STOP("ZERO_JOURNEYS", `no journey left to walk after --must-only / --only; ${opt.file} holds ${spec.journeys.length}.`, 1);
 
 const browser = await chromium.launch();
+const launched = { chromium: browser };
+if (opt.scroll && opt.browsers.includes("webkit")) {
+  try { launched.webkit = await webkit.launch(); }
+  catch (e) { await browser.close(); STOP("SCROLL_BROWSER_MISSING", `WebKit would not start (${e.message.split("\n")[0]}). Install it: npx --prefix journeys-lib playwright install --with-deps webkit. A scroll check that skips a browser is not a pass (--browsers chromium to choose that on purpose).`, 2); }
+}
+if (!opt.browsers.includes("chromium")) delete launched.chromium;
 const results = [], visited = [], ends = [];
 try {
   for (const j of chosen) { const r = await walk(browser, j); results.push(r.result); visited.push(...r.visited); if (r.endUrl) ends.push(r.endUrl); }
   let dead = null;
   if (opt.deadEnds) dead = await crawl(browser, visited, ends);
+  const scroll = opt.scroll ? await scrollPhase(launched, visited) : null;
 
   const failed = results.filter((r) => r.status === "fail");
   const lines = [`journeys: ${results.length - failed.length} passed, ${failed.length} failed of ${results.length} (${results.filter((r) => r.must).length} must-have)`];
@@ -303,12 +356,36 @@ try {
     for (const f of dead.findings) lines.push(`  ${opt.strict && f.kind !== "c" ? "FAIL" : "WARN"} ${label[f.kind]} ${f.page}: ${f.text}`);
     for (const u of dead.unreachable) lines.push(`  WARN page did not load: ${u}`);
   }
-  fs.writeFileSync(path.join(opt.out, "report.json"), JSON.stringify({ at: new Date().toISOString(), bases: baseOf, results, dead }, null, 2));
+  // WALK_ERROR: console errors, uncaught errors, failed requests, same-site 4xx/5xx, broken images (journey steps and scroll runs)
+  const walkOpen = openFindings(walkSink), walkAllowed = distinct(walkSink).filter((f) => f.allowedBy);
+  lines.push(`walk errors: ${walkOpen.length} open, ${walkAllowed.length} allow-listed (by name, with a reason, in ${path.basename(opt.file)})`);
+  for (const f of walkOpen) lines.push(`  FAIL ${walkLine(f)}`);
+  for (const f of walkAllowed) lines.push(`  ALLOWED ${f.kind} on ${f.page}: ${f.message} [allow_errors "${f.allowedBy}": ${allowErrors.find((a) => a.name.trim().toLowerCase() === f.allowedBy.trim().toLowerCase())?.reason}]`);
+  // SCROLL_JUMP
+  let scrollFails = [];
+  if (scroll) {
+    const uniq = new Map();
+    for (const f of scroll.findings) { const k = `${f.level}|${f.page}|${f.kind}|${f.message}`; const e = uniq.get(k) || { ...f, where: [] }; e.where.push(`${f.vp} ${f.browser}`); uniq.set(k, e); }
+    const all = [...uniq.values()];
+    scrollFails = all.filter((f) => f.level === "fail");
+    lines.push(`scroll: ${scroll.pages.length} page(s) x ${Object.keys(VIEWPORTS).length} viewports x ${Object.keys(launched).join("+")} = ${scroll.runs} runs, ${scroll.steps} filmstrip frames in ${scroll.filmDir}, ${scrollFails.length} fail, ${all.length - scrollFails.length} warn`);
+    if (scroll.over > 0) lines.push(`  WARN ${scroll.over} page(s) not scrolled (cap ${opt.scrollCap}; raise --scroll-cap)`);
+    for (const s of scroll.skipped) lines.push(`  SKIP ${s.page}: ${s.reason}`);
+    for (const n of scroll.notes) lines.push(`  NOTE ${n}`);
+    for (const f of all) lines.push(`  ${f.level === "fail" ? "FAIL" : "WARN"} SCROLL_JUMP ${f.page} [${f.where.join(", ")}] ${f.kind}: ${f.message}`);
+  } else lines.push("scroll: OFF (--no-scroll)");
+  fs.writeFileSync(path.join(opt.out, "report.json"), JSON.stringify({ at: new Date().toISOString(), bases: baseOf, results, dead, walkErrors: distinct(walkSink), scroll }, null, 2));
   fs.writeFileSync(path.join(opt.out, "report.md"), lines.join("\n") + "\n");
   console.log(lines.join("\n"));
 
-  if (failed.length) STOP("JOURNEY_FAILED", failed.map((r) => `${r.id} step ${r.failedStep}`).join("; ") + ` (report ${path.join(opt.out, "report.md")})`, 1);
-  if (dead && dead.crawled === 0) STOP("ZERO_PAGES_CRAWLED", `the dead-end check reached no page (${dead.unreachable.join(", ") || "none listed"}). A check that looked at nothing is not a pass.`, 1);
-  if (dead && opt.strict && strictFails.length) STOP("DEAD_END_FOUND", `${strictFails.length} dead end(s): ${strictFails.map((f) => `${f.kind} ${f.page}`).join("; ")}`, 1);
-  console.log("OK all journeys pass");
-} finally { await browser.close(); }
+  const rc = path.join(opt.out, "report.md");
+  if (scroll && !failed.length && scroll.pages.length === 0 && scroll.skipped.length === 0) STOP("SCROLL_ZERO_PAGES", `the journeys passed but reached no page to scroll. A check that looked at nothing is not a pass.`, 1);
+  let stop = null;
+  const flag = (code, msg) => { console.log(`NAMED STOP [${code}] ${msg}`); stop = stop || 1; };
+  if (failed.length) flag("JOURNEY_FAILED", failed.map((r) => `${r.id} step ${r.failedStep}`).join("; ") + ` (report ${rc})`);
+  if (walkOpen.length) flag("WALK_ERROR", `${walkOpen.length} error(s): ${walkOpen.slice(0, 5).map((f) => `${f.kind} ${f.page} (${f.step}): ${f.message.slice(0, 120)}`).join(" | ")}${walkOpen.length > 5 ? " | …" : ""} (report ${rc})`);
+  if (scrollFails.length) flag("SCROLL_JUMP", `${scrollFails.length} finding(s): ${scrollFails.slice(0, 5).map((f) => `${f.page} [${f.where[0]}] ${f.kind}: ${f.message.slice(0, 120)}`).join(" | ")}${scrollFails.length > 5 ? " | …" : ""} (report ${rc}; filmstrip ${scroll.filmDir})`);
+  if (dead && dead.crawled === 0) flag("ZERO_PAGES_CRAWLED", `the dead-end check reached no page (${dead.unreachable.join(", ") || "none listed"}). A check that looked at nothing is not a pass.`);
+  if (dead && opt.strict && strictFails.length) flag("DEAD_END_FOUND", `${strictFails.length} dead end(s): ${strictFails.map((f) => `${f.kind} ${f.page}`).join("; ")}`);
+  if (stop) process.exitCode = stop; else console.log("OK all journeys pass");
+} finally { await browser.close(); if (launched.webkit) await launched.webkit.close().catch(() => {}); }

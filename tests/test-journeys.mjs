@@ -61,7 +61,7 @@ async function run(journeys, { extra = [], buy = ["/shop"], base = BASE, raw } =
   if (raw !== null) fs.writeFileSync(path.join(dir, "journeys.json"), raw ?? JSON.stringify({ sites: { shop: "https://prod.example.test" }, buy_paths: buy, journeys }));
   // async on purpose: the fixture server lives in this process, a blocking spawn would starve it
   return new Promise((resolve) => {
-    const p = spawn("node", [TOOL, "--base", `shop=${base}`, "--out", path.join(dir, "out"), ...extra], { cwd: dir });
+    const p = spawn("node", [TOOL, "--base", `shop=${base}`, "--out", path.join(dir, "out"), "--no-scroll", ...extra], { cwd: dir });
     let out = ""; p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (out += d));
     const t = setTimeout(() => p.kill(), 120000);
     p.on("close", (rc) => { clearTimeout(t); resolve({ rc, out, dir }); });

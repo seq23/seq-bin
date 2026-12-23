@@ -209,8 +209,8 @@ test("chromium and webkit both scroll the page; webkit says layout shift is meas
   assert.equal(red.code, 1, red.out);
   assert.ok(scrollLines(red).some((l) => /\[[^\]]*webkit/.test(l) && /jump:/.test(l)), `webkit sees the jump too:\n${red.out.split("\n").filter((l) => /jump|webkit|WARN|scroll/i.test(l)).slice(0, 40).join("\n")}`);
 });
-test("zero findings is not enough on its own: a walk that reached no page to scroll fails", async () => {
+test("a page left out with a written reason is listed as skipped and is not scrolled", async () => {
   const o = await walkPage("/steady", { extra: ["--browsers", "chromium"], spec: { scroll_skip: [{ page: "/steady", reason: "skipping this one on purpose, as a test" }] } });
-  // the only page is skipped on purpose (with a reason): reported, and the walk still passes
-  assert.equal(o.code, 0, o.out); assert.match(o.out, /SKIP \/steady/);
+  // the only page is skipped on purpose (with a reason): reported as SKIP, no scroll run is made, and the walk passes
+  assert.equal(o.code, 0, o.out); assert.match(o.out, /SKIP \/steady/); assert.match(o.out, /scroll: 0 page\(s\)/);
 });

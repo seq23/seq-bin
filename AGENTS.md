@@ -4,6 +4,10 @@
 
 Before using a library, framework, API or cloud service, read its current official docs for the version in this repo's lockfile or pins: the vendor's docs site, its `llms.txt` or `--help`; for Anthropic and Claude docs, the Claude Docs MCP when it is connected. Never write against memory of an API. Cite the doc URL in the PR body.
 
+## Heavy commands on this Mac (8 GB)
+
+Run tests, typechecks, installs and full builds as `~/bin/heavy <command...>`: one at a time across all sessions, stopped over 3 GB. It may wait first, so give the call a timeout of 600000 ms or run it in the background. Light commands (git, gh, grep, a one-line script) run as usual. `~/bin/mac-memory` shows what is using the memory and who has the turn.
+
 ## Rules this repo's own checks enforce
 
 Each rule below is held by the check named with it; when a rule and the check differ, the check is right and this file is the one to fix.

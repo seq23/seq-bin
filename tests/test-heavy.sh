@@ -7,12 +7,13 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 H="$ROOT/heavy"; M="$ROOT/mac-memory"
 T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+# shellcheck disable=SC2154  # f is set by the loop inside the trap
 trap 'for f in "$T"/*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2>/dev/null; done; chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
 unset HEAVY_HELD HEAVY_LIMIT_MB
 export MAC_WINDOW_STATE="$T/st" HEAVY_FREE_PCT_FILE="$T/pct" HEAVY_POLL_SECS=0.1 HEAVY_WAIT_SECS=30
 echo 90 >"$T/pct"
 fail=0; bad(){ echo "FAIL: $1"; fail=1; }
-until_true() { local i; for i in $(seq 1 100); do eval "$1" && return 0; sleep 0.1; done; return 1; } # 10 s at most
+until_true() { local _; for _ in $(seq 1 100); do eval "$1" && return 0; sleep 0.1; done; return 1; } # 10 s at most
 gone() { ! kill -0 "$1" 2>/dev/null; }
 records() { find "$T/st/heavy" "$T/st/heavy-queue" -type f 2>/dev/null | wc -l | tr -d ' '; }
 job() { # name pid [minutes old]: a mac-window slot record

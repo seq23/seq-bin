@@ -113,7 +113,8 @@ remove() { # path label
   local p="$1" k
   allowed "$p" || { echo "REFUSED (outside the sweep's paths): $p" >&2; return 1; }
   k="$(size_kb "$p")"; k="${k:-0}"
-  local size=", $(gb "$k") GB"
+  local size
+  size=", $(gb "$k") GB"
   [ "$2" = "Chrome clone" ] && size="" # it shares blocks: its `du` size is not space
   if [ "$DRY" = 1 ]; then echo "would remove ($2$size): $p"
   else rm -rf "$p" && echo "removed ($2$size): $p"; fi

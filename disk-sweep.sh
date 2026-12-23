@@ -10,7 +10,10 @@
 # renders; this runs after it (11:25 CT) and owns only what is listed below.
 #
 # What it removes, and only this:
-#   · code_sign_clone folders older than 24 h, never the newest one (a running Chrome uses it);
+#   · code_sign_clone folders older than 1 h, never the newest one, never one a process has a file open in,
+#     never one made within 5 min of a Chrome that is still running (lsof cannot see that use: the clone's
+#     main program is a hard link to the installed Chrome). If lsof or ps cannot be read, none go.
+#     They are APFS clones that share disk blocks, so `du` overstates them;
 #   · $TMPDIR/repair-fixture-* folders older than 24 h (then `git worktree prune` in sprylabs-hpc-site);
 #   · ~/GitHub/.wt-* worktrees whose `git status --short` is empty, nothing is unpushed and the branch
 #     is merged (HEAD on origin/main, or a merged PR whose head is exactly HEAD), and whose git index
@@ -49,6 +52,8 @@ for a in "$@"; do
   esac
 done
 DAY_MIN=1440
+CLONE_MIN=60
+PS="${DISK_SWEEP_PS:-ps}"
 IN_USE_MIN="${DISK_SWEEP_IN_USE_MIN:-360}" # a worktree whose git index changed in the last 6 h may belong to a running agent
 LOW_GB="${DISK_SWEEP_LOW_GB:-15}"
 CRIT_GB="${DISK_SWEEP_CRIT_GB:-5}"          # under this the 6 h rule is skipped (a short grace and a cwd check remain)
@@ -103,23 +108,52 @@ if [ "$DRY" = 0 ]; then
   trap 'rmdir "$STATE/lock" 2>/dev/null' EXIT
 fi
 
-freed_kb=0; n_clones=0; n_fix=0; n_wt=0; kept=()
+n_clones=0; n_fix=0; n_wt=0; kept=()
 remove() { # path label
   local p="$1" k
   allowed "$p" || { echo "REFUSED (outside the sweep's paths): $p" >&2; return 1; }
   k="$(size_kb "$p")"; k="${k:-0}"
-  if [ "$DRY" = 1 ]; then echo "would remove ($2, $(gb "$k") GB): $p"
-  else rm -rf "$p" && echo "removed ($2, $(gb "$k") GB): $p"; fi
-  freed_kb=$((freed_kb + k))
+  local size=", $(gb "$k") GB"
+  [ "$2" = "Chrome clone" ] && size="" # it shares blocks: its `du` size is not space
+  if [ "$DRY" = 1 ]; then echo "would remove ($2$size): $p"
+  else rm -rf "$p" && echo "removed ($2$size): $p"; fi
 }
 
-# 1. Chrome code-sign clones: keep the newest, remove the rest that are over 24 h old.
+# 1. Chrome code-sign clones: keep the newest and any in use, remove the rest that are over 1 h old.
+# Minutes each running Chrome browser process has been up, one per line. Fails when ps cannot be read.
+chrome_ages() {
+  local out
+  out="$("$PS" -axo etime=,comm= 2>/dev/null)" && [ -n "$out" ] || return 1
+  printf '%s\n' "$out" | awk '/\/Contents\/MacOS\/Google Chrome$/ {
+    t = $1; d = 0; if (split(t, a, "-") == 2) { d = a[1]; t = a[2] }
+    n = split(t, b, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + b[i]
+    print int((d * 86400 + s) / 60) }'
+}
+# Made within 5 minutes of the start of a Chrome that is still running?
+of_running_chrome() { # clone ages
+  local age lo
+  for age in $2; do
+    lo=$((age - 5)); [ "$lo" -lt 0 ] && lo=0
+    [ -n "$(find "$1" -maxdepth 0 -mmin -"$((age + 5))" -mmin +"$lo" 2>/dev/null)" ] && return 0
+  done
+  return 1
+}
 if [ -d "$CLONES" ]; then
   newest="$(ls -1td "$CLONES"/*/ 2>/dev/null | head -1)"; newest="${newest%/}"
-  while IFS= read -r d; do
-    [ -n "$d" ] && [ "$d" != "$newest" ] || continue
-    remove "$d" "Chrome clone" && n_clones=$((n_clones + 1))
-  done < <(find "$CLONES" -mindepth 1 -maxdepth 1 -type d -mmin +"$DAY_MIN" 2>/dev/null)
+  old_clones="$(find "$CLONES" -mindepth 1 -maxdepth 1 -type d -mmin +"$CLONE_MIN" ! -path "$newest" 2>/dev/null)"
+  if [ -n "$old_clones" ]; then
+    if ! ages="$(chrome_ages)" || ! open_files="$("$LSOF" -n -P -Fn 2>/dev/null)" || [ -z "$open_files" ]; then
+      kept+=("Chrome clones (could not check which are in use)")
+    else
+      real="$(cd "$CLONES" && pwd -P)" # lsof prints real paths (/var is a link to /private/var)
+      while IFS= read -r d; do
+        # A here-string, not a pipe: with pipefail an early `grep -q` hit would read as "not open".
+        if grep -qF -e "n$real/${d##*/}/" -e "n$d/" <<<"$open_files"; then kept+=("${d##*/} (a process has it open)")
+        elif of_running_chrome "$d" "$ages"; then kept+=("${d##*/} (a running Chrome made it)")
+        else remove "$d" "Chrome clone" && n_clones=$((n_clones + 1)); fi
+      done <<<"$old_clones"
+    fi
+  fi
 fi
 
 # 2. Leaked repair-fixture scratch worktrees.
@@ -184,8 +218,8 @@ for wt in "$GITHUB"/.wt-*; do
   if [ "$DRY" = 0 ]; then # only the link goes (rm on a symlink never touches its target); no --force below
     while IFS= read -r l; do [ -n "$l" ] && [ -L "$wt/${l#LINK }" ] && rm -f "$wt/${l#LINK }"; done < <(printf '%s\n' "$classed" | grep '^LINK ')
   fi
-  if [ "$DRY" = 1 ]; then echo "would remove (merged worktree, $(gb "$k") GB): $wt"; freed_kb=$((freed_kb + k)); n_wt=$((n_wt + 1))
-  elif git --git-dir="$common" worktree remove "$wt" 2>/dev/null; then echo "removed (merged worktree, $(gb "$k") GB): $wt"; freed_kb=$((freed_kb + k)); n_wt=$((n_wt + 1))
+  if [ "$DRY" = 1 ]; then echo "would remove (merged worktree, $(gb "$k") GB): $wt"; n_wt=$((n_wt + 1))
+  elif git --git-dir="$common" worktree remove "$wt" 2>/dev/null; then echo "removed (merged worktree, $(gb "$k") GB): $wt"; n_wt=$((n_wt + 1))
   else kept+=("$(basename "$wt") (git worktree remove refused)"); fi
 done
 for k in ${kept[@]+"${kept[@]}"}; do echo "left alone: $k"; done
@@ -193,6 +227,8 @@ for k in ${kept[@]+"${kept[@]}"}; do echo "left alone: $k"; done
 # 4. Free space, and one alert a day when low.
 after_kb="$(free_kb)"; [ -n "$after_kb" ] || after_kb="$before_kb"
 free_gb="$(gb "$after_kb")"
+# What was really freed: the disk's free space before and after (never `du`, which counts shared blocks).
+freed_kb=$((after_kb - before_kb)); [ "$freed_kb" -gt 0 ] || freed_kb=0
 low=0; awk -v f="$free_gb" -v l="$LOW_GB" 'BEGIN { exit !(f < l) }' && low=1
 note=""
 if [ "$low" = 1 ]; then
@@ -200,7 +236,7 @@ if [ "$low" = 1 ]; then
   if [ "$DRY" = 1 ]; then note=" · LOW (dry run: no alert sent)"
   elif [ "$(cat "$STATE/alerted-on" 2>/dev/null)" = "$TODAY" ]; then note=" · LOW (already alerted today)"
   else
-    body="Your Mac has ${free_gb} GB free after the disk sweep, which removed $(gb "$freed_kb") GB of leftover files. Below ${LOW_GB} GB the Mac slows down and scheduled jobs start failing. Nothing to do: if this shows again tomorrow, the space is going somewhere new and the team looks for it."
+    body="Your Mac has ${free_gb} GB free after the disk sweep, which freed $(gb "$freed_kb") GB by removing leftover files. Below ${LOW_GB} GB the Mac slows down and scheduled jobs start failing. Nothing to do: if this shows again tomorrow, the space is going somewhere new and the team looks for it."
     if [ -n "${DISK_SWEEP_NOTIFY:-}" ]; then "$DISK_SWEEP_NOTIFY" "Mac disk: ${free_gb} GB free" "$body"; rc=$?
     else
       BOSS="$HOME/.boss-os/runtime"; [ -f "$BOSS/scripts/ops/notify.mjs" ] || BOSS="$GITHUB/boss-os"

@@ -92,6 +92,25 @@ is_browser_stop() {
     *) return 1 ;;
   esac
 }
+# The model only COUNTS; this decides (13 Dec 2026 review: a weekly "renewed 0" must never pass unexamined, and
+# 23 Dec 2026 diagnosis: Facebook offers no Renew on these listings, so the old "renewed 1 or more" rule failed
+# every Friday for something that does not exist, while the real harm, listings Facebook hides, was uncounted).
+# Line: RESULT: active A, hidden H, renew offered E, renewed R, ...  Prints OK or a typed STOP line.
+#   renewed 0 of E>0 offered -> RENEWAL_SHORTFALL; hidden>0 after her repair -> LISTINGS_HIDDEN;
+#   no counts, fewer than the floor, or counts that do not add up -> INVENTORY_UNVERIFIED (never a pass).
+judge_result() {
+  local line="$1" min="${LISTINGS_MIN_ACTIVE:-6}"   # 6 rental bundles are always up (job description rule 2)
+  if ! [[ "$line" =~ ^RESULT:\ active\ ([0-9]+),\ hidden\ ([0-9]+),\ renew\ offered\ ([0-9]+),\ renewed\ ([0-9]+), ]]; then
+    echo "STOP [INVENTORY_UNVERIFIED]: the result has no active, hidden, renew offered and renewed counts, so nothing proves every listing was checked ($line)"; return
+  fi
+  local a=$((10#${BASH_REMATCH[1]})) h=$((10#${BASH_REMATCH[2]})) e=$((10#${BASH_REMATCH[3]})) r=$((10#${BASH_REMATCH[4]}))
+  if [ "$a" -lt "$min" ] || [ "$h" -gt "$a" ] || [ "$r" -gt "$e" ] || [ "$e" -gt "$a" ]; then
+    echo "STOP [INVENTORY_UNVERIFIED]: counts do not add up or are below the $min listings that are always up (active $a, hidden $h, renew offered $e, renewed $r)"; return
+  fi
+  if [ "$r" -lt "$e" ]; then echo "STOP [RENEWAL_SHORTFALL]: renewed $r of $e listings that offered Renew ($line)"; return; fi
+  if [ "$h" -gt 0 ]; then echo "STOP [LISTINGS_HIDDEN]: $h of $a listings are still hidden or flagged by Facebook after the repair ($line)"; return; fi
+  echo OK
+}
 last=""; model=opus; try=0; plain=0; browser_round=0
 while :; do
   try=$((try + 1))
@@ -102,12 +121,9 @@ while :; do
   last=$(printf "%s\n" "$new" | grep -E "^(RESULT:|STOP:|STOP \[)" | tail -1)
   echo "$(date) try $try ($model): ${last:-no result}" >> "$LOG"
   if [[ "$last" == RESULT:* ]]; then
-    if [ "$renew_day" = 1 ] && ! [[ "$last" =~ ^RESULT:\ renewed\ [1-9][0-9]*, ]]; then
-      last="STOP [RENEWAL_UNVERIFIED]: no positive renewal count or confirmed eligibility reason ($last)"
-    fi
+    verdict=$(judge_result "$last"); [ "$verdict" = OK ] || last="$verdict"
     break
   fi
-  [[ "$last" == "STOP [NO_RENEWAL_AVAILABLE]:"* ]] && break
   # Browser not reachable or Facebook wants her sign-in: tell her at once, then try again up to 3 more
   # times today, never "tomorrow" (her words 11 Dec 2026: "she should alert me to open a browser and try
   # again 2 -3 more times today"; spaced 3 hours apart so she can get home: "over like 9 hrs or something").
@@ -130,9 +146,8 @@ while :; do
   [ $plain = 1 ] && break; plain=1
   echo "$(date) no result on the first try (${last:-nothing said}); trying once more in 10 minutes" >> "$LOG"; sleep ${LISTINGS_RETRY_WAIT:-600}; open_fb_chrome; sleep 20
 done
-if [[ "$last" == RESULT:* ]] || [[ "$last" == "STOP [NO_RENEWAL_AVAILABLE]:"* ]]; then
-  # Either result completes the inventory/site audit. An unavailable renewal stays a failed renewal,
-  # but it does not force the same completed audit to run again every day.
+if [[ "$last" == RESULT:* ]]; then
+  # A judged-OK result completes the inventory/site audit.
   [ "$read_ok" = 1 ] && printf '%s\n' "$sig" > "$STATE/site.sig"
   rm -f "$STATE/retry"
 fi
@@ -149,21 +164,22 @@ fi
 
 stop_code=LISTINGS_NOT_DONE
 case "$last" in
-  "STOP [NO_RENEWAL_AVAILABLE]:"*) stop_code=NO_RENEWAL_AVAILABLE ;;
   "STOP [RENEWAL_UNVERIFIED]:"*) stop_code=RENEWAL_UNVERIFIED ;;
+  "STOP [RENEWAL_SHORTFALL]:"*) stop_code=RENEWAL_SHORTFALL ;;
+  "STOP [LISTINGS_HIDDEN]:"*) stop_code=LISTINGS_HIDDEN ;;
+  "STOP [INVENTORY_UNVERIFIED]:"*) stop_code=INVENTORY_UNVERIFIED ;;
 esac
 reason="${last:-no result}"
 [ "$stop_code" = LISTINGS_NOT_DONE ] || reason="${last#*: }"
 stop_line="$today NAMED STOP [$stop_code] $reason"
 printf '%s\n' "$stop_line" | tee -a "$LOG"
 [ "${FORCE:-0}" = 1 ] && exit 1
-if [ "$renew_day" = 1 ] && ! is_browser_stop "$last" 0 &&
+judged=0; case "$stop_code" in RENEWAL_SHORTFALL|LISTINGS_HIDDEN|INVENTORY_UNVERIFIED) judged=1 ;; esac
+if { [ "$renew_day" = 1 ] || [ $judged = 1 ]; } && ! is_browser_stop "$last" 0 &&
    [ "$(cat "$STATE/renewal-told" 2>/dev/null)" != "$today" ]; then
-  (cd ~/GitHub/boss-os && npm run -s notify -- --from Camille --subject "Marketplace weekly renewal: no renewals confirmed" \
+  (cd ~/GitHub/boss-os && npm run -s notify -- --from Camille --subject "Marketplace listings not confirmed: $stop_code" \
     --body "$stop_line" >> "$LOG" 2>&1) && echo "$today" > "$STATE/renewal-told"
 fi
-[ "$stop_code" = NO_RENEWAL_AVAILABLE ] && exit 1
-
 days=$(( $(cat "$STATE/retry" 2>/dev/null || echo 0) + 1 ))
 echo "$days" > "$STATE/retry"
 echo "$today failed day $days in a row; the next daily run tries again" >> "$LOG"

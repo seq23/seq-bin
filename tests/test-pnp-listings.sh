@@ -15,6 +15,8 @@
 #  11. A weekly zero from the old output format fails and stays out of the success record
 #  12. Verified unavailability stops without a retry loop and alerts once that Friday
 #  13. A day with no triggers exits successfully and explains the skip
+#  12. (23 Dec 2026) the runner judges counted inventory: Renew never offered passes; renewed 0 of N offered, hidden listings or uncounted inventory fail
+#  16. The job description's RESULT line is the line the runner parses
 # RULE 0: zero assertions is not a pass.
 set -uo pipefail
 
@@ -218,7 +220,7 @@ check "9b. untyped browser STOP: logs that it was read by keywords" \
   grep -q "NOTE \[UNTYPED_STOP\].*read by keywords" "$CASE_LOG"
 
 echo "=== 10. RESULT: run emails her nothing and leaves no retry file ==="
-setup_case ok "RESULT: renewed 1, posted none, edited none, mismatches none, top Game Night (12), real photos 0"
+setup_case ok "RESULT: active 9, hidden 0, renew offered 1, renewed 1, posted none, edited none, mismatches none, top Game Night (12), real photos 0"
 run_case 14
 ok_rc=$?
 ok_mails=$(wc -l < "$CASE_NOTIFY" | tr -d ' ')
@@ -229,7 +231,7 @@ check "10b. RESULT: sends zero emails to her (got $ok_mails)" \
 check "10c. RESULT: removes retry file" \
   test ! -e "$CASE_STATE/retry"
 check "10d. RESULT: appends to results.log" \
-  grep -q "RESULT: renewed 1" "$CASE_STATE/results.log"
+  grep -q "RESULT: active 9, hidden 0, renew offered 1, renewed 1" "$CASE_STATE/results.log"
 
 echo "=== 11. Legacy weekly zero fails, alerts that Friday and never records success ==="
 setup_case zero "RESULT: renewed 0, posted none, edited none, mismatches none, top Listing (220), real photos 0"
@@ -237,21 +239,44 @@ rm "$CASE_STATE/retry"
 run_case 14 2026-12-04
 zero_rc=$?
 check "11a. zero exits nonzero" test "$zero_rc" -ne 0
-check "11b. missing eligibility evidence is a named stop" grep -q 'NAMED STOP \[RENEWAL_UNVERIFIED\]' "$CASE_LOG"
+check "11b. the old uncounted format is a named stop" grep -q 'NAMED STOP \[INVENTORY_UNVERIFIED\]' "$CASE_LOG"
 check "11c. legacy zero is absent from the success record" test ! -e "$CASE_STATE/results.log"
-check "11d. same-day alert contains the reason" grep -q '2026-12-04 NAMED STOP \[RENEWAL_UNVERIFIED\]' "$CASE_NOTIFY"
+check "11d. same-day alert contains the reason" grep -q '2026-12-04 NAMED STOP \[INVENTORY_UNVERIFIED\]' "$CASE_NOTIFY"
 
-echo "=== 12. A verified absence of Renew actions is a named stop and alerts once ==="
-setup_case unavailable "STOP [NO_RENEWAL_AVAILABLE]: Checked 9 active listings; none offered Renew."
+echo "=== 12. Counted inventory: Renew never offered passes; renewed 0 of N offered, hidden listings and uncounted inventory fail loudly ==="
+setup_case unavailable "RESULT: active 9, hidden 0, renew offered 0, renewed 0, posted none, edited none, mismatches none, top Porch Decor (29), real photos 0"
 run_case 14 2026-12-11
 unavailable_rc=$?
-check "12a. no available renewal exits nonzero" test "$unavailable_rc" -ne 0
-check "12b. named stop records the inventory count and reason" grep -q 'NAMED STOP \[NO_RENEWAL_AVAILABLE\].*9 active listings' "$CASE_LOG"
-check "12c. a completed audit clears the retry and records no renewal" \
-  test ! -e "$CASE_STATE/retry" -a ! -e "$CASE_STATE/results.log"
+check "12a. every menu counted, Renew offered on none: exits 0 and sends her nothing" \
+  bash -c 'test "$1" -eq 0 && test ! -s "$2"' _ "$unavailable_rc" "$CASE_NOTIFY"
+check "12b. the counted result is recorded as the week's success" grep -q "renew offered 0, renewed 0" "$CASE_STATE/results.log"
+check "12c. a completed audit clears the retry" test ! -e "$CASE_STATE/retry"
+
+setup_case shortfall "RESULT: active 9, hidden 0, renew offered 3, renewed 0, posted none, edited none, mismatches none, top Porch Decor (29), real photos 0"
 run_case 14 2026-12-11
-alert_count=$(grep -c 'NAMED STOP \[NO_RENEWAL_AVAILABLE\]' "$CASE_NOTIFY")
-check "12d. the same Friday sends one reason across repeated runs" test "$alert_count" -eq 1
+short_rc=$?
+check "12d. renewed 0 of 3 offered exits nonzero" test "$short_rc" -ne 0
+check "12e. it is the named stop RENEWAL_SHORTFALL and says 0 of 3" grep -q 'NAMED STOP \[RENEWAL_SHORTFALL\] renewed 0 of 3' "$CASE_LOG"
+check "12f. it is not in the success record and the next daily run retries" test ! -e "$CASE_STATE/results.log" -a -e "$CASE_STATE/retry"
+run_case 14 2026-12-11
+check "12g. the same day sends one alert across repeated runs" \
+  bash -c 'test "$(grep -c "RENEWAL_SHORTFALL" "$1")" -eq 1' _ "$CASE_NOTIFY"
+
+setup_case hidden "RESULT: active 9, hidden 2, renew offered 0, renewed 0, posted none, edited Game Night, mismatches none, top Porch Decor (29), real photos 0"
+run_case 14 2026-12-12
+hidden_rc=$?
+check "12h. hidden listings fail on an ordinary off-cycle day too: exit nonzero, LISTINGS_HIDDEN, one alert" \
+  bash -c 'test "$1" -ne 0 && grep -q "NAMED STOP \[LISTINGS_HIDDEN\] 2 of 9" "$2" && test "$(grep -c LISTINGS_HIDDEN "$3")" -eq 1' _ "$hidden_rc" "$CASE_LOG" "$CASE_NOTIFY"
+
+for bad in "RESULT: active 2, hidden 0, renew offered 0, renewed 0, posted none, edited none" \
+           "RESULT: active 9, hidden 0, renew offered 1, renewed 2, posted none, edited none" \
+           "RESULT: active 9, hidden 0, renew offered 0, posted none, edited none"; do
+  setup_case unverified "$bad, mismatches none, top x (1), real photos 0"
+  run_case 14 2026-12-11
+  bad_rc=$?
+  check "12i. uncounted or impossible counts never pass ($bad)" \
+    bash -c 'test "$1" -ne 0 && grep -q "NAMED STOP \[INVENTORY_UNVERIFIED\]" "$2" && test ! -e "$3"' _ "$bad_rc" "$CASE_LOG" "$CASE_STATE/results.log"
+done
 
 echo "=== 13. An off-cycle day with no triggers makes no model call ==="
 setup_case idle ""
@@ -263,25 +288,37 @@ check "13a. idle exits zero and identifies the absent triggers" \
 check "13b. no model run or alert on a skipped day" test ! -s "$CASE_CALLS" -a ! -s "$CASE_NOTIFY"
 
 for turn in 2027-12-16 2027-03-01; do
-  setup_case "season-$turn" "RESULT: renewed 0, posted none, edited Porch Decor, mismatches none, top none (0), real photos 0"
+  setup_case "season-$turn" "RESULT: active 9, hidden 0, renew offered 0, renewed 0, posted none, edited Porch Decor, mismatches none, top none (0), real photos 0"
   rm "$CASE_STATE/retry"
   run_case 14 "$turn"
   check "13c. the porch season turn on $turn wakes the job by itself" test -s "$CASE_CALLS"
 done
 
 echo "=== 14. An off-cycle maintenance day may renew nothing ==="
-setup_case offcycle "RESULT: renewed 0, posted none, edited Game Night, mismatches none, top Game Night (12), real photos 0"
+setup_case offcycle "RESULT: active 9, hidden 0, renew offered 0, renewed 0, posted none, edited Game Night, mismatches none, top Game Night (12), real photos 0"
 run_case 14 2026-12-12
 off_rc=$?
-check "14a. a site-change or retry day with renewed 0 completes (exit 0, no RENEWAL_UNVERIFIED)" \
-  bash -c 'test "$1" -eq 0 && ! grep -q RENEWAL_UNVERIFIED "$2"' _ "$off_rc" "$CASE_LOG"
+check "14a. a site-change or retry day with renewed 0 completes (exit 0, no INVENTORY_UNVERIFIED)" \
+  bash -c 'test "$1" -eq 0 && ! grep -q INVENTORY_UNVERIFIED "$2"' _ "$off_rc" "$CASE_LOG"
 check "14b. no renewal alert on an off-cycle day" test ! -s "$CASE_NOTIFY"
 
 echo "=== 15. A confirmed weekly renewal tells the site, so the 4 pm backup reminder is skipped ==="
-setup_case mark "RESULT: renewed 2, posted none, edited none, mismatches none, top Game Night (12), real photos 0"
+setup_case mark "RESULT: active 9, hidden 0, renew offered 2, renewed 2, posted none, edited none, mismatches none, top Game Night (12), real photos 0"
 run_case 14 2026-12-11
 check "15. the renewal day writes marketplace_renew_sent (or names RENEW_MARK_NOT_SAVED when the write fails)" \
   grep -q "RENEW_MARK_NOT_SAVED" "$CASE_LOG"
+
+echo "=== 16. The line the job description tells the model to write is the line the runner accepts ==="
+doc_line=$(grep -E '^RESULT: ' "$PROMPT_DOC" | head -1 | sed -e 's/active <[^>]*>/active 9/' -e 's/<[^>]*count[^>]*>/0/g')
+check "16a. the job description has one RESULT contract line with active, hidden, renew offered, renewed" \
+  bash -c 'printf "%s" "$1" | grep -q "^RESULT: active 9, hidden 0, renew offered 0, renewed 0, "' _ "$doc_line"
+setup_case contract "$doc_line"
+run_case 14 2026-12-11
+contract_rc=$?
+check "16b. that line, filled in, is accepted (exit 0, recorded)" \
+  bash -c 'test "$1" -eq 0 && test -s "$2"' _ "$contract_rc" "$CASE_STATE/results.log"
+check "16c. the old NO_RENEWAL_AVAILABLE contract is gone from the job description" \
+  bash -c '! grep -q NO_RENEWAL_AVAILABLE "$1"' _ "$PROMPT_DOC"
 
 echo "$asserts assertions, $failed failed"
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [NO_ASSERTIONS] the test examined nothing"; exit 3; }

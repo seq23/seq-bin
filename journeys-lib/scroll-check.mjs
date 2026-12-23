@@ -104,9 +104,14 @@ const TARGETS = ({ pins, phoneLike, footerOnly, firstScreen }) => {
     const r = a.getBoundingClientRect();
     const li = a.closest("li"); const lr = li && li.querySelectorAll("a[href]").length === 1 ? li.getBoundingClientRect() : null;
     const tapH = Math.max(r.height, lr ? lr.height : 0);
-    const cut = r.left < -1 || r.right > vw + 1 || r.top < -1 || r.bottom > vh + 1;
+    // A footer taller than the screen (a long link list on a phone) always has its top links above the screen when the
+    // page is at its end: they are reached by scrolling up, and the walk above already checked them for covering at
+    // every scroll position. Only a link below the screen's end or off to a side is cut off.
+    const tall = (() => { const f = a.closest("footer,[role=contentinfo]"); return !!f && f.getBoundingClientRect().height > vh; })();
+    const above = tall && r.bottom <= vh + 1 && r.top < -1;
+    const cut = r.left < -1 || r.right > vw + 1 || r.bottom > vh + 1 || (!tall && r.top < -1);
     let coveredBy = null;
-    if (!cut) {
+    if (!cut && !above) {
       const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       if (e && !(a.contains(e) || e.contains(a))) { const pe = e.closest("*"); coveredBy = (pe.tagName.toLowerCase() + (pe.id ? "#" + pe.id : "")).slice(0, 50); }
       else if (!e) coveredBy = "nothing (outside the screen)";

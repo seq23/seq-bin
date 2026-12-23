@@ -45,7 +45,7 @@ const routes = {
   // a footer link list taller than any phone screen: its top links sit above the screen at the page end, every link is whole and tappable (no false alarm)
   "/tall-footer": () => steady("", { footer: `<footer style="padding:16px"><ul style="list-style:none;margin:0;padding:0">${Array.from({ length: 40 }, (_, i) => `<li><a href="/steady" style="display:block;padding:12px 0;min-height:48px;box-sizing:border-box">Guide ${i + 1}</a></li>`).join("")}</ul></footer>` }),
   // a footer link pushed off the side of the screen: cut off
-  "/cut-footer": () => steady("", { footer: `<footer style="padding:16px;overflow:hidden"><a href="/" style="display:block;min-height:48px;margin-left:900px">Home</a></footer>` }),
+  "/cut-footer": () => steady("", { footer: `<footer style="padding:16px;overflow:hidden"><a href="/" style="display:inline-block;min-height:48px;margin-left:900px">Home</a></footer>` }),
   // ---- WALK_ERROR defects ----
   "/err-console": () => steady(`<script>console.error("checkout widget failed to start")</script>`),
   "/err-throw": () => steady(`<script>setTimeout(function(){throw new Error("boom: cart is undefined")},100)</script>`),

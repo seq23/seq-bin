@@ -51,7 +51,7 @@ jobs:
       - name: land's gates refuse what they should (ship-ready, launch-ready, baseline, patch history)
         run: ./tests/test-land-gates.sh
 
-  # her checkout and land-after (about 6 min)
+  # her checkout: land's whole flow (about 5 min)
   validate-flow:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -74,13 +74,7 @@ jobs:
       - name: land must leave her checkout alone and never read could-not-check as an answer
         run: ./tests/test-land-flow.sh
 
-      # 22 Nov 2026 (her words: "Hand waiting to a script, not an agent"): land-after lands a PASSed PR
-      # detached and writes the result to the task sheet. Refuses no-PASS / twice / bad slugs; never PASS
-      # on an unread answer or a land that merged nothing; cleanup only done/ and logs/ past 14 days.
-      - name: land-after lands detached, refuses what it should, never reads could-not-check as PASS
-        run: ./land-after --self-test
-
-  # the other land, gate and proof tests
+  # land-after and the other land, gate and proof tests (about 6 min)
   validate-land:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -221,6 +215,12 @@ jobs:
       # it. Evals land's routes + d1 blocks: migrate BEFORE the merge, confirm none pending after.
       - name: land must migrate a self-deploying repo's D1 before the merge
         run: ./tests/test-land-d1.sh
+
+      # 22 Nov 2026 (her words: "Hand waiting to a script, not an agent"): land-after lands a PASSed PR
+      # detached and writes the result to the task sheet. Refuses no-PASS / twice / bad slugs; never PASS
+      # on an unread answer or a land that merged nothing; cleanup only done/ and logs/ past 14 days.
+      - name: land-after lands detached, refuses what it should, never reads could-not-check as PASS
+        run: ./land-after --self-test
 
   # lint and every other job's tests
   validate-rest:

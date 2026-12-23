@@ -112,6 +112,16 @@ cat > "$W/fake-land" <<'SH'
 F="$FAKE_DIR"; : > "$F/land-ran"; echo "land $* pwd=$PWD" >> "$F/land-log"
 case "$(cat "$F/land-mode" 2>/dev/null || echo ok)" in
   ok) sleep "${FAKE_LAND_SECS:-0}"; echo "1/5  verifying PR #$1 myself"; : > "$F/merged"; echo "LANDED"; exit 0 ;;
+  mac) w="$(head -1 "$F/mac")"; [ "$(grep -c . "$F/mac")" -le 1 ] || { sed 1d "$F/mac" > "$F/mac.next" && mv "$F/mac.next" "$F/mac"; }
+       echo "${DEVICE_GATE_WAIT_SECS:-unset}" >> "$F/land-caps"; head -1 "$HOME/Work/tasks/${LAND_TASK:-none}.md" >> "$F/sheet-at-call"
+       case "$w" in
+         inline) printf '\033[33mNAMED STOP [DEVICE_GATE_IN_LINE] still in line for a Mac: the iPhone test is waiting for one\033[0m\n'; exit 69 ;;
+         running) printf '\033[33mNAMED STOP [DEVICE_GATE_PENDING] the iPhone test is still running\033[0m\n'; exit 69 ;;
+         quiet) printf '\033[31mSTOPPED: could not verify (network) — TLS handshake timeout. Nothing was merged by this step\033[0m\n'; exit 75 ;;
+         quiet-merged) : > "$F/merged"; printf '\033[31mSTOPPED: could not verify (network) — the deploy run could not be read\033[0m\n'; exit 75 ;;
+         red) printf '\033[31mSTOPPED: NAMED STOP [DEVICE_GATE_RED] the iPhone test failed\033[0m\n'; exit 1 ;;
+         green) : > "$F/merged"; echo "LANDED"; exit 0 ;;
+       esac ;;
   nomerge) echo "1/5  verifying"; exit 0 ;;
   outcome) echo "task=${LAND_TASK:-}" > "$F/land-task"; printf '\n--- NOT BUILT (PR #%s, word for word) ---\n- the job-target lever (G1)\n- G19, the sales reader\n--- END NOT BUILT ---\n' "$1"
            echo "     OUTCOME-CHECK DUE t/fixture#$1 bbb — task:${LAND_TASK:-} by:2026-11-25 expect:>=3 — outcome: x — check: y"; echo "     OUTCOME: check due 2026-11-25 — Noelle acts on her decisions"; : > "$F/merged"; exit 0 ;;
@@ -616,6 +626,62 @@ check "a red or queued device-gate row is neither waited for nor read as red: la
 reset; echo gate-red-ci > "$FAKE/checks-mode"; la 7 --task gatered
 lockgone
 check "…every other red check still fails it: land is never run" eval '[ ! -f "$FAKE/land-ran" ] && line1 "$T/gatered.md" | grep -q "^STATUS: FAIL"'
+
+echo "=== in line for a Mac: the landing keeps its place (22 Dec 2026) ==="
+export LAND_AFTER_CLOCK_FILE="$W/clock" LAND_AFTER_MAC_RETRY_SECS=600
+T0=1800000000
+# mac slug word... : one lander answer per word
+mac() { local slug="$1"; shift; reset; echo "$T0" > "$LAND_AFTER_CLOCK_FILE"; echo mac > "$FAKE/land-mode"; printf '%s\n' "$@" > "$FAKE/mac"; la 7 --task "$slug"; lockgone; }
+lands() { grep -c '^land ' "$FAKE/land-log"; }
+took() { echo $(( $(cat "$LAND_AFTER_CLOCK_FILE") - T0 )); }
+
+mac macgreen inline running green
+check "in line, then running, then green: it lands by itself, PASS, three tries" \
+  eval 'line1 "$T/done/macgreen.md" | grep -q "^STATUS: PASS t/fixture#7 " && [ "$(lands)" -eq 3 ] && [ "$(took)" -eq 1200 ]'
+check "…while it waits the sheet says still in line for a Mac and not failed, never FAIL" \
+  eval 'sed -n 2p "$FAKE/sheet-at-call" | grep -qE "^STATUS: landing .*still in line for a Mac, not failed; trying again by itself" && sed -n 3p "$FAKE/sheet-at-call" | grep -qF "iPhone test: still running, not failed" && ! grep -q "STATUS: FAIL" "$FAKE/sheet-at-call"'
+mac macbound inline
+check "never a Mac: stops after 8 hours, saying it is NOT a failed test" \
+  eval 'line1 "$T/macbound.md" | grep -q "^STATUS: FAIL .*NOT A FAILED TEST, NAMED STOP \[DEVICE_GATE_WAITED\] still in line for a Mac after 8 h" && [ "$(took)" -eq 28800 ] && [ "$(lands)" -eq 48 ]'
+check "…no try waits past the bound: 1 h each, and the last one only what is left" \
+  eval '[ "$(head -1 "$FAKE/land-caps")" -eq 3600 ] && [ "$(tail -1 "$FAKE/land-caps")" -eq 600 ]'
+mac macred inline red green
+check "a real red on a later try stops at once" \
+  eval 'line1 "$T/macred.md" | grep -q "^STATUS: FAIL .*DEVICE_GATE_RED" && [ "$(lands)" -eq 2 ] && ! line1 "$T/macred.md" | grep -q "in line"'
+mac macquiet inline quiet green
+check "GitHub quiet on a try while in line: waited out, then lands" \
+  eval 'line1 "$T/done/macquiet.md" | grep -q "^STATUS: PASS" && [ "$(lands)" -eq 3 ]'
+mac macfirstquiet quiet green
+check "could-not-verify before it was ever in line is not retried (unchanged)" \
+  eval 'line1 "$T/macfirstquiet.md" | grep -q "^STATUS: FAIL .*unknown" && [ "$(lands)" -eq 1 ]'
+mac macmerged inline quiet-merged green
+check "quiet after the merge already happened: not landed a second time" \
+  eval 'line1 "$T/macmerged.md" | grep -q "^STATUS: FAIL .*unknown" && [ "$(lands)" -eq 2 ]'
+
+# real waiting from here (no fake clock): a second land-after, a status read, and a kill meet a worker that waits
+unset LAND_AFTER_CLOCK_FILE
+export LAND_AFTER_MAC_RETRY_SECS=2
+waiting() { local _; for _ in $(seq 1 200); do grep -q "iPhone test:" "$T/$1.md" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
+reset; echo mac > "$FAKE/land-mode"; echo inline > "$FAKE/mac"
+la 7 --task macwait; waiting macwait
+la 7 --task macsecond
+check "a second land-after for a PR waiting in line is refused" eval '[ "$RC" -eq 1 ] && [ ! -e "$T/macsecond.md" ]'
+"$LA" --status > "$W/out" 2>&1
+check "--status says it waits for its iPhone test, not stale" eval 'grep -F macwait "$W/out" | grep -qF "waiting for its iPhone test"'
+echo green > "$FAKE/mac"; lockgone
+check "…and the first one still lands, once" eval 'line1 "$T/done/macwait.md" | grep -q "^STATUS: PASS" && [ "$(grep -c LANDED "$T"/logs/macwait-7.log)" -eq 1 ]'
+reset; echo mac > "$FAKE/land-mode"; echo inline > "$FAKE/mac"
+la 7 --task mackill; waiting mackill
+kill -9 "$(cat "$(find "$T/locks" -name pid | head -1)")"
+"$LA" --status > "$W/out" 2>&1
+check "killed while waiting: --status says no land is running" eval 'grep -F mackill "$W/out" | grep -qF "stale: landing, no land running"'
+echo green > "$FAKE/mac"
+# shellcheck disable=SC2034  # read inside the eval below
+before="$(lands)"
+la 7 --task mackill; lockgone
+check "…run again: takes the place back and lands once" \
+  eval 'line1 "$T/done/mackill.md" | grep -q "^STATUS: PASS" && [ "$(( $(lands) - before ))" -eq 1 ]'
+unset LAND_AFTER_MAC_RETRY_SECS
 
 echo
 echo "land-after: $pass passed, $failn failed"

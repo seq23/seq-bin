@@ -63,6 +63,8 @@ LAND_SRC="$HERE/land"                               # the gates block is read fr
 LAND_DIR="${LAND_DIR:-$HERE}"                    # land-surfaces.json sits beside land (the gates read it)
 POLL="${LAND_AFTER_POLL_SECS:-30}"
 CHECKS_MAX="${LAND_AFTER_CHECKS_MAX_SECS:-2700}"    # 45 min for the PR's checks to finish
+MAC_WAIT_MAX="${LAND_AFTER_MAC_WAIT_SECS:-28800}"   # 8 h for the iPhone test to get a Mac and finish (land exits 69)
+MAC_RETRY="${LAND_AFTER_MAC_RETRY_SECS:-600}"       # between two tries while it is in line
 APPEAR_MAX="${LAND_AFTER_APPEAR_SECS:-300}"         # 5 min for checks to show up at all
 RETRY="${LAND_AFTER_RETRY_SECS:-2}"                # first backoff step; doubles to 60 s
 PATIENCE="${LAND_AFTER_READ_PATIENCE_SECS:-600}"    # how long one unanswered GitHub read is asked again
@@ -231,6 +233,7 @@ status() {
       "STATUS: landing"*)
         pid="$(lock_pid_for_slug "$slug" || true)"
         if ! alive "$pid"; then flags="  [stale: landing, no land running]"
+        elif [[ "$line" == *"— iPhone test: "* ]]; then flags="  [waiting for its iPhone test: pid $pid, ${age}m]"
         elif [ "$age" -ge "$STALE_LANDING_MIN" ]; then flags="  [stale: landing ${age}m, pid $pid past 90 min]"
         else flags="  [running: pid $pid, ${age}m]"; fi ;;
       "STATUS: LANDED-UNCHECKED"*) # landed, its live outcome not yet checked: never running, never failed
@@ -301,7 +304,7 @@ worker() {
   }
 
   # 1. the PR's checks, bounded. Pending is waited for; red, past the ceiling or unreadable is a FAIL.
-  local start out red pending n prc
+  local start out red pending n prc view
   start="$(now_s)"
   while :; do
     out="$(patient $((start + CHECKS_MAX)) '^\[' pr checks "$PR" -R "$REPO" --json name,bucket,workflow)"; prc=$?
@@ -323,10 +326,39 @@ worker() {
   done
 
   # 2. land — the ONE lander. Its words go to the log (masked) and to a scratch copy for the failing step.
-  echo "=== land $PR ($(now))"
-  (cd "$DIR" && LAND_TASK="$SLUG" "$LAND_BIN" "$PR" --reads="${LAND_AFTER_READS:-}" </dev/null) 2>&1 | redact | tee "$LANDOUT"   # LAND_TASK: the slug goes on land's OUTCOME-CHECK DUE line
-  local rc="${PIPESTATUS[0]}" step
-  echo "=== land exited $rc ($(now))"
+  # IN LINE FOR A MAC IS NOT A FAILURE (22 Dec 2026): land exits 69 when the iPhone test has not finished and nothing
+  # has failed. This job keeps its locks and lands again by itself until MAC_WAIT_MAX after its first try, then a named
+  # stop. Once in line, an unanswered read (75) on a PR not yet merged is waited out too. Anything else stops at once.
+  local rc step until_s waiting="" left cap gate_cap="${DEVICE_GATE_WAIT_SECS:-3600}"   # 1 h a try: the sheet says "in line" before the 90 min stale flag
+  until_s=$(( $(now_s) + MAC_WAIT_MAX ))
+  while :; do
+    left=$(( until_s - $(now_s) )); [ "$left" -ge 1 ] || left=1
+    cap="$gate_cap"; [ "$left" -ge "$cap" ] || cap="$left"   # no try waits past the bound
+    echo "=== land $PR ($(now))"
+    (cd "$DIR" && DEVICE_GATE_WAIT_SECS="$cap" LAND_TASK="$SLUG" "$LAND_BIN" "$PR" --reads="${LAND_AFTER_READS:-}" </dev/null) 2>&1 | redact | tee "$LANDOUT"   # LAND_TASK: the slug goes on land's OUTCOME-CHECK DUE line
+    rc="${PIPESTATUS[0]}"
+    echo "=== land exited $rc ($(now))"
+    if [ "$rc" -eq 69 ]; then
+      case "$(cat "$LANDOUT")" in
+        *DEVICE_GATE_PENDING*) waiting="still running" ;;
+        *DEVICE_GATE_UNREADABLE*) waiting="GitHub stopped answering" ;;
+        *) waiting="still in line for a Mac" ;;
+      esac
+    elif [ "$rc" -eq 75 ] && [ -n "$waiting" ]; then
+      view="$(patient $(( $(now_s) + PATIENCE )) '"state"' pr view "$PR" -R "$REPO" --json state)"
+      [ "$(jq -r '.state // ""' <<<"$view" 2>/dev/null)" != MERGED ] || break
+      waiting="GitHub stopped answering"
+    else
+      break
+    fi
+    left=$(( until_s - $(now_s) ))
+    if [ "$left" -gt 0 ]; then
+      set_status "$SLUG" "STATUS: landing $REPO#$PR $HEADSHA $(now) — iPhone test: $waiting, not failed; trying again by itself, gives up in $(( left / 60 )) min; log $LOG"
+      nap "$(( left < MAC_RETRY ? left : MAC_RETRY ))"
+    fi
+    [ "$(now_s)" -lt "$until_s" ] \
+      || fail "unknown: NOT A FAILED TEST, NAMED STOP [DEVICE_GATE_WAITED] $waiting after $(( MAC_WAIT_MAX / 3600 )) h of waiting for the iPhone test; nothing was merged; run land-after $PR again"
+  done
   if [ "$rc" -ne 0 ]; then
     step="$(grep -E 'STOPPED:|NAMED STOP' "$LANDOUT" | tail -1 | sed -E 's/^[[:space:]]+//')"
     [ -n "$step" ] || step="$(grep -E '^[0-9]/[0-9]' "$LANDOUT" | tail -1 | sed 's/^/during /')"
@@ -338,7 +370,6 @@ worker() {
   fi
 
   # 3. Rule 0: exit 0 is not proof. GitHub must say MERGED, with a merge sha.
-  local view
   view="$(patient $(( $(now_s) + PATIENCE )) '"state"' pr view "$PR" -R "$REPO" --json state,mergeCommit,headRefName)" \
     || fail "unknown: land exited 0 but the merge could not be confirmed ($(head -1 "$ERRF"))"
   local state; state="$(jq -r '.state' <<<"$view")"; MERGE_SHA="$(jq -r '.mergeCommit.oid // empty' <<<"$view")"

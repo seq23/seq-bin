@@ -593,6 +593,11 @@ Check: none — <why, in plain words, one sentence>
 Never count a test run, a merged PR, green CI, which commit main is on, or that a function, file or line exists in the
 repo as the outcome: those pass or fail without the change ever working live (21 Dec 2026: a "main is on the merge
 commit" check failed #290 the moment the next PR landed). Every repo is public: no names, emails or secrets.
+Three traps that failed working changes (23 Dec 2026, 302-studios #22, #24, #69): a file under scripts/ or the repo is not
+served by the site, so never curl it on the live host (a single-page app answers its HTML instead); an app page whose
+content is drawn by script holds none of its words in the HTML, so count the API reply it reads, not the page; and a
+page behind a sign-in answers 401 or 302 by design, so expect that status, never 200.
+EOF
 EOF
 }
 infer_source() { # $1 the PR as text (with diff) $2 task sheet text

@@ -55,6 +55,7 @@ printf '{"live": ["o/r", "seq23/boss-os"]}\n' > "$W/live-repos.json"
 cp "$HERE/../pr-body-template.md" "$W/"   # the ONE template beside land (same LAND_DIR): every "add:" line land prints comes from it
 cp "$HERE/../outcome-read" "$W/"   # the one reader land asks about every real Outcome check (same LAND_DIR)
 cp "$HERE/../quality-gates.mjs" "$W/"   # land runs its quality checks from beside itself (LAND_DIR)
+cp "$HERE/../device-gate-merge" "$W/"   # the iPhone test step land runs from beside itself; case 10g drives it
 cp "$HERE/../quiet-lib.sh" "$W/"   # ask_model, the free reader land asks whether an Outcome proves anything live: a fake here, never the real one
 printf '#!/bin/bash\ncat > /dev/null; cat "%s/proof" 2>/dev/null || exit 3\n' "$W" > "$W/free-read"; chmod +x "$W/free-read"
 export POST_LAND_FREE_READ="$W/free-read" LAND_PROOF_CACHE="$W/proof-cache"
@@ -101,6 +102,13 @@ answer() { # mode-file default
 }
 merged() { [ -f "$FAKE_DIR/merged" ]; }
 case "$a" in
+  # device-gate-merge (10g): its pr view, the head's gate runs (gate-runs; tls = down), their jobs, a start.
+  "pr view "*isCrossRepository*) printf '{"url":"https://github.com/o/r/pull/7","headRefName":"fixture","headRefOid":"%s","baseRefName":"main","isCrossRepository":false}\n' "$HEADSHA"; exit 0 ;;
+  "api repos/o/r/actions/workflows/device-gate.yml/runs?head_sha="*) out="$(answer gate-runs '{"total_count":0,"workflow_runs":[]}')" || exit 1; printf '%s\n' "${out//@HEAD@/$HEADSHA}"; exit 0 ;;
+  "api repos/o/r/actions/runs/9/attempts/"*"/jobs"*) answer gate-jobs '{"total_count":0,"jobs":[]}' ;;
+  "api repos/o/r/actions/runs/8/attempts/"*"/jobs"*) echo '{"total_count":0,"jobs":[]}'; exit 0 ;;
+  "workflow run device-gate.yml "*) [ ! -f "$FAKE_DIR/gate-after-start" ] || cp "$FAKE_DIR/gate-after-start" "$FAKE_DIR/gate-runs"
+    [ ! -f "$FAKE_DIR/gate-push" ] || cp "$FAKE_DIR/gate-push" "$FAKE_DIR/head"; exit 0 ;;   # gate-push: someone pushed while the test ran
   # the merge queue (test-land-queue.sh covers it): nothing in flight, no recent land, in every case here.
   "run list --workflow "*"--status in_progress"*|"run list --workflow "*"--status queued"*|"pr list --state merged"*) exit 0 ;;
   "pr view "*"state,mergeCommit"*) merged && echo "MERGED/$MERGESHA" || echo "OPEN/"; exit 0 ;;
@@ -554,6 +562,51 @@ echo ',{"name":"netlify/site/deploy-preview","bucket":"pending","link":"https://
 run_land approvalprep
 check "a pending and a failing Netlify check beside green CI: rc 0, merged" eval '[ "$RC" -eq 0 ] && merge_called'
 check "…with no wait: the checks read once" [ "$(grep -c '^pr checks' "$FAKE/calls")" -eq 1 ]
+
+echo "=== 10g. an app change merges only on a green iPhone test of its exact commit (her yes 22 Dec 2026) ==="
+export DEVICE_GATE_POLL=0.05 DEVICE_GATE_APPEAR_SECS=2 DEVICE_GATE_APPEAR_POLL=0.1 DEVICE_GATE_LOCK_DIR="$W/gate-locks"
+gate_fixture() { # an app repo: main carries the device gate, which lists pr.txt; the PR changes it
+  fixture approvalprep
+  mkdir -p "$W/pusher/.github/workflows"
+  printf 'name: Device gate (Simulator)\non:\n  workflow_dispatch:\n  pull_request:\n    paths: [pr.txt]\njobs:\n  gate:\n    uses: seq23/device-gate/.github/workflows/gate.yml@%040d\n' 0 > "$W/pusher/.github/workflows/device-gate.yml"
+  git -C "$W/pusher" add -A; git -C "$W/pusher" commit -qm "the gate"; git -C "$W/pusher" push -q origin HEAD:main
+  ORIGIN_MAIN="$(git -C "$W/pusher" rev-parse HEAD)"; export ORIGIN_MAIN
+  git -C "$W/pusher" checkout -q -B pr; echo pr > "$W/pusher/pr.txt"; git -C "$W/pusher" add pr.txt
+  git -C "$W/pusher" commit -qm "the PR"; HEADSHA="$(git -C "$W/pusher" rev-parse HEAD)"; export HEADSHA
+  git -C "$W/pusher" push -qf origin HEAD:refs/pull/7/head; git -C "$W/pusher" checkout -q main
+}
+gate_run() { # conclusion -> the head's one gate run, id 9, and its merge job
+  echo '{"total_count":1,"workflow_runs":[{"id":9,"status":"completed","conclusion":"'"$1"'","run_attempt":1,"head_sha":"@HEAD@","head_repository":{"full_name":"o/r"},"event":"workflow_dispatch","run_started_at":"2026-12-22T10:00:00Z","html_url":"https://github.com/o/r/actions/runs/9"}]}'
+}
+gate_jobs() { echo '{"total_count":1,"jobs":[{"id":11,"name":"gate / merge","conclusion":"'"$1"'","steps":[{}]}]}' > "$FAKE/gate-jobs"; }
+# a check row of the head's run 9, beside green CI (netlify-also is the fake's extra-rows hook)
+gate_row() { echo ',{"name":"gate / run a","bucket":"'"$1"'","link":"https://github.com/o/r/actions/runs/9/job/11"}' > "$FAKE/netlify-also"; }
+
+gate_fixture; gate_run success > "$FAKE/gate-runs"; gate_jobs success; run_land approvalprep
+check "a green iPhone test of the head: merged" eval '[ "$RC" -eq 0 ] && merge_called && grep -q "workflows/device-gate.yml/runs?head_sha=$HEADSHA" "$FAKE/calls"'
+gate_fixture; gate_run cancelled | sed 's/"id":9/"id":8/' > "$FAKE/gate-runs"; gate_jobs success
+gate_run success | jq -c --argjson old "$(cat "$FAKE/gate-runs")" '.workflow_runs += $old.workflow_runs | .total_count = 2' > "$FAKE/gate-after-start"   # GitHub keeps both
+echo ',{"name":"gate / run a","bucket":"cancel","link":"https://github.com/o/r/actions/runs/8/job/11"}' > "$FAKE/netlify-also"; run_land approvalprep
+check "no test yet: one is started for the branch, waited for, then merged" eval '[ "$RC" -eq 0 ] && merge_called && [ "$(grep -c "^workflow run device-gate.yml .*--ref fixture" "$FAKE/calls")" -eq 1 ]'
+gate_fixture; gate_run success > "$FAKE/gate-after-start"; gate_jobs success; printf '2%.0s' {1..40} > "$FAKE/gate-push"; run_land approvalprep
+check "a push while the test ran: the tested commit is no longer the PR's, not merged" eval '[ "$RC" -ne 0 ] && ! merge_called'
+gate_fixture; gate_run failure > "$FAKE/gate-runs"; gate_jobs failure; run_land approvalprep
+check "a red iPhone test: exit 1, not merged" eval '[ "$RC" -eq 1 ] && has "NAMED STOP [DEVICE_GATE_RED]" && ! merge_called'
+gate_fixture; gate_run failure > "$FAKE/gate-runs"; gate_jobs failure; run_land approvalprep --owner="land it deploy it finish it"
+check "her --owner words do not clear it" eval '[ "$RC" -eq 1 ] && has "DEVICE_GATE_RED" && ! merge_called'
+gate_fixture; echo tls > "$FAKE/gate-runs"; run_land approvalprep
+check "the runs cannot be read: exit 75, not merged, nothing started" eval '[ "$RC" -eq 75 ] && ! merge_called && ! grep -q "^workflow run" "$FAKE/calls"'
+gate_fixture; gate_run success > "$FAKE/gate-runs"; gate_jobs success; gate_row fail; run_land approvalprep
+check "an old failed gate row beside a newer green result does not refuse the merge" eval '[ "$RC" -eq 0 ] && merge_called'
+gate_fixture; gate_run success > "$FAKE/gate-runs"; gate_jobs success; gate_row pending; export LAND_PENDING_WAIT=5 LAND_PENDING_POLL=0.2; run_land approvalprep; unset LAND_PENDING_WAIT LAND_PENDING_POLL   # bounded: waited on as CI it is a red case, not a 30 min hang
+check "a gate row still pending is left to the gate step, not waited on as CI" eval '[ "$RC" -eq 0 ] && merge_called && [ "$(grep -c "^pr checks" "$FAKE/calls")" -le 3 ]'
+gate_fixture; gate_run failure > "$FAKE/gate-runs"; gate_jobs failure; : > "$W/gate-file"
+export LAND_BATCH_GATE_FILE="$W/gate-file"; run_land approvalprep --gate-only; unset LAND_BATCH_GATE_FILE
+check "land --batch's child gate run stops on a red test too" eval '[ "$RC" -eq 1 ] && has "DEVICE_GATE_RED"'
+gate_fixture; gate_run success > "$FAKE/gate-runs"; gate_jobs success; gate_row fail; run_land approvalprep --check --batch
+check "land --check --batch does not call an old gate row red CI, and starts nothing" eval 'has "  #7  " && ! has "CI: " && ! grep -q "^workflow run" "$FAKE/calls"'
+gate_fixture; mv "$W/device-gate-merge" "$W/device-gate-merge.off"; run_land approvalprep; mv "$W/device-gate-merge.off" "$W/device-gate-merge"
+check "the step missing from beside land: exit 75, not merged, never skipped" eval '[ "$RC" -eq 75 ] && ! merge_called'
 
 echo "=== 10b. pending checks are waited for, bounded (22 Nov 2026: land stopped at once on a queued check) ==="
 fixture approvalprep; echo 2 > "$FAKE/pending-reads"

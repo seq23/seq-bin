@@ -116,6 +116,10 @@ jobs:
       # Drives the whole of land against a fake gh and a real git origin.
       - name: land must leave her checkout alone and never read could-not-check as an answer
         run: ./tests/test-land-flow.sh
+      # 22 Dec 2026 (her yes "ok go on iphone test"): the app repos' iPhone test starts once, at land, so land
+      # itself must hold the merge: stale, skipped, cancelled, forked or unreadable is never a pass.
+      - name: land must not merge an app change without a green device gate on its exact commit
+        run: ./tests/test-device-gate-merge.sh
       # 20 Nov 2026 (rows 6c, 6e, 20): land refuses a PR that changes what people see without a fresh
       # reviewer's Ship-ready PASS (Launch-ready for something new; a red ship-ready-baseline check),
       # and one that patches a function fixed in the last 30 days without "Patch or rebuild:".

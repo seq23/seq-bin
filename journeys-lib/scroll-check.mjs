@@ -11,7 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-export const LIMITS = { clsFail: 0.1, clsWarn: 0.05, jumpPx: 24, heightPx: 8, pageHeightPx: 24, tapPx: 44, tapWarnPx: 33, stepFraction: 0.7, pauseMs: 250, maxSteps: 60 };
+export const LIMITS = { clsFail: 0.1, clsWarn: 0.05, jumpPx: 24, heightPx: 8, pageHeightPx: 24, tapPx: 44, tapWarnPx: 33, stepFraction: 0.7, pauseMs: 250, lateMs: 1000, maxSteps: 60 };
 export const VIEWPORTS = {
   phone: { width: 390, height: 844, touch: true, full: true },
   tablet: { width: 820, height: 1180, touch: true, full: true },
@@ -199,9 +199,12 @@ export async function scrollRun({ browser, browserName, vpName, url, outDir, onP
       await scrollBy(dir * step);
       await stableY(page);
       let now = await page.evaluate(PROBE);
-      const reach = await page.evaluate(() => window.__reach);
-      const reached = dir > 0 ? reach.hi : reach.lo;
-      if (!wheelFallback && Math.abs(want - before.y) > LIMITS.jumpPx && Math.abs(reached - before.y) < Math.abs(want - before.y) * 0.5) {
+      const moved = async () => { const r = await page.evaluate(() => window.__reach); return Math.max(Math.abs((dir > 0 ? r.hi : r.lo) - before.y), Math.abs((await page.evaluate(() => scrollY)) - before.y)); };
+      const stalled = async () => Math.abs(want - before.y) > LIMITS.jumpPx && (await moved()) < Math.abs(want - before.y) * 0.5;
+      // a gesture can start late (a page that eases the scroll, a slow phone): wait once more and look again before calling it dead,
+      // or the page scrolls twice (the gesture arrives after the backup) and the walk reports a jump nobody saw
+      if (!wheelFallback && await stalled()) { await sleep(LIMITS.lateMs); await stableY(page); }
+      if (!wheelFallback && await stalled()) {
         // the gesture did not move the page at all: try the other way once and say so
         wheelFallback = true; method = "scrollBy";
         await scrollBy(dir * step); await stableY(page); now = await page.evaluate(PROBE);

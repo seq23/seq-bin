@@ -194,8 +194,13 @@ request and it **deploys nothing and uses no secrets**, permanently:
 `tests/validation-only.sh` reads the workflow files and fails if a credential
 reference or a deploy step ever appears in one.
 
+The checks run as parallel parts, about 6 minutes at the longest. The job named
+`validate` waits for all of them and is red unless every one passed (failed,
+cancelled or did not run are all red). A new test file needs a step in one part.
+
 | Check | What it proves |
 | --- | --- |
+| `tests/test-validate-parts.py` | Every test file in `tests/` is run by exactly one part; no part or test step can be skipped or forgiven; `validate` needs every part and judges each result with `tests/validate-gate.sh`. It then breaks the workflow and the results on purpose and requires each break to be refused. |
 | `tests/lint-shell.sh` | Every `*.sh` parses (`bash -n`) and passes `shellcheck` at the warning gate. Hard-fails if it finds no scripts. |
 | `tests/test-audit-guard.sh` | `ci-sweep-audit.sh` catches eight distinct weakenings in added lines, clears a genuine fix, and does not flag a diff that *removes* a weakening. |
 | `tests/test-probe-convergence.sh` | `ci-sweep-probe.sh` maps lane states to the exit codes the convergence loop reads, and refuses an empty input set. |

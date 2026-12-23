@@ -101,6 +101,11 @@ jobs:
       - name: land must watch its own merge commit's run
         run: ./tests/test-land-merge-run.sh
 
+      # 23 Dec 2026: three web and server landings sat for hours on main's iPhone run, in line for a Mac, while main
+      # was green. A passed (or unneeded) iPhone test on the PR means that run is never the one land watches.
+      - name: land must not wait for main's iPhone run when the PR's own passed
+        run: ./tests/test-land-main-run.sh
+
       # 22 Nov 2026: land ships on the PR's green run only when the merge is byte-for-byte the tested tree.
       - name: land skips main's re-run only for the exact same code
         run: ./tests/test-land-same-tree.sh

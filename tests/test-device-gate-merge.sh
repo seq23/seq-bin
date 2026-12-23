@@ -113,6 +113,7 @@ unstarted_jobs() { # run id, attempt
 dg() { # [args...] -> OUT (stdout), ERR, RC
   local cmd="${1:-wait}"
   if [ "$cmd" = wait ]; then OUT="$(cd "$R" && PATH="$BIN:$PATH" "$DG" wait --pr 7 --head "$H" 2>"$W/err")"; RC=$?
+  elif [ "$cmd" = passed ]; then OUT="$(cd "$R" && PATH="$BIN:$PATH" "$DG" passed --pr 7 --head "$H" 2>"$W/err")"; RC=$?
   else OUT="$(cd "$R" && PATH="$BIN:$PATH" "$DG" "$cmd" --pr 7 2>"$W/err")"; RC=$?; fi
   ERR="$(cat "$W/err")"
 }
@@ -134,6 +135,28 @@ echo "=== not needed ==="
 pr docs 'echo b > docs/a.md; echo n > app/notes.md'; reset; dg
 check "a change to no listed file passes without a word, and GitHub is not asked (a ! line takes a file out)" \
   eval '[ "$RC" -eq 0 ] && [ -z "$OUT" ] && [ ! -s "$F/calls" ]'
+
+echo "=== passed: land asks after the merge, waits for nothing and starts nothing ==="
+reset; dg passed
+check "passed: a change to no listed file is a yes, and GitHub is not asked" eval '[ "$RC" -eq 0 ] && [ ! -s "$F/calls" ]'
+H="$APP_H"; git -C "$R" push -qf origin "$H:refs/pull/7/head"
+reset; run_ 1 completed success | runs > "$F/runs"; green_jobs 1; dg passed
+check "passed: the head's green merge result is a yes" eval '[ "$RC" -eq 0 ] && [ "$(dispatches)" -eq 0 ]'
+reset; dg passed
+check "passed: no run at all is a no, and none is started" eval '[ "$RC" -eq 1 ] && [ "$(dispatches)" -eq 0 ]'
+reset; run_ 1 queued "" | runs > "$F/runs"; dg passed
+check "passed: a run still in line is a no, at once" eval '[ "$RC" -eq 1 ] && [ "$(n_calls head_sha)" -eq 1 ]'
+reset; run_ 1 completed failure | runs > "$F/runs"; red_jobs 1; dg passed
+check "passed: a red run is a no" eval '[ "$RC" -eq 1 ]'
+reset; { run_ 1 completed success; run_ 2 completed failure; } | runs > "$F/runs"; green_jobs 1; red_jobs 2; dg passed
+check "passed: a red newer than the green is a no" eval '[ "$RC" -eq 1 ]'
+reset; run_ 1 completed success | runs > "$F/runs"; green_jobs 1; pr_json '.headRefOid="'"$BASE_SHA"'"'; dg passed
+check "passed: a head that is not the PR's head is a no" eval '[ "$RC" -eq 1 ]'
+reset; : > "$F/down-runs"; dg passed
+check "passed: runs that cannot be read are not a yes" eval '[ "$RC" -eq 75 ]'
+H="$BASE_SHA"; reset; dg passed
+check "passed: a head already inside main (a merge commit) is a no, its changes cannot be read" eval '[ "$RC" -eq 1 ]'
+H="$APP_H"
 
 echo "=== green, running, red ==="
 H="$APP_H"; git -C "$R" push -qf origin "$H:refs/pull/7/head"

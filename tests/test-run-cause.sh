@@ -18,4 +18,12 @@ JOBS="$cut" NOTE=''; want UNKNOWN "could not be read" cancelled
 JOBS=down NOTE=''; want UNKNOWN "could not be read" failure
 # A step that failed is a break even when another job had no machine.
 JOBS='{"jobs":[{"name":"t","conclusion":"failure","databaseId":8,"steps":[{"name":"Unit tests","conclusion":"failure"}]}]}' NOTE='The job was not acquired by Runner of type hosted'; want BROKE 'failed at the step "Unit tests"' failure
-echo "OUTPUT test-run-cause: $n cases, $bad failed"; [ "$n" -eq 6 ] && [ "$bad" -eq 0 ]
+# The device gate, as GitHub records it (23 Dec): no Mac ever takes the job, and the ubuntu `merge` job after it fails at a step.
+merge='{"name":"gate / merge","conclusion":"failure","databaseId":9,"steps":[{"name":"One result for every check","conclusion":"failure"}]}'
+JOBS='{"jobs":[{"name":"gate / device","conclusion":"cancelled","databaseId":7,"steps":[]},'"$merge"']}'
+NOTE='The job was not acquired by Runner of type hosted even after multiple attempts'; want NO_MACHINE "nothing was tested" failure
+# The same merge step with every Mac job run is a real red, and a failed device step is the one named.
+NOTE=''; want BROKE 'failed at the step "One result for every check"' failure
+JOBS='{"jobs":[{"name":"gate / device","conclusion":"failure","databaseId":7,"steps":[{"name":"Drive the app","conclusion":"failure"}]},'"$merge"']}'
+NOTE='The job was not acquired by Runner of type hosted'; want BROKE 'failed at the step "Drive the app"' failure
+echo "OUTPUT test-run-cause: $n cases, $bad failed"; [ "$n" -eq 9 ] && [ "$bad" -eq 0 ]

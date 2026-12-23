@@ -63,6 +63,7 @@ case_start() { echo "case $1"; echo "$1 $(date +%s)" > "$T/case.now"; }
     read -r n t < "$T/case.now" 2>/dev/null || continue
     if [ $(( $(date +%s) - t )) -gt "$CASE_MAX_SECS" ]; then
       echo "FAIL: case $n still running after ${CASE_MAX_SECS}s (hung): stopped it and everything under it"
+      # shellcheck disable=SC2046 # one pid per word is the point
       kill -KILL $(descendants "$MAIN_PID") 2>/dev/null; kill -KILL "$MAIN_PID" 2>/dev/null; exit 0
     fi
   done ) &

@@ -605,6 +605,9 @@ case "$NAME" in
   # deploys main; its "Workers Builds: courtscope" check-run is the deploy. GitHub Actions only validates
   # (docs/CI_REPAIR_RECEIPT.md). Added 18 Nov 2026 when land refused courtscope #2.
   courtscope)           DEPLOY="" ; SELF="deploys itself through Cloudflare Workers Builds on push to main (courtscope.org)" ;;
+  # The Charm Nest (seq23/charm-nest; parked): Workers Builds project charmnest builds main on push, so the merge IS the deploy.
+  # Added 23 Dec 2026 when land had no route for #2 (her words "land them").
+  charm-nest)           DEPLOY="" ; SELF="deploys itself through Cloudflare Workers Builds on push to main (thecharmnest.com)" ;;
   # Whisper Almanac (seq23/whisperalmanac-site, whisperalmanac.com): a Workers static-assets site
   # (wrangler.jsonc assets ./public, custom domains) with no Git build and no deploy workflow; its
   # README's deploy is wrangler inside the Boss OS vault (CLOUDFLARE_API_TOKEN), as aplayer-mode does.

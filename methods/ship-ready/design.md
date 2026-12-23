@@ -19,6 +19,19 @@ Rules: follow the repo's `AGENTS.md` and the OS's own rules file (deciding; answ
 5. **Run the checklist below on the mock, and again on the built page at 390 px.** The first live read always finds copy and count defects (#192, #193): fix them the same day.
 6. **Her rulings go on the mock as a numbered, dated box** ("Your rulings, 31 Oct") so the build quotes them.
 
+## The "looks expensive" pass (every public page, before it is shown)
+Her yes 23 Dec 2026, from a saved reel on what makes an AI-built site look cheap. Look at the real page at 390 px and on a laptop, and answer each:
+1. **Say what you sell**: a stranger can name it from the first line alone.
+2. **One real photo or the real product** on the first screen. Never invented people shown as customers.
+3. **One accent colour, taken from that picture** or from the brand. The brand wins.
+4. **One main button per screen**, named for what happens next ("Get my plan", never "Learn more").
+5. **None of these**: a background or text gradient, a glow, an "AI-powered" badge, emoji cards, a row of identical cards.
+6. **Glass or blur once at most.** The logo can simply be the name, set well.
+7. **No orphan word** alone on a headline's last line, at both sizes.
+8. **One made-by-hand detail**: words behind the subject, a fine corner detail, or one scroll moment that switches off with reduced motion.
+9. **Real numbers only**: one we can source, or none. "Spots left", timers and counts appear only when they are true and live.
+A brand's approved design wins over any line here except 1, 4 and 9.
+
 ## 1. What comes first
 - **Line 1 answers "does anything need me?"**: `Sat 31 Oct · 6 need you · 1 of 6 done`. WHY: the old page "contradicts itself four times".
 - **One count, computed once, read everywhere** (summary, tab badge, email).

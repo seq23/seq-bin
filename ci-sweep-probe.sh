@@ -94,7 +94,12 @@ run_cause() { # repo run-id conclusion
     notes="$notes$(gh api "repos/$OWNER/$1/check-runs/$id/annotations" -q '.[]|select(.annotation_level=="failure")|.message' 2>/dev/null || true)
 "
   done
-  step="$(printf '%s' "$jobs" | jq -r '[.jobs[]|select(.conclusion=="failure" or .conclusion=="timed_out")|.steps[]?|select(.conclusion=="failure")|.name][0] // empty' 2>/dev/null | tr '\t\n' '  ')"
+  step="$(printf '%s' "$jobs" | jq -r '[.jobs[]|select(.conclusion=="failure" or .conclusion=="timed_out")|select(.name|endswith(" / merge")|not)|.steps[]?|select(.conclusion=="failure")|.name][0] // empty' 2>/dev/null | tr '\t\n' '  ')"
+  # The device gate's `merge` job also fails, at a step, when a Mac job never got a machine (five real runs, 23 Dec 2026):
+  # its step counts only when no job went without one.
+  if [ -z "$step" ] && [[ "$notes" != *"not acquired by Runner"* ]]; then
+    step="$(printf '%s' "$jobs" | jq -r '[.jobs[]|select(.conclusion=="failure" or .conclusion=="timed_out")|.steps[]?|select(.conclusion=="failure")|.name][0] // empty' 2>/dev/null | tr '\t\n' '  ')"
+  fi
   # A step that really failed is a break, whatever else GitHub noted about another job.
   if [ -n "$step" ]; then printf 'BROKE\tfailed at the step "%s"\n' "${step%% }"; return 0; fi
   case "$notes" in

@@ -153,6 +153,8 @@ jobs:
         run: ./tests/test-land-name.sh
       - name: land's queue lands one PR at a time
         run: ./tests/test-land-queue.sh
+      - name: land never cancels a deploy that is waiting for a machine or still working
+        run: ./tests/test-land-ceiling.sh
       - name: build-phases sends a reviewer's fail back and is never READY while incomplete
         run: ./tests/test-build-phases.sh
       - name: the GitHub rate probe reads high, low and blind correctly

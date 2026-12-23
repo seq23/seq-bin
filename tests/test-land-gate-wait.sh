@@ -47,6 +47,7 @@ case "$*" in
     if [ -f "$STATE/ci_done" ] || [ "${DEPLOY_ON_PUSH:-}" = 1 ]; then
       printf '[{"databaseId":77,"headSha":"%s","status":"in_progress","conclusion":null}]\n' "$( [ -n "${LATER_RUN:-}" ] && echo later999 || echo "$MSHA")" | out
     else echo '[]' | out; fi ;;
+  "api repos/{owner}/{repo}/actions/runs/77/jobs"*) echo '{"jobs":[{"status":"in_progress","steps":[{"started_at":"2026-01-01T00:00:00Z","completed_at":null}]}]}' | out ;; # a step begun months ago
   "api repos/{owner}/{repo}/actions/runs/77"*) [ -n "${DEPLOY_HANG:-}" ] && { echo ""; exit 0; }; echo success ;;
   "run cancel"*) touch "$STATE/cancelled" ;;
   *) echo "" ;;

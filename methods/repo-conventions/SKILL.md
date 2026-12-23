@@ -41,7 +41,7 @@ INSERT OR IGNORE INTO schema_version (migration) VALUES ('<file stem>');
 - **Note**: where no validator yet rejects `DROP` in a new migration, "additive only" is convention (the OS's add-on says where).
 
 ## Waiting on CI in a script
-- **Copy `wait_run_bounded <run> <ceiling>` from `~/bin/land`**: poll to a conclusion, cancel at the ceiling, return `cancelled-at-ceiling`, which the caller turns into `NAMED STOP [<STEP>_PAST_CEILING]`.
+- **Copy `wait_run_bounded <run> <ceiling>` from `~/bin/land`**: poll to a conclusion; past the ceiling cancel only a run seen to hang (no step moving for a whole ceiling), never one waiting for a machine or still working; return `cancelled-at-ceiling`, which the caller turns into `NAMED STOP [<STEP>_PAST_CEILING]`.
 - **Ceiling = 1.5 × `last_duration`, read from the newest SUCCESSFUL run, floor 10 minutes**:
 ```sh
 last=$(gh run list -R "$repo" -w "$wf" -b main --status success --limit 1 --json startedAt,updatedAt \

@@ -36,6 +36,8 @@ export function isAllowed(allow, f) {
 export function watchPage(page, { allowedHosts, ctx, sink, allow }) {
   const add = (kind, message, requestUrl) => {
     let at = ""; try { at = page.url(); } catch {}
+    // a page on another host (the walk stopped at a checkout, a login, a partner) is that host's page, not ours: its own errors are not this site's bugs
+    try { const u = new URL(at); if (/^https?:$/.test(u.protocol) && !allowedHosts.has(u.host)) return; } catch {}
     const f = { kind, page: at, step: ctx.step || "load", message: String(message).replace(/\s+/g, " ").slice(0, 300), requestUrl: requestUrl || "" };
     const hit = isAllowed(allow, f);
     if (hit) f.allowedBy = hit.name;

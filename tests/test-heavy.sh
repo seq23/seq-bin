@@ -1,0 +1,249 @@
+#!/bin/bash
+# Behaviour test for ~/bin/heavy and mac-memory (macOS only: it reads real process memory). Every run uses
+# its own turn folder and a fake HOME. The "memory hog" is bounded at 300 MB by itself and is stopped at a limit of
+# tens of MB, so this is safe on an 8 GB Mac even if heavy is broken.
+set -uo pipefail
+[ "$(uname)" = Darwin ] || { echo "FAIL: test-heavy.sh needs macOS"; exit 1; }
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+H="$ROOT/heavy"; M="$ROOT/mac-memory"
+T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+# shellcheck disable=SC2154  # f is set by the loop inside the trap
+trap 'for f in "$T"/*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2>/dev/null; done; chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
+unset HEAVY_HELD HEAVY_LIMIT_MB HEAVY_MAX_SECS HEAVY_OVERDUE_SECS HEAVY_DISK_WAIT_SECS HEAVY_GRACE_SECS
+mkdir -p "$T/home"
+export HOME="$T/home" MAC_WINDOW_STATE="$T/st" HEAVY_FREE_PCT_FILE="$T/pct" HEAVY_FREE_GB_FILE="$T/gb" HEAVY_POLL_SECS=0.1 HEAVY_WAIT_SECS=30
+echo 90 >"$T/pct"; echo 10 >"$T/gb"
+fail=0; bad(){ echo "FAIL: $1"; fail=1; }
+until_true() { local _; for _ in $(seq 1 100); do eval "$1" && return 0; sleep 0.1; done; return 1; } # 10 s at most
+gone() { ! kill -0 "$1" 2>/dev/null; }
+records() { find "$T/st/heavy" "$T/st/heavy-queue" -type f 2>/dev/null | wc -l | tr -d ' '; }
+job() { # name pid [minutes old]: a mac-window slot record
+  mkdir -p "$T/st/heavy"; printf '{"pid": %s, "slots": 1}' "$2" >"$T/st/heavy/$1"
+  [ -z "${3:-}" ] || touch -t "$(date -v-"$3"M +%Y%m%d%H%M)" "$T/st/heavy/$1"; }
+bystander() { sleep 60 >/dev/null 2>&1 & echo $! >"$T/$1.pid"; disown; }
+
+cat >"$T/hog.py" <<'EOF'
+import sys, time, os
+if len(sys.argv) > 2:
+    open(sys.argv[2], "w").write(str(os.getpid()))
+held = []
+for _ in range(int(sys.argv[1]) // 5):
+    held.append(bytearray(b"x") * (5 << 20))
+    time.sleep(0.05)
+time.sleep(20)
+EOF
+
+# ── plain running ────────────────────────────────────────────────────────────
+"$H" --check | grep -qx "heavy: ok" || bad "--check did not say ok"
+out="$(printf 'in\n' | "$H" bash -c 'read x; echo "got $x"; echo oops >&2; exit 3' 2>"$T/err")"; rc=$?
+[ "$rc" = 3 ] && [ "$out" = "got in" ] && [ "$(cat "$T/err")" = oops ] || bad "stdin/stdout/stderr/exit code not passed through (rc $rc, '$out', '$(cat "$T/err")')"
+"$H" no-such-program-xyz 2>/dev/null; [ $? = 127 ] || bad "a missing command did not exit 127"
+{ "$H" bash -c 'kill -TERM $$'; rc=$?; } 2>/dev/null; [ "$rc" = 143 ] || bad "a command ended by a signal did not report it"
+[ "$(records)" = 0 ] || bad "a finished command left a record or ticket behind"
+
+# ── the memory limit ─────────────────────────────────────────────────────────
+bystander outside
+HEAVY_LIMIT_MB=80 "$H" python3 "$T/hog.py" 300 "$T/hog.pid" >/dev/null 2>"$T/err"; rc=$?
+[ "$rc" = 79 ] && grep -q 'NAMED STOP \[HEAVY_OVER_MEMORY\] killed "python3 .*held .* MB (limit 80 MB)' "$T/err" || bad "a hog over the limit was not a named stop (rc $rc: $(cat "$T/err"))"
+grep -q 'HEAVY_LIMIT_MB=5120 ~/bin/heavy' "$T/err" || bad "the memory stop did not name the one setting: $(cat "$T/err")"
+[ -s "$T/hog.pid" ] && gone "$(cat "$T/hog.pid")" || bad "the hog is still running"
+gone "$(cat "$T/outside.pid")" && bad "a process outside the command's tree was killed"
+# The limit is for the tree: two children, neither over it alone.
+HEAVY_LIMIT_MB=90 "$H" bash -c "python3 '$T/hog.py' 60 '$T/kid1.pid' & python3 '$T/hog.py' 60 '$T/kid2.pid' & wait" >/dev/null 2>&1; rc=$?
+[ "$rc" = 79 ] || bad "two children of 60 MB each passed a 90 MB tree limit (rc $rc)"
+[ -s "$T/kid1.pid" ] && [ -s "$T/kid2.pid" ] && gone "$(cat "$T/kid1.pid")" && gone "$(cat "$T/kid2.pid")" || bad "a child of the killed tree survived"
+[ "$(records)" = 0 ] || bad "a killed command left a record behind"
+
+# ── turns ────────────────────────────────────────────────────────────────────
+: >"$T/order"
+"$H" bash -c "echo A-start >>'$T/order'; sleep 1.5; echo A-end >>'$T/order'" & a=$!
+until_true '[ -s "$T/order" ]' || bad "the first command never started"
+HEAVY_POLL_SECS=1 "$H" bash -c "echo B >>'$T/order'; sleep 0.3" 2>"$T/errb" & b=$! # looks for its turn seldom, C often
+until_true '[ "$(ls "$T/st/heavy-queue" 2>/dev/null | wc -l)" -ge 1 ]' || bad "the second command took no place in line"
+"$H" bash -c "echo C >>'$T/order'" 2>/dev/null & c=$!
+sleep 0.4
+MAC_WINDOW_STATE="$T/st" "$M" >"$T/mm"
+grep -q "held by: bash -c .*A-start" "$T/mm" && grep -q "waiting: bash -c .*echo B" "$T/mm" || bad "mac-memory did not show who holds and who waits: $(sed -n 6,9p "$T/mm")"
+grep -q "^free memory   90%" "$T/mm" && grep -q "^swap " "$T/mm" && grep -q "^free disk " "$T/mm" && grep -qE "^ +[0-9.]+ (MB|GB)  " "$T/mm" || bad "mac-memory screen is missing a line"
+wait $a $b $c
+[ "$(tr '\n' ' ' <"$T/order")" = "A-start A-end B C " ] || bad "commands did not take turns in the order they came: $(tr '\n' ' ' <"$T/order")"
+grep -q '^heavy: waiting: "bash -c .* has had the turn' "$T/errb" && grep -q "^heavy: your turn" "$T/errb" || bad "the waiter did not say it was waiting: $(cat "$T/errb")"
+
+out="$(HEAVY_WAIT_SECS=3 "$H" "$H" "$H" echo nested 2>"$T/err")"; rc=$?
+[ "$rc" = 0 ] && [ "$out" = nested ] && [ ! -s "$T/err" ] || bad "heavy inside heavy did not pass straight through (rc $rc: $(cat "$T/err"))"
+out="$(HEAVY_WAIT_SECS=3 "$H" bash -c "'$H' echo deeper" 2>&1)"; [ "$out" = deeper ] || bad "heavy under a shell inside heavy queued behind itself: $out"
+out="$(HEAVY_WAIT_SECS=3 "$H" env -u HEAVY_HELD "$H" echo bare 2>&1)"; [ "$out" = bare ] || bad "heavy under heavy with a cleared environment queued behind its own parent: $out"
+# Detached from the outer command (no longer its descendant), so only the inherited mark can tell.
+HEAVY_WAIT_SECS=3 "$H" bash -c "( (sleep 0.3; '$H' echo detached >'$T/detached' 2>&1) & ); sleep 2"
+[ "$(cat "$T/detached" 2>/dev/null)" = detached ] || bad "a detached child of a heavy command queued behind its own parent: $(cat "$T/detached" 2>/dev/null)"
+
+# A holder killed outright: its command is stopped, and the next one takes over.
+"$H" bash -c "echo \$\$ >'$T/victim.pid'; exec sleep 40" & a=$!
+until_true '[ -s "$T/victim.pid" ]' || bad "victim never started"
+kill -9 "$a"; wait $a 2>/dev/null
+until_true 'gone "$(cat "$T/victim.pid")"' || bad "the command of a killed wrapper kept running"
+out="$(HEAVY_WAIT_SECS=5 "$H" echo next 2>/dev/null)"; [ "$out" = next ] || bad "a dead holder's turn was not taken over"
+
+# TERM (a hook or tool time-out) stops the whole tree and frees the turn.
+"$H" bash -c "sleep 41 & echo \$! >'$T/grand.pid'; wait" & a=$!
+until_true '[ -s "$T/grand.pid" ]' || bad "grandchild never started"
+kill -TERM "$a"; wait $a 2>/dev/null; rc=$?
+[ "$rc" = 143 ] || bad "TERM to heavy gave exit $rc, not 143"
+until_true 'gone "$(cat "$T/grand.pid")"' || bad "a grandchild outlived TERM"
+[ "$(records)" = 0 ] || bad "TERM left a record behind"
+
+# What a finished command leaves running in its group is stopped; a process in its own session is not.
+"$H" bash -c "sleep 42 >/dev/null 2>&1 & echo \$! >'$T/left.pid'" 2>"$T/err"
+gone "$(cat "$T/left.pid")" && grep -q "stopped 1 process" "$T/err" || bad "a leftover background process was not stopped: $(cat "$T/err")"
+"$H" python3 -c 'import subprocess,sys; p=subprocess.Popen(["sleep","43"],start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); open(sys.argv[1],"w").write(str(p.pid))' "$T/own.pid"
+gone "$(cat "$T/own.pid")" && bad "a process that started its own session was stopped"
+# The same when the command stays up long enough to be seen as its parent.
+"$H" python3 -c 'import subprocess,sys,time; p=subprocess.Popen(["sleep","47"],start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); open(sys.argv[1],"w").write(str(p.pid)); time.sleep(1)' "$T/own2.pid"
+gone "$(cat "$T/own2.pid")" && bad "a helper in its own session was stopped when its parent stayed up a second"
+
+# ── a command that never ends does not keep the turn ─────────────────────────
+HEAVY_MAX_SECS=1 HEAVY_GRACE_SECS=1 HEAVY_WAIT_SECS=5 "$H" bash -c "sleep 44 & echo \$! >'$T/hung.pid'; wait" 2>"$T/err"; rc=$?
+[ "$rc" = 77 ] && grep -q 'NAMED STOP \[HEAVY_RAN_TOO_LONG\] stopped "bash .* for time .*not a test failure' "$T/err" || bad "a command past its time was not a named stop (rc $rc: $(cat "$T/err"))"
+[ -s "$T/hung.pid" ] && gone "$(cat "$T/hung.pid")" || bad "what the timed-out command started is still running"
+[ "$(records)" = 0 ] || bad "a timed-out command left a record behind"
+# A holder whose heavy is stopped (Ctrl-Z) cannot stop itself: the next one does, and takes the turn.
+HEAVY_MAX_SECS=1 "$H" bash -c "echo \$\$ >'$T/frozen.pid'; exec sleep 45" 2>/dev/null & a=$!
+until_true '[ -s "$T/frozen.pid" ]' || bad "the holder to freeze never started"
+kill -STOP "$a"
+out="$(HEAVY_OVERDUE_SECS=0 HEAVY_GRACE_SECS=1 HEAVY_WAIT_SECS=20 "$H" echo took-over 2>"$T/err")"; rc=$?
+[ "$rc" = 0 ] && [ "$out" = took-over ] && grep -q "past its time limit" "$T/err" || bad "a frozen holder kept the turn (rc $rc: $(cat "$T/err"))"
+kill -CONT "$a" 2>/dev/null; kill -KILL "$a" 2>/dev/null; wait $a 2>/dev/null
+until_true 'gone "$(cat "$T/frozen.pid")"' || bad "the frozen holder's command is still running"
+# A holder that ignores TERM is killed. One within its limit is never signalled.
+holder() { # pid max-seconds: a turn record for a process of this test
+  rm -rf "$T/st"; mkdir -p "$T/st/heavy"
+  printf '{"pid": %s, "start": "%s", "cmd": "fake hung", "slots": 2, "began": %s, "max": %s}' "$1" "$(LC_ALL=C ps -o lstart= -p "$1")" \
+    "$(/usr/bin/python3 -c 'import time; print(time.monotonic() - 100)')" "$2" >"$T/st/heavy/heavy-cmd.$1"; }
+bash -c "trap '' TERM; exec sleep 46" >/dev/null 2>&1 & echo $! >"$T/deaf.pid"; disown
+holder "$(cat "$T/deaf.pid")" 1000
+HEAVY_OVERDUE_SECS=0 HEAVY_WAIT_SECS=1 "$H" true 2>"$T/err"; rc=$?
+[ "$rc" = 75 ] && grep -q "stopped for time within" "$T/err" && ! gone "$(cat "$T/deaf.pid")" || bad "a holder inside its limit was touched (rc $rc: $(cat "$T/err"))"
+holder "$(cat "$T/deaf.pid")" 1
+out="$(HEAVY_OVERDUE_SECS=0 HEAVY_GRACE_SECS=1 HEAVY_WAIT_SECS=20 "$H" echo took-over 2>"$T/err")"; rc=$?
+[ "$rc" = 0 ] && [ "$out" = took-over ] && gone "$(cat "$T/deaf.pid")" || bad "an overdue holder that ignores TERM kept the turn (rc $rc: $(cat "$T/err"))"
+
+# ── a reused number never blocks ─────────────────────────────────────────────
+rm -rf "$T/st"; mkdir -p "$T/st/heavy"
+printf '{"pid": 1, "start": "Wed Jan  1 00:00:00 2020", "cmd": "long gone", "slots": 2}' >"$T/st/heavy/heavy-cmd.1"
+out="$(HEAVY_WAIT_SECS=2 "$H" echo free 2>"$T/err")"; rc=$?
+[ "$rc" = 0 ] && [ "$out" = free ] || bad "a record whose number now belongs to root's process blocked (rc $rc: $(cat "$T/err"))"
+printf '{"pid": 1, "start": "%s", "cmd": "still here", "slots": 2}' "$(LC_ALL=C ps -o lstart= -p 1)" >"$T/st/heavy/heavy-cmd.1"
+HEAVY_WAIT_SECS=1 "$H" true 2>"$T/err"; rc=$?
+[ "$rc" = 75 ] && grep -q "still here" "$T/err" || bad "a root process with the record's start time was called dead (rc $rc: $(cat "$T/err"))"
+rm -rf "$T/st"
+
+# ── one command's own limits ─────────────────────────────────────────────────
+cat >"$T/unit.py" <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("heavy", sys.argv[1])
+heavy = importlib.util.module_from_spec(importlib.util.spec_from_loader("heavy", loader))
+loader.exec_module(heavy)
+def got(**env):
+    for k in ("HEAVY_LIMIT_MB", "HEAVY_MAX_SECS"):
+        os.environ.pop(k, None)
+    os.environ.update(env)
+    return heavy.limits()
+assert got() == (3072, 2700), got()
+for junk in ("junk", "0", "-5", ""):
+    assert got(HEAVY_LIMIT_MB=junk, HEAVY_MAX_SECS=junk) == (3072, 2700), junk
+assert got(HEAVY_LIMIT_MB="4096", HEAVY_MAX_SECS="7200") == (4096, 7200), got(HEAVY_LIMIT_MB="4096", HEAVY_MAX_SECS="7200")
+assert got(HEAVY_LIMIT_MB="999999", HEAVY_MAX_SECS="999999") == (5120, 10800), "no ceiling"
+EOF
+/usr/bin/python3 -I "$T/unit.py" "$H" >"$T/err" 2>&1 || bad "limits: $(tail -1 "$T/err")"
+
+# A real terminal: keyboard input reaches the command and Ctrl-C ends it.
+cat >"$T/ttyrun.py" <<'EOF'
+import os, pty, select, signal, sys, time
+def run(argv, typed, until):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execv(argv[0], argv)
+    out, end, sent = b"", time.time() + 15, False
+    while time.time() < end:
+        if select.select([fd], [], [], 0.1)[0]:
+            try:
+                chunk = os.read(fd, 1000)
+            except OSError:
+                break
+            if not chunk:
+                break
+            out += chunk
+        if until in out and not sent:
+            time.sleep(0.5); os.write(fd, typed); sent = True   # let the command reach its read or sleep
+    for _ in range(50):                       # the terminal can close a moment before the exit is there
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            break
+        time.sleep(0.1)
+    if not done:
+        os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); return out, "hung"
+    return out, os.waitstatus_to_exitcode(status)
+H = sys.argv[1]
+out, rc = run([H, "bash", "-c", 'echo ready; read x; echo "got=$x"'], b"typed\n", b"ready")
+assert b"got=typed" in out and rc == 0, ("keyboard input", out, rc)
+out, rc = run([H, "bash", "-c", 'echo ready; sleep 30; echo survived'], b"\x03", b"ready")
+assert rc != "hung" and rc != 0 and b"survived" not in out, ("ctrl-c", out, rc)
+EOF
+python3 "$T/ttyrun.py" "$H" >"$T/err" 2>&1 || bad "on a terminal: $(tail -1 "$T/err")"
+
+# ── when it must not start ───────────────────────────────────────────────────
+refused() { # label expected-words [VAR=value]
+  local label="$1" words="$2"; shift 2
+  env "$@" HEAVY_WAIT_SECS=1 "$H" touch "$T/ran" >/dev/null 2>"$T/err"; local rc=$?
+  [ "$rc" = 75 ] && grep -q "NAMED STOP \[HEAVY_WAITED_TOO_LONG\].*$words" "$T/err" && [ ! -e "$T/ran" ] || bad "$label (rc $rc: $(cat "$T/err"))"
+  rm -f "$T/ran"; }
+echo 24 >"$T/pct"; refused "started with 24% of memory free" "only 24% of memory is free"
+echo 25 >"$T/pct"; HEAVY_WAIT_SECS=1 "$H" true 2>/dev/null || bad "refused with exactly 25% free"
+echo junk >"$T/pct"; refused "started when free memory could not be read" "free memory cannot be read"
+echo 90 >"$T/pct"
+refused "started when free disk could not be read" "free disk space cannot be read" HEAVY_FREE_GB_FILE= HEAVY_DISK_PATH="$T/nowhere"
+echo 0.9 >"$T/gb"; refused "started with 0.9 GB of disk" "only 0.9 GB of disk is free" HEAVY_DISK_WAIT_SECS=0
+echo junk >"$T/gb"; refused "started when the disk reading was junk" "free disk space cannot be read" HEAVY_DISK_WAIT_SECS=0
+echo 1.5 >"$T/gb"
+HEAVY_DISK_WAIT_SECS=1 HEAVY_WAIT_SECS=20 "$H" true 2>"$T/err"; rc=$?
+[ "$rc" = 0 ] && grep -q "waiting: only 1.5 GB" "$T/err" && grep -q "WARNING: only 1.5 GB of disk is free.*starting anyway" "$T/err" || bad "1.5 GB of disk did not wait and then run with a warning (rc $rc: $(cat "$T/err"))"
+HEAVY_DISK_WAIT_SECS=600 HEAVY_WAIT_SECS=1 "$H" true 2>"$T/err"; rc=$?
+[ "$rc" = 0 ] && grep -q "starting anyway" "$T/err" || bad "1.5 GB of disk refused when the caller's wait ran out (rc $rc: $(cat "$T/err"))"
+echo 2 >"$T/gb"; HEAVY_WAIT_SECS=1 "$H" true 2>"$T/err"; [ $? = 0 ] && [ ! -s "$T/err" ] || bad "2 GB of disk was not simply enough: $(cat "$T/err")"
+echo 10 >"$T/gb"
+
+# ── mac-window's scheduled jobs ──────────────────────────────────────────────
+bystander job1; bystander job2
+job com.example.young "$(cat "$T/job1.pid")"
+refused "ran beside a scheduled job that just started" "the scheduled job com.example.young"
+job com.example.young "$(cat "$T/job1.pid")" 20
+out="$(HEAVY_WAIT_SECS=2 "$H" bash -c "cat '$T/st/heavy/'heavy-cmd.*" 2>"$T/err")"; rc=$?
+[ "$rc" = 0 ] && echo "$out" | grep -q '"slots": 1' && grep -q "com.example.young has run for .*starting beside it" "$T/err" || bad "did not run beside a 20-minute-old job with one slot (rc $rc, $out, $(cat "$T/err"))"
+job com.example.other "$(cat "$T/job2.pid")" 20
+refused "ran as a third beside two scheduled jobs" "the scheduled job com.example"
+[ -f "$T/st/heavy/com.example.young" ] && [ -f "$T/st/heavy/com.example.other" ] || bad "removed a mac-window record"
+# A dead job's record blocks nothing and is left for mac-window.
+rm "$T/st/heavy/com.example.other"; job com.example.young 999999
+out="$(HEAVY_WAIT_SECS=2 "$H" echo past 2>/dev/null)"; [ "$out" = past ] || bad "a dead job's record blocked the turn"
+[ -f "$T/st/heavy/com.example.young" ] || bad "a dead mac-window record was deleted"
+# Inside a scheduled job (this shell is the job): no queue, even with every slot taken, memory still watched.
+job com.example.young $$; job com.example.other "$(cat "$T/job2.pid")"
+out="$(HEAVY_WAIT_SECS=2 "$H" echo inside 2>&1)"; [ "$out" = inside ] || bad "a command inside a scheduled job queued behind it: $out"
+HEAVY_LIMIT_MB=80 "$H" python3 "$T/hog.py" 300 >/dev/null 2>&1; [ $? = 79 ] || bad "inside a scheduled job the memory limit was not applied"
+rm "$T/st/heavy/com.example.young" "$T/st/heavy/com.example.other"
+
+# The turn folder cannot be written (the Codex sandbox): say so and run.
+mkdir -p "$T/ro" && chmod 500 "$T/ro"
+out="$(MAC_WINDOW_STATE="$T/ro/st" "$H" echo anyway 2>"$T/err")"; rc=$?
+[ "$rc" = 0 ] && [ "$out" = anyway ] && grep -q "cannot write the turn queue" "$T/err" || bad "an unwritable turn folder did not warn and run (rc $rc: $(cat "$T/err"))"
+# A secret on the command line never reaches the record or the messages.
+"$H" bash -c "cat '$T/st/heavy/'heavy-cmd.*" x --token=abc123secret >"$T/rec"
+grep -q '"cmd"' "$T/rec" && ! grep -q abc123secret "$T/rec" || bad "a token on the command line was written down"
+# mac-memory writes and deletes nothing.
+rm -rf "$T/st"; "$M" >/dev/null; [ ! -e "$T/st" ] || bad "mac-memory created the turn folder"
+job com.example.dead 999999; printf '{"pid": 999999}' >"$T/st/heavy/heavy-cmd.999999"; "$M" >"$T/mm"
+[ -f "$T/st/heavy/heavy-cmd.999999" ] && grep -q "^heavy turn    free" "$T/mm" || bad "mac-memory removed a record or showed a dead holder"
+
+[ "$fail" = 0 ] && echo "PASS: heavy and mac-memory behaviour"
+exit "$fail"

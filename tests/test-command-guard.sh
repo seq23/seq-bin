@@ -30,7 +30,9 @@ printf 'DELETE FROM people;\n' > "$T/fix.sql"
 [ -n "$(hook "wrangler d1 execute db --remote --file=$T/fix.sql" "$T")" ] || bad "a DELETE inside --file was not refused"
 
 # Harmless commands pass silently.
-for c in "ls -la" "rm -rf $T/scratch" "git status" "npm test" "wrangler d1 export WP_OS_DB --remote --output $T/x.sql"; do
+# npm test goes through heavy: run bare it is refused for memory, not danger (tests/test-heavy-guard.mjs).
+# shellcheck disable=SC2088 # the tilde is the command text the hook reads, as an agent types it
+for c in "ls -la" "rm -rf $T/scratch" "git status" "~/bin/heavy npm test" "wrangler d1 export WP_OS_DB --remote --output $T/x.sql"; do
   [ -z "$(hook "$c" "$T")" ] || bad "a harmless command was refused: $c"
 done
 # Codex can send argv; a bash -lc string is opened.

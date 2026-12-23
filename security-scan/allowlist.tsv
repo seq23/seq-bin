@@ -1,0 +1,13 @@
+# repo<TAB>path-or-glob<TAB>reason. Every row says why the hit is not a hole; a row that matches nothing is printed as a note.
+aplayer-mode	apps/mobile/scripts/store-build-gate.mjs	RevenueCat SDK key: public by design (the app must ship it); only the variable NAME has KEY in it
+aplayer-mode	apps/mobile/src/billing/purchases.ts	RevenueCat SDK key: public by design (the app must ship it); only the variable NAME has KEY in it
+dream-wedding-builder	apps/mobile/scripts/release-gate.mjs	RevenueCat SDK key: public by design (the app must ship it); only the variable NAME has KEY in it
+dream-wedding-builder	apps/mobile/src/billing/current.ts	RevenueCat SDK key: public by design (the app must ship it); only the variable NAME has KEY in it
+approvalprep	scripts/validate/checkout-health.mjs	the script holds the live-key shape on purpose, to test that the checkout refuses a live key; no real key
+hicks-consulting-canonical	.dev.vars.example	the private-key block is the placeholder REPLACE inside an example file; no real key
+seq-bin	methods-check	the self-test of the methods check plants the fake token ghp_abcd…; no real token
+west-peek-network-os	.env.example	the private-key block is the placeholder replace-with-private-key in an example file; no real key
+west-peek-network-os	.env.local.example	the private-key block is the placeholder replace-with-private-key in an example file; no real key
+west-peek-network-os	scripts/check-no-plaintext-secrets.mjs	the file is a checker that holds the private-key pattern as a regex, not a key
+westpeek-live	scripts/validate_v5_no_secrets.js	the file is a checker that holds the private-key pattern as a regex, not a key
+WKYS	server/referral-codes.mjs	a helper module with no route: git grep in WKYS finds ensureReferralCode (its Stripe call) only in a test script and docs/MONEY-LIMITS.md

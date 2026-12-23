@@ -293,6 +293,10 @@ jobs:
       - name: pov prints the expert card for a kind, and --check names any card missing one of the five parts
         run: ./tests/test-pov.sh
 
+      # 23 Dec 2026 (her ask: "do another security scan review and beef it up"): the weekly scan's three scripts catch what they claim.
+      - name: security scan scripts catch each planted trap and never pass on reading nothing
+        run: bash tests/test-security-scan.sh
+
       # 16 Dec 2026 (her ask: "i likle the idea of a shared methods repo but cgant we use the bin repo?"): methods/ is
       # public and copied into West Peek OS and Boss OS, so it holds plain method text only, by allowlist.
       # 15 Dec 2026 (her words: "why is there a petty check like that anyway?"): names are checked against the real

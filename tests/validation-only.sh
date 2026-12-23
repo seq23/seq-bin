@@ -36,6 +36,12 @@ while IFS= read -r wf; do
   # Comment lines are excluded: a YAML comment cannot deploy anything, and this
   # file's own explanation of what it forbids would otherwise trip it.
   hits="$(grep -nE "$FORBIDDEN" "$wf" | grep -vE '^[0-9]+:[[:space:]]*#')"
+  # One named exception (23 Dec 2026): the weekly security scan reads other repos'
+  # alerts, which the run's own token cannot. Only security-scan.yml, only this exact
+  # line (an optional READ-ONLY token, falling back to the run's own), nothing else.
+  if [ "$(basename "$wf")" = "security-scan.yml" ]; then
+    hits="$(printf '%s\n' "$hits" | grep -vE '^[0-9]+:[[:space:]]*GH_TOKEN: \$\{\{ secrets\.SECURITY_SCAN_TOKEN \|\| github\.token \}\}[[:space:]]*$')"
+  fi
   if [ -n "$hits" ]; then
     echo "  x $wf introduces deployment or credential surface:"
     printf '%s\n' "$hits" | sed 's/^/        /'

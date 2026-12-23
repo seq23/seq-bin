@@ -37,7 +37,7 @@ The Products & Quality page is built from this table by `~/bin/products-quality.
 | `design.md` (+ `design-references/`) | any screen, page, dashboard, console, owner email | `make-it-calm` |
 | `search.md` | any page, content, schema, sitemap, indexing, "the grid", the Monday audit, "why isn't X ranking" | `search-readiness` + `page-shape`, word for word |
 | `engineering.md` | EVERY code change, any size, any builder: the "build it today?" question, automatic fails, debt, efficiency, patch history | (new 19 Nov 2026) |
-| `security-traps.md` (+ `scripts/trap-scan.sh`, on the Mac only) | every security or legal check; a new trap found anywhere (add a row the same day, it only grows) | — |
+| `security-traps.md` (scanners in the seq-bin repo, `security-scan/`, weekly workflow `security-scan`) | every security or legal check; a new trap found anywhere (add a row the same day, it only grows) | — |
 | `security.md` | server code, paid endpoints, login/admin, keys, webhooks, "security check" | `app-security` |
 | `speed.md` | page speed, Core Web Vitals | `web-perf` |
 | `launch.md` | a new business, product, app, channel or site line | `new-business` |
@@ -176,7 +176,7 @@ Nothing new posts, deploys, submits or sends until its launch record passes. Pos
 - Page numbers, contents, working links, human file names.
 - Print size and bleed right (print-on-demand book covers); pins 2:3.
 
-**H. Security** (fix recipes: `security.md`)
+**H. Security** (fix recipes: `security.md`; the weekly scan and its traps: `security-traps.md`; a hit is cleared by a fix or an allowlist row with a reason, never by a quieter check)
 - Security headers on every site (HSTS, CSP, frame, content-type, referrer, permissions).
 - No keys in any repo, site bundle or app build; a database a browser can reach has per-user rules (Supabase RLS); third-party keys only server-side.
 - Admin behind a real login; never a "hidden URL" as security.

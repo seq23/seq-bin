@@ -1,0 +1,20 @@
+{
+  "_what": "Her own live sites that site-probe.sh looks at, one per ISO week (or all with --all). Client and friend sites are left out on purpose: their repos stay out of her reports. Add a site here only when it is hers and live.",
+  "sites": [
+    {"id": "keepmyproof", "domains": ["keepmyproof.com"]},
+    {"id": "dentistryguides", "domains": ["dentistryguides.com"]},
+    {"id": "theindustryguides", "domains": ["theindustryguides.com"]},
+    {"id": "dream-wedding", "domains": ["weddingchecklistpdf.com", "weddingbudgetspreadsheet.com", "weddingseatingchartmaker.com", "weddingtimelinetemplate.com"]},
+    {"id": "approvalprep", "domains": ["approvalprep.com"]},
+    {"id": "neuroevalguides", "domains": ["neuroevalguides.com"]},
+    {"id": "aplayermode", "domains": ["aplayermode.com"]},
+    {"id": "hormonesivhair", "domains": ["hormonesivhair.com"]},
+    {"id": "porchandparty", "domains": ["porchandparty901.com"]},
+    {"id": "memphisseniorcarehomes", "domains": ["memphisseniorcarehomes.com"]},
+    {"id": "billionairehighperformancecoach", "domains": ["billionairehighperformancecoach.com"]},
+    {"id": "peacebestill", "domains": ["peacebestillapp.com"]},
+    {"id": "uscisexam", "domains": ["uscisexam.com"]},
+    {"id": "theaccidentguides", "domains": ["theaccidentguides.com"]},
+    {"id": "wekeepyouspry", "domains": ["wekeepyouspry.com"]}
+  ]
+}

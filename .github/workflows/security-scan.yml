@@ -1,0 +1,103 @@
+# security-scan (23 Dec 2026, her ask: "do another security scan review and beef it up"; Open Loops row 80pqvp).
+# Weekly, Sunday 03:00 Central: the trap list over every public seq23 repo, GitHub's own alerts for every repo, and a
+# passive look at ONE of her live sites (the site of the ISO week). Read-only: it never enables a feature, never posts,
+# never emails. The report is the job summary and the `security-scan-report` artifact.
+# Actions logs, summaries and artifacts of a public repo are public, so nothing here prints a secret value: repo, file,
+# line and the KIND of key only.
+# Real findings exit non-zero with a named stop, so the run is red until someone looks. A scan that read nothing is red too.
+#   NAMED STOP [TRAPS_FOUND] / [ALERTS_FOUND] / [SITE_FINDINGS]  a real finding
+#   NAMED STOP [ALERTS_UNREAD]   a token is set but cannot read alerts: fix the secret SECURITY_SCAN_TOKEN (read-only, see docs below)
+#   alerts: NOT READ (no token)  exit 4, no SECURITY_SCAN_TOKEN: written in the summary as unknown (never a pass); the job is NOT
+#                                red for it (a missing token is not a finding), the other scans still gate
+#   NAMED STOP [READ_NOTHING] / [BELOW_FLOOR]  the scan saw nothing or too little, so it is not clean
+# SECURITY_SCAN_TOKEN (optional, added by her): a fine-grained token on seq23, read-only on all repositories, with
+# Metadata, Administration, Security events, Dependabot alerts and Secret scanning alerts. Without it the job uses the
+# built-in GITHUB_TOKEN, which can clone public repos but cannot read other repos' alerts, so github-alerts says
+# "alerts: NOT READ (no token)" (exit 4, never a silent pass, not a red job).
+name: security-scan
+on:
+  schedule:
+    # 03:00 Central is 09:00 UTC in winter and 08:00 UTC in summer: both fire, the first step lets only the real 03:00 through.
+    - cron: '0 8 * * 0'
+    - cron: '0 9 * * 0'
+  workflow_dispatch:
+    inputs:
+      all_sites:
+        description: "probe every site in sites.json, not just this week's"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: security-scan
+  cancel-in-progress: false
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: only the real 03:00 Central run goes on (a manual run always does)
+        id: gate
+        run: |
+          hour=$(TZ=America/Chicago date +%H)
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$hour" != "03" ]; then
+            echo "Chicago hour is $hour, not 03: the other cron fires at the right time"; echo "go=no" >>"$GITHUB_OUTPUT"
+          else echo "go=yes" >>"$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.go == 'yes'
+      - name: clone every public seq23 repo (history deep enough for the key-in-history trap)
+        if: steps.gate.outputs.go == 'yes'
+        env:
+          GH_TOKEN: ${{ secrets.SECURITY_SCAN_TOKEN || github.token }}
+        run: |
+          gh auth setup-git
+          mkdir -p "$RUNNER_TEMP/repos"
+          gh repo list seq23 --visibility public --limit 300 --json name -q '.[].name' >"$RUNNER_TEMP/names.txt"
+          [ -s "$RUNNER_TEMP/names.txt" ] || { echo "NAMED STOP [NO_REPO_LIST] security-scan: gh listed no repo"; exit 1; }
+          failed=0
+          while IFS= read -r n; do
+            git clone -q --depth 300 "https://github.com/seq23/$n.git" "$RUNNER_TEMP/repos/$n" 2>/dev/null \
+              || failed=$((failed+1))
+          done <"$RUNNER_TEMP/names.txt"
+          echo "cloned $(find "$RUNNER_TEMP/repos" -mindepth 1 -maxdepth 1 -type d | wc -l) of $(wc -l <"$RUNNER_TEMP/names.txt") public repos, $failed failed"
+      - name: run the three scans (each exit code is kept, none stops the others)
+        id: scan
+        if: steps.gate.outputs.go == 'yes'
+        env:
+          GH_TOKEN: ${{ secrets.SECURITY_SCAN_TOKEN || github.token }}
+          ALL_SITES: ${{ inputs.all_sites }}
+        run: |
+          out="$RUNNER_TEMP/report"; mkdir -p "$out"
+          set +e
+          bash security-scan/trap-scan.sh --root "$RUNNER_TEMP/repos" --no-fetch --history-commits 200 --min-repos 30 >"$out/traps.txt" 2>&1; t=$?
+          bash security-scan/github-alerts.sh --owner seq23 --public-only --min-repos 30 >"$out/alerts.txt" 2>&1; a=$?
+          if [ "$ALL_SITES" = "true" ]; then bash security-scan/site-probe.sh --all >"$out/site.txt" 2>&1; s=$?
+          else bash security-scan/site-probe.sh >"$out/site.txt" 2>&1; s=$?; fi
+          bash tests/test-security-scan.sh >"$out/self-test.txt" 2>&1; x=$?
+          set -e
+          { echo "traps=$t"; echo "alerts=$a"; echo "site=$s"; echo "selftest=$x"; } >>"$GITHUB_OUTPUT"
+      - name: write the report (summary and artifact)
+        if: steps.gate.outputs.go == 'yes' && always()
+        run: |
+          out="$RUNNER_TEMP/report"
+          {
+            echo "## Weekly security scan (counts only: this repo is public, so no repo, path or site is named here; run the scripts locally with --detail for the list)"
+            echo "trap-scan exit ${{ steps.scan.outputs.traps }}, github-alerts exit ${{ steps.scan.outputs.alerts }}, site-probe exit ${{ steps.scan.outputs.site }}, self-test exit ${{ steps.scan.outputs.selftest }} (0 clean, 1 findings, 3 not read, 4 NOT READ: no token)"
+            if [ "${{ steps.scan.outputs.alerts }}" = "4" ]; then echo; echo "**alerts: NOT READ (no token).** GitHub's alerts were not looked at this week: unknown, not clean. The other scans still gate."; fi
+            for f in traps alerts site self-test; do echo; echo "### $f"; echo '```'; tail -n 80 "$out/$f.txt" 2>/dev/null || echo "(not run)"; echo '```'; done
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: steps.gate.outputs.go == 'yes' && always()
+        with:
+          name: security-scan-report
+          path: ${{ runner.temp }}/report
+          retention-days: 90
+      - name: fail on a real finding or a scan that saw nothing (named stops)
+        if: steps.gate.outputs.go == 'yes'
+        run: |
+          bad=0
+          case "${{ steps.scan.outputs.traps }}" in 0) ;; 1) echo "NAMED STOP [TRAPS_FOUND] trap-scan has hits, see the summary"; bad=1 ;; *) echo "NAMED STOP [TRAPS_UNREAD] trap-scan read nothing or too little (exit ${{ steps.scan.outputs.traps }})"; bad=1 ;; esac
+          case "${{ steps.scan.outputs.alerts }}" in 0) ;; 4) echo "NOTE alerts: NOT READ (no token): github-alerts read nothing, so GitHub's alerts are unknown this week; the job is not red for it, the other scans still gate" ;; 1) echo "NAMED STOP [ALERTS_FOUND] github-alerts has findings, see the summary"; bad=1 ;; *) echo "NAMED STOP [ALERTS_UNREAD] github-alerts could not read every feature: add the SECURITY_SCAN_TOKEN secret (exit ${{ steps.scan.outputs.alerts }})"; bad=1 ;; esac
+          case "${{ steps.scan.outputs.site }}" in 0) ;; 1) echo "NAMED STOP [SITE_FINDINGS] site-probe has failures, see the summary"; bad=1 ;; *) echo "NAMED STOP [SITE_UNREAD] site-probe could not read the site (exit ${{ steps.scan.outputs.site }})"; bad=1 ;; esac
+          case "${{ steps.scan.outputs.selftest }}" in 0) ;; *) echo "NAMED STOP [SELF_TEST_FAILED] the scan's own test failed, so its result cannot be trusted"; bad=1 ;; esac
+          exit "$bad"

@@ -98,6 +98,39 @@ else
   echo "  o exit non-zero  a deploying, credential-carrying workflow is rejected"
 fi
 
+# The one named exception (23 Dec 2026): security-scan.yml may carry exactly the optional
+# read-only token line. Three cases pin it: the exact line passes in that file, another
+# secret in that file is still rejected, and the exact line in any other file is rejected.
+EXEMPT='          GH_TOKEN: ${{ secrets.SECURITY_SCAN_TOKEN || github.token }}'
+mkdir -p "$TMP/wf-scan-ok/.github/workflows" "$TMP/wf-scan-other/.github/workflows" "$TMP/wf-scan-elsewhere/.github/workflows"
+{ printf 'name: s\njobs:\n  go:\n    steps:\n      - run: echo hi\n        env:\n'; printf '%s\n' "$EXEMPT"; } >"$TMP/wf-scan-ok/.github/workflows/security-scan.yml"
+asserts=$((asserts + 1))
+if "$GUARD" "$TMP/wf-scan-ok" >"$TMP/out" 2>&1; then
+  echo "  o exit 0  security-scan.yml with only the exact optional-token line passes"
+else
+  echo "  x security-scan.yml with only the exact optional-token line was rejected"
+  sed 's/^/        /' "$TMP/out"
+  failed=$((failed + 1))
+fi
+
+{ printf 'name: s\njobs:\n  go:\n    steps:\n      - run: echo hi\n        env:\n'; printf '%s\n' "$EXEMPT"; printf '          X: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n'; } >"$TMP/wf-scan-other/.github/workflows/security-scan.yml"
+asserts=$((asserts + 1))
+if "$GUARD" "$TMP/wf-scan-other" >"$TMP/out" 2>&1; then
+  echo "  x NO TEETH — the exemption let a second secret through in security-scan.yml"
+  failed=$((failed + 1))
+else
+  echo "  o exit non-zero  another secret in security-scan.yml is still rejected"
+fi
+
+{ printf 'name: s\njobs:\n  go:\n    steps:\n      - run: echo hi\n        env:\n'; printf '%s\n' "$EXEMPT"; } >"$TMP/wf-scan-elsewhere/.github/workflows/other.yml"
+asserts=$((asserts + 1))
+if "$GUARD" "$TMP/wf-scan-elsewhere" >"$TMP/out" 2>&1; then
+  echo "  x NO TEETH — the exemption applied to a workflow that is not security-scan.yml"
+  failed=$((failed + 1))
+else
+  echo "  o exit non-zero  the same line in any other workflow file is rejected"
+fi
+
 # --- the daily suite: pointed at a root with no sweep, it must name that -----
 # test-sweep-daily.sh drives ci-sweep.sh end to end through fakes. A copy of it
 # that could not find the script and still printed a pass would be the quietest

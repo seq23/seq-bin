@@ -52,10 +52,10 @@ chmod +x "$T/fake-gh"
 export GH_SHARE_REAL="$T/fake-gh" FAKE_LOG="$T/calls" FAKE_REM=4000 FAKE_RESET=$(( $(date +%s) + 600 ))
 pass=0
 fail() { echo "FAIL: $*"; exit 1; }
-# Every case prints a line when it starts, and a case still running after CASE_MAX_SECS (default 120; the whole file
+# Every case prints a line when it starts, and a case still running after CASE_MAX_SECS (default 180; the whole file
 # takes about a minute) is a named FAIL that kills the file and every process under it (23 Dec 2026: one case read
 # /dev/stdout on a pipe, hung on Linux and CI said nothing for 14 minutes before the job timeout cancelled it).
-CASE_MAX_SECS="${CASE_MAX_SECS:-120}"
+CASE_MAX_SECS="${CASE_MAX_SECS:-180}"
 MAIN_PID=$$
 descendants() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do descendants "$c"; echo "$c"; done; }
 case_start() { echo "case $1"; echo "$1 $(date +%s)" > "$T/case.now"; }

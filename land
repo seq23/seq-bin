@@ -343,8 +343,13 @@ merge_clean() { # sets STATE; dies unless PR $PR is MERGEABLE and CLEAN|HAS_HOOK
 # the file list from the repo's own workflow, follows or starts the one run, and waits. Its runs on the head are not
 # judged as ordinary checks, so an old cancelled or unfinished one neither blocks nor passes anything.
 device_gate() { "${LAND_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/device-gate-merge" "$@"; }
-gate_fail() { # $1 device-gate-merge's exit, $2 what it said: 1 is a named stop, anything else is "could not verify"
+gate_fail() { # $1 device-gate-merge's exit, $2 what it said: 1 is a named stop, 69 is "not finished, nothing failed"
+  # (in line for a Mac: land-after lands again by itself), anything else is "could not verify"
   [ "$1" -eq 1 ] && die "$2"
+  if [ "$1" -eq 69 ]; then   # not die(): nothing failed, so nothing is noted as a failed try
+    printf '\n\033[33m%s\033[0m\n  Nothing was merged and this is not a failed test. `land-after %s` waits for it by itself.\n' "$2" "$PR"
+    exit 69
+  fi
   unverified network "${2:-device-gate-merge did not answer (exit $1), so the iPhone test could not be verified}"
 }
 gate_mask() { # $1 the checks JSON of PR $PR -> the same, its head's device-gate runs marked skipping; fails with the reason
@@ -2577,7 +2582,7 @@ batch_child_land() { # $1 pr, then flags: a land child with the caller's reads (
   local pr="$1"; shift
   if [ -n "$OWNER_WORDS" ]; then batch_child "$pr" "$@" "--reads=$READS" "--owner=$OWNER_WORDS"; else batch_child "$pr" "$@" "--reads=$READS"; fi
 }
-batch_bad() { if [ "${1:-1}" -eq 75 ]; then BRC=75; elif [ "$BRC" -ne 75 ]; then BRC=1; fi; }
+batch_bad() { if [ "${1:-1}" -eq 75 ] || [ "${1:-1}" -eq 69 ]; then BRC=75; elif [ "$BRC" -ne 75 ]; then BRC=1; fi; }
 batch_note() { say "BATCH — $*"; printf '%s\n' "$*" >> "$BDIR/report"; }
 batch_stop_line() { # $1 a child's log -> its last "what happened" line, escapes stripped
   grep -a -E 'what happened:|STOPPED:|NAMED STOP' "$1" 2>/dev/null | tail -2 | sed $'s/\033\\[[0-9;]*m//g; s/^ *what happened: *//' | cut -c1-220 | paste -sd' ' -
@@ -2604,7 +2609,8 @@ batch_gate() { # $1 pr -> 0 gate passed (BGATE_KIND READY|SOLO; head in $BDIR/he
   if [ "$rc" -eq 0 ] && grep -qE "^BATCH-GATE (READY|SOLO) $pr [0-9a-f]{40}\$" <<<"$line"; then
     BGATE_KIND="$(cut -d' ' -f2 <<<"$line")"; cut -d' ' -f4 <<<"$line" > "$BDIR/head-$pr"; return 0
   fi
-  if [ "$rc" -eq 75 ]; then batch_bad 75; BWHY="could not be verified (GitHub did not answer): $(batch_stop_line "$lf")"
+  if [ "$rc" -eq 69 ]; then batch_bad 69; BWHY="not finished, not failed: $(batch_stop_line "$lf")"
+  elif [ "$rc" -eq 75 ]; then batch_bad 75; BWHY="could not be verified (GitHub did not answer): $(batch_stop_line "$lf")"
   else batch_bad 1; BWHY="a gate refused it: $(batch_stop_line "$lf")"; fi
   return 1
 }

@@ -605,6 +605,12 @@ export LAND_BATCH_GATE_FILE="$W/gate-file"; run_land approvalprep --gate-only; u
 check "land --batch's child gate run stops on a red test too" eval '[ "$RC" -eq 1 ] && has "DEVICE_GATE_RED"'
 gate_fixture; gate_run success > "$FAKE/gate-runs"; gate_jobs success; gate_row fail; run_land approvalprep --check --batch
 check "land --check --batch does not call an old gate row red CI, and starts nothing" eval 'has "  #7  " && ! has "CI: " && ! grep -q "^workflow run" "$FAKE/calls"'
+gate_fixture; gate_run success | sed 's/"status":"completed","conclusion":"success"/"status":"queued","conclusion":null/' > "$FAKE/gate-runs"; echo '{"total_count":0,"jobs":[]}' > "$FAKE/gate-jobs"
+export DEVICE_GATE_WAIT_SECS=0; run_land approvalprep
+check "still in line for a Mac: exit 69, not merged, says it is not a failed test, never STOPPED, nothing started" \
+  eval '[ "$RC" -eq 69 ] && has "still in line for a Mac" && has "this is not a failed test" && ! has "STOPPED:" && ! merge_called && ! grep -q "^workflow run" "$FAKE/calls"'
+: > "$W/gate-file"; export LAND_BATCH_GATE_FILE="$W/gate-file"; run_land approvalprep --gate-only; unset LAND_BATCH_GATE_FILE DEVICE_GATE_WAIT_SECS
+check "land --batch's child gate run says the same: exit 69, never READY" eval '[ "$RC" -eq 69 ] && ! grep -q "BATCH-GATE" "$W/gate-file"'
 gate_fixture; mv "$W/device-gate-merge" "$W/device-gate-merge.off"; run_land approvalprep; mv "$W/device-gate-merge.off" "$W/device-gate-merge"
 check "the step missing from beside land: exit 75, not merged, never skipped" eval '[ "$RC" -eq 75 ] && ! merge_called'
 

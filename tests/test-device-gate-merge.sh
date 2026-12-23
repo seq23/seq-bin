@@ -15,7 +15,10 @@ F="$W/fake"; BIN="$W/bin"; mkdir -p "$BIN"; export FAKE_DIR="$F"
 cat > "$BIN/gh" <<'SH'
 #!/bin/bash
 a="$*"; echo "$a" >> "$FAKE_DIR/calls"
-down() { [ -f "$FAKE_DIR/down-$1" ] && { echo 'error connecting to api.github.com: i/o timeout' >&2; exit 1; }; }
+down() { [ -f "$FAKE_DIR/down-$1" ] || return 0   # an empty file: down for good; a number: for that many calls
+  n="$(cat "$FAKE_DIR/down-$1")"
+  if [ -n "$n" ]; then if [ "$n" -le 1 ]; then rm "$FAKE_DIR/down-$1"; else echo $((n - 1)) > "$FAKE_DIR/down-$1"; fi; fi
+  echo 'error connecting to api.github.com: i/o timeout' >&2; exit 1; }
 case "$a" in
   "pr view "*) down pr; cat "$FAKE_DIR/pr" ;;
   "api -X POST "*rerun-failed-jobs) n=$(grep -c 'rerun-failed-jobs' "$FAKE_DIR/calls")
@@ -25,7 +28,8 @@ case "$a" in
      cat "$FAKE_DIR/runs" 2>/dev/null || echo '{"total_count":0,"workflow_runs":[]}'
      # runs-then: what every later read answers (runs-then2: what the reads after THAT answer)
      [ ! -f "$FAKE_DIR/runs-then" ] || mv "$FAKE_DIR/runs-then" "$FAKE_DIR/runs"
-     [ ! -f "$FAKE_DIR/runs-then2" ] || mv "$FAKE_DIR/runs-then2" "$FAKE_DIR/runs-then" ;;
+     [ ! -f "$FAKE_DIR/runs-then2" ] || mv "$FAKE_DIR/runs-then2" "$FAKE_DIR/runs-then"
+     [ ! -f "$FAKE_DIR/then-down" ] || mv "$FAKE_DIR/then-down" "$FAKE_DIR/down-runs" ;;
   "api repos/o/r/actions/runs/"*"/jobs"*) down jobs; k="${a#*actions/runs/}"; id="${k%%/*}"; n="${k#*attempts/}"; n="${n%%/*}"
      cat "$FAKE_DIR/jobs-$id-$n" 2>/dev/null || cat "$FAKE_DIR/jobs-$id" 2>/dev/null || echo '{"total_count":0,"jobs":[]}' ;;
   "api repos/o/r/check-runs/"*"/annotations") down ann; k="${a#*check-runs/}"; cat "$FAKE_DIR/ann-${k%%/*}" 2>/dev/null || echo '[]' ;;
@@ -95,6 +99,9 @@ runs() { jq -sc '{total_count:length,workflow_runs:.}'; }   # stdin: run objects
 job() { # ID NAME CONCLUSION [steps count]
   jq -nc --argjson id "$1" --arg n "$2" --arg c "$3" --argjson s "${4:-1}" '{id:$id,name:$n,status:"completed",conclusion:$c,steps:[range($s)|{n:.}]}'
 }
+live_job() { # ID NAME STATUS [conclusion] [steps count] -> a job of a run that has not finished
+  job "$1" "$2" "${4:-}" "${5:-1}" | jq -c --arg s "$3" '.status=$s | if .conclusion=="" then .conclusion=null else . end'
+}
 jobs_() { jq -sc '{total_count:length,jobs:.}'; }
 green_jobs() { { job 11 "gate / run a" success; job 12 "gate / merge" success; } | jobs_ > "$F/jobs-$1"; }
 red_jobs() { { job 11 "gate / run a" failure; job 12 "gate / merge" failure; } | jobs_ > "$F/jobs-$1"; }
@@ -118,6 +125,7 @@ n_calls() { grep -c -- "$1" "$F/calls"; }
 dispatches() { n_calls '^workflow run '; }
 passed() { [ "$RC" -eq 0 ] && [ "$OUT" = "GREEN $H" ]; }
 stops() { [ "$RC" -eq 1 ] && grep -qF "NAMED STOP [$1]" <<<"$OUT" && ! grep -q '^GREEN' <<<"$OUT"; }
+inline() { [ "$RC" -eq 69 ] && grep -qF "NAMED STOP [$1]" <<<"$OUT" && ! grep -q '^GREEN' <<<"$OUT"; }   # not a failed test
 unsure() { [ "$RC" -eq 75 ] && ! grep -q '^GREEN' <<<"$OUT"; }
 
 pr app 'echo b > app/screen.tsx'; APP_H="$H"
@@ -178,7 +186,11 @@ run_ 1 completed success 2 | runs > "$F/on-rerun-1"; { job 11 "gate / run a" suc
 check "not acquired: re-run, then green" eval 'passed && [ "$(n_calls rerun-failed-jobs)" -eq 1 ] && [ "$(dispatches)" -eq 0 ]'
 reset; run_ 1 completed cancelled | runs > "$F/runs"
 for n in 1 2 3 4; do unstarted_jobs 1 $n; run_ 1 completed failure $((n + 1)) | runs > "$F/on-rerun-$n"; done; dg
-check "not acquired every time: 3 re-runs, then a named stop" eval 'stops DEVICE_GATE_NO_MAC && [ "$(n_calls rerun-failed-jobs)" -eq 3 ]'
+check "not acquired every time: 3 re-runs, then still in line (exit 69), never a failed test" \
+  eval 'inline DEVICE_GATE_NO_MAC && grep -q "still in line for a Mac" <<<"$OUT" && [ "$(n_calls rerun-failed-jobs)" -eq 3 ]'
+# the next land: GitHub already shows 3 re-runs on this run, and it still asks for a Mac again
+: > "$F/calls"; unstarted_jobs 1 5; run_ 1 completed success 6 | runs > "$F/on-rerun-1"; { job 11 "gate / run a" success; job 12 "gate / merge" success; } | jobs_ > "$F/jobs-1-6"; dg
+check "the next land asks for a Mac again, then green" eval 'passed && [ "$(n_calls rerun-failed-jobs)" -eq 1 ]'
 reset; run_ 1 completed failure | runs > "$F/runs"
 { job 11 "gate / build" failure 0; job 13 "gate / run b" failure; job 12 "gate / merge" failure; } | jobs_ > "$F/jobs-1"
 echo '[{"message":"job was not acquired by Runner"}]' > "$F/ann-11"; dg
@@ -202,8 +214,39 @@ check "origin unreachable: could not verify" unsure
 git -C "$R" remote set-url origin "$W/origin.git"
 reset; OUT="$(cd "$R" && PATH="$BIN:$PATH" "$DG" wait --pr 7 --head abc 2>"$W/err")"; RC=$?; ERR="$(cat "$W/err")"
 check "a short commit is refused" unsure
-reset; run_ 1 in_progress "" | runs > "$F/runs"; DEVICE_GATE_WAIT_SECS=0 dg
-check "still running past the bound: a named stop" eval 'stops DEVICE_GATE_PENDING && [ "$(dispatches)" -eq 0 ]'
+
+echo "=== in line for a Mac is not a failed test ==="
+reset; run_ 1 queued "" | runs > "$F/runs"; DEVICE_GATE_WAIT_SECS=0 dg
+check "queued past the bound: still in line for a Mac (exit 69), nothing started" \
+  eval 'inline DEVICE_GATE_IN_LINE && grep -q "still in line for a Mac" <<<"$OUT" && [ "$(dispatches)" -eq 0 ]'
+reset; run_ 1 in_progress "" | runs > "$F/runs"
+{ live_job 10 "gate / plan" completed success; live_job 11 "gate / build" queued; } | jobs_ > "$F/jobs-1"; DEVICE_GATE_WAIT_SECS=0 dg
+check "planned on Linux, the Mac job still queued: in line, not running" inline DEVICE_GATE_IN_LINE
+reset; run_ 1 in_progress "" | runs > "$F/runs"; live_job 11 "gate / run a" in_progress | jobs_ > "$F/jobs-1"; DEVICE_GATE_WAIT_SECS=0 dg
+check "on a Mac and still running at the bound: says so, exit 69" \
+  eval 'inline DEVICE_GATE_PENDING && ! grep -q "in line" <<<"$OUT" && [ "$(dispatches)" -eq 0 ]'
+reset; run_ 1 in_progress "" | runs > "$F/runs"
+{ live_job 11 "gate / run a" completed failure; live_job 13 "gate / run b" queued; } | jobs_ > "$F/jobs-1"; DEVICE_GATE_WAIT_SECS=0 dg
+check "a test that already failed is red at once, other Macs still to come" \
+  eval 'stops DEVICE_GATE_RED && ! grep -q "in line" <<<"$OUT"'
+reset; run_ 1 queued "" | runs > "$F/runs"
+{ live_job 11 "gate / build" completed failure 0; live_job 13 "gate / run b" queued; } | jobs_ > "$F/jobs-1"; DEVICE_GATE_WAIT_SECS=0 dg
+check "a job that never got a Mac in a run still going is not red" inline DEVICE_GATE_IN_LINE
+reset; { run_ 1 completed failure; run_ 2 queued ""; } | runs > "$F/runs"; red_jobs 1; DEVICE_GATE_WAIT_SECS=0 dg
+check "a newer run in line after an older red: in line, not red" inline DEVICE_GATE_IN_LINE
+reset; { run_ 1 queued ""; run_ 2 completed failure; } | runs > "$F/runs"; red_jobs 2; DEVICE_GATE_WAIT_SECS=0 dg
+check "a red newer than a run still in line: red, never in line" eval 'stops DEVICE_GATE_RED && ! grep -q "in line" <<<"$OUT"'
+reset; run_ 1 completed cancelled | runs > "$F/runs"; red_jobs 1; dg
+check "a cancelled run with a failed test in it is red" eval 'stops DEVICE_GATE_RED && [ "$(dispatches)" -eq 0 ]'
+
+echo "=== GitHub goes quiet while waiting ==="
+reset; run_ 1 queued "" | runs > "$F/runs"; : > "$F/then-down"; DEVICE_GATE_WAIT_SECS=1 dg
+check "quiet to the end of the wait: exit 69, neither a pass nor a fail" \
+  eval 'inline DEVICE_GATE_UNREADABLE && [ "$(dispatches)" -eq 0 ]'
+reset; run_ 1 queued "" | runs > "$F/runs"; run_ 1 completed success | runs > "$F/runs-then"; echo 6 > "$F/then-down"; green_jobs 1; dg
+check "quiet, then back: waited out and passed on the green" eval 'passed && [ "$(n_calls "device-gate.yml/runs")" -gt 6 ]'
+reset; run_ 1 queued "" | runs > "$F/runs"; run_ 1 completed failure | runs > "$F/runs-then"; echo 6 > "$F/then-down"; red_jobs 1; dg
+check "quiet, then back red: red" stops DEVICE_GATE_RED
 
 echo "=== the PR itself ==="
 reset; pr_json '.isCrossRepository=true'; dg
@@ -212,6 +255,10 @@ reset; pr_json '.baseRefName="work/other"'; run_ 1 completed success | runs > "$
 check "a stacked PR: refused" stops STACKED_PR
 reset; pr_json '.headRefOid="'"$BASE_SHA"'"'; run_ 1 completed success | runs > "$F/runs"; green_jobs 1; dg
 check "the PR was pushed to since: refused" stops DEVICE_GATE_HEAD_MOVED
+
+reset; run_ 1 completed failure | runs > "$F/runs"; red_jobs 1
+OUT="$(cd "$R/app" && PATH="$BIN:$PATH" "$DG" wait --pr 7 --head "$H" 2>"$W/err")"; RC=$?; ERR="$(cat "$W/err")"
+check "called from a folder inside the repo, the test is still needed" stops DEVICE_GATE_RED
 
 echo "=== two lands at once ==="
 reset; run_ 3 in_progress "" | runs > "$F/on-dispatch"; run_ 3 completed success | runs > "$F/later"; green_jobs 3

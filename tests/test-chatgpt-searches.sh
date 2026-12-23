@@ -235,12 +235,43 @@ for m in claudelimit noseeds; do
   [ "$(prs "carry-$m")" = 1 ] || bad "carry $m: not retried the next night ($(tail -3 "$D/run.txt"))"
 done
 grep -q "seeds-owed.*SEED_WRITER_NO_ANSWER" "$T/carry-noseeds/notices.txt" || bad "carry noseeds: no Notices line"
+grep -q "seeds-owed.*usage limit" "$T/carry-claudelimit/notices.txt" || bad "carry claudelimit: a plan limit left no Notices line"
+
+# 14b2. A fully checked week whose seed step stopped is still owed: the next week makes its PR.
+setup carry-done facts
+FAKE_CSQ=noseeds run carry-done --hand --sites keepmyproof >/dev/null
+D="$T/carry-done"
+grep -q '"status": "stopped"' "$D/state/week-2026-W48.json" || bad "carry done: the complete week did not record a stopped seed step"
+FAKE_CSQ=ok NOW="$MON" run carry-done >/dev/null
+[ "$(prs carry-done)" = 1 ] || bad "carry done: a complete week's stopped seeds were not carried ($(tail -3 "$D/run.txt"))"
 
 # 14c. A week with nothing checked (signed out) has no gaps to carry: nothing is recorded or opened.
 setup carry-none facts
 FAKE_CSQ=signedout run carry-none --hand --sites keepmyproof >/dev/null
 FAKE_CSQ=ok NOW="$MON" run carry-none >/dev/null
 grep -q '"seeds":' "$T/carry-none/state/week-2026-W48.json" && bad "carry none: seeds recorded for a week with nothing checked"
+
+# 14d. A week file that is there but cannot be read is a named stop with a Notices line, never read as an empty week and
+# never written over. Last week's broken: tonight's checks still run. This week's broken: nothing runs.
+n=0
+for broken in '{"week":"2026-W48","sites":{' '' '{"week":"2026-W48"}' '{"week":"2026-W47","sites":{}}'; do
+  n=$((n + 1)); setup "unread$n" facts
+  D="$T/unread$n"; mkdir -p "$D/state"
+  printf '%s' "$broken" > "$D/state/week-2026-W48.json"
+  rc=$(FAKE_CSQ=ok NOW="$MON" run "unread$n" --hand --sites keepmyproof)
+  [ "$rc" = 1 ] || bad "unread last week ($broken): exit $rc, want 1"
+  grep -q "NAMED STOP \[WEEK_UNREAD\]" "$D/run.txt" || bad "unread last week ($broken): no named stop ($(tail -3 "$D/run.txt"))"
+  grep -q "week-unread" "$D/notices.txt" 2>/dev/null || bad "unread last week ($broken): no Notices line"
+  grep -q '"CHECKED"' "$D/state/week-2026-W49.json" 2>/dev/null || bad "unread last week ($broken): tonight's checks did not run"
+  [ "$(cat "$D/state/week-2026-W48.json")" = "$broken" ] || bad "unread last week ($broken): the file was written over"
+done
+setup unread-now facts
+D="$T/unread-now"; mkdir -p "$D/state"
+printf '%s' '{"week":' > "$D/state/week-2026-W49.json"
+rc=$(FAKE_CSQ=ok NOW="$MON" run unread-now --hand --sites keepmyproof)
+[ "$rc" = 1 ] || bad "unread this week: exit $rc, want 1"
+grep -q "week-unread" "$D/notices.txt" 2>/dev/null || bad "unread this week: no Notices line"
+[ "$(cat "$D/state/week-2026-W49.json")" = '{"week":' ] || bad "unread this week: the file was written over"
 
 [ $fail -eq 0 ] && echo "chatgpt-searches: ok"
 exit $fail

@@ -27,7 +27,8 @@
 //      (search-loop v1.17.0; at most 25, a seed this job added and the engine has finished is the first to go),
 //      validates the file with the engine's own validate-config, and opens ONE PR on that repo, handed to
 //      `land-after`. A config with no `product.facts` gets no seeds (v1.17.0 refuses them): it is named, never
-//      written.
+//      written. A week that ends part-checked, or a site whose seed step stopped or is waiting, is carried into the
+//      next week (carryOver). A week file that is there but cannot be read is NAMED STOP [WEEK_UNREAD].
 //
 // PACE. The night runs 22:00-02:00 Central. A ChatGPT "temporary limit", a sign-out, Chrome or the extension
 // gone, or her Claude plan's limit stops the night: the rest of the sites (and the questions not asked) are owed
@@ -601,7 +602,16 @@ function rollup(sites, week, state, lastState) {
 function weekFile(week) { return path.join(STATE, `week-${week}.json`); }
 // A new week starts at Monday's slot. The job's very first week (no week before it on file) starts at the first
 // night it runs, so the sites of nights already past are not all piled onto that first night.
-function loadWeek(week, slot, firstEver) { const w = readJson(weekFile(week), null); return w && w.week === week ? w : { week, start_slot: firstEver ? slot : 1, sites: {}, nights: [] }; }
+// A week file that is not there is a first week. One that is there but cannot be read holds checks and owed gaps, so it
+// is a named stop: never read as empty, never written over.
+function readWeek(week) {
+  const file = weekFile(week);
+  let w;
+  try { w = JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) { if (e.code === "ENOENT") return null; }
+  if (w?.week === week && w.sites && typeof w.sites === "object") return w;
+  throw new Stop(1, "WEEK_UNREAD", `${file} is there but cannot be read as week ${week}; it is left as it is`);
+}
+function loadWeek(week, slot, firstEver) { return readWeek(week) || { week, start_slot: firstEver ? slot : 1, sites: {}, nights: [] }; }
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -616,11 +626,16 @@ async function main() {
   if (only) { const unknown = [...only].filter((id) => !sites.some((s) => s.id === id)); if (unknown.length) throw new Stop(64, "UNKNOWN_SITE", unknown.join(", ")); }
   const now = process.env.CSQ_NOW ? new Date(process.env.CSQ_NOW) : new Date();
   const c = central(now); const night = nightOf(c); const week = isoWeek(night); const slot = slotOf(night);
-  const lastState = readJson(weekFile(prevWeekOf(night)), null); const state = loadWeek(week, slot, !lastState);
-  if (rollOnly) { const f = path.join(OUT, `rollup-${week}.md`); writeAtomic(f, rollup(sites, week, state, lastState)); console.log(`rollup: ${f}`); return 0; }
+  // Last week unread: tonight's checks still run, then the run ends as a stop. This week unread: nothing runs.
+  const told = (e) => { if (!plan) say(notice(`chatgpt-searches:${week}:week-unread`, `ChatGPT hidden searches: ${e.message}`)); return e; };
+  let lastState = null, lastBad = null, state;
+  try { lastState = readWeek(prevWeekOf(night)); } catch (e) { lastBad = told(e); }
+  try { state = loadWeek(week, slot, !lastState && !lastBad); } catch (e) { throw told(e); }
+  const end = (code) => { if (lastBad) throw lastBad; return code; };
+  if (rollOnly) { const f = path.join(OUT, `rollup-${week}.md`); writeAtomic(f, rollup(sites, week, state, lastState)); console.log(`rollup: ${f}`); return end(0); }
   const done = (s) => { const w = state.sites[s.id]; return !!w && Object.keys(w.asked || {}).length === QUESTIONS && Object.values(w.asked).every((r) => r.status === "CHECKED" || (r.tries || 0) >= MAX_TRIES); };
   let due = sites.filter((s) => (only ? only.has(s.id) : s.night <= slot && s.night >= (state.start_slot || 1)) && !done(s)).sort((a, b) => a.night - b.night);
-  if (plan) { console.log(`night ${night} (${week}, slot ${slot}): due ${due.map((s) => s.id).join(", ") || "nothing"}`); return 0; }
+  if (plan) { console.log(`night ${night} (${week}, slot ${slot}): due ${due.map((s) => s.id).join(", ") || "nothing"}`); return end(0); }
   const hhmm = `${String(c.hour).padStart(2, "0")}:${String(c.minute).padStart(2, "0")}`;
   if (!hand && !(c.hour >= 22 || c.hour < 2)) throw new Stop(3, "OUTSIDE_NIGHT", `it is ${hhmm} Central; the night runs 22:00-01:59, so tonight's sites wait for the next night (a Mac asleep at 22:00 runs a missed job on wake).`);
   if (hand && c.hour >= 7 && c.hour < 10) throw new Stop(3, "MAC_REST", `it is ${hhmm} Central, the Mac's rest (07:00-09:59); run it after 10:00.`);
@@ -631,26 +646,27 @@ async function main() {
     if (alive) throw new Stop(0, "ALREADY_RUNNING", `pid ${pid} holds ${lock}`); fs.rmSync(lock, { recursive: true, force: true }); fs.mkdirSync(lock); }
   fs.writeFileSync(path.join(lock, "pid.json"), JSON.stringify({ pid: process.pid }));
   try {
-    return await runNight({ sites, due, state, lastState, only, night, week, deadline, hand, dry });
+    return end(await runNight({ sites, due, state, lastState, only, night, week, deadline, hand, dry }));
   } finally { fs.rmSync(lock, { recursive: true, force: true }); }
 }
 
-// A week can end part-checked (a wall on its last night). Its gaps are real, so last week's checked rows still become
-// seeds: on the next week's first run, with no browser. A stopped or waiting one is not recorded, so the next night
-// tries again (and Notices says so). BHPC's W51 gap was dropped this way.
+// A week can end part-checked (a wall on its last night), or with a site's seed step stopped or waiting. Its gaps are
+// real, so the next week's runs make seeds from last week's checked rows, with no browser. One that stops or waits
+// again is not recorded, so the next night tries again, and Notices says so. BHPC's W51 gap was dropped this way.
+const OWED = new Set(["stopped", "waiting"]);
 function carryOver({ sites, lastState, only, night, dry }) {
   const week = prevWeekOf(night);
   let wrote = false;
   for (const site of sites) {
     const wk = lastState?.sites?.[site.id];
-    if (!wk || wk.seeds || (only && !only.has(site.id)) || !Object.values(wk.asked || {}).some((r) => r.status === "CHECKED")) continue;
+    if (!wk || (wk.seeds && !OWED.has(wk.seeds.status)) || (only && !only.has(site.id)) || !Object.values(wk.asked || {}).some((r) => r.status === "CHECKED")) continue;
     let seeds;
     try { seeds = seedsForSite(site, week, wk, { dry }); } catch (e) { seeds = { status: "stopped", why: e.message }; }
-    if (seeds.wall) { say(`  seeds still owed for ${week} ${site.id}: ${seeds.why}; the next run tries again`); break; }
     say(`  seeds carried from ${week}, ${site.id}: ${seedLine(seeds)}`);
-    if (seeds.status === "stopped" || seeds.status === "waiting") {
+    if (OWED.has(seeds.status)) {
       say(`  ${notice(`chatgpt-searches:${week}:${site.id}:seeds-owed`, `ChatGPT hidden searches: ${site.label}'s gaps from ${week} are not seeds yet (${seeds.why}); it is tried again each night this week.`)}`);
     } else if (!dry) { wk.seeds = seeds; wrote = true; }
+    if (seeds.wall) break;   // a plan limit stops every other site's seed writer too
   }
   if (!wrote) return;
   writeAtomic(weekFile(week), JSON.stringify(lastState, null, 1));

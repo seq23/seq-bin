@@ -187,6 +187,7 @@ case "$a" in
     echo "$c"; exit 0 ;;
   "run list --workflow promote.yml "*|"run list --workflow deploy.yml "*)
     if [ -f "$FAKE_DIR/promote-inflight" ] && [ ! -f "$FAKE_DIR/promote-done" ]; then printf '777\t%s\tin_progress\n' "$ORIGIN_MAIN"; fi; exit 0 ;;
+  "api repos/{owner}/{repo}/actions/runs/777/jobs"*) echo 1767225600; exit 0 ;; # promote-hang: its last step moved months ago
   "api repos/{owner}/{repo}/actions/runs/777 "*)
     [ -f "$FAKE_DIR/promote-hang" ] && exit 0
     [ -f "$FAKE_DIR/promote-refused" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
@@ -271,7 +272,7 @@ dispatched() { [ -f "$FAKE/dispatched" ]; }
 small_pr() { printf '10 2 1\nworker/domain/sync.ts\n' > "$FAKE/pr-size"; }
 large_pr() { printf '250 50 3\nworker/domain/sync.ts\napp/pages/Calendar.tsx\nshared/types.ts\n' > "$FAKE/pr-size"; }
 SMALL_REASON="small change: 12 lines, 1 files; shipped on the fast check, e2e on demand"
-run_promote() { # name [flags...] -> sets OUT, RC   (LAND_WAIT_FLOOR_SECS from the caller, default 360)
+run_promote() { # name [flags...] -> sets OUT, RC   (LAND_WAIT_FLOOR_SECS from the caller, default 600)
   local name="$1"; shift
   OUT="$(cd "$W/$name" && PATH="$BIN:$PATH" LAND_RETRY_SECS=0 LAND_PROMOTE_APPEAR_SECS=5 bash "$LAND" --promote "$@" 2>&1)"; RC=$?
   printf '%s\n\0' "$OUT" >> "$W/every-out"

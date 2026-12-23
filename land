@@ -64,7 +64,7 @@
 # every production deploy of an e2e-routed repo and read back by --promote; nothing is written to
 # the git graph. Both deploys run from a clean detached worktree at exactly that sha, never the
 # working tree. `--run-e2e` makes --promote dispatch the e2e workflow on main's head and wait for it
-# (ceiling 1.5x the last completed run) when no green run is newer than production. A repo whose
+# (bounded by run_ceiling) when no green run is newer than production. A repo whose
 # origin/main carries .github/workflows/promote.yml promotes itself on a green e2e: --promote waits
 # for any in-flight promote run (bounded) before reading production, never deploys on top of one.
 # Repos with no E2E_WF on their route are unchanged: merge -> production, as before.
@@ -956,7 +956,7 @@ smoke_check() { # $1 url -> 200 and "ok":true, read up to 40 s for the edge to s
 ran_kind() { # $1 a check bucket or run conclusion -> whether a test failed or the check never ran to the end
   case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
     fail|failure) echo "a test failed" ;;
-    cancel|cancelled|timed_out|startup_failure|stale|action_required|neutral|pending|queued|""|unreadable|cancelled-at-ceiling)
+    cancel|cancelled|timed_out|startup_failure|stale|action_required|neutral|pending|queued|""|unreadable|cancelled-at-ceiling|still-running)
       echo "the check never ran to the end, so no test result exists" ;;
     *) echo "the check ended $1" ;;
   esac
@@ -1037,21 +1037,54 @@ queue_gh() { # gh args -> its stdout | rc 75 with one NAMED STOP line on stderr
   echo "NAMED STOP [${UNREADABLE_STOP:-QUEUE_UNREADABLE}] GitHub refused gh $1 $2 ($err)$reset: $why" >&2
   return 75
 }
-# Wait for one run to a terminal conclusion, bounded by 1.5x the workflow's last completed
-# duration (a step past 1.5x is cancelled and investigated, never watched). Prints the conclusion.
+# How long a run is waited for before anyone asks whether it hangs: half again the slowest of the workflow's last
+# 5 successful runs (last_duration), and never under 10 minutes. One rule for every wait on a run.
+run_ceiling() { # $1 workflow -> seconds
+  local ceil floor="${LAND_WAIT_FLOOR_SECS:-600}"
+  ceil=$(( $(last_duration "$1") * 3 / 2 )); [ "$ceil" -ge "$floor" ] || ceil="$floor"
+  echo "$ceil"
+}
+# IS IT WORKING? (23 Dec 2026: land cancelled two healthy deploys. boss-os 51260335594 had waited 6m49s for a GitHub
+# machine and never started; westpeek-live 51261395301 waited 6m24s, then was cut off 3m40s into its build.)
+# GitHub does not serve a job's log until the job ends (the logs call answers BlobNotFound), so the steps are the
+# only sign of life: "waiting" = no job is on a machine yet; a number = when a step last started or ended.
+run_last_step() { # $1 run id -> waiting | epoch seconds | rc 1 when it cannot be read
+  local seen
+  seen="$(gh api "repos/{owner}/{repo}/actions/runs/$1/jobs?per_page=100" --jq \
+    'if any(.jobs[]; .status == "in_progress" and ((.steps // []) | length) > 0) then ([.jobs[].steps[]? | .started_at, .completed_at | select(. != null) | fromdateiso8601] | max // "waiting") else "waiting" end' 2>/dev/null)" || return 1
+  [[ "$seen" =~ ^(waiting|[0-9]+)$ ]] || return 1
+  echo "$seen"
+}
+# Wait for one run to a terminal conclusion. Past its ceiling it is cancelled ONLY when it is seen to hang: on a
+# machine, with no step started or finished for a whole ceiling. Waiting for a machine, moving through its steps, or
+# unreadable steps = waited on, up to MAIN_RUN_MAX_SECS; then "still-running" (rc 1), and the run is left alone.
 # A REFUSED READ IS NOT "STILL RUNNING" (22 Nov 2026): the read swallowed its errors, so a 403 or a
 # 502 looked like a run in progress until the ceiling, and then land cancelled a healthy run it had
 # never seen. It reads through queue_gh (one wait for a spent rate allowance, one more ask): still
 # refused, it prints "unreadable" with NAMED STOP [RUN_UNREADABLE] and returns 75, cancelling nothing.
-wait_run_bounded() { # $1 run id  $2 ceiling seconds -> conclusion | cancelled-at-ceiling (rc 1) | unreadable (rc 75)
-  local rid="$1" deadline=$(( $(date +%s) + $2 )) conc=""
+wait_run_bounded() { # $1 run id  $2 ceiling seconds -> conclusion | cancelled-at-ceiling (rc 1) | still-running (rc 1) | unreadable (rc 75)
+  local rid="$1" ceil="$2" start now conc="" last told=""
+  start="$(date +%s)"
   while :; do
     conc="$(UNREADABLE_STOP=RUN_UNREADABLE UNREADABLE_WHY="the result of run $rid is unknown, so it was not cancelled and nothing was decided on it" \
             queue_gh api "repos/{owner}/{repo}/actions/runs/$rid" --jq '.conclusion // ""')" || { echo unreadable; return 75; }
     [ -n "$conc" ] && break
-    if [ "$(date +%s)" -ge "$deadline" ]; then
-      gh run cancel "$rid" >/dev/null 2>&1 || true
-      echo "cancelled-at-ceiling"; return 1
+    now="$(date +%s)"
+    if [ $((now - start)) -ge "$ceil" ]; then
+      last="$(run_last_step "$rid")" || last=unknown
+      if [[ "$last" =~ ^[0-9]+$ ]] && [ $((now - last)) -ge "$ceil" ]; then
+        gh run cancel "$rid" >/dev/null 2>&1 || true
+        echo "cancelled-at-ceiling"; return 1
+      fi
+      if [ $((now - start)) -ge "$MAIN_RUN_MAX_SECS" ]; then echo "still-running"; return 1; fi
+      if [ -z "$told" ]; then
+        told=1
+        case "$last" in
+          waiting) echo "     run $rid is past $((ceil / 60)) min but still waiting for a GitHub machine: not cancelled, waiting on" >&2 ;;
+          unknown) echo "     run $rid is past $((ceil / 60)) min and its steps could not be read: not cancelled, waiting on" >&2 ;;
+          *) echo "     run $rid is past $((ceil / 60)) min but still working through its steps: not cancelled, waiting on" >&2 ;;
+        esac
+      fi
     fi
     sleep "$POLL_SECS"
   done
@@ -1067,7 +1100,7 @@ last_duration() { # $1 workflow -> seconds of the longest of its last 5 successf
     -q '[.[] | ((.updatedAt | fromdateiso8601) - (.createdAt | fromdateiso8601))] | max // empty' 2>/dev/null | grep -E '^[0-9]+$' || echo 1800
 }
 # Run the full e2e workflow on main's head (or adopt the run already in flight on it) and wait,
-# bounded by 1.5x its last completed duration (floor 10 min). Sets RID and CONC; never dies, so the
+# bounded by run_ceiling. Sets RID and CONC; never dies, so the
 # caller words the stop for its own path.
 run_e2e_on_main() { # $1 sha of main's head
   local sha="$1" t0 ceil
@@ -1084,8 +1117,8 @@ run_e2e_on_main() { # $1 sha of main's head
     done
     [ -n "$RID" ] || { CONC="no-run-appeared"; return 1; }
   fi
-  ceil=$(( $(last_duration "$E2E_WF") * 3 / 2 )); [ "$ceil" -ge 600 ] || ceil=600
-  echo "     run $RID, ceiling $((ceil / 60)) min (1.5x the last completed run)"
+  ceil="$(run_ceiling "$E2E_WF")"
+  echo "     run $RID, ceiling $((ceil / 60)) min)"
   CONC="$(wait_run_bounded "$RID" "$ceil")" || true
   echo "     $E2E_WF on ${sha:0:7}: $CONC"
   [ "$CONC" = success ]
@@ -1160,8 +1193,8 @@ d1_postmerge() { # $1 merge sha -> 0 nothing pending (applying any still owed fi
 # --- d1 end ---
 # A SELF-DEPLOYING REPO SHIPS PRODUCTION THROUGH ITS OWN WORKFLOW (PROMOTE_VIA, routes block): one
 # writer of production, and a gate that runs where the deploy runs. land dispatches it with the sha
-# and the reason, finds the run it started, and waits for it — bounded by 1.5x that workflow's last
-# completed run (floor 6 min), cancelled past it. 0 only when that run concluded success.
+# and the reason, finds the run it started, and waits for it — bounded by
+# run_ceiling, cancelled past it only when it hangs (wait_run_bounded). 0 only when that run concluded success.
 promote_dispatch() { # $1 sha  $2 reason
   local sha="$1" why t0 rid="" ceil conc
   why="${2//\"/}"; why="${why//\\/}"; why="${why:0:140}"
@@ -1174,7 +1207,7 @@ promote_dispatch() { # $1 sha  $2 reason
     [ -n "$rid" ] && break
   done
   [ -n "$rid" ] || { echo "     dispatched $PROMOTE_VIA for ${sha:0:7} but no run appeared in 2 minutes. Check: gh run list --workflow $PROMOTE_VIA"; return 1; }
-  ceil=$(( $(last_duration "$PROMOTE_VIA") * 3 / 2 )); [ "$ceil" -ge "${LAND_WAIT_FLOOR_SECS:-360}" ] || ceil=${LAND_WAIT_FLOOR_SECS:-360}
+  ceil="$(run_ceiling "$PROMOTE_VIA")"
   echo "     $PROMOTE_VIA run $rid for ${sha:0:7} — waiting (ceiling $((ceil / 60)) min)"
   conc="$(wait_run_bounded "$rid" "$ceil")" || true
   echo "     $PROMOTE_VIA run $rid: $conc"
@@ -1186,8 +1219,8 @@ promote_dispatch() { # $1 sha  $2 reason
 # already-live check only catches the SEQUENTIAL case; a person running `land --promote` in the same
 # minutes would build + `d1 migrations apply` + `wrangler deploy` the same sha on top of it. So
 # before deciding what to promote, an in-flight promote run (queued, waiting, in_progress) is
-# waited for — bounded by 1.5x its last completed duration, floor 6 min — and production is read
-# only after it finishes (which is then usually "NOTHING TO PROMOTE"). Past the ceiling it is
+# waited for — bounded by run_ceiling — and production is read
+# only after it finishes (which is then usually "NOTHING TO PROMOTE"). Hung past the ceiling it is
 # cancelled and this stops by name; nothing is ever deployed on top of it. A repo with no
 # promote.yml on origin/main has nothing to wait for and this is silent.
 # $1 (optional): a sha whose promote run is EXPECTED to appear (the --run-e2e path: promote.yml
@@ -1204,11 +1237,12 @@ promote_wait_inflight() {
     sleep 10
   done
   IFS=$'\t' read -r rid sha st <<<"$row"
-  ceil=$(( $(last_duration "$PROMOTE_WF") * 3 / 2 )); [ "$ceil" -ge "${LAND_WAIT_FLOOR_SECS:-360}" ] || ceil=${LAND_WAIT_FLOOR_SECS:-360}
-  echo "     promote run $rid in flight for ${sha:0:7} ($st) — waiting (ceiling $((ceil / 60)) min, 1.5x its last completed run)"
+  ceil="$(run_ceiling "$PROMOTE_WF")"
+  echo "     promote run $rid in flight for ${sha:0:7} ($st) — waiting (ceiling $((ceil / 60)) min)"
   conc="$(wait_run_bounded "$rid" "$ceil")" || true
   [ "$conc" != unreadable ] || die "NAMED STOP [RUN_UNREADABLE] $PROMOTE_WF run $rid on ${sha:0:7} could not be read, so nothing was deployed on top of it: read the run (gh run view $rid), then land --promote $NAME again."
-  [ "$conc" != cancelled-at-ceiling ] || die "NAMED STOP [PROMOTE_RUN_PAST_CEILING] $PROMOTE_WF run $rid on ${sha:0:7} ran past $((ceil / 60)) min and was cancelled. Nothing deployed on top of it: read the run (gh run view $rid), then land --promote $NAME again."
+  [ "$conc" != cancelled-at-ceiling ] || die "NAMED STOP [PROMOTE_RUN_PAST_CEILING] $PROMOTE_WF run $rid on ${sha:0:7} ran past $((ceil / 60)) min with no step moving and was cancelled. Nothing deployed on top of it: read the run (gh run view $rid), then land --promote $NAME again."
+  [ "$conc" != still-running ] || die "NAMED STOP [PROMOTE_RUN_STILL_GOING] $PROMOTE_WF run $rid on ${sha:0:7} is still going after $((MAIN_RUN_MAX_SECS / 60)) min and was left alone. Nothing deployed on top of it: when it ends (gh run view $rid), land --promote $NAME again."
   echo "     promote run $rid finished: $conc — reading production again"
 }
 
@@ -1303,7 +1337,7 @@ queue_wait() { # waits for every in-flight post-merge run on main; 0 clear | 1 o
     row="$(queue_inflight)" || return 75
     [ -n "$row" ] || break
     IFS=$'\t' read -r rid wf sha <<<"$row"
-    ceil=$(( $(last_duration "$wf") * 3 / 2 )); [ "$ceil" -ge 600 ] || ceil=600
+    ceil="$(run_ceiling "$wf")"
     echo "     queue: $wf run $rid on main ${sha:0:7} is still running — waiting for it before merging (ceiling $((ceil / 60)) min)"
     deadline=$(( $(date +%s) + ceil ))
     # one read per poll (#146: the run's own api row, a 304 is free), through queue_gh: a refused read is a stop, never "still running"
@@ -3620,7 +3654,7 @@ EXPECT="$DEPLOY_WF to run on #$PR's merge commit and finish green, so production
   DTEXT="$(git show "origin/main:.github/workflows/$DEPLOY_WF" 2>/dev/null)"
   DGATES="$(deploy_gates <<<"$DTEXT")"
   if [ -n "$DGATES" ] && ! deploy_fires_on_push <<<"$DTEXT"; then gate_wait "$DMSHA" "$DGATES"; GREEN="main is green"; fi
-  DCEIL=$(( $(last_duration "$DEPLOY_WF") * 3 / 2 )); [ "$DCEIL" -ge "${LAND_WAIT_FLOOR_SECS:-360}" ] || DCEIL=${LAND_WAIT_FLOOR_SECS:-360}
+  DCEIL="$(run_ceiling "$DEPLOY_WF")"
   DAPPEAR=$((SECONDS + ${LAND_DEPLOY_APPEAR_SECS:-300})); DSEEN=""
   while :; do
     DROWS="$(gh run list --workflow "$DEPLOY_WF" --branch main --limit 20 --json databaseId,headSha,status,conclusion \
@@ -3633,9 +3667,10 @@ EXPECT="$DEPLOY_WF to run on #$PR's merge commit and finish green, so production
     fi
     IFS=$'\t' read -r DRID DST DCONC <<<"$DPICK"
     if [ "$DST" != completed ]; then
-      echo "     $DEPLOY_WF run $DRID ($DST) — waiting (ceiling $((DCEIL / 60)) min, 1.5x its last completed run)"
+      echo "     $DEPLOY_WF run $DRID ($DST) — waiting (ceiling $((DCEIL / 60)) min)"
       DCONC="$(wait_run_bounded "$DRID" "$DCEIL")" || true
-      [ "$DCONC" != cancelled-at-ceiling ] || die "NAMED STOP [DEPLOY_RUN_PAST_CEILING] #$PR IS MERGED, but $DEPLOY_WF run $DRID ran past $((DCEIL / 60)) min and was cancelled. Production NOT confirmed: gh run view $DRID"
+      [ "$DCONC" != cancelled-at-ceiling ] || die "NAMED STOP [DEPLOY_RUN_PAST_CEILING] #$PR IS MERGED, but $DEPLOY_WF run $DRID ran past $((DCEIL / 60)) min with no step moving and was cancelled. Production NOT confirmed: gh run view $DRID"
+      [ "$DCONC" != still-running ] || die "NAMED STOP [DEPLOY_RUN_STILL_GOING] #$PR IS MERGED, but $DEPLOY_WF run $DRID is still going after $((MAIN_RUN_MAX_SECS / 60)) min and was left alone. Production NOT confirmed: gh run view $DRID"
       # Superseded while we waited (concurrency cancel-in-progress): the newer run carries this merge.
       [ "$DCONC" != cancelled ] || { echo "     run $DRID was cancelled (superseded) — looking for the run that carries ${DMSHA:0:7}"; DAPPEAR=$((SECONDS + ${LAND_DEPLOY_APPEAR_SECS:-300})); continue; }
     fi

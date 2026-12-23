@@ -11,10 +11,16 @@ G=(git -c user.name=test -c user.email=test@example.invalid -c init.defaultBranc
 fail=0; bad(){ echo "FAIL: $1"; fail=1; }
 old(){ touch -t 202601010000 "$1"; }
 
+copy() { # name [bundle id]: one code-sign clone, shaped as Chrome leaves it
+  local d="$T/w/X/clones/code_sign_clone.$1"
+  mkdir -p "$d/Chrome.app/Contents"; head -c 2048 /dev/zero >"$d/Chrome.app/bin"
+  printf '<plist><dict><key>CFBundleIdentifier</key><string>%s</string></dict></plist>\n' "${2:-com.google.Chrome}" >"$d/Chrome.app/Contents/Info.plist"; }
+
 setup() {
   rm -rf "$T/w"; mkdir -p "$T/w/temp" "$T/w/X/clones" "$T/w/gh" "$T/w/state"
-  for c in a b c; do mkdir -p "$T/w/X/clones/code_sign_clone.$c/Chrome.app"; head -c 2048 /dev/zero >"$T/w/X/clones/code_sign_clone.$c/Chrome.app/bin"; done
+  for c in a b c; do copy "$c"; done
   old "$T/w/X/clones/code_sign_clone.a"; touch -t 202601020000 "$T/w/X/clones/code_sign_clone.b"   # both old; b newest
+  printf '#!/bin/sh\necho "  01:00 /bin/zsh"\n' >"$T/w/ps-ok"; printf '#!/bin/sh\nexit 1\n' >"$T/w/ps-fail"; chmod +x "$T/w/ps-ok" "$T/w/ps-fail"
   mkdir -p "$T/w/temp/repair-fixture-old/tree" "$T/w/temp/repair-fixture-new" "$T/w/temp/other-old"
   old "$T/w/temp/repair-fixture-old"; old "$T/w/temp/other-old"
   # A repo, its origin, and four worktrees.
@@ -35,7 +41,7 @@ setup() {
 }
 run() { DISK_SWEEP_TEMP="$T/w/temp" DISK_SWEEP_CLONES="$T/w/X/clones" DISK_SWEEP_GITHUB="$T/w/gh" \
   DISK_SWEEP_STATE="$T/w/state" DISK_SWEEP_DF_PATH="${DF_OVERRIDE:-$T}" DISK_SWEEP_GH="$T/w/gh-stub" \
-  DISK_SWEEP_NOTIFY="$T/w/notify-stub" DISK_SWEEP_LSOF="${LSOF_STUB:-$T/w/lsof-ok}" DISK_SWEEP_TODAY=2026-11-07 bash "$S" "$@" >"$T/out" 2>&1; echo $? >"$T/rc"; }
+  DISK_SWEEP_NOTIFY="$T/w/notify-stub" DISK_SWEEP_LSOF="${LSOF_STUB:-$T/w/lsof-ok}" DISK_SWEEP_PS="${PS_STUB:-$T/w/ps-ok}" DISK_SWEEP_TODAY=2026-11-07 bash "$S" "$@" >"$T/out" 2>&1; echo $? >"$T/rc"; }
 
 # Dry run: nothing removed, but it names what it would remove.
 setup; DISK_SWEEP_LOW_GB=0 run --dry-run
@@ -61,6 +67,26 @@ for b in dirty unpushed unmerged; do
 done
 [ ! -s "$T/w/sent" ] || bad "an alert was sent while space was fine"
 tail -1 "$T/out" | grep -q '^OUTPUT freed .* GB, free .* GB (clones 2, fixtures 1, worktrees 1 removed; 3 left alone)$' || bad "census wrong: $(tail -1 "$T/out")"
+
+# Only what is clearly a Chrome copy with no sign-in in it goes.
+setup
+for c in profile stray other bare empty real; do copy "$c"; done
+mkdir -p "$T/w/X/clones/code_sign_clone.profile/Chrome.app/Contents/Default"; echo x >"$T/w/X/clones/code_sign_clone.profile/Chrome.app/Contents/Default/Login Data"
+echo x >"$T/w/X/clones/code_sign_clone.stray/notes.txt"
+copy other com.example.editor
+rm "$T/w/X/clones/code_sign_clone.bare/Chrome.app/Contents/Info.plist"
+rm -rf "$T/w/X/clones/code_sign_clone.empty/Chrome.app"
+for c in profile stray other bare empty real; do old "$T/w/X/clones/code_sign_clone.$c"; done
+DISK_SWEEP_LOW_GB=0 run
+[ ! -d "$T/w/X/clones/code_sign_clone.real" ] || bad "a plain old Chrome copy was kept: $(grep code_sign_clone.real "$T/out")"
+grep -q "left alone: code_sign_clone.profile (holds browser profile files)" "$T/out" && [ -d "$T/w/X/clones/code_sign_clone.profile" ] || bad "a copy holding a sign-in file was not left alone"
+for c in stray other bare empty; do
+  [ -d "$T/w/X/clones/code_sign_clone.$c" ] && grep -q "left alone: code_sign_clone.$c (not clearly a Chrome copy)" "$T/out" || bad "$c: a folder that is not clearly a Chrome copy was not left alone"
+done
+# An lsof that hangs is "could not check", not a hung sweep.
+setup; printf '#!/bin/sh\nexec sleep 30\n' >"$T/w/lsof-hangs"; chmod +x "$T/w/lsof-hangs"
+began=$(date +%s); LSOF_STUB="$T/w/lsof-hangs" DISK_SWEEP_LOW_GB=0 DISK_SWEEP_LSOF_SECS=1 run; took=$(($(date +%s) - began))
+[ -d "$T/w/X/clones/code_sign_clone.a" ] && grep -q "left alone: Chrome clones (could not check which are in use)" "$T/out" && [ "$took" -lt 25 ] || bad "a hung lsof did not leave the clones (took ${took}s)"
 
 # A merged worktree an agent touched recently stays.
 setup; touch "$("${G[@]}" -C "$T/w/gh/.wt-merged" rev-parse --path-format=absolute --git-path index)"; DISK_SWEEP_LOW_GB=0 run
@@ -147,6 +173,36 @@ alive merged && grep -q "could not check running processes" "$T/out" || bad "cri
 setup; for b in dirty unpushed unmerged; do touch -t "$(ago20)" "$("${G[@]}" -C "$T/w/gh/.wt-$b" rev-parse --path-format=absolute --git-path index)"; done
 DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
 for b in dirty unpushed unmerged; do alive "$b" || bad "critical run removed the $b worktree"; done
+
+# Chrome clones: the age limit is 1 h, and a clone in use stays however old it is.
+ago() { date -v-"$1"M +%Y%m%d%H%M 2>/dev/null || date -d "$1 minutes ago" +%Y%m%d%H%M; }
+A="code_sign_clone.a"; C="code_sign_clone.c"
+two() { setup; touch -t "$(ago "$1")" "$T/w/X/clones/$A"; touch "$T/w/X/clones/$C"; } # a is $1 min old, c newest
+two 90; DISK_SWEEP_LOW_GB=0 run
+[ ! -d "$T/w/X/clones/$A" ] || bad "a 90-minute-old clone nothing uses was kept"
+two 30; DISK_SWEEP_LOW_GB=0 run
+[ -d "$T/w/X/clones/$A" ] || bad "a 30-minute-old clone was removed"
+two 90; printf '#!/bin/sh\necho "n%s/w/X/clones/%s/Chrome.app/bin"\n' "$(cd "$T" && pwd -P)" "$A" >"$T/w/lsof-open"; echo 'i=0; while [ $i -lt 20000 ]; do echo "n/private/var/filler/$i"; i=$((i+1)); done' >>"$T/w/lsof-open"; chmod +x "$T/w/lsof-open"
+LSOF_STUB="$T/w/lsof-open" DISK_SWEEP_LOW_GB=0 run
+[ -d "$T/w/X/clones/$A" ] && grep -q "$A (a process has it open)" "$T/out" || bad "a clone a process has open was removed"
+two 90; printf '#!/bin/sh\necho "01:30:00 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome"\n' >"$T/w/ps-chrome"; chmod +x "$T/w/ps-chrome"
+PS_STUB="$T/w/ps-chrome" DISK_SWEEP_LOW_GB=0 run
+[ -d "$T/w/X/clones/$A" ] && grep -q "$A (a running Chrome made it)" "$T/out" || bad "the clone of a running Chrome was removed"
+two 90; LSOF_STUB="$T/w/lsof-fail" DISK_SWEEP_LOW_GB=0 run
+[ -d "$T/w/X/clones/$A" ] && grep -q "could not check which are in use" "$T/out" || bad "a clone was removed while lsof was unreadable"
+two 90; PS_STUB="$T/w/ps-fail" DISK_SWEEP_LOW_GB=0 run
+[ -d "$T/w/X/clones/$A" ] || bad "a clone was removed while ps was unreadable"
+
+# "freed" is what df says changed, never the du size of what was removed. This df gains 2 GB after the first look.
+setup; mkdir -p "$T/w/bin"; cat >"$T/w/bin/df" <<EOF
+#!/bin/sh
+n=\$(cat "$T/w/df-calls" 2>/dev/null || echo 0); echo \$((n + 1)) >"$T/w/df-calls"
+[ "\$n" = 0 ] && free=20971520 || free=23068672
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted\nx 1 1 %s 1%% /\n' "\$free"
+EOF
+chmod +x "$T/w/bin/df"; PATH="$T/w/bin:$PATH" DISK_SWEEP_LOW_GB=0 run
+tail -1 "$T/out" | grep -q '^OUTPUT freed 2.0 GB, free 22.0 GB ' || bad "freed space is not df after minus df before: $(tail -1 "$T/out")"
+grep -q "removed (Chrome clone): " "$T/out" || bad "a removed clone still claims a du size"
 
 # No temp folder: named stop, never a green run.
 DISK_SWEEP_DF_PATH="$T" DISK_SWEEP_TEMP="$T/nope" bash "$S" >"$T/out" 2>&1; rc=$?

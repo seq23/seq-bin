@@ -1,0 +1,57 @@
+# site-sweep (her ask 23 Dec 2026: "go do all four": a sweep of every live site for broken links, slow pages and
+# missing search listings). ONE read-only crawl of every live row of Boss OS's sites map (site-sweep-lib/), at most 2
+# requests a second per host, our own sites only. Run it by hand: Actions > site-sweep > Run workflow.
+# It writes one table (the job summary and the `site-sweep` artifact). Validation lane: no secrets, nothing is changed.
+name: site-sweep
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "comma-separated site ids (empty = every live site)"
+        type: string
+        default: ""
+      max_pages:
+        description: "sitemap pages sampled per site"
+        type: string
+        default: "80"
+      lighthouse:
+        description: "also run mobile Lighthouse on each home page (slower)"
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Install the crawler (and Lighthouse, when asked)
+        env:
+          LIGHTHOUSE: ${{ inputs.lighthouse }}
+        run: |
+          set -euo pipefail
+          npm ci --prefix site-sweep-lib --no-audit --no-fund
+          if [ "$LIGHTHOUSE" = "true" ]; then npm install --prefix site-sweep-lib --no-save --no-audit --no-fund lighthouse@13.9.1; fi
+      - name: Crawl the live sites
+        env:
+          ONLY: ${{ inputs.only }}
+          MAX_PAGES: ${{ inputs.max_pages }}
+          LIGHTHOUSE: ${{ inputs.lighthouse }}
+        run: |
+          set -uo pipefail
+          args=(--sites "https://raw.githubusercontent.com/seq23/boss-os/main/src/shared/boss/maps/sites.json" --max-pages "$MAX_PAGES" --out sweep-out)
+          [ -n "$ONLY" ] && args+=(--only "$ONLY")
+          if [ "$LIGHTHOUSE" = "true" ]; then export CHROME_PATH="$(command -v google-chrome || command -v chromium || true)"; args+=(--lighthouse --lighthouse-bin "$PWD/site-sweep-lib/node_modules/.bin/lighthouse"); fi
+          node site-sweep-lib/site-sweep.mjs "${args[@]}" | tail -80
+          code=${PIPESTATUS[0]}
+          [ -f sweep-out/table.md ] && cat sweep-out/table.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: site-sweep
+          path: sweep-out

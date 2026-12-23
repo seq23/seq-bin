@@ -1,0 +1,24 @@
+{
+  "_what": "Which rows of Boss OS's sites map the sweep crawls (her brief 23 Dec 2026). The list itself is read from boss-os src/shared/boss/maps/sites.json (status live only); this file only says what to leave out and who owns what. Nothing paused or parked is ever crawled.",
+  "skip_ids": {
+    "spryvc": "cancelled (her ruling 23 Dec 2026)",
+    "venturedeals": "cancelled (her ruling 23 Dec 2026)",
+    "thecharmnest": "cancelled (her ruling 23 Dec 2026)",
+    "courtscope": "parked"
+  },
+  "no_crawl_ids": {
+    "boss": "sign-in app: home answers only",
+    "west-peek-os": "sign-in app: home answers only",
+    "studios": "sign-in app: home answers only",
+    "aplayermode-app": "web app behind a sign-in: home answers only",
+    "aplayermode-api": "API health route, not a page"
+  },
+  "report_only_repos": [
+    "p-n-p", "approvalprep", "peace-be-still", "dream-wedding-builder", "aplayer-mode", "keepmyproof",
+    "dailystory", "302-studios", "creator-studios", "device-gate", "search-loop", "local-guides-generator",
+    "WKYS", "topbarz-voting",
+    "hicks-consulting-canonical", "horse-legal-guide-velocity", "justbeingmercedes", "sheila-bruce",
+    "cynthia-brown-dds-site", "dianne-place-recovery-services", "WPP-llm", "shannon-armstrong-bail-network"
+  ],
+  "report_only_hosts": ["wordpress-com", "blogger", "squarespace", "lovable"]
+}

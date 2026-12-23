@@ -180,7 +180,7 @@ export async function scrollRun({ browser, browserName, vpName, url, outDir, onP
       if (method === "wheel") {
         try { await page.mouse.wheel(0, dy); return; } catch { method = "scrollBy"; warn("method", `the ${vpName} wheel is not supported in ${browserName}; used scrollBy`); }
       }
-      await page.evaluate((d) => window.scrollBy(0, d), dy);
+      await page.evaluate((d) => window.scrollBy({ top: d, left: 0, behavior: "instant" }), dy);
     };
     const pageHeights = [base0.pageH];
     let prev = base0, wheelFallback = false;

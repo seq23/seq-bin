@@ -24,6 +24,8 @@ const routes = {
   "/": () => steady(`<a href="/steady">Next</a>`),
   "/steady": () => steady(),
   // a fixed header and a fixed bottom dock that leave room for the footer are fine (no false alarm)
+  // a site that animates every script scroll (html{scroll-behavior:smooth}): a person scrolling with a wheel is not animated, so this is green in both browsers
+  "/smooth": () => steady("", { style: "html{scroll-behavior:smooth}" }),
   "/steady-fixed": () => steady(`<div style="position:fixed;top:0;left:0;right:0;height:56px;background:#eee">Header</div><div style="position:fixed;bottom:0;left:0;right:0;height:64px;background:#ddd">Dock</div>`, { style: "body{padding-top:56px;padding-bottom:64px}" }),
   // ---- SCROLL_JUMP defects ----
   // a banner is inserted above the content once the person scrolls: layout shift, a taller page and a moved position
@@ -187,6 +189,13 @@ test("WALK_ERROR green: a clean page has zero walk errors; third-party noise pas
 test("an allow-listed name does not excuse a different error on the same page", async () => {
   const o = await walkPage("/err-console", { extra: ["--no-scroll"], spec: { allow_errors: [{ name: "analytics-tag.js", reason: "an analytics tag the browser blocks" }] } });
   assert.equal(o.code, 1, o.out);
+});
+
+test("green: a site with scroll-behavior smooth is not double-scrolled in WebKit or Chromium", async () => {
+  const o = await walkPage("/smooth", { extra: [] });
+  assert.equal(o.code, 0, o.out);
+  assert.match(o.out, /x chromium\+webkit = 8 runs/);
+  assert.ok(!/FAIL SCROLL_JUMP/.test(o.out), o.out);
 });
 
 // ---- both browsers: WebKit runs too, and says it cannot measure layout shift ----

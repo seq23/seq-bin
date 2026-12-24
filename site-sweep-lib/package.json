@@ -1,0 +1,10 @@
+{
+  "name": "site-sweep-lib",
+  "private": true,
+  "type": "module",
+  "description": "Crawls every live site (sitemaps, links, redirects, noindex/canonical/robots, speed) and writes one table. Run by .github/workflows/site-sweep.yml.",
+  "dependencies": {
+    "cheerio": "1.2.0",
+    "robots-parser": "3.1.2"
+  }
+}

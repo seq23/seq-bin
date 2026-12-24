@@ -10,6 +10,7 @@ P=0; F=0
 # the folder the test was started from and the checkout under test are compared before and after.
 START="$(pwd -P)"
 outside() { local d; for d in "$START" "$B"; do git -C "$d" status --porcelain --untracked-files=all 2>/dev/null; done; }
+# shellcheck disable=SC2034  # read by the last check, inside its quoted condition
 BEFORE="$(outside)"
 mkdir -p "$W/cwd"; cd "$W/cwd" || exit 1
 export HOME="$W/home" PATH="$W/bin:$PATH" GH_TOKEN=her-login CLOUDFLARE_API_TOKEN=her-cloud

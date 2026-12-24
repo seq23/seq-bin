@@ -8,7 +8,7 @@ waking is done here, by a script, with a FRESH `claude -p` per step (the "Ralph 
 per fresh session, stop conditions decided by the script, never by the model).
 
 THE PLAN lives in the job's task sheet ~/Work/tasks/<job>.md (the existing store; no second one). Its lines:
-    STATUS: building|review|landing|PASS|FAIL <pr> <sha> <date>      (line 1; only `building` is worked)
+    STATUS: building|review|landing|PASS|FAIL <pr> <sha> <date>      (line 1; `building` or `OPEN` is worked)
     Dir: /abs/path            where a step runs (the worktree)
     Approved: <iso time>      when she approved the plan (a plan older than plan_max_age_days is not worked)
     - [todo|doing|done|parked] <id> | waits: none|her|outside:<what> | <step text> | after: <id,id> | proof: <how it is proven> | why: <why parked>
@@ -20,7 +20,8 @@ Commands (one file; python3 stdlib only):
   night-shift mark <job> <id> todo|doing|done|parked [--proof P] [--why W] [--waits W]
   night-shift run [--reason R] [--config-dir D] [--job J]     the supervisor (one at a time; lock)
   night-shift hook                                            the Stop hook (JSON on stdin)
-  night-shift report                                          write the morning report (the 06:30 launchd job)
+  night-shift report                                          write the morning report (the 06:30 launchd job); settles
+                                                              OPEN sheets and names plans whose phases are on no sheet
   night-shift install [--config-dir D ...|--all] [--check]    wire the Stop hook into Claude Code config dirs
   night-shift status                                          open steps, night mode, lock
 
@@ -105,6 +106,16 @@ def tasks_dir():
 
 def morning_dir():
     return os.environ.get("NIGHT_SHIFT_MORNING") or os.path.join(HOME, ".boss-os", "morning")
+
+
+def job_steps(*args):
+    """The one finished-or-open rule (~/bin/job-steps). None = it gave no answer: couldn't check, never "nothing open"."""
+    tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "job-steps")
+    try:
+        r = subprocess.run([sys.executable, tool, *args, "--tasks", tasks_dir()], capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
 
 
 def zone():
@@ -247,7 +258,8 @@ def sheets(c=None, only=None):
 
 def eligible(sh, t, c):
     """A plan the night may work: building, approved recently, not switched off, with a place to run."""
-    if sh["status"] != "building" or sh["night_off"] or not sh["approved"]:
+    # OPEN: land found steps still open (job-steps), so the plan is still to be worked.
+    if sh["status"] not in ("building", "OPEN") or sh["night_off"] or not sh["approved"]:
         return False
     if t - sh["approved"] > dt.timedelta(days=c["plan_max_age_days"]):
         return False
@@ -320,6 +332,10 @@ def cmd_mark(a):
             st["waits"] = a.waits
     edit_step(a.job, a.id, fn)
     print("marked %s %s %s" % (a.job, a.id, a.status))
+    # The last open step closing gives an OPEN sheet its PASS or DONE back.
+    path = os.path.join(tasks_dir(), a.job + ".md")
+    if a.status in ("done", "parked") and job_steps("settle", path) == "settled\n":
+        print("%s: every step is closed; line 1 is finished again" % a.job)
 
 
 def cmd_plan(a):
@@ -438,9 +454,18 @@ def build_report(day, c, t):
 
 def write_report(day, c=None, t=None):
     c, t = c or cfg(), t or now()
+    for sh in sheets(c):    # a sheet land left OPEN gets its PASS or DONE back once every step is closed
+        if sh["status"] == "OPEN":
+            job_steps("settle", sh["path"])
     text, n = build_report(day, c, t)
     os.makedirs(home_dir(), exist_ok=True)
     path = os.path.join(home_dir(), "%s.md" % day)
+    # A plan with later phases and no sheet for them is named here, once (her yes 24 Dec 2026).
+    found = job_steps("phases", "--state", os.path.join(home_dir(), "phases-named.json"))
+    n["gaps"] = [] if found is None else [ln.split("\t", 1) for ln in found.splitlines() if "\t" in ln]
+    text += "\n## Plans with later phases and no steps on any task sheet\n" + (
+        "- couldn't check\n" if found is None else
+        "".join("- %s: %s\n" % (p, line) for p, line in n["gaps"]) or "- nothing new\n")
     atomic_write(path, text)
     unsent = write_morning_section(n, path, t)
     if unsent:
@@ -473,11 +498,14 @@ def stuck_line(t):
 def write_morning_section(n, path, t):
     """The night_shift section of her morning email: today's backlog alarm first, then the night's work. Written every time,
     empty when there is nothing to say, so yesterday's lines never ride along. Returns why it was not sent, or None."""
-    lines = [x for x in [stuck_line(t)] if x]
+    stuck = stuck_line(t)
+    lines = [stuck] if stuck else []
     if n["runs"]:
         lines += ["Night shift: %d step(s) finished with proof, %d waiting on you, %d failed and parked, %d not reached. Full report: %s" % (
             n["done"], n["her"], n["failed"], n["todo"], path)] + ["Waiting on you - %s" % x for x in n["her_lines"]]
-    title = "🌙 Night shift: what got done while you slept" if n["runs"] else "🔴 Repair backlog"
+    lines += ["Plan with phases and no task-sheet steps - %s: %s" % (p, line) for p, line in n["gaps"][:5]]
+    title = ("🌙 Night shift: what got done while you slept" if n["runs"] else
+             "Night shift: plans with phases on no task sheet" if n["gaps"] and not stuck else "🔴 Repair backlog")
     section = {"section": "night_shift", "title": title, "at": t.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"), "decide": [], "lines": lines}
     d = morning_dir()
     os.makedirs(d, exist_ok=True)

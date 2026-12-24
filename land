@@ -1658,7 +1658,7 @@ REVIEW_CLASSES="money|private-data|delete|store|launch|outreach"
 # second copy here. LAND_BODY_CODES is every stop a line fixes (tests/test-land-check.sh fails when one has no
 # template entry, or when a gate raises a code this list lacks); LAND_STATE_CODES are stops no line fixes.
 LAND_TEMPLATE="${LAND_DIR:-$HOME/bin}/pr-body-template.md"
-LAND_BODY_CODES="REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING FORMS_UNDECLARED OUTCOME_UNDECLARED OUTCOME_CHECK_NOT_READ_ONLY OUTCOME_CHECK_NOT_THIS_REPO NOT_BUILT_UNDECLARED NOT_CLICKED_THROUGH ASKED_FOR_UNDECLARED ASKED_FOR_NOT_HER_WORDS ASKED_FOR_UNREAD BUYER_READ_MISSING BUYER_READ_UNREAD SELF_REVIEW_MISSING JOURNEYS_UNDECLARED"
+LAND_BODY_CODES="REVIEW_CLASS_UNDECLARED REVIEW_PASS_MISSING REVIEW_REQUIRED STALE_PASS LAUNCH_PASS_MISSING MUTATION_PROOF_MISSING PATCH_OR_REBUILD_MISSING FORMS_UNDECLARED OUTCOME_UNDECLARED OUTCOME_CHECK_NOT_READ_ONLY OUTCOME_CHECK_NOT_THIS_REPO NOT_BUILT_UNDECLARED NOT_BUILT_REASON_MISSING NOT_CLICKED_THROUGH ASKED_FOR_UNDECLARED ASKED_FOR_NOT_HER_WORDS ASKED_FOR_UNREAD BUYER_READ_MISSING BUYER_READ_UNREAD SELF_REVIEW_MISSING JOURNEYS_UNDECLARED"
 LAND_STATE_CODES="LAND_SURFACES_UNREAD STACKED_PR"
 # STOP OR WARN (her words 22 Dec 2026: "u need to do a hostile review of the landing function and take out all of the
 # stupidity"; rules meaning-not-phrasing and no-petty-tests). Of LAND_BODY_CODES only these STOP, because each is a real
@@ -2192,6 +2192,21 @@ gate_not_built() { # $1 PR  $2 PR body + owner comments -> rc 0 stdout the secti
   echo "PR #$1 has no '## Not built' section saying what was cut: list each item from the plan or brief that is not built (or 'Nothing cut.'); land prints it word for word and the coordinator quotes it to her."
   return 1
 }
+# EVERY LEFTOVER SAYS WHY (her yes 24 Dec 2026: "yes add the two checks and i like the make permanent recommendation"):
+# owner decision, needs a person or outside thing, or next (a task sheet and step). job-steps reads it (meaning, the shared
+# free reader). A warning that names each item, never a stop; a reader that did not answer is "couldn't check".
+leftover_reasons() { # $1 PR  $2 the "## Not built" section -> adds to BODY_WARNINGS or BODY_NOTES; always rc 0
+  local rows n kind sheet step why text missing="" bad=0 unread=0
+  rows="$(printf '%s\n' "$2" | "${LAND_DIR:-$HOME/bin}/job-steps" leftovers 2>/dev/null)" || { body_note "not-built reasons: couldn't check (job-steps did not run)"; return 0; }
+  while IFS=$'\t' read -r n kind sheet step why text; do
+    [ -n "$n" ] || continue
+    if [ "$kind" = unread ]; then unread=$((unread + 1))
+    elif [ "$why" != - ]; then bad=$((bad + 1)); missing="$missing [$n] \"$(cut -c1-90 <<<"$text")\" ($why);"
+    fi
+  done <<<"$rows"
+  [ "$bad" -eq 0 ] || body_warn NOT_BUILT_REASON_MISSING "PR #$1: $bad Not built item(s) do not say why they were left out:$missing end each with 'owner: <her words or the ruling>', 'person: <who, why no free way round it>' or 'next: <task sheet> <step>'."
+  [ "$unread" -eq 0 ] || body_note "not-built reasons: couldn't check $unread item(s) (the reader gave no answer), so whether they say why is unknown"
+}
 # SELF-REVIEW ON EVERY LIVE CHANGE (lessons-adopt, 5 Dec 2026; CLAUDE.md §3 "The PR body carries ## Self-review"): a PR
 # whose diff changes live behaviour (live_files) carries a '## Self-review' section with at least one real line (the
 # command run and what it printed), never only the template's <placeholders> or its <!-- notes -->. Docs-only and test-only PRs are asked nothing.
@@ -2291,7 +2306,7 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
   base="$(git merge-base origin/main "$2" 2>/dev/null || echo origin/main)"
   post_land_dues "$1" "$2" "$3" "${bypass:+owner bypass}" "$text" "$base"
   out="$(gate_not_built "$1" "$text")"; rc=$?
-  if [ "$rc" -eq 0 ]; then NOT_BUILT="$out"
+  if [ "$rc" -eq 0 ]; then NOT_BUILT="$out"; leftover_reasons "$1" "$out"
   elif [ -n "$bypass" ]; then NOT_BUILT="UNDECLARED (owner bypass)"
   else body_add NOT_BUILT_UNDECLARED "$out"; fi
   # ASKED FOR → DONE and BUYER READ (her yes 6 Dec 2026, after 5 of 5 buyer reads said a WKYS Blueprint was not worth

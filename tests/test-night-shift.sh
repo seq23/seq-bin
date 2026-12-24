@@ -308,6 +308,34 @@ check "with the backlog line on stdin" has "$W/node.in" '"section": "night_shift
 rm -f "$W/node.log"; real; rc=$?
 check "no passcode in the vault is not sent, and says so" eq "$rc:$(test -e "$W/node.log" && echo ran):$(grep -c 'no BOSS_PASSCODE' "$W/rep.out")" "1::1"
 
+# ---- never finished over an open step (her yes 24 Dec 2026)
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j OPEN "$APPROVED" "$S1"
+python3 "$NS" run --config-dir "$W/cfgdir-b" --job j > /dev/null 2>&1
+check "a sheet land left OPEN is still worked" has "$W/calls.log" "j s1 cfg="
+check "…and reads finished again once its last step is marked done" has <(head -1 "$W/tasks/j.md") "STATUS: PASS - 2026-12-22 (every step closed "
+reset; export NIGHT_SHIFT_NOW="$DAY"
+printf 'STATUS: OPEN t/r#1 sha 2026-12-22 — 1 open: p5 (waits on Scooter); would be PASS\n- [todo] p5 | waits: outside:Scooter | dress rehearsal\n' > "$W/tasks/miles.md"
+printf 'STATUS: OPEN t/r#2 sha 2026-12-22 — 1 open: p1 (todo); would be PASS\n- [done] p1 | waits: none | built by hand\n' > "$W/tasks/byhand.md"
+mkdir -p "$W/booth"; printf '# Booth panel\n## Phase 2: the second round\n- text\n' > "$W/booth/panel-phase2.md"
+printf '# Plan\n## Phase 2\n' > "$W/booth/plan-listed.md"
+printf 'STATUS: building - 2026-12-22\nPlan: booth/plan-listed.md\n- [todo] p2 | waits: none | phase 2\n' > "$W/tasks/listed.md"
+python3 "$NS" report > "$W/rep.out" 2>&1
+rep="$W/home/2026-12-22.md"
+check "the report names the panel file whose second round is on no sheet" has "$rep" "booth/panel-phase2.md: ## Phase 2: the second round"
+check "…and not the plan file a sheet with steps names" hasnt "$rep" "plan-listed.md"
+check "…in her morning section too" has "$W/morning/night_shift.json" "panel-phase2.md"
+check "a step waiting on a person keeps the job OPEN" has <(head -1 "$W/tasks/miles.md") "STATUS: OPEN t/r#1"
+check "…and is not counted as failed" has "$rep" "0 failed and parked"
+check "an OPEN sheet whose steps were closed by hand is settled by the report" has <(head -1 "$W/tasks/byhand.md") "STATUS: PASS t/r#2 sha 2026-12-22 (every step closed "
+export NIGHT_SHIFT_NOW="2026-12-23T14:00:00"
+python3 - "$W/home/phases-named.json" <<'PY'
+import json, sys
+d = {k: "2000-01-01" for k in json.load(open(sys.argv[1]))}
+json.dump(d, open(sys.argv[1], "w"))
+PY
+python3 "$NS" report > "$W/rep.out" 2>&1
+check "named once: the next morning does not name it again" has "$W/home/2026-12-23.md" "- nothing new"
+
 if [ "$fails" -gt 0 ]; then echo "FAIL: $fails failed, $passes passed"; exit 1; fi
 if [ "$passes" -lt 105 ]; then echo "FAIL: only $passes checks ran (expected 105+): a run that checks nothing is not a pass"; exit 1; fi
 echo "PASS: $passes checks"

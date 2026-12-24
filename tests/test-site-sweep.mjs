@@ -293,12 +293,14 @@ test('not faults: a Cloudflare email link, a go link that leaves the site, a cer
   const f = faked({
     'https://s.test/': [200, '<title>t</title><link rel="canonical" href="https://s.test/"><a href="/cdn-cgi/l/email-protection">mail</a><a href="/go">app</a><a href="/old">old</a><a href="https://far.test/x">far</a>'],
     'https://s.test/go': [302, '', { location: 'https://store.test/app' }],
-    'https://store.test/app': [200, 'store'],
+    'https://store.test/app': [301, '', { location: 'https://store.test/app/us' }],
+    'https://store.test/app/us': [200, 'store'],
     'https://s.test/old': [301, '', { location: 'https://s.test/' }],
   });
   const r = await sweepSite({ id: 's', url: 'https://s.test/', repo: 'x' }, { rps: 500, fetch: async (u, o) => { if (String(u) === 'https://far.test/x') throw chain; return f.fetch(u, o); } });
   assert.ok(!has(r, 'BROKEN_INTERNAL_LINK'), 'the cdn-cgi path is Cloudflare\'s');
   assert.ok(!has(r, 'LINK_REDIRECTS', '/go'), 'a go link is by design');
+  assert.ok(!has(r, 'REDIRECT_CHAIN', '/go'), 'the hops after it leaves are the store\'s, not ours');
   assert.ok(has(r, 'LINK_REDIRECTS', '/old'), 'an old address on the site is still named');
   assert.ok(!has(r, 'BROKEN_OUTBOUND_LINK'), 'browsers complete the chain');
   assert.equal(r.links.unverified, 1);

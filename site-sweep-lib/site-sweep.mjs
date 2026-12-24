@@ -306,9 +306,10 @@ export async function sweepSite(site, optsIn = {}) {
     const from = internal.get(l);
     if (r.error) add('BROKEN_INTERNAL_LINK', 'error', l, r.error, from);
     else if (r.status >= 400) add('BROKEN_INTERNAL_LINK', 'error', l, `answered ${r.status}`, from);
-    else if (r.chain.length >= 2) add('REDIRECT_CHAIN', 'warn', l, `${r.chain.length} redirects to ${r.final}`, from);
-    // one hop off the site is a go or share link doing its job; one that stays on it is an old address
-    else if (r.chain.length === 1) { if (isOurs(r.final)) add('LINK_REDIRECTS', 'info', l, `redirects ${r.chain[0].status} to ${r.final}`, from); }
+    // a chain is ours to fix only when two of its hops are on this site: a go or share link that
+    // leaves it (the store or Facebook then redirects again) is doing its job
+    else if (r.chain.filter((c) => isOurs(c.url)).length >= 2) add('REDIRECT_CHAIN', 'warn', l, `${r.chain.length} redirects to ${r.final}`, from);
+    else if (r.chain.length) { if (isOurs(r.final)) add('LINK_REDIRECTS', 'info', l, `redirects ${r.chain[0].status} to ${r.final}`, from); }
     else if (wholeSitemap && uniq.length && /html/i.test(r.type) && !new URL(l).search && bareHost(new URL(l).host) === bareHost(host) && !inSitemap.has(canon(l))) {
       // a live, indexable page (its own canonical) that the sitemap leaves out
       const a = analysePage(r, l);

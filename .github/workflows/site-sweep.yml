@@ -60,3 +60,4 @@ jobs:
         with:
           name: site-sweep
           path: sweep-out
+          retention-days: 5

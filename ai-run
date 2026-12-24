@@ -139,6 +139,8 @@
 #   AI_RUN_LIVE=<file>     with AI_RUN_CREDIT_NOW: the credit run's event stream, the key's value replaced, is
 #                          appended to <file> line by line as Claude prints it (talk shows the reply from it).
 #   AI_RUN_LOG             usage log (default ~/Library/Logs/ai-run.log).
+#   AI_RUN_LANE_FILE=<f>   the same log rows of THIS run, also appended to <f> (night-repair reads which lane answered).
+#                          Unset here, so a run started inside this one never writes into it.
 #   AI_RUN_MCP=none        Claude starts with NO connectors or MCP servers (a checker that only reads a diff or a
 #                          command's output needs none; each one loaded is start-up tokens paid on every run).
 #   AI_RUN_BARE=1          Claude answers from its prompt alone: NO tools (no shell, no file reads), no connectors
@@ -306,7 +308,8 @@ if [ "${1:-}" = --signin-child ]; then
   exit 0
 fi
 # West Peek's seat token from the caller's environment is taken out of it here, so no other lane's process ever sees it.
-_airun_wp_tok="${WP_CLAUDE_CODE_OAUTH_TOKEN:-}"; export -n _airun_wp_tok; unset WP_CLAUDE_CODE_OAUTH_TOKEN
+_airun_wp_tok="${WP_CLAUDE_CODE_OAUTH_TOKEN:-}"; export -n _airun_wp_tok
+unset WP_CLAUDE_CODE_OAUTH_TOKEN
 
 usage() {
   echo 'usage: ai-run --kind 1-5|--role worker|brain [--cwd DIR] [--network] [--routine] [--overnight-build] [--out FILE] -- "<prompt>"   (or the prompt on stdin); --print-chain prints the lanes and runs nothing' >&2
@@ -1074,11 +1077,9 @@ lane_claude() { # lane_claude [wp]: her Claude seat, or with `wp` West Peek's se
   LOG_EXTRA="seat=$SEAT"
   if [ -n "$SIGNIN" ]; then
     trap forward TERM INT HUP
-    # A subshell that becomes claude, so the other seats' names are gone from ITS environment only (her lane runs later).
-    printf '%s' "$ask" | (
-      [ -z "$seat_arg" ] || unset ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN
-      CLAUDE_CODE_OAUTH_TOKEN="$SIGNIN" exec "${CMD[@]}"
-    ) >> "$DEST" 2>&1 &
+    # West Peek's claude never gets her seat's names: `env` drops them for that one process (her lane runs later).
+    [ -z "$seat_arg" ] || CMD=(env -u ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_AUTH_TOKEN "${CMD[@]}")
+    printf '%s' "$ask" | CLAUDE_CODE_OAUTH_TOKEN="$SIGNIN" "${CMD[@]}" >> "$DEST" 2>&1 &
     CHILD=$!; SIGNIN=""; wait_child
     trap - TERM INT HUP
     END_BYTES="$(size_of "$DEST")"

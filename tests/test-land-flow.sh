@@ -682,6 +682,14 @@ OUT="$(cd "$W/approvalprep" && PATH="$W/clock:$BIN:$PATH" LAND_SURFACES="$HERE/.
 check "two rate-limited reads, 8 s each, under a 12 s bound: exit 75, could not verify (rate limit), nothing merged" eval '[ "$RC" -eq 75 ] && has "could not verify (rate limit)" && ! merge_called'
 check "…one wait in the whole land, not one per read" [ "$(grep -c "allowance is spent; waiting" <<<"$OUT")" -eq 1 ]
 
+echo "=== 10d2. LAND_MERGE=merge keeps the PR's commits, for a PR another open PR is built on; the default stays a squash ==="
+fixture approvalprep; run_land approvalprep
+check "by default the merge is a squash" eval '[ "$RC" -eq 0 ] && grep "^pr merge" "$FAKE/calls" | grep -q -- "--squash" && ! grep "^pr merge" "$FAKE/calls" | grep -q -- "--merge"'
+fixture approvalprep; export LAND_MERGE=merge; run_land approvalprep; unset LAND_MERGE
+check "LAND_MERGE=merge: a merge commit, still pinned to the verified head" eval '[ "$RC" -eq 0 ] && grep "^pr merge" "$FAKE/calls" | grep -q -- "--merge --match-head-commit $HEADSHA" && ! grep "^pr merge" "$FAKE/calls" | grep -q -- "--squash"'
+fixture approvalprep; export LAND_MERGE=rebase; run_land approvalprep; unset LAND_MERGE
+check "any other value stays a squash" eval '[ "$RC" -eq 0 ] && grep "^pr merge" "$FAKE/calls" | grep -q -- "--squash"'
+
 echo "=== 10e. a merge race (another PR merged a second earlier, boss-os#518) is tried again, verified each time ==="
 merges() { grep -c '^pr merge' "$FAKE/calls"; }
 fixture approvalprep; echo race-once > "$FAKE/merge"

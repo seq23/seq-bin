@@ -24,6 +24,7 @@ The Products & Quality page is built from this table by `~/bin/products-quality.
 | Buyer read at merge | a PR to a repo that sells carries a fresh buyer read (14 days) | code | merge | yes | ~/bin/quality-gates.mjs::BUYER_READ_MISSING |
 | Outcome and Not built | what the change should produce live, and what was cut | code | merge | no | ~/bin/land::NOT_BUILT_UNDECLARED |
 | Clicked through | a changed screen was clicked in a real browser | code | merge | no | ~/bin/land::NOT_CLICKED_THROUGH |
+| Finished means finished | every left-out item says why; a job with an open step or phase is never marked finished | code | merge and after | no | ~/bin/job-steps::def status_line |
 | post-land-check | it works live the next day | code | after merge | no | ~/bin/post-land-check::. |
 | The paid-report product structure checks | each Blueprint: sections, wording, sources cited | in that product's own repo (its code; not checkable from this grid) | every change | no | - |
 | The paid-report product BUYER READ | "worth its price?" on the rendered PDF | in that product's own repo (its code; not checkable from this grid) | each test batch | yes | - |
@@ -70,6 +71,8 @@ Old skills archived (not deleted) at `~/.claude/skills-archive/2026-11-19/`. Sep
 
 ## 3. Launch-ready (before anything NEW goes public)
 Nothing new posts, deploys, submits or sends until its launch record passes. Posters, deployers and senders check that record.
+
+**Finished means every phase** (parts and rounds too): each one built and walked end to end as each kind of user. List them all as task-sheet steps from the start. "Waiting on someone" counts only when there is no free way round it.
 
 **Social channel** (Instagram, Facebook, TikTok, Pinterest, X, LinkedIn, Threads, Bluesky)
 - Profile picture and banner at each platform's exact size, from the brand's logo files.

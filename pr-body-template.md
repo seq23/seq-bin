@@ -51,9 +51,9 @@ Buyer read: <yes|no> — <YYYY-MM-DD> — <why, as the buyer>   (or: Buyer read:
 | <the fix> | <what you undid or broke> | <the test that went red> |
 Mutation proof: none — <why there is no behaviour to break, 6+ words>
 
-<!-- land:NOT_BUILT_UNDECLARED — never delete. Each item from the plan or brief this PR does not build, word for word; or the two words Nothing cut. -->
+<!-- land:NOT_BUILT_UNDECLARED,NOT_BUILT_REASON_MISSING — never delete. Each item from the plan or brief this PR does not build, word for word, each with ONE reason; or the two words Nothing cut. A next item becomes a todo step on the task sheet and the job stays open until it is done. -->
 ## Not built
-<each item not built, word for word; or: Nothing cut.>
+<- item, word for word — owner: her words or the ruling / person: who, and why there is no free way round it / next: sheet-slug step-id; or: Nothing cut.>
 
 ## Reviewer lines
 <!-- The lines under this heading are never written by the builder: delete the heading and them from the body. A fresh reviewer posts them as a PR comment from the repo's owner account, naming the head it looked at. `Owner override:` is written only by `land --owner`, on her words. -->

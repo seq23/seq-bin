@@ -125,6 +125,8 @@ case "$(cat "$F/land-mode" 2>/dev/null || echo ok)" in
   nomerge) echo "1/5  verifying"; exit 0 ;;
   outcome) echo "task=${LAND_TASK:-}" > "$F/land-task"; printf '\n--- NOT BUILT (PR #%s, word for word) ---\n- the job-target lever (G1)\n- G19, the sales reader\n--- END NOT BUILT ---\n' "$1"
            echo "     OUTCOME-CHECK DUE t/fixture#$1 bbb — task:${LAND_TASK:-} by:2026-11-25 expect:>=3 — outcome: x — check: y"; echo "     OUTCOME: check due 2026-11-25 — Noelle acts on her decisions"; : > "$F/merged"; exit 0 ;;
+  nextcut) printf '\n--- NOT BUILT (PR #%s, word for word) ---\n- the second round — next: phased round2\n- the lever — owner: her ruling\n--- END NOT BUILT ---\n' "$1"; : > "$F/merged"; exit 0 ;;
+  unreadcut) printf '\n--- NOT BUILT (PR #%s, word for word) ---\n- the second round\n--- END NOT BUILT ---\n' "$1"; : > "$F/merged"; exit 0 ;;
   remerged) echo "1/5  PR #$1 is already MERGED as abc1234 — verifying main and the deploy for it, nothing to merge"; : > "$F/merged"; exit 0 ;;
   nonecut) printf '\n--- NOT BUILT (PR #%s, word for word) ---\nNothing cut.\n--- END NOT BUILT ---\n' "$1"; : > "$F/merged"; exit 0 ;;
   red) echo "4/5  e2e"; printf '\033[31mSTOPPED: NAMED STOP [E2E_RED_AFTER_LARGE_CHANGE] e2e run 9 ended failure\033[0m\n'; exit 1 ;;
@@ -682,6 +684,30 @@ la 7 --task mackill; lockgone
 check "…run again: takes the place back and lands once" \
   eval 'line1 "$T/done/mackill.md" | grep -q "^STATUS: PASS" && [ "$(( $(lands) - before ))" -eq 1 ]'
 unset LAND_AFTER_MAC_RETRY_SECS
+
+echo "=== never finished over an open step (her yes 24 Dec 2026) ==="
+# The reader is down in these cases: nothing here reaches a model, and "couldn't check" is never a PASS.
+printf '#!/bin/bash\nexit 1\n' > "$W/no-reader"; chmod +x "$W/no-reader"
+export POST_LAND_FREE_READ="$W/no-reader" LAND_LEFTOVERS_CACHE="$W/leftovers-cache"
+# The real Miles shape: phases 1-4 done, 5 waiting on a person, 6 on her.
+reset; printf 'STATUS: review t/fixture#50 x 2026-12-24\nGoal: miles\n- [done] p4 | waits: none | phase 4\n- [todo] p5 | waits: outside:Scooter dress rehearsal | phase 5\n- [todo] p6 | waits: her | phase 6\n' > "$T/miles.md"
+la 50 --task miles; lockgone
+check "phases 5 and 6 open: line 1 reads OPEN naming both, not PASS, and the sheet is not moved to done/" \
+  eval 'line1 "$T/miles.md" | grep -q "^STATUS: OPEN t/fixture#50 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb .*2 open: p5 .*p6 .*would be PASS" && [ ! -e "$T/done/miles.md" ]'
+check "…the log says the job is still open" grep -q 'LANDED bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, job still OPEN' "$T/logs/miles-50.log"
+reset; echo nextcut > "$FAKE/land-mode"; printf 'STATUS: review t/fixture#51 x 2026-12-24\nGoal: g\n- [done] round1 | waits: none | round 1\n' > "$T/phased.md"
+la 51 --task phased; lockgone
+check "a Not built item marked next becomes a todo step and keeps the job open; the owner-refused one does not" \
+  eval 'grep -q "^- \[todo\] round2 | waits: none | .*the second round" "$T/phased.md" && line1 "$T/phased.md" | grep -q "^STATUS: OPEN t/fixture#51 .*1 open: round2" && ! grep -q "^- \[todo\].*the lever" "$T/phased.md" && [ ! -e "$T/done/phased.md" ]'
+reset; echo unreadcut > "$FAKE/land-mode"; printf 'STATUS: review t/fixture#52 x 2026-12-24\nGoal: g\n' > "$T/unread.md"
+la 52 --task unread; lockgone
+check "the reader down: the land still lands, the job reads OPEN (couldn't check), never PASS" \
+  eval '[ -f "$FAKE/merged" ] && line1 "$T/unread.md" | grep -q "^STATUS: OPEN t/fixture#52 " && grep -q "^- \[todo\] nb-fixture-52-check | waits: outside:reader " "$T/unread.md"'
+reset; printf 'STATUS: review t/fixture#53 x 2026-12-24\nGoal: g\n- [done] p1 | waits: none | phase 1\n- [parked] p2 | waits: none | dropped\n- [doing] land | waits: none | merge when green\n' > "$T/closed.md"
+la 53 --task closed; lockgone
+check "every step done or dropped (and the unticked 'land' step, done by the landing) and Nothing cut: PASS, moved to done/" \
+  eval 'line1 "$T/done/closed.md" | grep -q "^STATUS: PASS t/fixture#53 " && [ ! -e "$T/closed.md" ]'
+unset POST_LAND_FREE_READ LAND_LEFTOVERS_CACHE
 
 echo
 echo "land-after: $pass passed, $failn failed"

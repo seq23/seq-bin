@@ -246,6 +246,10 @@ check "…the Notices line: '<repo> #<pr> <outcome>: working — <seen>', one se
 check "…no banner on a PASS" [ ! -f "$W/store/banners" ]
 check "…the check's raw output went to the local log only" grep -q '^4$' "$W/log"
 check "replay: a second run tonight posts no second comment and no second Notices line" eval '[ "$(orun)" = 0 ] && [ "$(calls)" = 1 ] && [ "$(notices)" = 1 ] && [ "$(comments)" = 1 ]'
+# 24 Dec 2026: a live PASS does not finish a job whose sheet still lists an open step (Miles phases 5 and 6).
+reset; osheet; printf -- '- [todo] p5 | waits: none | build phase 5 | proof: walk it\n' >> "$POST_LAND_TASKS/job5.md"; due_list "$(oline "$FOUR")"
+export VERDICT_5="Outcome check (live): PASS — saw 4 of 4 decisions acted on. all from today"; orun >/dev/null
+check "a live PASS over an open step: the sheet reads OPEN naming it, and is not moved to done/" eval 'head -1 "$POST_LAND_TASKS/job5.md" | grep -q "^STATUS: OPEN o/app#5 .*1 open: p5" && [ ! -e "$POST_LAND_TASKS/done/job5.md" ]'
 
 reset; osheet; due_list "$(oline "$FOUR" 'count:>=3')"
 check "declared live count passes without a model" eval '[ "$(orun)" = 0 ] && [ "$(calls)" = 0 ] && grep -q "^- OUTCOME-CHECK DONE" "$W/post-land-checks.md"'

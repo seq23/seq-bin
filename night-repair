@@ -164,8 +164,12 @@ def partner_brief(data):
         raise ValueError
     for key in fields:
         value = data[key]
-        if not isinstance(value, str) or not value.strip() or len(value) > 240 or clean(value) != value.strip():
+        # A long field is cut to 600 characters at a word, never refused (23 Dec 2026: one 240+ field threw away a whole
+        # batch of confirmed repairs). Addresses, keys, links and card ids still refuse the row.
+        if not isinstance(value, str) or not value.strip() or clean(value) != value.strip():
             raise ValueError
+        if len(value) > 600:
+            data = {**data, key: value[:600].rsplit(" ", 1)[0].rstrip(",;:") + " ..."}
         if EMAIL.search(value) or re.search(r"https?://|\b(?:wc|subrun|eml)_[\w-]+", value, re.I):
             raise ValueError
     if not re.fullmatch(r"(?:src|scripts|tests)/[\w./-]+", data["component"]) or ".." in data["component"].split("/"):
@@ -181,7 +185,17 @@ def enqueue_partner(path):
             rows = json.load(f)
         if not isinstance(rows, list) or not rows:
             raise ValueError
-        briefs = [partner_brief(row) for row in rows]
+        # One bad row is named and skipped; the good rows still queue (no all-or-nothing batch).
+        briefs, bad = [], 0
+        for row in rows:
+            try:
+                briefs.append(partner_brief(row))
+            except ValueError:
+                bad += 1
+        if bad:
+            print("NAMED STOP [PARTNER_ROW_REFUSED] %d of %d repair(s) held a link, address, key or card id, or missed a field; the rest are queued" % (bad, len(rows)))
+        if not briefs:
+            raise ValueError
         os.makedirs(PARTNER_QUEUE, mode=0o700, exist_ok=True)
         for brief in briefs:
             key = hashlib.sha256(brief.encode()).hexdigest()[:24]

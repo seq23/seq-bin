@@ -46,6 +46,12 @@ const text = readFileSync(file, "utf8");
 const firstLine = text.split("\n").find((l) => l.trim()) ?? "report";
 const subject = (process.argv[3] && process.argv[3].trim()) || `Partner tail: ${firstLine.trim().slice(0, 120)}`;
 
+// A stuck report (subject starts 🔴) gets a red banner on top (her ruling 24 Dec 2026: "i should have seen red urgency").
+const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const stuck = subject.startsWith("🔴");
+const html = stuck
+  ? `<div style="background:#c62828;color:#fff;padding:14px 16px;font:600 16px/1.4 -apple-system,Segoe UI,sans-serif;border-radius:6px">🔴 STUCK — the partner tail could not fix this. ${esc(subject.replace(/^🔴 STUCK — NEEDS YOU: Partner tail: /, ""))}</div><pre style="white-space:pre-wrap;font:14px/1.5 -apple-system,Segoe UI,sans-serif">${esc(text)}</pre>`
+  : "";
 const ctl = new AbortController();
 const timer = setTimeout(() => ctl.abort(), 15_000);
 let res, body;
@@ -53,7 +59,7 @@ try {
   res = await fetch(ENDPOINT, {
     method: "POST",
     headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-    body: JSON.stringify({ from: FROM, to: [TO], subject, text }),
+    body: JSON.stringify({ from: FROM, to: [TO], subject, text, ...(html ? { html } : {}) }),
     signal: ctl.signal,
   });
   body = await res.json().catch(() => ({}));

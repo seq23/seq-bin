@@ -375,7 +375,10 @@ still_ready() { # after a race ($1 words it): rc 0 when PR $PR is still green, a
 merge_pr() { # merges PR $PR, pinned to $HEAD: returns when it is MERGED, dies (1) or says could-not-verify (75) otherwise
   local MERGE_TRY MERGE_OUT MERGE_RC MSTATE
 MERGE_TRY=1
-until MERGE_OUT="$(gh pr merge "$PR" --squash --match-head-commit "$HEAD" 2>&1)"; MERGE_RC=$?; [ "$MERGE_RC" -eq 0 ]; do
+# LAND_MERGE=merge keeps the PR's own commits (23 Dec 2026): when another open PR is built on top of this one, a
+# squash makes the two conflict and that PR must be pushed and tested again. Anything but "merge" stays a squash.
+local MERGE_HOW=--squash; [ "${LAND_MERGE:-}" != merge ] || MERGE_HOW=--merge
+until MERGE_OUT="$(gh pr merge "$PR" "$MERGE_HOW" --match-head-commit "$HEAD" 2>&1)"; MERGE_RC=$?; [ "$MERGE_RC" -eq 0 ]; do
   rate_wait "$MERGE_OUT" && continue
   grep -qi 'Base branch was modified' <<<"$MERGE_OUT" && [ "$MERGE_TRY" -lt 3 ] || break
   echo "     main moved under the merge (another PR landed): verifying PR #$PR again, then try $((MERGE_TRY + 1)) of 3 in $((MERGE_TRY * ${LAND_RACE_SECS:-5}))s"

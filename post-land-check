@@ -598,7 +598,6 @@ served by the site, so never curl it on the live host (a single-page app answers
 content is drawn by script holds none of its words in the HTML, so count the API reply it reads, not the page; and a
 page behind a sign-in answers 401 or 302 by design, so expect that status, never 200.
 EOF
-EOF
 }
 infer_source() { # $1 the PR as text (with diff) $2 task sheet text
   printf -- '--- the PR ---\n%s\n--- its task sheet ---\n%s\n' "$1" "${2:-(none)}"

@@ -20,8 +20,9 @@ count() { grep -c -- "$2" "$1" 2>/dev/null || true; }
 
 export NIGHT_SHIFT_HOME="$W/home" NIGHT_SHIFT_TASKS="$W/tasks" NIGHT_SHIFT_MORNING="$W/morning" NIGHT_SHIFT_CONFIG="$W/cfg.json"
 export NIGHT_SHIFT_TZ="America/Chicago" NIGHT_SHIFT_CLAUDE="$W/bin/claude" NIGHT_SHIFT_SPAWN_LOG="$W/spawn.log" NIGHT_SHIFT_NO_CAFFEINATE=1
+export WHATS_BROKEN_DIR="$W/wb" BOSS_MORNING_STORE=off
 export NIGHT_SHIFT_SCRIPT="$NS" NS CLAUDE_CONFIG_DIR="$W/cfgdir-a" ANTHROPIC_API_KEY="sk-test-never-used" W
-unset NIGHT_SHIFT_NOW NIGHT_SHIFT_CHILD NIGHT_SHIFT_QUIET_SECONDS
+unset NIGHT_SHIFT_NOW NIGHT_SHIFT_CHILD NIGHT_SHIFT_QUIET_SECONDS NIGHT_SHIFT_PUSH
 NIGHT="2026-12-22T23:00:00"; DAY="2026-12-22T14:00:00"; APPROVED="2026-12-22T16:00:00"
 mkdir -p "$W/bin" "$W/beh" "$W/scratch"
 # The fake session: reads the prompt on stdin, finds its STEP, then behaves as told by $W/beh/<job>-<step>.
@@ -44,9 +45,12 @@ esac
 FAKE
 chmod +x "$W/bin/claude"
 
-reset() { rm -rf "${W:?}/home" "$W/tasks" "$W/morning" "$W/beh" "$W/calls.log" "$W/spawn.log" "$W/scratch"; mkdir -p "$W/tasks" "$W/beh" "$W/scratch"; echo '{}' > "$W/cfg.json"; unset NIGHT_SHIFT_NOW; }
+reset() { rm -rf "${W:?}/home" "$W/tasks" "$W/morning" "$W/beh" "$W/calls.log" "$W/spawn.log" "$W/scratch" "$W/wb"; mkdir -p "$W/tasks" "$W/beh" "$W/scratch"; echo '{}' > "$W/cfg.json"; unset NIGHT_SHIFT_NOW; }
 # sheet <job> <STATUS word> <approved> <step lines...>
 sheet() { local job="$1" st="$2" ap="$3"; shift 3; { echo "STATUS: $st - 2026-12-22"; echo "Goal: test plan"; echo "Dir: $W/scratch"; [ -z "$ap" ] || echo "Approved: $ap"; printf '%s\n' "$@"; } > "$W/tasks/$job.md"; }
+# sec <python test on the section d>; listed [alarm line] = a complete 06:25 list for the 22nd
+sec() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert $1, d" "$W/morning/night_shift.json"; }
+listed() { mkdir -p "$W/wb"; { echo "### list"; [ -z "${1:-}" ] || echo "$1"; echo "- _Night: 1 open checked_"; } > "$W/wb/list-2026-12-22.md"; }
 hook() { printf '%s' "$1" | python3 "$NS" hook; }
 NEEDS='{"stop_hook_active":false,"last_assistant_message":"done for now\n\n🔴 NEEDS YOU: upgrade Cloudflare","transcript_path":"'"$W"'/cfgdir-b/projects/p/s.jsonl","session_id":"s1"}'
 NEEDS_ACTIVE="${NEEDS/\"stop_hook_active\":false/\"stop_hook_active\":true}"
@@ -258,9 +262,52 @@ check "install --all leaves other dirs alone" test ! -e "$HOME_FAKE/other/settin
 
 # ---- the report command is idempotent and a night with no shift writes nothing to her email
 reset; export NIGHT_SHIFT_NOW="$DAY"; sheet j building "$APPROVED" "$S1"
-python3 "$NS" report > "$W/rep.out" 2>&1; check "report with no shift: no morning section" test ! -e "$W/morning/night_shift.json"
+listed; python3 "$NS" report > "$W/rep.out" 2>&1
+check "report with no shift and nothing stuck: an empty section, so nothing stale rides along" sec 'd["lines"]==[]'
 check "report with no shift still writes the file, honestly empty" has "$W/home/2026-12-22.md" "0 done with proof"
 
+# ---- the repair backlog alarm in her morning email: whats-broken's own line, never "nothing stuck" when it was not counted
+ALARM="🔴 STUCK — NEEDS YOU: 7 repair note(s) open; 2 live failure(s) older than 24 h, the oldest repo#9 (11 Dec 2026)."
+listed "$ALARM"; python3 "$NS" report > "$W/rep.out" 2>&1
+check "the backlog line is in the section, word for word, on a night with no shift" sec "d['lines']==['$ALARM'] and 'backlog' in d['title']"
+rm -f "$W/wb/list-2026-12-22.md"; python3 "$NS" report > "$W/rep.out" 2>&1
+check "a missing list says not counted" sec 'len(d["lines"])==1 and "not counted" in d["lines"][0] and "is missing" in d["lines"][0]'
+printf "### What's broken\n- half a line\n" > "$W/wb/list-2026-12-22.md"; python3 "$NS" report > "$W/rep.out" 2>&1
+check "a list cut short says not counted" sec 'len(d["lines"])==1 and "cut short" in d["lines"][0]'
+printf "### What's broken\n- **NOT READ** — no night pass\n" > "$W/wb/list-2026-12-22.md"; python3 "$NS" report > "$W/rep.out" 2>&1
+check "a NOT READ list with no alarm was still counted" sec 'd["lines"]==[]'
+rm -f "$W/wb/list-2026-12-22.md"; NIGHT_SHIFT_NOW="2026-12-22T06:00:00" python3 "$NS" report > "$W/rep.out" 2>&1
+check "before 06:30 a list not yet written is not an alarm" sec 'd["lines"]==[]'
+
+# ---- the section reaches Boss OS, which the 06:40 email is built from
+printf '#!/bin/bash\ncat > "%s/push.json"\n' "$W" > "$W/bin/push"; printf '#!/bin/bash\ncat >/dev/null; echo "POST /morning/sections 500" >&2; exit 1\n' > "$W/bin/push-fail"
+chmod +x "$W/bin/push" "$W/bin/push-fail"
+listed "$ALARM"; NIGHT_SHIFT_PUSH="$W/bin/push" python3 "$NS" report > "$W/rep.out" 2>&1; rc=$?
+check "a sent section exits 0" eq "$rc" 0
+check "and the job log says it was sent" has "$W/rep.out" "MORNING_SENT 1 line(s) for the morning email"
+check "the section is sent as a replace of night_shift" python3 -c "
+import json; d=json.load(open('$W/push.json')); assert d['mode']=='replace' and d['section']=='night_shift' and d['body']['lines']==['$ALARM']"
+NIGHT_SHIFT_PUSH="$W/bin/push-fail" python3 "$NS" report > "$W/rep.out" 2>&1; rc=$?
+check "a section that was not sent exits non-zero" eq "$rc" 1
+check "and never says it was sent" eq "$(grep -c MORNING_SENT "$W/rep.out")" 0
+check "and says why" has "$W/rep.out" "NAMED STOP [MORNING_NOT_SENT] the morning email will not carry this section: POST /morning/sections 500"
+
+# the real command (no scratch morning dir): vault:run in ~/GitHub/boss-os, and no passcode is a failure, not a quiet skip
+mkdir -p "$W/realhome/GitHub/boss-os" "$W/fakenpm"
+cat > "$W/fakenpm/npm" <<'FAKE'
+#!/bin/bash
+printf '%s %s\n' "$PWD" "$1 $2 $3 $4" >> "$W/npm.log"
+shift 4; [ -z "${FAKE_PASSCODE:-}" ] || export BOSS_PASSCODE="$FAKE_PASSCODE"; exec "$@"
+FAKE
+printf '#!/bin/bash\necho "$@" > "$W/node.log"; cat > "$W/node.in"\n' > "$W/fakenpm/node"; chmod +x "$W/fakenpm/npm" "$W/fakenpm/node"
+real() { env -u NIGHT_SHIFT_MORNING -u BOSS_PASSCODE HOME="$W/realhome" PATH="$W/fakenpm:$PATH" "$@" python3 "$NS" report > "$W/rep.out" 2>&1; }
+real FAKE_PASSCODE=test-only; rc=$?
+check "the real command runs vault:run inside boss-os" has "$W/npm.log" "/realhome/GitHub/boss-os run -s vault:run --"
+check "and hands the section to morning-push" eq "$rc:$(cat "$W/node.log" 2>/dev/null)" "0:scripts/ops/lib/morning-push.mjs"
+check "with the backlog line on stdin" has "$W/node.in" '"section": "night_shift"'
+rm -f "$W/node.log"; real; rc=$?
+check "no passcode in the vault is not sent, and says so" eq "$rc:$(test -e "$W/node.log" && echo ran):$(grep -c 'no BOSS_PASSCODE' "$W/rep.out")" "1::1"
+
 if [ "$fails" -gt 0 ]; then echo "FAIL: $fails failed, $passes passed"; exit 1; fi
-if [ "$passes" -lt 90 ]; then echo "FAIL: only $passes checks ran (expected 90+): a run that checks nothing is not a pass"; exit 1; fi
+if [ "$passes" -lt 105 ]; then echo "FAIL: only $passes checks ran (expected 105+): a run that checks nothing is not a pass"; exit 1; fi
 echo "PASS: $passes checks"

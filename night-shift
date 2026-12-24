@@ -24,7 +24,7 @@ Commands (one file; python3 stdlib only):
   night-shift install [--config-dir D ...|--all] [--check]    wire the Stop hook into Claude Code config dirs
   night-shift status                                          open steps, night mode, lock
 
-Env for tests only: NIGHT_SHIFT_{HOME,TASKS,NOW,TZ,CLAUDE,CONFIG,MORNING,QUIET_SECONDS,SPAWN_LOG,SCRIPT}.
+Env for tests only: NIGHT_SHIFT_{HOME,TASKS,NOW,TZ,CLAUDE,CONFIG,MORNING,PUSH,QUIET_SECONDS,SPAWN_LOG,SCRIPT}, WHATS_BROKEN_DIR.
 Seat: the headless runs use the config dir of the session that started them (CLAUDE_CONFIG_DIR, else read off the transcript
 path), on her plan login; ANTHROPIC_API_KEY and other API/cloud routes are removed from their environment.
 """
@@ -442,27 +442,77 @@ def write_report(day, c=None, t=None):
     os.makedirs(home_dir(), exist_ok=True)
     path = os.path.join(home_dir(), "%s.md" % day)
     atomic_write(path, text)
-    if n["runs"]:     # a morning with no night work adds nothing to her email
-        write_morning_section(n, path, t)
-    return path, n
+    unsent = write_morning_section(n, path, t)
+    if unsent:
+        say("NAMED STOP [MORNING_NOT_SENT] the morning email will not carry this section: %s" % unsent)
+    return path, n, unsent
+
+
+NOT_COUNTED = "🔴 STUCK — NEEDS YOU: the repair backlog was not counted this morning (%s), so how much is waiting is unknown."
+
+
+def stuck_line(t):
+    """The backlog alarm whats-broken put on today's 06:25 list, word for word (never recounted here). "" = the list is
+    complete and raised none, or is not due yet. A list that is missing or cut short is unknown, never "nothing stuck"."""
+    from zoneinfo import ZoneInfo
+    ct = t.astimezone(ZoneInfo("America/Chicago"))
+    d = os.environ.get("WHATS_BROKEN_DIR") or os.path.join(HOME, "Library", "Logs", "whats-broken")
+    try:
+        with open(os.path.join(d, "list-%s.md" % ct.strftime("%Y-%m-%d")), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return NOT_COUNTED % "today's What's broken list is missing" if (ct.hour, ct.minute) >= (6, 30) else ""
+    for line in lines:
+        if line.startswith("🔴 STUCK"):
+            return line
+    if any(x.startswith(("- _Night: ", "- **NOT READ** — ")) for x in lines):
+        return ""
+    return NOT_COUNTED % "today's What's broken list is cut short"
 
 
 def write_morning_section(n, path, t):
-    """Her morning email reads ~/.boss-os/morning/<section>.json (boss-os mail/morning.mjs). One section, lines only."""
-    lines = ["Night shift: %d step(s) finished with proof, %d waiting on you, %d failed and parked, %d not reached. Full report: %s" % (
-        n["done"], n["her"], n["failed"], n["todo"], path)] + ["Waiting on you - %s" % x for x in n["her_lines"]]
+    """The night_shift section of her morning email: today's backlog alarm first, then the night's work. Written every time,
+    empty when there is nothing to say, so yesterday's lines never ride along. Returns why it was not sent, or None."""
+    lines = [x for x in [stuck_line(t)] if x]
+    if n["runs"]:
+        lines += ["Night shift: %d step(s) finished with proof, %d waiting on you, %d failed and parked, %d not reached. Full report: %s" % (
+            n["done"], n["her"], n["failed"], n["todo"], path)] + ["Waiting on you - %s" % x for x in n["her_lines"]]
+    title = "🌙 Night shift: what got done while you slept" if n["runs"] else "🔴 Repair backlog"
+    section = {"section": "night_shift", "title": title, "at": t.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"), "decide": [], "lines": lines}
     d = morning_dir()
     os.makedirs(d, exist_ok=True)
-    p = os.path.join(d, "night_shift.json")
-    body = json.dumps({"section": "night_shift", "title": "🌙 Night shift: what got done while you slept", "at": t.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"), "decide": [], "lines": lines})
-    atomic_write(p, body)
+    atomic_write(os.path.join(d, "night_shift.json"), json.dumps(section))
+    return push_morning(section)
+
+
+def push_morning(section):
+    """The 06:40 email is built in the cloud from Boss OS's store, not from this Mac's files, so the section is sent there.
+    A scratch morning dir (tests) sends nothing. Returns why it was not sent, or None."""
+    stub = os.environ.get("NIGHT_SHIFT_PUSH")
+    if stub:
+        cmd, cwd = [stub], None
+    elif os.environ.get("NIGHT_SHIFT_MORNING"):
+        return None
+    else:   # morning-push.mjs skips quietly with no passcode: here that is a failure, so it is checked first
+        cwd = os.path.join(HOME, "GitHub", "boss-os")
+        cmd = ["npm", "run", "-s", "vault:run", "--", "sh", "-c",
+               'test -n "$BOSS_PASSCODE" || { echo "no BOSS_PASSCODE in the vault" >&2; exit 1; }; exec node scripts/ops/lib/morning-push.mjs']
+    req = json.dumps({"mode": "replace", "section": "night_shift", "body": section, "script": "night-shift"})
+    try:
+        r = subprocess.run(cmd, input=req, cwd=cwd, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)[:200]
+    if r.returncode:
+        return (r.stderr.strip().splitlines() or ["exit %d" % r.returncode])[-1][:200]
+    say("MORNING_SENT %d line(s) for the morning email" % len(section["lines"]))
+    return None
 
 
 def cmd_report(a):
     c, t = cfg(), now()
-    path, n = write_report(a.date or last_morning(t, c), c, t)
+    path, n, unsent = write_report(a.date or last_morning(t, c), c, t)
     print("OUTPUT %d night-shift runs reported -> %s" % (n["runs"], path))
-    return 0
+    return 1 if unsent else 0
 
 
 # ---------------------------------------------------------------- the supervisor
@@ -635,7 +685,7 @@ def cmd_run(a):
         stop = stop or ("CRASH", "night-shift ended unexpectedly")
         led.setdefault("stops", []).append({"reason": stop[0], "detail": stop[1], "at": now().isoformat(timespec="seconds")})
         ledger_save(day, led)
-        path, n = write_report(day, c, now())
+        path, n, _ = write_report(day, c, now())
         say("NAMED STOP [%s] %s" % stop if stop[0] != "DONE" else "DONE %s" % stop[1])
         say("OUTPUT %d steps done this shift; report %s" % (n["done"], path))
     return 0 if stop[0] == "DONE" else 75

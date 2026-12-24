@@ -463,6 +463,7 @@ def write_report(day, c=None, t=None):
     # A plan with later phases and no sheet for them is named here, once (her yes 24 Dec 2026).
     found = job_steps("phases", "--state", os.path.join(home_dir(), "phases-named.json"))
     n["gaps"] = [] if found is None else [ln.split("\t", 1) for ln in found.splitlines() if "\t" in ln]
+    n["scan"] = "couldn't check" if found is None else "%d newly named" % len(n["gaps"])
     text += "\n## Plans with later phases and no steps on any task sheet\n" + (
         "- couldn't check\n" if found is None else
         "".join("- %s: %s\n" % (p, line) for p, line in n["gaps"]) or "- nothing new\n")
@@ -487,6 +488,7 @@ def write_morning_section(n, path, t):
 def cmd_report(a):
     c, t = cfg(), now()
     path, n = write_report(a.date or last_morning(t, c), c, t)
+    print("PHASES scan: %s" % n["scan"])
     print("OUTPUT %d night-shift runs reported -> %s" % (n["runs"], path))
     return 0
 

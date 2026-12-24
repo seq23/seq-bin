@@ -707,6 +707,13 @@ reset; printf 'STATUS: review t/fixture#53 x 2026-12-24\nGoal: g\n- [done] p1 | 
 la 53 --task closed; lockgone
 check "every step done or dropped (and the unticked 'land' step, done by the landing) and Nothing cut: PASS, moved to done/" \
   eval 'line1 "$T/done/closed.md" | grep -q "^STATUS: PASS t/fixture#53 " && [ ! -e "$T/closed.md" ]'
+# job-steps gives no answer (broken, missing): never read as "nothing open".
+mkdir -p "$W/nojs"; find "$HERE/.." -maxdepth 1 -type f -exec cp -p {} "$W/nojs/" \;
+printf '#!/bin/sh\nexit 1\n' > "$W/nojs/job-steps"; chmod +x "$W/nojs/job-steps"
+reset; printf 'STATUS: review t/fixture#54 x 2026-12-24\nGoal: g\n' > "$T/nojs.md"
+OLD_LA="$LA"; LA="$W/nojs/land-after"; la 54 --task nojs; lockgone; LA="$OLD_LA"
+check "job-steps gives no answer: the land still lands, the job reads OPEN (couldn't check), never PASS" \
+  eval '[ -f "$FAKE/merged" ] && line1 "$T/nojs.md" | grep -q "^STATUS: OPEN t/fixture#54 .*check the open steps" && [ ! -e "$T/done/nojs.md" ]'
 unset POST_LAND_FREE_READ LAND_LEFTOVERS_CACHE
 
 echo

@@ -314,6 +314,8 @@ nb $'- the dark theme. owner: she ruled it out\n- the store screenshot. person: 
 check "items marked owner, person and next (on a sheet that exists): quiet, and the reader is never asked" eval 'clean && [ -z "$(wcodes)" ] && [ ! -e "$F/proof-asks" ]'
 nb "Nothing cut."
 check "'Nothing cut.' stays quiet" eval 'clean && [ -z "$(wcodes)" ]'
+nb "Nothing cut except the second booth round." "1: NONE"
+check "'Nothing cut except …' is read for its meaning, never taken as nothing cut" eval '[ "$(wcodes)" = "NOT_BUILT_REASON_MISSING" ] && has "the second booth round"'
 nb "- the second booth round" "1: NONE"
 check "an item with no reason: WARNED by name, exit 0, never a stop" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = "NOT_BUILT_REASON_MISSING" ] && has "the second booth round" && has "(no reason)" && ! has "STOPPED:"'
 nb "- the second booth round, she said leave it" "1: OWNER - -"

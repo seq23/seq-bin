@@ -283,6 +283,9 @@ check "…and the job log says the scan ran" has "$W/rep.out" "PHASES scan: 1 ne
 check "a step waiting on a person keeps the job OPEN" has <(head -1 "$W/tasks/miles.md") "STATUS: OPEN t/r#1"
 check "…and is not counted as failed" has "$rep" "0 failed and parked"
 check "an OPEN sheet whose steps were closed by hand is settled by the report" has <(head -1 "$W/tasks/byhand.md") "STATUS: PASS t/r#2 sha 2026-12-22 (every step closed "
+printf 'STATUS: OPEN t/r#3 sha 2026-12-22 — 1 open: p1 (todo); would be PASS\n- [todo] p1 | waits: none | one thing\n' > "$W/tasks/marked.md"
+python3 "$NS" mark marked p1 "done" --proof x > "$W/mark.out" 2>&1
+check "marking the last open step done by hand finishes an OPEN sheet at once" has <(head -1 "$W/tasks/marked.md") "STATUS: PASS t/r#3 sha 2026-12-22 (every step closed "
 export NIGHT_SHIFT_NOW="2026-12-23T14:00:00"
 python3 - "$W/home/phases-named.json" <<'PY'
 import json, sys

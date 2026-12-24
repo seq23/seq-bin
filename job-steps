@@ -138,7 +138,8 @@ def settle(path, tasks):
 
 
 # ---------------------------------------------------------------- leftovers and their reasons
-NOTHING = re.compile(r"^\W*(nothing( was)?( else)? cut\b.*|(nothing|none)( else)?\W*)$", re.I | re.S)
+# Only the bare fixed phrase is read by code. Anything said after it ("Nothing cut except ...") goes to the reader.
+NOTHING = re.compile(r"^\W*(nothing( was)?( else)? cut|(nothing|none)( else)?)\W*$", re.I)
 MARKER = re.compile(r"(?:^|[\s(\[—–:;,.|*_])(owner|person|next)\*{0,2}\s*:\*{0,2}\s*(\S.*)$", re.I | re.S)
 NEXT_REF = re.compile(r"^`?(?:\S*/)?([A-Za-z0-9][A-Za-z0-9._-]*?)(?:\.md)?`?[\s,:]+(?:step\s+)?`?([A-Za-z0-9][A-Za-z0-9_-]*)", re.I)
 

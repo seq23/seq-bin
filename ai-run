@@ -21,6 +21,16 @@
 # exec) and claude_api (the credit, last). The plan's text-only API lanes (gemini_free, workers_ai_*, openrouter_free)
 # have no tools, so ai-run leaves them out of its walk; a caller that only reads text uses boss-os any-model/free-read.
 # The wpos_lp kind is refused (exit 64): real LP data runs only inside West Peek OS.
+# OVERNIGHT REPAIRS (--overnight-build; her words 24 Dec 2026: "ok we can use westpeek's seat claude for overnight repairs
+# as a second step and mine can be last just before free models"): the plan's kind 2 `overnight` order, today Codex,
+# West Peek's Claude seat (wp_claude_seat), Antigravity (Gemini, then Claude), her Claude seat. The credit is in that order
+# too but a caller's AI_RUN_NO_CREDIT=1 (night-repair sets it) takes it out. No free lane follows: they are text-only.
+# When no lane of the order can answer, the run ends exit 75 NAMED STOP [NO_OVERNIGHT_LANE].
+#   WEST PEEK'S SEAT: `claude -p` on West Peek's own plan token, WP_CLAUDE_CODE_OAUTH_TOKEN, from the caller's
+#   environment or read for that one run from West Peek OS's vault; held in a variable only, handed to that one claude
+#   as CLAUDE_CODE_OAUTH_TOKEN and seen by no other lane (log engine=claude-wp seat=westpeek, its own cooldown, her
+#   claude_reserve not applied). IT SEES NO REAL DATA: its prompt gets a first line saying so; that is an instruction to
+#   the model (with the caller's own sandbox), not a technical block. A job that needs the Mac login never uses it.
 # A lane that cannot answer hands the SAME prompt to the next lane; each hand-off is one usage-log
 # line (stop=<REASON>_TO_<NEXT>, lane=, next=, why=), never silent.
 # Reasons: CODEX_LIMIT / CODEX_UNAVAILABLE / CODEX_EMPTY; AGY_LIMIT (agy usage shows the model's group at 0%: skipped
@@ -31,7 +41,8 @@
 # bounded by AI_RUN_AGY_USAGE_SECS (default 20); a read that fails is "unknown" and the lane runs.
 # Kept as before: AI_RUN_NO_CLAUDE_FALLBACK=1 keeps a worker on Codex alone (a limit is exit 75 NAMED STOP [CODEX_LIMIT]);
 # AI_RUN_NO_CLAUDE_SEAT=1 (13 Dec 2026; night-repair set it until 17 Dec 2026, no caller sets it now) keeps a worker off her Claude seat AND the credit, and walks the plan's
-# other lanes (Codex, then Antigravity) in their order; past the last one the run ends on that lane's named stop.
+# other lanes (Codex, then Antigravity; overnight also West Peek's seat) in their order; past the last one the run ends on
+# that lane's named stop (overnight: NO_OVERNIGHT_LANE).
 # a brain run with Claude-only settings (AI_RUN_CLAUDE_ARGS, AI_RUN_BARE) and her AI_RUN_WORKER=claude override start
 # on Claude. THE CREDIT IS THE LAST RESORT (her words 11 Dec 2026: "claude api credit should be a last resort when
 # everything is out nothing should run on it"): when Claude's plan is out, such a run goes on to the plan's Antigravity
@@ -114,6 +125,8 @@
 #                          for a job that reads a claude.ai connector (Gmail, Calendar, Drive). --chrome implies it.
 #                          Unset (or token): the plan token, as every other seat run (THE SEAT above).
 #   AI_RUN_VAULT_REPO      the checkout whose `npm run -s vault:run` reads the key and the sign-in (default ~/GitHub/boss-os).
+#   AI_RUN_WP_VAULT_REPO   the checkout whose vault holds West Peek's seat token (default ~/GitHub/west-peek-os).
+#   AI_RUN_VAULT_HOME      the home directory the vault is read under (default HOME): for a caller that sandboxes HOME.
 #   AI_RUN_VAULT_SECS      the most seconds the vault may take to hand over the sign-in (default 20); slower is "not used".
 #   AI_RUN_TEST_PLAN_LIMITED=1   TEST ONLY: the plan is not asked and is treated as limited, so the
 #                          credit path runs. Refused (exit 64, NAMED STOP [TEST_ONLY]) unless AI_RUN_CALLER
@@ -164,7 +177,8 @@
 # (engine=claude-credit, with cost_usd and key_source when it answered; credit=<why> when it did not, and
 # then cost_usd too if claude had started on the key: the number it reported, or "unknown").
 # Exit: the engine's own code; 75 CODEX_LIMIT / PAUSED / RUN_CAP; 76 CLAUDE_LIMIT; 124 TIME_CAP;
-# 69 CODEX_UNAVAILABLE / CLAUDE_UNAVAILABLE; 64 usage.
+# 69 CODEX_UNAVAILABLE / CLAUDE_UNAVAILABLE; 64 usage. --overnight-build ends 75 NO_OVERNIGHT_LANE whatever the last
+# lane's own reason was (it is named in the line).
 set -uo pipefail
 
 # --- THE CHAINS: read from boss-os chains.json (see the header); nothing about the order or a model id is typed here. ---
@@ -183,6 +197,7 @@ plan_read() { # plan_read <kind>: prints "<kind id> <lane>..." (claude/<model>, 
     const lanes = chainFor(id, { overnight: overnight === "1" }).flatMap((s) => {
       switch (s.lane) {
         case "claude_seat": return s.modelId ? [`claude/${s.modelId}`] : [];
+        case "wp_claude_seat": return s.modelId ? [`wp-claude/${s.modelId}`] : [];
         case "claude_api": return s.modelId ? [`credit/${s.modelId}`] : [];
         case "codex_seat": return ["codex"];
         case "agy_claude": case "agy_gemini": return s.modelId ? [`agy:${s.modelId}`] : [];
@@ -284,10 +299,14 @@ fi
 # It writes one line to its stdout, which is a pipe that only ai-run reads: never a file, an argument or a terminal.
 # printf is a shell builtin, so the value is in no process's arguments either.
 if [ "${1:-}" = --signin-child ]; then
-  [ $# -eq 1 ] && [ ! -t 1 ] || { echo "ai-run: --signin-child is internal (vault:run starts it)" >&2; exit 64; }
-  if [ -n "${ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then printf 'ai-run-signin=%s\n' "$ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN"; else echo "ai-run-signin:none"; fi
+  { [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = wp ]; }; } && [ ! -t 1 ] ||
+    { echo "ai-run: --signin-child is internal (vault:run starts it)" >&2; exit 64; }
+  if [ "${2:-}" = wp ]; then _t="${WP_CLAUDE_CODE_OAUTH_TOKEN:-}"; else _t="${ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN:-}"; fi
+  if [ -n "$_t" ]; then printf 'ai-run-signin=%s\n' "$_t"; else echo "ai-run-signin:none"; fi
   exit 0
 fi
+# West Peek's seat token from the caller's environment is taken out of it here, so no other lane's process ever sees it.
+_airun_wp_tok="${WP_CLAUDE_CODE_OAUTH_TOKEN:-}"; export -n _airun_wp_tok; unset WP_CLAUDE_CODE_OAUTH_TOKEN
 
 usage() {
   echo 'usage: ai-run --kind 1-5|--role worker|brain [--cwd DIR] [--network] [--routine] [--overnight-build] [--out FILE] -- "<prompt>"   (or the prompt on stdin); --print-chain prints the lanes and runs nothing' >&2
@@ -409,11 +428,12 @@ customer_read_or_hold() {
 
 [ "$PLAN_RC" -eq 0 ] || stop 78 CHAINS_UNREADABLE "the model plan $CHAINS_MJS (boss-os chains.json) could not be read for kind $KIND (exit $PLAN_RC) — no model ran."
 # The plan's Claude models for this kind (its own seat and credit steps; the kind 1 or 2 ones when it has none).
-plan_model() { # plan_model claude|credit
+plan_model() { # plan_model claude|wp-claude|credit
   local t; for t in $PLAN_LANES; do case "$t" in "$1"/*) echo "${t#*/}"; return ;; esac; done
   [ "$KIND_ID" = 1 ] || { t="$(plan_read 1)" && for t in ${t#* }; do case "$t" in "$1"/*) echo "${t#*/}"; return ;; esac; done; }
 }
 SEAT_MODEL="${AI_RUN_CLAUDE_MODEL:-$(plan_model claude)}" API_MODEL="${AI_RUN_CLAUDE_MODEL:-$(plan_model credit)}"
+WP_MODEL="${AI_RUN_CLAUDE_MODEL:-$(plan_model wp-claude)}"
 CLAUDE_MODEL="$SEAT_MODEL"
 case "${AI_RUN_WORKER:-}" in
   ""|codex|claude|agy) ;;
@@ -705,21 +725,25 @@ signed_out() { # stdin: a run's output -> rc 0 when it IS Claude's own notice th
   [ "${#t}" -le 600 ] && printf '%s' "$t" |
     grep -qiE "not logged in|please run /login|oauth token (has expired|revoked)|session expired|failed to authenticate"
 }
-vault_signin() { # sets SIGNIN to the vault's Claude sign-in (rc 0), or SIGNIN_WHY (rc 1); no Keychain prompt, bounded
+# AI_RUN_VAULT_HOME: the vaults live under the home directory, so a sandboxed caller (night-repair gives each repair its
+# own HOME) names the real one for this one read; without it the sandbox HOME found no vault and no token (24 Dec 2026).
+vault_signin() { # vault_signin [wp]: SIGNIN from that vault (rc 0), or SIGNIN_WHY (rc 1); no Keychain prompt, bounded
   local repo="${AI_RUN_VAULT_REPO:-$HOME/GitHub/boss-os}" npm node line pid="" secs="${AI_RUN_VAULT_SECS:-20}"
+  local os="Boss OS" key=ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN
+  [ -z "${1:-}" ] || { repo="${AI_RUN_WP_VAULT_REPO:-$HOME/GitHub/west-peek-os}" os="West Peek OS" key=WP_CLAUDE_CODE_OAUTH_TOKEN; }
   SIGNIN="" SIGNIN_WHY=""
   [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs=20
   npm="$(command -v npm || echo /opt/homebrew/bin/npm)"; node="$(command -v node || echo /opt/homebrew/bin/node)"
   [ -d "$repo" ] && [ -x "$npm" ] && [ -x "$node" ] ||
-    { SIGNIN_WHY="VAULT_UNREADABLE: the Boss OS vault cannot be run on this machine (it needs $repo, npm and node)"; return 1; }
+    { SIGNIN_WHY="VAULT_UNREADABLE: the $os vault cannot be run on this machine (it needs $repo, npm and node)"; return 1; }
   # The same non-interactive call the credit run makes. Its first line is the pid to stop if it is too slow.
-  exec 9< <(cd "$repo" && PATH="$(dirname "$npm"):$(dirname "$node"):$PATH" exec /bin/sh -c 'echo "$$"; exec "$@"' sh \
-    "$npm" run -s vault:run -- "$SELF" --signin-child < /dev/null 2> /dev/null)
+  exec 9< <(export HOME="${AI_RUN_VAULT_HOME:-$HOME}"; cd "$repo" && PATH="$(dirname "$npm"):$(dirname "$node"):$PATH" exec /bin/sh -c 'echo "$$"; exec "$@"' sh \
+    "$npm" run -s vault:run -- "$SELF" --signin-child ${1:+"$1"} < /dev/null 2> /dev/null)
   IFS= read -r -t "$secs" -u 9 pid
   while IFS= read -r -t "$secs" -u 9 line; do
     case "$line" in
       ai-run-signin=*) SIGNIN="${line#ai-run-signin=}"; break ;;
-      ai-run-signin:none) SIGNIN_WHY="NO_TOKEN: the Boss OS vault holds no ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN"; break ;;
+      ai-run-signin:none) SIGNIN_WHY="NO_TOKEN: the $os vault holds no $key"; break ;;
     esac
   done
   line=""
@@ -727,7 +751,7 @@ vault_signin() { # sets SIGNIN to the vault's Claude sign-in (rc 0), or SIGNIN_W
   exec 9<&-
   if [ -n "$SIGNIN" ] && ! [[ "$SIGNIN" =~ ^[A-Za-z0-9_-]{20,}$ ]]; then SIGNIN=""; SIGNIN_WHY="BAD_TOKEN: the vault's Claude sign-in is not a token"; fi
   [ -n "$SIGNIN" ] && return 0
-  [ -n "$SIGNIN_WHY" ] || SIGNIN_WHY="VAULT_UNREADABLE: the Boss OS vault did not open or did not answer within $secs s"
+  [ -n "$SIGNIN_WHY" ] || SIGNIN_WHY="VAULT_UNREADABLE: the $os vault did not open or did not answer within $secs s"
   return 1
 }
 seat_pick() { # sets SEAT (the account, for the log) and, on the plan token, SIGNIN; rc 1 with SEAT_WHY when there is none
@@ -996,16 +1020,31 @@ if (typeof fh.used_percentage === "number" && fh.used_percentage >= 90 && !(fh.r
   console.log(`her plan 5-hour use ${Math.round(fh.used_percentage)}% (the last 10% kept for the agents), resets ${when(fh.resets_at)}`); process.exit(0); }
 process.exit(1);' "$f" "$res" 2>/dev/null
 }
-lane_claude() {
-  local line cd_note
+wp_seat_pick() { # West Peek's seat: its token from the caller's environment, else West Peek OS's vault. SIGNIN, never her variables.
+  SIGNIN="$_airun_wp_tok" SEAT=westpeek SEAT_WHY=""
+  if [ -z "$SIGNIN" ]; then
+    vault_signin wp || { SEAT_WHY="$SIGNIN_WHY"; return 1; }
+  fi
+  [[ "$SIGNIN" =~ ^[A-Za-z0-9_-]{20,}$ ]] && return 0
+  SIGNIN="" SEAT_WHY="BAD_TOKEN: West Peek's token is not a token"
+  return 1
+}
+# The one line only West Peek's seat gets (REVIEW CLASS private-data). It is an instruction to the model, not a block:
+# the block is the caller's sandbox (night-repair's fence), which is the same for every seat.
+WP_SYNTHETIC='This run is on West Peek'\''s Claude seat: use only synthetic data. Do not open, copy, quote or send any real mail, contact, customer, LP, investor or child data; make test data up.
+
+'
+lane_claude() { # lane_claude [wp]: her Claude seat, or with `wp` West Peek's seat (own token, cooldown, no claude_reserve)
+  local line cd_note seat_arg="${1:-}" cool=claude ask="$PROMPT" who="Claude"
   ENGINE=claude ENGINE_KIND=claude
   [ "$ROLE" = worker ] && [ "${AI_RUN_WORKER:-}" = claude ] && ENGINE="claude-override"
-  if cd_note="$(cooldown_active claude)"; then
-    CLAUDE_RESET="$cd_note"
-    lane_fall 76 CLAUDE_LIMIT "cached cooldown ($cd_note) — skipped without calling Claude."
+  [ -z "$seat_arg" ] || { ENGINE=claude-wp cool=wp-claude ask="$WP_SYNTHETIC$PROMPT" who="West Peek's Claude"; }
+  if cd_note="$(cooldown_active "$cool")"; then
+    [ -n "$seat_arg" ] || CLAUDE_RESET="$cd_note"
+    lane_fall 76 "${seat_arg:+WP_}CLAUDE_LIMIT" "cached cooldown ($cd_note) — skipped without calling $who."
     return 0
   fi
-  if cd_note="$(claude_reserve)"; then
+  if [ -z "$seat_arg" ] && cd_note="$(claude_reserve)"; then
     CLAUDE_RESET="$cd_note"
     lane_fall 76 CLAUDE_LIMIT "$cd_note — skipped without calling Claude, so the agents keep room on her plan."
     return 0
@@ -1014,7 +1053,13 @@ lane_claude() {
   run_cap
   claude_cmd || return 0
   # THE SEAT (header): the plan token, or the Mac's login for a Chrome or connector job; never a silent fall between them.
-  if ! seat_pick; then
+  if [ -n "$seat_arg" ]; then
+    if ! wp_seat_pick; then
+      LOG_EXTRA="$(printf 'seat=none\tsignin=%s' "${SEAT_WHY%%:*}")"
+      lane_fall 78 WP_SEAT_TOKEN_MISSING "no token for West Peek's Claude seat (${SEAT_WHY#*: })."
+      return 0
+    fi
+  elif ! seat_pick; then
     LOG_EXTRA="$(printf 'seat=none\tsignin=%s' "${SEAT_WHY%%:*}")"
     lane_fall 78 SEAT_TOKEN_MISSING "no plan token for the Claude seat (${SEAT_WHY#*: }); this run was not moved to the Mac's login — seat runs bill her seq.taylor plan token only."
     return 0
@@ -1022,7 +1067,11 @@ lane_claude() {
   LOG_EXTRA="seat=$SEAT"
   if [ -n "$SIGNIN" ]; then
     trap forward TERM INT HUP
-    printf '%s' "$PROMPT" | CLAUDE_CODE_OAUTH_TOKEN="$SIGNIN" "${CMD[@]}" >> "$DEST" 2>&1 &
+    # A subshell that becomes claude, so the other seats' names are gone from ITS environment only (her lane runs later).
+    printf '%s' "$ask" | (
+      [ -z "$seat_arg" ] || unset ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN
+      CLAUDE_CODE_OAUTH_TOKEN="$SIGNIN" exec "${CMD[@]}"
+    ) >> "$DEST" 2>&1 &
     CHILD=$!; SIGNIN=""; wait_child
     trap - TERM INT HUP
     END_BYTES="$(size_of "$DEST")"
@@ -1033,7 +1082,9 @@ lane_claude() {
   # Neither is retried on the other account: a token run never moves to the login, a login run never to the token.
   if [ -z "$CAPPED" ] && lane_out | signed_out; then
     line="$(lane_out | tr -s '[:space:]' ' ' | cut -c1-160)"
-    if [ "$SEAT_MODE" = token ]; then
+    if [ -n "$seat_arg" ]; then
+      lane_fall 78 WP_SEAT_TOKEN_REFUSED "Claude refused West Peek's token: $line — renew it with \`claude setup-token\` signed in as West Peek, and save it as WP_CLAUDE_CODE_OAUTH_TOKEN in West Peek OS's vault."
+    elif [ "$SEAT_MODE" = token ]; then
       lane_fall 78 SEAT_TOKEN_REFUSED "Claude refused the plan token ($SEAT): $line — renew it with \`claude setup-token\` and vault:set; not moved to the Mac's login."
     else
       lane_fall 69 CLAUDE_SIGNED_OUT "the Mac's Claude sign-in ($SEAT) has ended: $line — this job needs it (Claude in Chrome or a claude.ai connector), so it was not moved to the plan token; sign in again with /login."
@@ -1046,18 +1097,23 @@ lane_claude() {
   fi
   # A Claude usage limit: only a SHORT run in Claude's own wording counts (claude_limit above).
   if line="$(lane_out | claude_limit)"; then
-    CLAUDE_TRIMMED="$line"
-    CLAUDE_RESET="$(printf '%s' "$line" | grep -oiE 'resets? (at |in )?[^|]{1,60}' | head -1 | sed -E 's/^[Rr]esets? (at )?//; s/[[:space:]]+$//')"
-    if [ -z "$CLAUDE_RESET" ]; then
+    local reset
+    reset="$(printf '%s' "$line" | grep -oiE 'resets? (at |in )?[^|]{1,60}' | head -1 | sed -E 's/^[Rr]esets? (at )?//; s/[[:space:]]+$//')"
+    if [ -z "$reset" ]; then
       EPOCH="$(printf '%s' "$line" | grep -oE '\|[[:space:]]*[0-9]{10}' | grep -oE '[0-9]{10}' | head -1)"
-      [ -n "$EPOCH" ] && CLAUDE_RESET="$(date -r "$EPOCH" '+%b %-d at %-I:%M%p %Z' 2>/dev/null || date -d "@$EPOCH" '+%b %-d at %-I:%M%p %Z' 2>/dev/null)"
+      [ -n "$EPOCH" ] && reset="$(date -r "$EPOCH" '+%b %-d at %-I:%M%p %Z' 2>/dev/null || date -d "@$EPOCH" '+%b %-d at %-I:%M%p %Z' 2>/dev/null)"
     fi
     if printf '%s' "$line" | grep -qi 'weekly'; then
-      cooldown_set claude "${AI_RUN_CLAUDE_WEEKLY_COOLDOWN_SECS:-14400}" "weekly limit, resets ${CLAUDE_RESET:-unknown}"
+      cooldown_set "$cool" "${AI_RUN_CLAUDE_WEEKLY_COOLDOWN_SECS:-14400}" "weekly limit, resets ${reset:-unknown}"
     else
-      cooldown_set claude "${AI_RUN_CLAUDE_COOLDOWN_SECS:-900}" "resets ${CLAUDE_RESET:-unknown}"
+      cooldown_set "$cool" "${AI_RUN_CLAUDE_COOLDOWN_SECS:-900}" "resets ${reset:-unknown}"
     fi
-    lane_fall 76 CLAUDE_LIMIT "$(waits_text)"
+    if [ -n "$seat_arg" ]; then
+      lane_fall 76 WP_CLAUDE_LIMIT "West Peek's Claude is at its limit (resets ${reset:-unknown})."
+    else
+      CLAUDE_TRIMMED="$line" CLAUDE_RESET="$reset"
+      lane_fall 76 CLAUDE_LIMIT "$(waits_text)"
+    fi
     return 0
   fi
   LANE_RESULT=answered
@@ -1170,10 +1226,12 @@ elif [ "$ROLE" = worker ] && [ "${AI_RUN_WORKER:-}" = agy ]; then CHAIN="$(print
   [ -n "$CHAIN" ] || { ENGINE=none; stop 75 NO_WORKER_LANE "AI_RUN_WORKER=agy but the model plan's worker kind has no Antigravity lane; the work waits."; }
 elif [ "$ROLE" = worker ] && [ -n "${AI_RUN_NO_CLAUDE_FALLBACK:-}" ]; then CHAIN="codex"
 elif [ "$ROLE" = brain ] && [ -n "${AI_RUN_CLAUDE_ARGS+set}${AI_RUN_BARE:-}${AI_RUN_NO_CREDIT:-}" ]; then CHAIN="$(claude_only_chain)"
-else CHAIN="$(printf '%s' "$PLAN_LANES" | sed -E 's#(^| )(claude|credit)/[^ ]+#\1\2#g')"; fi
+else CHAIN="$(printf '%s' "$PLAN_LANES" | sed -E 's#(^| )(wp-claude|claude|credit)/[^ ]+#\1\2#g')"; fi
 [ -z "${AI_RUN_NO_CREDIT:-}" ] || CHAIN="${CHAIN% credit}"
 # AI_RUN_NO_CLAUDE_SEAT=1 (header): a worker walks the plan's other lanes only, and its last one's stop ends the run.
 [ "$ROLE" != worker ] || [ -z "${AI_RUN_NO_CLAUDE_SEAT:-}" ] || CHAIN="$(printf '%s\n' $CHAIN | grep -vxE 'claude|credit' | paste -sd' ' -)"
+# A job that needs her Mac login (Chrome, a claude.ai connector) cannot run on West Peek's seat: it has neither.
+[ "$SEAT_MODE" != login ] || CHAIN="$(printf '%s\n' $CHAIN | grep -vx wp-claude | paste -sd' ' -)"
 [ -n "$CHAIN" ] || { ENGINE=none; stop 75 NO_WORKER_LANE "the model plan has no worker lane but her Claude seat, which this job may not use; the work waits."; }
 [ "$CHAIN" = credit ] && [ -n "${AI_RUN_NO_CREDIT:-}" ] && { ENGINE=claude; stop 76 CLAUDE_LIMIT "resets unknown (test-only switch: the plan was not asked) — the work waits for the reset; no Codex or free fallback."; }
 set -f; read -r -a LANES <<< "$CHAIN"; set +f
@@ -1187,6 +1245,7 @@ while [ "$i" -lt "${#LANES[@]}" ]; do
   [ "$LANE" = claude ] && [ "$ROLE" = worker ] && routine_wait
   case "$LANE" in
     codex) lane_codex ;;
+    wp-claude) CLAUDE_MODEL="$WP_MODEL"; lane_claude wp ;;
     claude) CLAUDE_MODEL="$SEAT_MODEL"; lane_claude ;;
     credit) CLAUDE_MODEL="$API_MODEL"; lane_credit ;;
     agy:*) lane_agy "${LANE#agy:}" ;;
@@ -1196,7 +1255,7 @@ while [ "$i" -lt "${#LANES[@]}" ]; do
   [ -n "$NEXT" ] || break
   # No silent fallthrough: one usage-log line names this lane, why it could not answer, and the next lane.
   WHY="$(printf '%s' "$FALL_TEXT" | tr '\t\n' '  ' | cut -c1-200)"
-  case "$NEXT" in agy:*) NEXT_KIND=AGY ;; *) NEXT_KIND="$(printf '%s' "$NEXT" | tr '[:lower:]' '[:upper:]')" ;; esac
+  case "$NEXT" in agy:*) NEXT_KIND=AGY ;; *) NEXT_KIND="$(printf '%s' "$NEXT" | tr 'a-z-' 'A-Z_')" ;; esac
   LOG_EXTRA="${LOG_EXTRA:+$LOG_EXTRA	}lane=$LANE	next=$NEXT	why=$WHY"
   log_line "$RC" "${FALL_NAME}_TO_$NEXT_KIND"
   # Its output goes (a caller would read a limit notice as the answer), cut only while the file still ends with it.
@@ -1216,4 +1275,8 @@ fi
 # Every lane fell: the run ends on the last lane's named stop, with what it printed.
 [ -n "$OUT" ] || cat "$DEST"
 if [ -n "$FALL_NOTE" ]; then echo "$FALL_NOTE"; [ -n "$OUT" ] && echo "$FALL_NOTE" >> "$OUT"; fi
+# The overnight order (chains.json kind 2 `overnight`) ends on ONE stop whatever the last lane said: the work waits.
+# A run whose last lane was the API credit keeps the credit's own stop.
+[ "$OVERNIGHT" -ne 1 ] || [ "$LANE" = credit ] ||
+  stop 75 NO_OVERNIGHT_LANE "no overnight lane could answer ($CHAIN_TRIED); last: $FALL_NAME $FALL_TEXT"
 stop "$FALL_CODE" "$FALL_NAME" "$FALL_TEXT"

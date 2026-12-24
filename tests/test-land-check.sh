@@ -322,9 +322,6 @@ nb "- phase 2. next: nosheet p2"
 check "'next' on a sheet that does not exist is a miss" eval '[ "$(wcodes)" = "NOT_BUILT_REASON_MISSING" ] && has "nosheet, which does not exist"'
 nb "- the second booth round"
 check "reader down: 'couldn't check', no warning, no stop, exit 0" eval '[ "$RC" -eq 0 ] && [ -z "$(wcodes)" ] && has "not-built reasons: couldn'"'"'t check 1 item" && ! has "STOPPED:"'
-rm -rf "$LAND_LEFTOVERS_CACHE"; reset "${DOCS/Nothing cut./- the second booth round}"; echo "1: NONE" > "$F/proof"
-OUT="$(cd "$W/newrepo" && PATH="$BIN:$PATH" "$LAND" --check 7 '--owner=ship it now' 2>&1)"; RC=$?
-check "her --owner words with a reasonless item: still exit 0" eval '[ "$RC" -eq 0 ] && has "NOT_BUILT_REASON_MISSING" && ! has "STOPPED:"'
 unset LAND_TASKS LAND_LEFTOVERS_CACHE
 
 echo

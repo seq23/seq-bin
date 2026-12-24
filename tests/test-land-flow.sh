@@ -59,6 +59,8 @@ cp "$HERE/../device-gate-merge" "$W/"   # the iPhone test step land runs from be
 cp "$HERE/../quiet-lib.sh" "$W/"   # ask_model, the free reader land asks whether an Outcome proves anything live: a fake here, never the real one
 printf '#!/bin/bash\ncat > /dev/null; cat "%s/proof" 2>/dev/null || exit 3\n' "$W" > "$W/free-read"; chmod +x "$W/free-read"
 export POST_LAND_FREE_READ="$W/free-read" LAND_PROOF_CACHE="$W/proof-cache"
+cp "$HERE/../job-steps" "$W/"   # land asks it why each "## Not built" item was left out (LAND_DIR)
+export LAND_LEFTOVERS_CACHE="$W/leftovers-cache"
 FAKE="$W/fake"; BIN="$W/bin"; mkdir -p "$FAKE" "$BIN"
 # The build-first shape (staging on every land, a named e2e workflow, promote.yml on a green e2e)
 # has no live repo since both creator dashboards retired (3 Nov 2026), so these cases run against a
@@ -1168,6 +1170,12 @@ check "a re-run on the already-merged bypass PR: rc 0, still ONE line, nothing p
 perl -pi -e 's{^- ENG-CHECK DUE (seq23/approvalprep#7 )}{- ENG-CHECK DONE $1}' "$LAND_DUE_FILE"   # the reviewer ran
 run_land approvalprep '--owner=ship it now please'
 check "a re-run after the check was marked DONE: rc 0, no new DUE line" eval '[ "$RC" -eq 0 ] && [ "$(due_lines)" -eq 0 ] && grep -c "^- ENG-CHECK DONE seq23/approvalprep#7 " "$LAND_DUE_FILE" | grep -qx 1'
+# her yes 24 Dec 2026: a leftover with no reason is named; it is a warning, so her --owner words still land.
+fixture approvalprep; touch "$FAKE/no-notbuilt"; printf '1: NONE\n' > "$W/proof"
+echo '{"files":[{"path":"README.md"}],"body":"x\n\n## Not built\n- the second booth round","comments":[]}' > "$FAKE/pr-meta"
+run_land approvalprep '--owner=ship it now please'
+check "a Not built item with no reason under --owner: named, rc 0, merged" eval '[ "$RC" -eq 0 ] && merge_called && has "NOT_BUILT_REASON_MISSING" && has "the second booth round"'
+rm -f "$W/proof"
 # Fast PRs (her ruling 23 Nov 2026): EVERY land with no fresh reviewer's PASS joins the day's batched
 # engineering check, not only her bypass. A PR a reviewer passed for its head needs none.
 handoff_fixture; fixture approvalprep

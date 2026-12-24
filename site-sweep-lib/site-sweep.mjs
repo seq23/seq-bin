@@ -8,7 +8,7 @@
 //
 // Hosts the Search Readiness audit already checks (--audited) get no second verdict on what it covers (AUDIT_COVERS).
 // A site it could not read is NOT_READ (named), never "clean". Reading zero sites exits 3 NAMED STOP [SWEEP_NOTHING_READ].
-import { load } from 'cheerio';
+import { readHtml, readXml, textContent } from './dom.mjs';
 import robotsParser from 'robots-parser';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -112,7 +112,7 @@ export function canon(u) { // for comparing two urls that mean the same page
 
 export function tokens(v) { return String(v || '').toLowerCase().split(/[,\s]+/).filter(Boolean); }
 
-export function noindexReason(headers, $) {
+export function noindexReason(headers, find) {
   const hdr = headers?.get?.('x-robots-tag');
   if (hdr) { // "googlebot: noindex" or "noindex, nofollow"
     for (const part of String(hdr).split(/,(?=\s*[a-z-]+\s*:)/i)) {
@@ -122,36 +122,37 @@ export function noindexReason(headers, $) {
     }
   }
   let found = '';
-  $('meta[name]').each((_, el) => {
-    const n = String($(el).attr('name')).toLowerCase();
-    if (['robots', 'googlebot', 'bingbot'].includes(n) && tokens($(el).attr('content')).some((t) => t === 'noindex' || t === 'none')) found = `meta ${n}`;
-  });
+  for (const el of find('meta[name]')) {
+    const n = String(el.attribs.name).toLowerCase();
+    if (['robots', 'googlebot', 'bingbot'].includes(n) && tokens(el.attribs.content).some((t) => t === 'noindex' || t === 'none')) found = `meta ${n}`;
+  }
   return found;
 }
 
 export function analysePage(res, pageUrl) {
-  const $ = load(res.text || '');
-  const canonEl = $('link[rel~="canonical"]').first().attr('href');
+  const find = readHtml(res.text || '');
+  const text = (selector) => { const [el] = find(selector); return el ? textContent(el).trim() : ''; };
+  const canonEl = find('link[rel~="canonical"]')[0]?.attribs.href;
   let canonical = '';
   if (canonEl) { try { canonical = new URL(canonEl, pageUrl).href; } catch { canonical = canonEl; } }
   const links = [];
-  $('a[href]').each((_, el) => {
-    const h = String($(el).attr('href')).trim();
-    if (!h || /^(mailto:|tel:|javascript:|sms:|data:|#)/i.test(h)) return;
+  for (const el of find('a[href]')) {
+    const h = String(el.attribs.href).trim();
+    if (!h || /^(mailto:|tel:|javascript:|sms:|data:|#)/i.test(h)) continue;
     try { const x = new URL(h, res.final || pageUrl); if (/^https?:$/.test(x.protocol)) { x.hash = ''; links.push(x.href); } } catch { /* unparsable href: skipped */ }
-  });
+  }
   return {
-    title: $('head > title').first().text().trim() || $('title').first().text().trim(),
-    description: ($('meta[name="description"]').attr('content') || '').trim(),
-    canonical, noindex: noindexReason(res.headers, $), links: [...new Set(links)],
-    h1s: $('h1').length,
+    title: text('head > title') || text('title'),
+    description: (find('meta[name="description"]')[0]?.attribs.content || '').trim(),
+    canonical, noindex: noindexReason(res.headers, find), links: [...new Set(links)],
+    h1s: find('h1').length,
   };
 }
 
 export function parseSitemap(xml) {
-  const $ = load(xml, { xml: true });
-  const kind = $('sitemapindex').length ? 'index' : $('urlset').length ? 'urlset' : 'unknown';
-  const locs = (sel) => $(sel).map((_, el) => $(el).text().trim()).get().filter(Boolean);
+  const find = readXml(xml);
+  const kind = find('sitemapindex').length ? 'index' : find('urlset').length ? 'urlset' : 'unknown';
+  const locs = (sel) => find(sel).map((el) => textContent(el).trim()).filter(Boolean);
   return { kind, sitemaps: locs('sitemap > loc'), urls: locs('url > loc') };
 }
 

@@ -559,6 +559,14 @@ jobs:
           npm ci --prefix site-sweep-lib --no-audit --no-fund
           node --test tests/test-site-sweep.mjs
 
+      # 24 Dec 2026: a link from one of our sites to another of our domains says nofollow. A followed one is red,
+      # the named pair and links inside one domain are not, and a site that could not be read is never a pass.
+      - name: own-links catches a followed link between our domains and never passes an unread site
+        run: |
+          set -euo pipefail
+          npm ci --prefix site-sweep-lib --no-audit --no-fund
+          node --test tests/test-own-links.mjs
+
   # Says whether mac-snapshot has anything to test: always on main, on a pull request only for its own files.
   mac-needed:
     runs-on: ubuntu-latest

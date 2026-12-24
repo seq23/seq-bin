@@ -1,0 +1,29 @@
+# 24 Dec 2026: every link from one of our sites to another of our domains says rel="nofollow". This reads the live
+# pages each week (GET only) and goes red on a followed link, or when a site could not be read. The list of our
+# domains and sites is Boss OS's registry, fetched at run time. The check's own tests run in validate.yml.
+name: own-links
+
+on:
+  schedule:
+    - cron: '7 19 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  own-links:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: read our live sites for a followed link to another of our domains
+        run: |
+          set -euo pipefail
+          npm ci --prefix site-sweep-lib --no-audit --no-fund
+          maps=https://raw.githubusercontent.com/seq23/boss-os/main/src/shared/boss
+          curl -fsSL "$maps/maps/domains.json" -o "$RUNNER_TEMP/domains.json"
+          curl -fsSL "$maps/maps/repos.json" -o "$RUNNER_TEMP/repos.json"
+          curl -fsSL "$maps/searchReadiness/sites.json" -o "$RUNNER_TEMP/sites.json"
+          node site-sweep-lib/own-links.mjs --domains "$RUNNER_TEMP/domains.json" \
+            --repos "$RUNNER_TEMP/repos.json" --sites "$RUNNER_TEMP/sites.json" | tee -a "$GITHUB_STEP_SUMMARY"

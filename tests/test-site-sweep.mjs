@@ -7,7 +7,7 @@ import http from 'node:http';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { sweepSite, fetchChain, makeCtx, main, pickSites, lighthouseVerdict, canon, spread, noindexReason, DEFAULTS } from '../site-sweep-lib/site-sweep.mjs';
+import { sweepSite, fetchChain, makeCtx, main, pickSites, lighthouseVerdict, canon, spread, noindexReason, parseSitemap, DEFAULTS } from '../site-sweep-lib/site-sweep.mjs';
 import { readHtml } from '../site-sweep-lib/dom.mjs';
 
 const page = (body, { canonical, head = '', title = 'A page' } = {}) =>
@@ -371,4 +371,9 @@ test('a gzip sitemap is not called missing, and an index with an unread child is
       if (child.endsWith('.gz')) assert.ok(!has(r, 'SITEMAP_MISSING'), codes(r).join());
     } finally { await s.close(); }
   }
+});
+
+test('a sitemap is read as XML: an address wrapped in CDATA is kept', () => {
+  const got = parseSitemap('<?xml version="1.0"?><urlset><url><loc><![CDATA[https://a.example/p?x=1&y=2]]></loc></url></urlset>');
+  assert.deepEqual(got, { kind: 'urlset', sitemaps: [], urls: ['https://a.example/p?x=1&y=2'] });
 });

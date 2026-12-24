@@ -29,6 +29,7 @@ jobs:
           set -euo pipefail
           cd site-sweep-lib
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm dedupe --package-lock-only --ignore-scripts --no-audit --no-fund
           npm ci --no-audit --no-fund
           echo "AUDIT AFTER"; npm audit
           node -e 'const p=require("./package-lock.json").packages; for (const [k,v] of Object.entries(p)) if (/(^|\/)(css-what|domutils|parse5)$/.test(k)) console.log("LOCKED", k, v.version)'

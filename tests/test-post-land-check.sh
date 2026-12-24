@@ -339,7 +339,8 @@ for o in "no reader:READER_GONE" "missing file:grep -c acted ~/Work/tasks/gone.l
   c="${o#*:}"; reset; osheet; due_list "$(oline "$c")"; export VERDICT_5="Outcome check (live): PASS — fine"
   if [ "$c" = READER_GONE ]; then due_list "$(oline "$FOUR")"; export POST_LAND_OUTCOME_READ="$W/nonexistent"; fi
   check "outage (${o%%:*}): exit 1, never PASS" [ "$(orun)" = 1 ]
-  want=1; [ "$c" = READER_GONE ] && want=0   # a check that could not run asks the model once for another; a missing reader never does
+  # shellcheck disable=SC2034  # read inside the eval string below
+  if [ "$c" = READER_GONE ]; then want=0; else want=1; fi   # a check that could not run asks the model once for another; a missing reader never does
   check "…(${o%%:*}) the line is COULDNT (closed), no judge ran, the sheet's line 1 says COULDNT-CHECK" eval 'grep -q "^- OUTCOME-CHECK COULDNT o/app#5 " "$W/post-land-checks.md" && [ "$(calls)" = "$want" ] && head -1 "$POST_LAND_TASKS/job5.md" | grep -q "^STATUS: COULDNT-CHECK o/app#5 aaa111 2026-11-25 — outcome not proven: "'
   check "…(${o%%:*}) the comment says COULDNT-CHECK and the Notices line COULDN'T CHECK, in plain words" eval 'first | grep -q "^Outcome check (live): COULDNT-CHECK — " && grep -qE "^outcome:o/app#5:not-checked:2026-11-25	app #5 Noelle acts on her decisions: NOT CHECKED — COULDN.T CHECK — the check (could not read the live system|printed nothing); look: https://github.com/o/app/pull/5#code$" "$W/store/notices"'
   unset POST_LAND_OUTCOME_READ

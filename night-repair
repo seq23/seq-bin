@@ -243,8 +243,13 @@ def read_notes():
         m = re.fullmatch(r"((eng|live)fix-(.+)-(\d+))\.md", name)
         if not m:
             continue
-        with open(os.path.join(TASKS, name), errors="replace") as f:
-            text = f.read()
+        try:
+            with open(os.path.join(TASKS, name), errors="replace") as f:
+                text = f.read()
+        except OSError as e:  # one note nobody can open never chokes the queue: it is "couldn't check"
+            notes.append({"slug": m[1], "repo": m[3], "pr": int(m[4]), "kind": "unread", "when": 0, "text": "", "todo": True,
+                          "evidence": "", "comment": "", "digest": "", "error": e.strerror or str(e)})
+            continue
         # `Kind:` is written by post-land-check; a note from before 13 Dec 2026 has only its own fixed sentence.
         kind = re.search(r"^Kind: (live|engineering|unread)$", text, re.M)
         kind = kind[1] if kind else "engineering" if m[2] == "eng" else "unread" if "the check could not read the live system" in text else "live"
@@ -262,11 +267,18 @@ def read_notes():
             if not re.fullmatch(r"[0-9a-f]{24}\.md", name) or handled(name):
                 continue
             path = os.path.join(PARTNER_QUEUE, name)
-            with open(path) as f:
-                text = f.read()
+            try:
+                with open(path) as f:
+                    text = f.read()
+                when = os.path.getmtime(path)
+            except FileNotFoundError:
+                continue   # another pass retired it between the listing and the read
+            except OSError as e:
+                say("couldn't read partner note %s: %s" % (name, e))
+                continue
             key = name[:-3]
             notes.append({"slug": "partnerfix-" + key, "repo": "west-peek-os", "kind": "partner", "text": text,
-                          "when": os.path.getmtime(path), "todo": True, "pr": None, "comment": "", "evidence": "", "path": path,
+                          "when": when, "todo": True, "pr": None, "comment": "", "evidence": "", "path": path,
                           "digest": hashlib.sha256(text.encode()).hexdigest()[:16]})
     return sorted(notes, key=lambda n: (RANKS[n["kind"]], n["when"] if n["kind"] == "partner" else -n["when"]))
 
@@ -877,6 +889,7 @@ class Line:
         self.busy, self.down, self.why, self.rc = set(), set(), "", 0
         self.making = set()   # repos with a new job in flight: each may become a PR for the hand read
         self.open_prs, self.seen_prs = {}, threading.Lock()
+        self.copies = {}   # job lead -> the notes collapsed into it, so a later look at the PR answers them too
         self.notes, self.mine, self.gap_from = {}, set(), None
 
     def left(self):
@@ -952,6 +965,7 @@ class Line:
             except Unread as e:
                 self.unread(n["slug"], e)
         take, copies = dedupe(take)
+        self.copies.update(copies)
         if not take:
             return
         r = Repair(take, self.tries, self.reserve)
@@ -1039,6 +1053,7 @@ class Line:
             for n in r.notes:   # said on every path; touch() takes it off again once a later look works
                 self.unread(n["slug"], e)
         finally:
+            self.same(r, r.notes, self.copies)
             self.look_again(r)
 
     def locked(self, repo, fn, *args):
@@ -1084,7 +1099,7 @@ class Line:
             self.making.add(repo)
             return repo, "new", self.new_job, (self.jobs.pop(i),)
         for key, (due, since, notes) in list(self.watch.items()):
-            expired = not self.startable() and time.monotonic() - since >= CONFIG.get("watch_seconds", 1200)
+            expired = not self.ready_jobs() and time.monotonic() - since >= CONFIG.get("watch_seconds", 1200)
             if self.left() <= 60 or (expired and key in self.looked):   # never dropped before its first look
                 del self.watch[key]
             elif time.monotonic() >= due and key[0] not in self.busy:
@@ -1096,11 +1111,15 @@ class Line:
     def startable(self):
         return [j for j in self.jobs if ("partner" if any(n["kind"] == "partner" for n in j) else "other") not in self.down]
 
-    def pending_work(self):
+    def ready_jobs(self):
+        """Jobs that could start now. One held by the waiting limit is not one: waiting for it must end."""
         jobs = self.startable()
         if not self.partner_only and self.waiting() >= self.limit:
             jobs = [j for j in jobs if any(n["kind"] == "partner" for n in j)]
-        return bool(jobs or self.settles or self.watch)
+        return jobs
+
+    def pending_work(self):
+        return bool(self.ready_jobs() or self.settles or self.watch)
 
     def run(self):
         with concurrent.futures.ThreadPoolExecutor(max_workers=self.width) as pool:
@@ -1242,6 +1261,8 @@ def run(args, partner_only=False):
         elif e.get("state") == "unsent" and os.path.isdir(os.path.join(GITHUB, ".wt-" + (e.get("job") or n["slug"]))):
             open_prs.setdefault((n["repo"], e.get("job") or n["slug"]), []).append(n)
         elif wants_work(n, e):
+            if n.get("error"):
+                rec["unread"].append("%s: %s" % (n["slug"], n["error"]))
             if n["kind"] == "unread":
                 unread_only += 1
                 continue
@@ -1338,6 +1359,7 @@ def morning():
     tries = load(TRIES, {})
     notes = [n for n in read_notes() if n["slug"] not in rec.get("left", []) and n["todo"]]
     unread = list(rec.get("unread", []))
+    unread += ["%s: %s" % (n["slug"], n["error"]) for n in notes if n.get("error") and not any(u.startswith(n["slug"] + ": ") for u in unread)]
     for n in notes:
         e = tries.get(n["slug"], {})
         if e.get("state") != "ready":

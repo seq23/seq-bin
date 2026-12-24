@@ -15,6 +15,9 @@ FAKE
 cat > "$d/bin/scooter-watch-report.mjs" <<'FAKE'
 import { writeFileSync } from "node:fs"; writeFileSync(process.env.HOME + "/subject.seen", process.argv[3] ?? ""); console.log("sent id=x");
 FAKE
+# The repair launcher is faked: a test never starts a real worker. It records what it was asked for.
+mkdir -p "$d/fake-repair"; printf '#!/bin/sh\necho "$*" >> "$HOME/partner-now.seen"\n' > "$d/fake-repair/night-repair"; chmod +x "$d/fake-repair/night-repair"
+export SCOOTER_WATCH_NIGHT_REPAIR="$d/fake-repair/night-repair"
 run() { mkdir -p "$d/lock"; echo prompt > "$d/prompt"; echo "<m1@x>" > "$d/lock/ids"; rm -f "$d/subject.seen"
   printf '%s\n' "$1" > "$d/state/report.txt"
   HOME="$d" bash "$here/scooter-watch-run-fix.sh" "$d/prompt" "$d/state/tail.log" "$d/lock" "$d/ai-run" "$d/state/report.txt" "West Peek: 2027 goals page" >/dev/null 2>&1; }

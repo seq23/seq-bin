@@ -9,7 +9,7 @@
 //
 // Exit 0 clean, 1 a followed link to another of our domains, 2 something was not read (or nothing was).
 // Not read by this: links a script writes into the page after it loads.
-import { load } from 'cheerio';
+import { readHtml } from './dom.mjs';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,20 +74,20 @@ export async function oldStillServes(old, ctx) {
 
 // Every link on one page that goes to another registered domain of ours, and whether it says nofollow.
 export function ownLinks(html, pageUrl, own, aliases = ALIASES) {
-  const $ = load(html);
+  const find = readHtml(html);
   let base = pageUrl;
-  try { base = new URL($('base[href]').attr('href') || pageUrl, pageUrl).href; } catch { /* a broken <base> is ignored by browsers too */ }
+  try { base = new URL(find('base[href]')[0]?.attribs.href || pageUrl, pageUrl).href; } catch { /* a broken <base> is ignored by browsers too */ }
   const here = registered(new URL(pageUrl).hostname);
   const cross = []; const all = [];
-  $('a[href], area[href]').each((_, el) => {
-    let u; try { u = new URL($(el).attr('href').trim(), base); } catch { return; }
-    if (!/^https?:$/.test(u.protocol)) return;
+  for (const el of find('a[href], area[href]')) {
+    let u; try { u = new URL(el.attribs.href.trim(), base); } catch { continue; }
+    if (!/^https?:$/.test(u.protocol)) continue;
     all.push(u);
     const there = registered(u.hostname);
-    if (!own.has(there) || there === here || aliased(here, there, aliases)) return;
-    const rel = $(el).attr('rel') || '';
+    if (!own.has(there) || there === here || aliased(here, there, aliases)) continue;
+    const rel = el.attribs.rel || '';
     cross.push({ page: pageUrl, target: u.href, rel, followed: !tokens(rel).includes('nofollow') });
-  });
+  }
   return { cross, all };
 }
 

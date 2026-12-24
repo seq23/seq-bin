@@ -8,8 +8,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { sweepSite, fetchChain, makeCtx, main, pickSites, lighthouseVerdict, canon, spread, noindexReason, DEFAULTS } from '../site-sweep-lib/site-sweep.mjs';
-import { createRequire } from 'node:module';
-const { load } = createRequire(new URL('../site-sweep-lib/package.json', import.meta.url))('cheerio'); // the crawler's own copy
+import { readHtml } from '../site-sweep-lib/dom.mjs';
 
 const page = (body, { canonical, head = '', title = 'A page' } = {}) =>
   `<!doctype html><html><head><title>${title}</title>${canonical ? `<link rel="canonical" href="${canonical}">` : ''}${head}</head><body><h1>x</h1>${body}</body></html>`;
@@ -177,10 +176,10 @@ test('helpers: canon, spread, noindex tokens', () => {
   assert.deepEqual(spread([1, 2, 3], 5), [1, 2, 3]);
   assert.equal(spread(Array.from({ length: 100 }, (_, i) => i), 10)[0], 0);
   assert.equal(spread(Array.from({ length: 100 }, (_, i) => i), 10).length, 10);
-  const $ = load('<meta name="robots" content="index, nofollow"><meta name="googlebot" content="noindex">');
-  assert.equal(noindexReason(new Headers(), $), 'meta googlebot');
-  assert.equal(noindexReason(new Headers({ 'x-robots-tag': 'otherbot: noindex' }), load('')), '');
-  assert.equal(noindexReason(new Headers({ 'x-robots-tag': 'googlebot: noindex' }), load('')), 'X-Robots-Tag header');
+  const find = readHtml('<meta name="robots" content="index, nofollow"><meta name="googlebot" content="noindex">');
+  assert.equal(noindexReason(new Headers(), find), 'meta googlebot');
+  assert.equal(noindexReason(new Headers({ 'x-robots-tag': 'otherbot: noindex' }), readHtml('')), '');
+  assert.equal(noindexReason(new Headers({ 'x-robots-tag': 'googlebot: noindex' }), readHtml('')), 'X-Robots-Tag header');
   assert.equal(DEFAULTS.rps, 2);
 });
 

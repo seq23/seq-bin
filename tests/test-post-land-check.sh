@@ -253,7 +253,8 @@ check "a live PASS over an open step: the sheet reads OPEN naming it, and is not
 # job-steps gives no answer: a live PASS still never writes DONE.
 mkdir -p "$W/nojs"; find "$HERE" -maxdepth 1 -type f -exec cp -p {} "$W/nojs/" \;
 printf '#!/bin/sh\nexit 1\n' > "$W/nojs/job-steps"; chmod +x "$W/nojs/job-steps"
-reset; osheet; due_list "$(oline "$FOUR")"; OLD_PLC="$PLC"; PLC="$W/nojs/post-land-check"; orun >/dev/null; PLC="$OLD_PLC"
+reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): PASS — saw 4 of 4 decisions acted on. all from today"
+OLD_PLC="$PLC"; PLC="$W/nojs/post-land-check"; orun >/dev/null; PLC="$OLD_PLC"
 check "job-steps gives no answer: the sheet reads OPEN (couldn't check), never DONE" \
   eval 'head -1 "$POST_LAND_TASKS/job5.md" | grep -q "^STATUS: OPEN o/app#5 .*check the open steps" && [ ! -e "$POST_LAND_TASKS/done/job5.md" ]'
 

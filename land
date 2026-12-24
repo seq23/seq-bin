@@ -552,6 +552,10 @@ case "$NAME" in
   # `d1 migrations apply` from the laptop. The command here is the same full path by hand
   # (break-glass). No browser suite in the repo, so no E2E_WF. Added 2 Oct 2026.
   topbarz-voting)       DEPLOY="npm run deploy:production" ; SELF="" ;;
+  # Jordan's DOLLED shop (seq23/jordan-drop, jordan-drop.seq-taylor.workers.dev): one Worker with D1 and R2,
+  # shipped by its own npm deploy script (D1 migrations, then the Worker) inside the Boss OS vault for the
+  # Cloudflare token. Hidden from search (x-robots-tag noindex) until her yes. Added 24 Dec 2026 when land refused #1.
+  jordan-drop)          DEPLOY='d="$PWD"; (cd "$HOME/GitHub/boss-os" && npm run --loglevel=error vault:run -- sh -c "cd \"$d\" && npm run deploy")' ; SELF="" ; SMOKE="https://jordan-drop.seq-taylor.workers.dev/" ;;
   # Top Barz main site (seq23/topbarz-site, topbarz.com): Cloudflare Pages project topbarz-site, deployed by
   # `npm run deploy` (check, then wrangler pages deploy public) inside the Boss OS vault for the Cloudflare token.
   # Added 20 Dec 2026 when land refused topbarz-site #1.

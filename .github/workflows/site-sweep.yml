@@ -1,6 +1,8 @@
 # site-sweep (her ask 23 Dec 2026: "go do all four": a sweep of every live site for broken links, slow pages and
 # missing search listings). ONE read-only crawl of every live row of Boss OS's sites map (site-sweep-lib/), at most 2
-# requests a second per host, our own sites only. Run it by hand: Actions > site-sweep > Run workflow.
+# requests a second per host, our own sites only. Runs every Tuesday 05:00 UTC (Monday 23:00 Central), or by hand:
+# Actions > site-sweep > Run workflow. The weekly run goes red (so GitHub emails the owner) when a site we fix
+# ourselves (owner "fix") has a finding or could not be read; report-only sites never turn it red.
 # It writes one table (the job summary and the `site-sweep` artifact). Validation lane: no secrets, nothing is changed.
 # A pull request that changes the sweeper also runs it, so a change to it is proven on the live sites before it lands
 # (GitHub only offers Run workflow once the file is on main).
@@ -8,6 +10,8 @@ name: site-sweep
 on:
   pull_request:
     paths: ["site-sweep-lib/**", ".github/workflows/site-sweep.yml"]
+  schedule:
+    - cron: "0 5 * * 2"
   workflow_dispatch:
     inputs:
       only:
@@ -61,3 +65,14 @@ jobs:
           name: site-sweep
           path: sweep-out
           retention-days: 5
+      - name: Weekly run goes red when a site we fix has a finding or was not read
+        if: github.event_name == 'schedule'
+        run: |
+          set -euo pipefail
+          node -e '
+            const r = require("./sweep-out/results.json").results.filter((x) => x.owner === "fix");
+            const bad = r.filter((x) => x.status === "NOT_READ" || x.findings.some((f) => f.level !== "info"));
+            for (const x of bad) console.log(`::error::${x.id}: ${x.status === "NOT_READ" ? "NOT READ (" + x.why + ")" : x.findings.filter((f) => f.level !== "info").length + " finding(s)"}`);
+            if (!r.length) { console.log("::error::NAMED STOP [NO_FIX_SITES] no site we fix was in the sweep"); process.exit(3); }
+            process.exit(bad.length ? 1 : 0);
+          '

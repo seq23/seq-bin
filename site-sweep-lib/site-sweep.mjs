@@ -197,7 +197,7 @@ export async function sweepSite(site, optsIn = {}) {
 
   // 1. the home page. If we cannot read it, the site is NOT_READ, never clean.
   const home = await fetchChain(site.url, ctx);
-  if (home.error || !home.status || home.status >= 500) {
+  if (home.error || !home.status || home.status === 429 || home.status >= 500) {
     return { ...res, status: 'NOT_READ', why: home.error || `home answered ${home.status}` };
   }
   // a sign-in app that answers 401/403 at the front door is its gate working, not a broken page
@@ -262,6 +262,8 @@ export async function sweepSite(site, optsIn = {}) {
   await runPool(4, async (u) => {
     const r = await fetchChain(u, ctx);
     const listed = inSitemap.has(canon(u));
+    // 429 is us asking too fast: not proof the page is dead, and not read either
+    if (r.status === 429) { res.links.unverified++; return; }
     if (r.error || r.status >= 400) {
       add(listed ? 'SITEMAP_URL_BROKEN' : 'BROKEN_INTERNAL_LINK', 'error', u, r.error || `answered ${r.status}`);
       return;
@@ -305,6 +307,7 @@ export async function sweepSite(site, optsIn = {}) {
     const r = await fetchChain(l, ctx);
     const from = internal.get(l);
     if (r.error) add('BROKEN_INTERNAL_LINK', 'error', l, r.error, from);
+    else if (r.status === 429) res.links.unverified++;
     else if (r.status >= 400) add('BROKEN_INTERNAL_LINK', 'error', l, `answered ${r.status}`, from);
     // a chain is ours to fix only when two of its hops are on this site: a go or share link that
     // leaves it (the store or Facebook then redirects again) is doing its job
@@ -420,7 +423,7 @@ export function renderFindings(results, per = 6) {
       for (const f of list.slice(0, per)) out.push(`  - ${f.url}${f.detail ? ` : ${f.detail}` : ''}${f.from ? ` (linked from ${f.from})` : ''}`);
       if (list.length > per) out.push(`  - ... and ${list.length - per} more (results.json)`);
     }
-    if (r.links?.unverified) out.push(`- ${r.links.unverified} outbound link(s) could not be verified (host refused or timed out); not counted as broken`);
+    if (r.links?.unverified) out.push(`- ${r.links.unverified} link(s) or page(s) could not be verified (host refused, rate-limited or timed out); not counted as broken`);
   }
   return out.join('\n');
 }

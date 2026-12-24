@@ -47,6 +47,9 @@ export function watchPage(page, { allowedHosts, ctx, sink, allow }) {
   page.on("console", (m) => {
     if (m.type() !== "error") return;
     const loc = m.location()?.url || "";
+    // the browser reporting the walker's own refusal: Chromium by the url it failed to load, WebKit by naming the url as "Blocked by Web Inspector"
+    if (/^Failed to load resource/i.test(m.text()) && ctx.aborted?.has(loc)) return;
+    if (/Blocked by Web Inspector/i.test(m.text()) && [...(ctx.aborted ?? [])].some((u) => m.text().includes(u))) return;
     // "Failed to load resource: ... 404" repeats a response / requestfailed finding for the same url: keep the one with the status.
     if (/^Failed to load resource/i.test(m.text()) && sink.some((f) => (f.kind === "http" || f.kind === "request") && loc && f.requestUrl === loc)) return;
     add("console", m.text(), loc);

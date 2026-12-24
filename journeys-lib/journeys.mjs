@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { checkAllowList, watchPage, distinct, open as openFindings, line as walkLine } from "./walk-watch.mjs";
 import { scrollRun, VIEWPORTS, LIMITS } from "./scroll-check.mjs";
+import { guardContext } from "./guard.mjs";
 
 const STOP = (code, msg, rc) => { console.log(`NAMED STOP [${code}] ${msg}`); process.exit(rc); };
 
@@ -96,7 +97,6 @@ for (const name of Object.keys(opt.bases)) if (!(name in spec.sites)) STOP("USAG
 for (const [n, u] of Object.entries(baseOf)) { try { new URL(u); } catch { bad(`site "${n}": "${u}" is not a url`); } }
 const hostOf = (u) => new URL(u).host;
 const allowedHosts = new Set(Object.values(baseOf).map(hostOf));
-const PAYMENT_HOSTS = /(^|\.)(stripe\.com|paypal\.com|squareup\.com|braintreegateway\.com|checkout\.com|gumroad\.com)$/i;
 
 // ---- helpers -----------------------------------------------------------------------------------
 const norm = (s) => String(s).normalize("NFC").replace(/\s+/g, " ").trim().toLocaleLowerCase();
@@ -178,13 +178,7 @@ async function walk(browser, journey) {
   const desktop = journey.viewport === "desktop";
   const context = await browser.newContext({ viewport: desktop ? { width: 1280, height: 800 } : { width: 390, height: 844 }, isMobile: !desktop, hasTouch: !desktop, ignoreHTTPSErrors: false });
   const ctx = { base, leftSite: null, navStatus: 0, visited: [], endUrl: null, step: "load", aborted: new Set() };
-  await context.route("**/*", (route) => {
-    const req = route.request();
-    let u; try { u = new URL(req.url()); } catch { return route.continue(); }
-    if (req.method() !== "GET" && req.method() !== "HEAD" && PAYMENT_HOSTS.test(u.hostname)) { ctx.aborted.add(req.url()); return route.abort(); } // belt and braces: never a payment call
-    if (req.isNavigationRequest() && !allowedHosts.has(u.host) && u.protocol.startsWith("http")) { ctx.leftSite = u.host; ctx.aborted.add(req.url()); return route.abort(); } // stop at Stripe or any other host: no page of it is loaded or pressed
-    return route.continue();
-  });
+  await guardContext(context, { allowedHosts, ctx, onBlocked: (b) => { if (b.kind === "offsite") ctx.leftSite = b.url.host; } }); // stop at Stripe or any other host: no page of it is loaded or pressed
   const page = await context.newPage();
   const watch = watchPage(page, { allowedHosts, ctx, sink: walkSink, allow: allowErrors });
   page.on("response", (r) => { try { if (r.request().isNavigationRequest() && r.request().frame() === page.mainFrame()) ctx.navStatus = r.status(); } catch {} });
@@ -316,7 +310,7 @@ async function scrollPhase(launched, visitedUrls) {
     for (const pg of list) for (const vpName of Object.keys(VIEWPORTS)) {
       let r;
       try {
-        r = await scrollRun({ browser: b, browserName: bname, vpName, url: pg.url, outDir: filmDir, onStep: () => { steps++; }, onPage: (page, ctx) => { ctx.step = `scroll check, ${vpName}, ${bname}`; return watchPage(page, { allowedHosts, ctx, sink: walkSink, allow: allowErrors }); } });
+        r = await scrollRun({ browser: b, browserName: bname, vpName, url: pg.url, allowedHosts, outDir: filmDir, onStep: () => { steps++; }, onPage: (page, ctx) => { ctx.step = `scroll check, ${vpName}, ${bname}`; return watchPage(page, { allowedHosts, ctx, sink: walkSink, allow: allowErrors }); } });
       } catch (e) { r = { findings: [{ level: "fail", kind: "crash", message: `the scroll check itself broke: ${e.message.split("\n")[0]}` }], notes: [] }; }
       runs++;
       for (const f of r.findings) findings.push({ ...f, page: pg.path, vp: vpName, browser: bname });

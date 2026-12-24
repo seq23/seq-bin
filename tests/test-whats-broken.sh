@@ -103,6 +103,7 @@ chmod +x "$BIN/gh" "$W/fake-land-after" "$W/fake-notify" "$W/fake-land" "$W/fake
 iso() { jq -rn --argjson t $((NIGHT - $1 * 60)) '$t | todate'; }
 reset() {
   rm -rf "${F:?}"/* "$W/logs" "$W/grid-inbox.tsv" "$HOME/Library"; echo '[]' > "$F/list"
+  rm -f "$HOME/Work/tasks"/livefix-*.md "$HOME/Work/tasks"/engfix-*.md
   printf '# HANDOFF\n\n## Today\n<!-- TODAY:START -->\n<!-- JOBS:START -->\n### Jobs\n<!-- JOBS:END -->\n\nnotes kept\n<!-- TODAY:END -->\n' > "$WHATS_BROKEN_HANDOFF"
   printf 'GREEN\tboss-os\tci\tsig\t\nRED\taplayer-mode\tCI\tsig\tfailed\nRED\tapprovalprep\tDeploy\tsig\tfailed\nRED\tauthority-backlink-network\tbuild\tsig\tx\nRED\tcreator-studios\tCI\tsig\tx\nRED\tcreator-studios\tLint\tsig\tx\nQUIET\tdailystory\tApp preview\tdailystory|App preview|NO_MACHINE\trun #5 did not run: GitHub had no machine for it, so nothing was tested\nQUIET\tdailystory\tnightly\tsig\t\n' > "$F/probe"
 }
@@ -320,6 +321,56 @@ reset; mkdir -p "$W/logs/night/2026-12-08"; touch "$W/logs/night/2026-12-08/swee
 AT=$((NIGHT + 86400)) night
 check "Wednesday finishes Tuesday's cut-off sweep" eval 'has "2026-12-08 sweep was cut off" && grep -q "^sweep=CI-SWEEP-COMPLETE" "$W/logs/night/2026-12-09/night.txt"'
 AT=$((NIGHT + 2 * 86400)) night; check "and only once: Thursday skips it again" eval 'has "sweep skipped"'
+
+echo "=== the repair backlog alarm: nothing piles up silently (24 Dec 2026) ==="
+note() { # file repo kind("" = none) written("DD Mon YYYY HH:MM", "" = none) [status]
+  { printf 'STATUS: %s Fix the thing on %s PR 1 — https://github.com/%s/pull/1\n# Fix the thing\n\n' "${5:-TODO}" "$2" "$2"
+    [ -z "$4" ] || printf 'Written by post-land-check %s CT. Evidence: https://example.test/e\n' "$4"
+    [ -z "$3" ] || printf 'Kind: %s\n' "$3"; } > "$HOME/Work/tasks/$1.md"
+}
+CLEAN="- **Night repairs: 0 problems open, 0 fixed overnight, 0 waiting for the hand read, 0 still broken.**"
+alarm() { lhas "STUCK — NEEDS YOU"; }
+fresh() { reset; echo "$CLEAN" > "$F/repairs"; night; }
+bannered() { grep "What's broken" "$F/banners" | tail -1 | grep -qF -- "$1"; }
+
+fresh; list
+check "an empty backlog says nothing, exit 0" eval '[ "$LRC" -eq 0 ] && ! alarm && ! bannered STUCK'
+fresh; note livefix-a-1 seq23/aaa live "08 Dec 2026 06:25"; list
+check "a live failure exactly 24 h old is not yet stuck" eval '[ "$LRC" -eq 0 ] && ! alarm'
+fresh; note livefix-a-1 seq23/aaa live "08 Dec 2026 06:24"; list
+check "a live failure older than 24 h leads the list, first line under the heading" eval 'sed -n 2p "$W/lout" | grep -qF "🔴 STUCK — NEEDS YOU: 1 repair note(s) open; 1 live failure(s) older than 24 h, the oldest seq23/aaa#1 (8 Dec 2026)."'
+check "…and leads the banner" bannered "🔴 STUCK: 1 open"
+check "…and is in the handoff block" grep -qF "STUCK — NEEDS YOU: 1 repair note(s) open" "$WHATS_BROKEN_HANDOFF"
+fresh; note engfix-b-1 seq23/bbb engineering "01 Dec 2026 10:00"; list
+check "an old engineering note alone, not growing, is no alarm" eval '! alarm'
+fresh; note livefix-c-1 seq23/ccc "" "01 Dec 2026 10:00"; list
+check "a livefix note with no Kind line counts as live" lhas "the oldest seq23/ccc#1 (1 Dec 2026)"
+fresh; note engfix-d-1 seq23/ddd live ""; list
+check "a live note with no readable date is never read as fresh" lhas "the oldest seq23/ddd#1 (date unknown)"
+fresh; note livefix-e-1 seq23/eee live "01 Dec 2026 10:00" PASS; note engfix-e-2 seq23/eee live "01 Dec 2026 10:00" WAITING; list
+check "closed and waiting notes are not counted" eval '! alarm'
+fresh; note livefix-f-1 seq23/newer live "05 Dec 2026 10:00"; note livefix-f-2 seq23/older live "02 Dec 2026 10:00"; note livefix-f-3 seq23/today live "09 Dec 2026 01:00"; list
+check "the count is every open note, the oldest live one is named" lhas "3 repair note(s) open; 2 live failure(s) older than 24 h, the oldest seq23/older#1 (2 Dec 2026)"
+
+fresh; note engfix-g-1 seq23/g1 engineering "09 Dec 2026 01:00"; list
+check "one recorded day is not growth" eval '! alarm'
+note engfix-g-2 seq23/g2 engineering "09 Dec 2026 02:00"; list; note engfix-g-x seq23/gx engineering "09 Dec 2026 02:30"; list
+check "more runs the same day replace that day, never fake nights of growth" eval '! alarm'
+rm -f "$HOME/Work/tasks/engfix-g-x.md"; list
+AT=$((MORNING + 86400)) list; note engfix-g-3 seq23/g3 engineering "09 Dec 2026 03:00"; AT=$((MORNING + 86400)) list
+check "one night of growth is no alarm" eval '! alarm'
+note engfix-g-4 seq23/g4 engineering "09 Dec 2026 04:00"; AT=$((MORNING + 2 * 86400)) list
+check "two nights of growth lead the list, even when the night pass was not read" eval '[ "$LRC" -eq 3 ] && lhas "NOT READ" && sed -n 2p "$W/lout" | grep -qF "🔴 STUCK — NEEDS YOU: 4 repair note(s) open, growing two nights running (2 to 3 to 4); the oldest is seq23/g1#1 (9 Dec 2026)."'
+check "…and lead the NOT READ banner" bannered "🔴 STUCK: 4 open; NOT READ"
+AT=$((MORNING + 3 * 86400)) list
+check "a flat night ends the growth alarm" eval '! alarm'
+
+fresh; mkdir -p "$W/logs/backlog-counts"; list
+check "a count that cannot be kept says so and exits 2, never no backlog" eval '[ "$LRC" -eq 2 ] && lhas "the repair backlog could not be counted or recorded" && grep -q BACKLOG_NOT_COUNTED "$W/lout"'
+fresh; chmod 000 "$HOME/Work/tasks"; list; chmod 755 "$HOME/Work/tasks"
+check "a task folder that cannot be read says so, never no backlog" lhas "the repair backlog could not be counted or recorded"
+fresh; note livefix-h-1 seq23/hhh live "01 Dec 2026 10:00"; chmod 000 "$HOME/Work/tasks/livefix-h-1.md"; list; chmod 644 "$HOME/Work/tasks/livefix-h-1.md"
+check "a note that cannot be read says so, never one fewer" eval 'lhas "the repair backlog could not be counted or recorded" && [ "$LRC" -eq 2 ]'
 
 echo "=== the RUNBOOK names the log the nightly sweep really writes (14 Dec 2026: a live check read the retired folder and saw 0) ==="
 RB="$HERE/../RUNBOOK.md"

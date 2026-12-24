@@ -215,8 +215,10 @@ check "never more than four" "[ \$(sort -n $FAKE/peaks | tail -1) -le 4 ]"
 
 # 9. Twelve repos late in the night: far more than three start, together, and it stops at morning.
 fresh; for r in 01 02 03 04 05 06 07 08 09 10 11 12; do repo r$r; note livefix-r$r-1 r$r 1 "12 Dec" "Site r$r is down in its own way."; done
-echo 2.5 > "$FAKE/sleep"; config '{"waiting_limit":50,"headroom_seconds":0}'
-NIGHT_REPAIR_NOW=2026-12-14T05:30 NIGHT_REPAIR_NOW_RATE=300 python3 "$NR" run >"$D/out" 2>&1
+# The 30 faked minutes to last start are 9 real seconds and a worker takes 5, so a slot starts two at most
+# (8 in four slots) however fast the machine is: it was 2.5 s in 6 s and a fast runner started all 12.
+echo 5 > "$FAKE/sleep"; config '{"waiting_limit":50,"headroom_seconds":0}'
+NIGHT_REPAIR_NOW=2026-12-14T05:30 NIGHT_REPAIR_NOW_RATE=200 python3 "$NR" run >"$D/out" 2>&1
 n=$(grep -c . "$FAKE/worker-log")
 check "more than three started, saw $n" "[ $n -gt 4 ]"
 check "it stops at morning with some unstarted, saw $n" "[ $n -lt 12 ]"

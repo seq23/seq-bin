@@ -388,10 +388,17 @@ caller_name() { # the job that ran us, climbing past wrappers (timeout, nohup, c
 }
 CALLER="$(caller_name)"
 ENGINE="" LOG_EXTRA=""
+# A caller that reports who did ITS run (night-repair) gets this run's usage lines in a file of its own too. Unset here,
+# so nothing this run starts writes into it.
+LANE_FILE="${AI_RUN_LANE_FILE:-}"
+unset AI_RUN_LANE_FILE
 log_line() { # log_line <exit> [stop]; LOG_EXTRA (tab-separated name=value fields) goes before bytes= and secs=
   mkdir -p "$(dirname "$LOG")" 2>/dev/null
-  printf '%s\trole=%s\tengine=%s\tcaller=%s\texit=%s%s%s\tbytes=%s\tsecs=%s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$ROLE" "${ENGINE:-none}" \
-    "$CALLER" "$1" "${2:+	stop=$2}" "${LOG_EXTRA:+	$LOG_EXTRA}" "${#PROMPT}" "$(( SECONDS - ${T0:-$SECONDS} ))" >> "$LOG" 2>/dev/null
+  local row
+  row="$(printf '%s\trole=%s\tengine=%s\tcaller=%s\texit=%s%s%s\tbytes=%s\tsecs=%s' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$ROLE" "${ENGINE:-none}" \
+    "$CALLER" "$1" "${2:+	stop=$2}" "${LOG_EXTRA:+	$LOG_EXTRA}" "${#PROMPT}" "$(( SECONDS - ${T0:-$SECONDS} ))")"
+  printf '%s\n' "$row" >> "$LOG" 2>/dev/null
+  if [ -n "$LANE_FILE" ]; then printf '%s\n' "$row" >> "$LANE_FILE" 2>/dev/null; fi
 }
 stop() { # stop <code> <NAME> <text>
   local line="NAMED STOP [$2] $3"

@@ -358,7 +358,7 @@ def fence(wt, box, common):
     rules = "(version 1)(allow default)(deny file-write* %s)(allow file-write* %s)(deny file-write* %s)(deny file-read* %s)" % (
         q([HOME]), q([wt, box, common, HOME + "/.gemini", HOME + "/Library/Caches", HOME + "/Library/Keychains"]),
         q([common + "/hooks"]),   # shared by every checkout of the repo: a hook left there would run later with her logins
-        q(HOME + x for x in ("/.config", "/.ssh", "/.npmrc", "/.gitconfig", "/.claude", "/.claude-wp", "/.codex", "/.boss-os", "/Brains", "/Work",
+        q(HOME + x for x in ("/.config", "/.ssh", "/.npmrc", "/.gitconfig", "/.claude", "/.claude-wp", "/.codex", "/.boss-os", "/.west-peek-os", "/Brains", "/Work",
                              "/Library/Preferences/.wrangler", "/Library/Logs/scooter-watch", "/Library/Messages", "/Library/Mail", "/Documents", "/Downloads", "/Desktop")))
     for name, real in (("agy", shutil.which("agy") or HOME + "/.local/bin/agy"),
                        ("claude", shutil.which("claude") or "/opt/homebrew/bin/claude")):
@@ -384,8 +384,11 @@ def worker_env(box):
             "npm_config_cache": os.path.join(home, ".npm"), "AI_RUN_CALLER": "night-repair", "AI_RUN_NO_CREDIT": "1",
             "AI_RUN_AGY_WEEKLY_FLOOR": str(CONFIG["antigravity_reserve"]), "AI_RUN_AGY_BIN": os.path.join(box, "agy"),
             "AI_RUN_CLAUDE_BIN": os.path.join(box, "claude"),   # Claude runs inside the same fence as Antigravity
-            # ai-run reads the Claude seat's plan token from the vault for its one claude run (the worker's HOME has no checkout)
+            # ai-run reads each Claude seat's plan token from its vault for that one claude run: the checkouts are named here,
+            # and AI_RUN_VAULT_HOME is where the vaults are (the worker's own HOME is empty, so they read as signed out)
             "AI_RUN_VAULT_REPO": os.environ.get("AI_RUN_VAULT_REPO") or HOME + "/GitHub/boss-os",
+            "AI_RUN_WP_VAULT_REPO": os.environ.get("AI_RUN_WP_VAULT_REPO") or HOME + "/GitHub/west-peek-os",
+            "AI_RUN_VAULT_HOME": os.environ.get("AI_RUN_VAULT_HOME") or HOME,
             "AI_RUN_ADD_DIRS": box, "AI_RUN_LOG": os.environ.get("AI_RUN_LOG") or HOME + "/Library/Logs/ai-run.log",
             "AI_RUN_PAUSE_FILE": os.environ.get("AI_RUN_PAUSE_FILE") or HOME + "/.boss-os/ai-pause-until",
             "AI_RUN_CHAINS_MJS": os.environ.get("AI_RUN_CHAINS_MJS") or HOME + "/.boss-os/runtime/src/shared/models/chains.mjs"}
@@ -404,14 +407,40 @@ def end_all(sig=signal.SIGTERM):
             end_child(child, sig)
 
 
+def who_did(lane_file, partner=False):
+    """Which lane did the repair, and on whose Claude seat, from ai-run's own usage line for this one run."""
+    try:
+        with open(lane_file, errors="replace") as f:
+            rows = [dict(x.split("=", 1) for x in line.rstrip("\n").split("\t")[1:] if "=" in x) for line in f]
+    except OSError:
+        rows = []
+    done = [r for r in rows if r.get("exit") == "0" and "next" not in r]
+    if not done:
+        return "lane not recorded"
+    engine, seat = done[-1].get("engine", ""), done[-1].get("seat", "")
+    if engine == "codex":
+        return "done by Codex (lane=codex)"
+    if engine.startswith("agy:"):
+        return "done by Antigravity (lane=%s)" % engine
+    if engine == "claude-wp":
+        return "done by West Peek's Claude (lane=wp-claude seat=westpeek)"
+    if engine.startswith("claude") and (seat == "login:west-peek" or (partner and seat == "caller-token")):
+        return "done by West Peek's Claude (lane=claude seat=westpeek)"
+    if engine.startswith("claude") and seat in ("seq.taylor-token", "login:seq.taylor"):
+        return "done by your Claude (lane=claude seat=hers)"
+    return "lane=%s seat=not recorded" % (engine or "unknown")
+
+
 def run_worker(wt, box, prompt, seconds, common, partner=False):
     """-> (rc, why the lane is down or "", timed out). One worker, in a process group of its own so the cap ends all of it."""
     log = os.path.join(box, "worker.log")
-    for f in (log, os.path.join(box, "result.json")):   # an old report never passes for this run's
+    lanes = box + ".lane"   # beside the box: the fenced worker cannot write it
+    for f in (log, lanes, os.path.join(box, "result.json")):   # an old report never passes for this run's
         if os.path.exists(f):
             os.remove(f)
     fence(wt, box, common)
     settings = worker_env(box)
+    settings["AI_RUN_LANE_FILE"] = lanes
     lane = ["--role", "worker", "--routine", "--overnight-build"]
     if partner:
         # Use the same West Peek seat and fallback route as the inbound tail.
@@ -591,6 +620,7 @@ class Repair:
         self.wt = os.path.join(GITHUB, ".wt-" + name)
         self.branch = next((e["branch"] for e in entries if e.get("branch")), "") or "night-repair/%s-%s" % (self.lead, mark[:6])
         self.box = os.path.join(ROOT, "work", name)
+        self.by = ""   # which lane and seat did this repair, once a worker has run
 
     def entry(self, n=None):
         return self.tries.get((n or self.notes[0])["slug"], {})
@@ -600,6 +630,8 @@ class Repair:
         for n in given:
             e = {**self.entry(n), "state": state, "why": clean(why, 300), "digest": n["digest"], "repo": self.repo,
                  "branch": self.branch, "job": self.slug, "night": night_of(now()), **more}
+            if self.by:
+                e["by"] = self.by
             save_try(self.tries, n["slug"], e)
             say("%s: %s%s" % (n["slug"], state, " — " + why if why else ""))
             if state == "landed" and n["kind"] == "partner":
@@ -689,6 +721,7 @@ class Repair:
         self.reserve()
         try:
             rc, down, late = run_worker(self.wt, self.box, prompt, seconds, common, self.partner)
+            self.by = who_did(self.box + ".lane", self.partner)
         finally:
             with open(config, "rb") as f:
                 changed = f.read() != before
@@ -1383,9 +1416,12 @@ def morning():
     if blind:
         print("- Not known to be broken: %d landed change%s our own check could not look at (a wrong address or a file that is not there); "
               "rechecked after the real ones." % (len(blind), "" if len(blind) == 1 else "s"))
+    def by(e):
+        return "; %s" % clean(e["by"], 120) if e.get("by") else ""
+
     for n, e in c["waiting"]:
-        print("- **%s, %s**: %s%s" % (n["repo"], "fixed, waits for the hand read" if e["state"] == "ready" else "rechecked and nothing is broken, waits for the hand read",
-                                      clean(e.get("why"), 200), " (%s)" % (e.get("url") or n["evidence"]) if e.get("url") or n["evidence"] else ""))
+        print("- **%s, %s**: %s%s%s" % (n["repo"], "fixed, waits for the hand read" if e["state"] == "ready" else "rechecked and nothing is broken, waits for the hand read",
+                                        clean(e.get("why"), 200), " (%s)" % (e.get("url") or n["evidence"]) if e.get("url") or n["evidence"] else "", by(e)))
     if rec.get("check_why"):
         print("- **The check**: %s." % rec["check_why"])
     alive = rec.get("phase") == "running" and call(["kill", "-0", str(rec.get("pid"))]).returncode == 0
@@ -1394,12 +1430,12 @@ def morning():
         print("- **The repairs stopped early**: %s. The rest wait for tonight." % clean(stop, 300).rstrip("."))
     tried = [(n, e) for n, e in c["broken"] if e.get("state")]
     for n, e in tried[:8]:
-        print("- **%s, still broken**: %s (%s)" % (n["repo"], clean(e.get("why"), 200) or "its PR's checks have not finished", e.get("url") or n["evidence"]))
+        print("- **%s, still broken**: %s (%s)%s" % (n["repo"], clean(e.get("why"), 200) or "its PR's checks have not finished", e.get("url") or n["evidence"], by(e)))
     more = len(c["broken"]) - len(tried[:8])
     if more:
         print("- %d more still broken%s; the next night takes them, worst and newest first." % (more, "" if tried[8:] else " and not tried yet"))
     for n, e in c["landed"]:
-        print("- **%s, landed**: close its note %s." % (n["repo"], n["slug"]))
+        print("- **%s, landed**: close its note %s%s." % (n["repo"], n["slug"], by(e)))
     if unread:
         print("- **couldn't check** %d: %s" % (len(unread), clean("; ".join(unread), 300)))
     if rec.get("skipped"):

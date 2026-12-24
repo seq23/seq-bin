@@ -389,6 +389,7 @@ Check: grep -c acted ~/Work/tasks/acted.log
 Expect: >= 2" VERDICT_5="Outcome check (live): PASS — saw 4 decisions acted on"
 check "infer: the model writes a check, code runs it, the judge passes it: DONE, exit 0" eval '[ "$(orun)" = 0 ] && grep -q "^- OUTCOME-CHECK DONE " "$W/post-land-checks.md" && [ "$(calls)" = 2 ]'
 check "…the writer saw the PR's diff and the allowed tools" eval 'grep -q "THE DIFF LINE" "$W/store/ai-prompt-1" && grep -q "No shell runs it" "$W/store/ai-prompt-1"'
+check "…writing the prompt runs no stray shell command" eval '! grep -q "command not found" "$W/out"'
 check "…the comment names the check code ran" eval 'jq -r ".[-1].body" "$CJ" | grep -qF "Ran: \`grep -c acted ~/Work/tasks/acted.log\`"'
 reset; osheet; due_list "$(oline infer infer)"; export INFER_5="Outcome: decisions acted on
 Check: grep -c acted ~/Work/tasks/acted.log

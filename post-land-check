@@ -612,8 +612,9 @@ Her order (24 Nov 2026): nothing is called working until its real output is seen
 Code ran that check just now, with no shell and no sign-in. It counted $6. Its output (the first 80 lines), the PR
 and its task sheet are in the source.
 Judge the MEANING: does this output show the promised outcome really happening (not a header row, an error message, a
-test fixture or the old behaviour counted as the new)? If the output cannot tell you, say COULDNT-CHECK; never PASS on
-a guess. Your FIRST line must be exactly
+test fixture or the old behaviour counted as the new)? A bare number is a reading of what the check selected: judge the
+filter it applied, and say COULDNT-CHECK only when that filter could also match something that is not the outcome.
+If the output cannot tell you, say COULDNT-CHECK; never PASS on a guess. Your FIRST line must be exactly
   Outcome check (live): PASS|FAIL|COULDNT-CHECK — <what the output shows, with counts, one sentence>
 then up to five lines of evidence. Every repo is public: counts only, never names, LP names, deal terms, children's
 names, owner emails or secrets.
@@ -652,6 +653,49 @@ cbody_of() { # $1 verdict  $2 seen  $3 why-or-empty -> the comment code posts (u
   elif [ -n "$judged" ]; then printf 'Check: `%s` (expect %s), run by post-land-check on %s with no shell and no sign-in; it counted %s.\nJudged by a model with no tools, from that output alone.\n' "$(printf '%s' "$cmd" | mask)" "$expect" "$TODAY" "$n"
   else printf 'Check: `%s` (expect %s), on %s; no shell, no sign-in; decided by code, no model.\n' "$(printf '%s' "$cmd" | mask)" "$expect" "$TODAY"; fi
 }
+# A CHECK THAT CANNOT RUN IS THE CHECKER'S FAULT, NOT AN ANSWER (backlog, 24 Dec 2026: "nothing should get choked").
+# Refused forms, wrong paths and silent commands left 228 lines "not read" for weeks. Such a check gets ONE replacement,
+# written by the same no-tools model and run by the same reader. The declared floor stands, and a replacement must read
+# every live site the declared one read, so a site that is down is never papered over by reading the repo instead.
+replace_prompt() { # $1 key $2 sha $3 outcome $4 check $5 floor $6 why it could not run
+  cat <<EOF
+PR $1 (merge $2) landed and promised this outcome: $3
+Its check could not run, so nothing is proven either way:
+  check: $4
+  the reader said: $6
+You have no tools: answer in text only. You are to write ONE check that reads the SAME live thing the failed check meant
+to read and counts the same result, so that "at least $5" still means what was promised. If the failed check read a live
+page or site, read that same site with curl. If it read a log or a file a job writes, read what that job's own runs
+wrote, never the code that would write it. Code will run your check; you will not.
+
+$READ_TOOLS
+
+Answer with exactly this one line and nothing else:
+Check: <the check>
+If no check built from those tools can see it, answer instead: Check: none — <why, in plain words, one sentence>
+Print a count (grep -c, or jq ending in length) so that nothing found prints 0. Every repo is public: no names, emails
+or secrets.
+EOF
+}
+live_hosts() { grep -oE "https?://[^/ \"'?|)]+" <<<"$1" | grep -vE '//(api\.github\.com|raw\.githubusercontent\.com)$' | sort -u; }
+replacement_for() { # $1 why it could not run -> prints the replacement check; rc 1 when there is none that may be used
+  local prt new h
+  prt="$(pr_text "$key" diff)" || return 1
+  new="$(ask_model "$(replace_prompt "$key" "$sha" "$outc" "$cmd" "${expect##*>=}" "$1")" "$(infer_source "$prt" "$sheet_text")" "Check:" | answer_line Check)" || return 1
+  printf '%s' "$new" | grep -qiE '^none\b' && return 1
+  [ "$new" != "$cmd" ] || return 1
+  # A replacement never reads something weaker than the promise: a live site stays a curl of that site, and a
+  # check of what a job wrote never becomes a read of repo code that would write it.
+  while IFS= read -r h; do
+    [ -z "$h" ] || grep -qE "curl[^|]*${h//./\\.}([/?\"' ]|$)" <<<"$new" || { printf '=== outcome check %s: replacement dropped %s, not used: %s\n' "$key" "$h" "$new" >> "$LOG"; return 1; }
+  done <<<"$(live_hosts "$cmd")"
+  if [[ "$cmd" == *'~/'* || "$cmd" == */Users/* ]] && ! [[ "$new" == *'~/'* || "$new" == */Users/* || "$new" == */actions/* ]]; then
+    printf '=== outcome check %s: replacement reads no run output, not used: %s\n' "$key" "$new" >> "$LOG"; return 1
+  fi
+  printf '%s' "$new"
+}
+# GitHub's unsigned reads run out each hour: that is a wait, never a verdict, until the line is this many days late.
+LIMIT_DAYS=3
 evaluate() { # one attempt at the line in key sha task by expect outc cmd -> sets verdict seen why judged n; never posts
   verdict=""; seen=""; why=""; judged=""; n=""; ranline=""
   local outf crc count_kind lines_out prt ians icmd ifloor io ans arc v target foreign=""
@@ -671,6 +715,20 @@ evaluate() { # one attempt at the line in key sha task by expect outc cmd -> set
   outf="$(mktemp)"
   run_check "$cmd" "${expect##*>=}" "$sha" "${key%%#*}" > "$outf"; crc=$?
   printf '=== outcome check %s: %s (exit %s)\n' "$key" "$cmd" "$crc" >> "$LOG"; head -200 "$outf" >> "$LOG"   # raw output: the local log only
+  if [ "$crc" -eq 4 ] && grep -q 'limit for reads without a sign-in is used up' "$outf"; then
+    rm -f "$outf"; verdict=WAIT; seen="GitHub's hourly limit for reads without a sign-in was used up"; return
+  fi
+  if [ -x "$OUTCOME_READ" ] && { [ "$crc" -eq 3 ] || [ "$crc" -eq 4 ] || [ "$crc" -eq 124 ] || { [ "$crc" -eq 0 ] && ! grep -q '[^[:space:]]' "$outf"; }; }; then
+    local new why0
+    why0="$(head -1 "$outf" | mask | cut -c1-200)"
+    if new="$(replacement_for "${why0:-the check printed nothing}")"; then
+      ranline="Ran: \`$(printf '%s' "$new" | mask)\` (the check \`$(printf '%s' "$cmd" | mask)\` could not run: ${why0:-it printed nothing})"
+      cmd="$new"
+      if foreign_target "${key%%#*}" "$sha" "$cmd"; then foreign="$target"; else foreign=""; fi
+      run_check "$cmd" "${expect##*>=}" "$sha" "${key%%#*}" > "$outf"; crc=$?
+      printf '=== outcome check %s (replacement): %s (exit %s)\n' "$key" "$cmd" "$crc" >> "$LOG"; head -200 "$outf" >> "$LOG"
+    fi
+  fi
   IFS=$'\t' read -r n count_kind <<<"$(count_of < "$outf")"
   lines_out="$(grep -c '[^[:space:]]' "$outf")"
   if [ "$crc" -eq 3 ]; then   # refused: outside the allowed read tools. Nothing was read. Code's own verdict.
@@ -751,12 +809,19 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
         else say "[dry-run] the check printed $(count_of < "$outf" | cut -f1) (exit $crc); its final verdict would be posted now"; fi
         rm -f "$outf"; continue
       fi
+      declared="$cmd"
       evaluate
       if [ -n "$SAME_KEY" ] && [ "$verdict" != PASS ]; then
         say "  same-day first try: $verdict — $seen; one more try in ${RETRY_SECS}s, nothing posted yet"
-        sleep "$RETRY_SECS"; evaluate
+        sleep "$RETRY_SECS"; cmd="$declared"; evaluate
         [ "$verdict" = PASS ] || final=""
       fi
+    fi
+    if [ "$verdict" = WAIT ]; then
+      if [ -z "$final" ] || [ "${late:-0}" -lt "$LIMIT_DAYS" ]; then
+        oruns=$((oruns - 1)); owaiting=$((owaiting + 1)); say "  $seen; nothing posted, the line stays DUE for the next run"; continue
+      fi
+      verdict=COULDNT
     fi
     if [ -z "$final" ] && [ "$verdict" != PASS ]; then
       oruns=$((oruns - 1)); owaiting=$((owaiting + 1))

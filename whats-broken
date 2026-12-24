@@ -59,6 +59,10 @@
 # Exit (night): 0 every PR read and the sweep reached a verdict; 2 some PR unreadable; 3 NAMED STOP: nothing
 # could be read (GitHub down, rate limited, no window); 4 the sweep ended with no verdict line.
 # Exit (list): 0 read; 2 some line couldn't be checked; 3 NOT READ.
+# THE BACKLOG ALARM (24 Dec 2026, "nothing should get choked"): the list counts the open repair notes
+# (~/Work/tasks/livefix-*.md and engfix-*.md with line 1 `STATUS: TODO`) and LEADS with `🔴 STUCK — NEEDS YOU:`,
+# naming the count and the oldest, when the count grew two recorded days running or a live failure has been open
+# more than 24 h. A backlog that could not be counted or recorded says so under the same words and exits 2.
 # Last line: `OUTPUT whats-broken <day|night|list>: …`.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -471,11 +475,60 @@ unfinished_night() { # a night that started and left only night.tmp (no night.tx
     day="$(kv "$t/night.tmp" day)"; printf '; the %s night DID start but has no finish record, so it ended without a verdict (the Mac restarted or the run was killed; the next night run records it MAIN-RED-RECLAIMED)' "$day"; return
   done
 }
+# The open repair notes, counted once a list. Sets BACKLOG (the line that leads the list, empty when there is nothing
+# to shout about), BACKLOG_BANNER (its short form) and BACKLOG_RC (2 = not counted, so never read as "no backlog").
+BACKLOG=""; BACKLOG_BANNER=""; BACKLOG_RC=0
+backlog_unread() { # why
+  BACKLOG="🔴 STUCK — NEEDS YOU: the repair backlog could not be counted or recorded ($1), so how much is waiting is unknown."
+  BACKLOG_BANNER="🔴 STUCK: backlog not counted"; BACKLOG_RC=2
+}
+backlog_alarm() {
+  local files=() out n=0 old=0 oname odate lname ldate cutoff today hist grew="" why=""
+  [ -d "$TASKS" ] && [ -r "$TASKS" ] && [ -x "$TASKS" ] || { backlog_unread "$TASKS cannot be read"; return; }
+  cutoff="$(ct_at $((NOW - 86400)) %Y%m%d%H%M)"
+  shopt -s nullglob; files=("$TASKS"/livefix-*.md "$TASKS"/engfix-*.md); shopt -u nullglob
+  if [ "${#files[@]}" -gt 0 ]; then
+    # A note with no readable date counts as old: an unknown age is never read as fresh.
+    out="$(awk -v cutoff="$cutoff" '
+      function nice(a) { return a == "0" ? "date unknown" : (substr(a, 7, 2) + 0) " " substr(months, substr(a, 5, 2) * 3 - 2, 3) " " substr(a, 1, 4) }
+      function flush(   live) {
+        if (!open) return
+        n++; if (at == "") at = "0"
+        live = (kind == "live" || (kind == "" && file ~ /^livefix-/))
+        if (oat == "" || at < oat) { oat = at; oname = label }
+        if (live && (at == "0" || at < cutoff)) { old++; if (lat == "" || at < lat) { lat = at; lname = label } }
+        open = 0
+      }
+      BEGIN { months = "JanFebMarAprMayJunJulAugSepOctNovDec" }
+      FNR == 1 {
+        flush(); open = /^STATUS: TODO/; at = ""; kind = ""; file = FILENAME; sub(/.*\//, "", file); sub(/\.md$/, "", file); label = file
+        if (match($0, / on [^ ]+ PR [0-9]+/)) { label = substr($0, RSTART + 4, RLENGTH - 4); sub(/ PR /, "#", label) }
+      }
+      /^Kind: / { if (kind == "") kind = $2 }
+      /^Written by post-land-check / { m = index(months, $5); t = $7; sub(/:/, "", t); if (m && at == "") at = sprintf("%04d%02d%02d%04d", $6, (m + 2) / 3, $4, t) }
+      END { flush(); printf "%d\t%d\t%s\t%s\t%s\t%s\n", n, old, (oname == "" ? "-" : oname), (oat == "" ? "-" : nice(oat)), (lname == "" ? "-" : lname), (lat == "" ? "-" : nice(lat)) }
+    ' "${files[@]}" 2>>"$LOGS/backlog.err")" || { backlog_unread "a note in $TASKS could not be read"; return; }
+    IFS=$'\t' read -r n old oname odate lname ldate <<<"$out"
+  fi
+  today="$(ct %Y-%m-%d)"; hist="$LOGS/backlog-counts"
+  if [ -d "$hist" ] || { [ -e "$hist" ] && [ ! -r "$hist" ]; } ||
+    ! { { [ ! -f "$hist" ] || grep -v "^$today " "$hist" | tail -29; echo "$today $n"; } > "$hist.tmp" && mv "$hist.tmp" "$hist"; }; then
+    backlog_unread "$n open now, but $hist cannot be kept, so growth is unknown"; return
+  fi
+  grew="$(tail -3 "$hist" | awk '{c[NR] = $2 + 0} END {if (NR == 3 && c[1] < c[2] && c[2] < c[3]) printf "%d to %d to %d", c[1], c[2], c[3]}')"
+  [ -n "$grew" ] || [ "$old" -gt 0 ] || return 0
+  [ -z "$grew" ] || why=", growing two nights running ($grew)"
+  if [ "$old" -gt 0 ]; then why="$why; $old live failure(s) older than 24 h, the oldest $lname ($ldate)"
+  else why="$why; the oldest is $oname ($odate)"; fi
+  BACKLOG="🔴 STUCK — NEEDS YOU: $n repair note(s) open$why."
+  BACKLOG_BANNER="🔴 STUCK: $n open"
+}
 not_read() { # why -> the NOT READ block everywhere it is read, exit 3 (the repairs have their own record: still named first)
   local stamp why; stamp="$(ct %H:%M)"; why="$1$(unfinished_night)"; set -- "$why"
-  printf '### What'"'"'s broken (06:25 list, %s CT)\n%s\n- **NOT READ** — %s. Nothing is known about mains or stuck PRs; this is not "all green".\n' "$stamp" "$REPAIRS" "$1" > "$LIST_OUT"
+  { printf '### What'"'"'s broken (06:25 list, %s CT)\n' "$stamp"; [ -z "$BACKLOG" ] || printf '%s\n' "$BACKLOG"
+    printf '%s\n- **NOT READ** — %s. Nothing is known about mains or stuck PRs; this is not "all green".\n' "$REPAIRS" "$1"; } > "$LIST_OUT"
   cat "$LIST_OUT"; write_block "$WB_S" "$WB_E" < "$LIST_OUT" || say "the HANDOFF block could not be written either"
-  "$NOTIFY" --banner "What's broken" "NOT READ" "$1" >/dev/null 2>&1 || say "the banner could not be shown"
+  "$NOTIFY" --banner "What's broken" "${BACKLOG_BANNER:+$BACKLOG_BANNER; }NOT READ" "$1" >/dev/null 2>&1 || say "the banner could not be shown"
   say "NAMED STOP [NIGHT_NOT_READ] $1"
   echo "OUTPUT whats-broken list: NOT READ ($1)"
   exit 3
@@ -487,6 +540,7 @@ list() {
   # The night repairs come first (her words 13 Dec 2026): what was fixed, what waits, what is still broken.
   REPAIRS="$("$REPAIR" morning 2>>"$LOGS/night-repair.err")"; REPAIRS_RC=$?
   [ -n "$REPAIRS" ] || { REPAIRS="- **Night repairs: NOT READ.** Their record could not be read (exit $REPAIRS_RC)."; REPAIRS_RC=3; }
+  backlog_alarm
   local dir="$LOGS/last-night"
   [ -f "$dir/night.txt" ] || not_read "no night pass has finished (no $dir/night.txt)"
   local nt="$dir/night.txt" status fin day
@@ -564,6 +618,7 @@ list() {
   local sweep; sweep="$(kv "$nt" sweep)"
   {
     printf '### What'"'"'s broken (06:25 list from the %s 22:00 CT night pass, %s)\n' "$day" "$status"
+    [ -z "$BACKLOG" ] || printf '%s\n' "$BACKLOG"
     printf '%s\n' "$REPAIRS"
     if [ "${#L[@]}" -eq 0 ]; then printf -- '- none: %s repos read, every main green, no PR stuck\n' "$nrepos"
     else printf '%s\n' "${L[@]}"; fi
@@ -574,7 +629,8 @@ list() {
   local banner="$nred red mains, $nwait waiting for the hand read"
   [ "$sweep_skipped" -eq 0 ] || banner="CI repair skipped, $nwait waiting for the hand read"
   banner="$(grep -oE '[0-9]+ fixed overnight, [0-9]+ waiting' <<<"$REPAIRS" | head -1 || true); $banner"
-  "$NOTIFY" --banner "What's broken" "${banner#; }" \
+  banner="${banner#; }"; banner="${BACKLOG_BANNER:+$BACKLOG_BANNER; }$banner"
+  "$NOTIFY" --banner "What's broken" "$banner" \
     "$( [ "${#L[@]}" -eq 0 ] && echo "all green: $nrepos repos read" || printf '%s; ' "${L[@]:0:3}" | sed -E 's/\*\*//g; s/ \(https[^)]*\)//g' | cut -c1-200)" >/dev/null 2>&1 \
     || say "the banner could not be shown"
   # The shared record: every PR this list named is today's notice, so the day watch does not banner it again today.
@@ -584,8 +640,9 @@ list() {
   echo "OUTPUT whats-broken list: $nrepos repos read, $nred red mains, $(grep -c . "$dir/prs.tsv") stuck PRs, $nwait waiting for the hand read, $unk couldn't check"
   [ "$hrc" -eq 0 ] || exit 4
   # The reason is said, last: without it the morning email quoted an old night's stop from further up this log (21 Dec 2026).
+  [ "$BACKLOG_RC" -eq 0 ] || say "NAMED STOP [BACKLOG_NOT_COUNTED] ${BACKLOG#*NEEDS YOU: }"
   [ "$unk" -eq 0 ] && [ "$REPAIRS_RC" -eq 0 ] || { say "NAMED STOP [LIST_PARTIAL] the list is written, but last night's check or repairs did not get through everything; the rest go again tonight"; exit 2; }
-  exit 0
+  exit "$BACKLOG_RC"
 }
 
 case "${1:-}" in
@@ -593,6 +650,6 @@ case "${1:-}" in
   night) shift; night "$@" ;;
   list) list ;;
   --self-test) "$HERE/tests/test-whats-broken.sh" && exec "$HERE/tests/test-whats-broken-day.sh" ;;
-  -h|--help) sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help) sed -n '2,66p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) say "usage: whats-broken day [--dry-run] | night [--dry-run] | list | --self-test"; exit 3 ;;
 esac

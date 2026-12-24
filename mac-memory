@@ -82,7 +82,7 @@ def who(name, rec, since):
 
 def turn():
     try:
-        held = [who(*r) for r in records("heavy")]
+        held = [who(*r) for r in records("heavy") if r[1].get("slots") != 0]
         fresh = time.time() - heavy.STALE_TICKET
         waiting = [who(*r) for r in records("heavy-queue") if r[2] >= fresh]
     except OSError:

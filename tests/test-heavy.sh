@@ -238,6 +238,21 @@ out="$(HEAVY_WAIT_SECS=2 "$H" echo inside 2>&1)"; [ "$out" = inside ] || bad "a 
 HEAVY_LIMIT_MB=80 "$H" python3 "$T/hog.py" 300 >/dev/null 2>&1; [ $? = 79 ] || bad "inside a scheduled job the memory limit was not applied"
 rm "$T/st/heavy/com.example.young" "$T/st/heavy/com.example.other"
 
+# A job that only waits holds no slot (mac-window, post-land-check): it blocks nothing, even just started.
+mkdir -p "$T/st/heavy"; printf '{"pid": %s, "slots": 0}' "$(cat "$T/job1.pid")" >"$T/st/heavy/com.example.waits"
+out="$(HEAVY_WAIT_SECS=2 "$H" echo free 2>&1)"; [ "$out" = free ] || bad "a job holding no slot blocked a command: $out"
+HEAVY_WAIT_SECS=2 "$M" >"$T/mm"; grep -q "com.example.waits" "$T/mm" && bad "mac-memory shows a no-slot job as holding a turn: $(cat "$T/mm")"
+# A command run by that job takes a turn like any other: it has no slot to run under.
+printf '{"pid": %s, "slots": 0}' "$$" >"$T/st/heavy/com.example.waits"
+out="$(HEAVY_WAIT_SECS=2 "$H" bash -c "cat '$T/st/heavy/'heavy-cmd.*" 2>&1)"; echo "$out" | grep -q '"slots": 2' || bad "a command under a no-slot job took no turn of its own: $out"
+rm "$T/st/heavy/com.example.waits"
+# A job's one heavy step (mac-window take) holds one slot: one command runs beside it at once, never two.
+printf '{"pid": %s, "slots": 1, "beside": true}' "$(cat "$T/job1.pid")" >"$T/st/heavy/com.example.step"
+out="$(HEAVY_WAIT_SECS=2 "$H" bash -c "cat '$T/st/heavy/'heavy-cmd.*" 2>&1)"; echo "$out" | grep -q '"slots": 1' || bad "did not run beside a heavy step that just started: $out"
+job com.example.other "$(cat "$T/job2.pid")" 20
+refused "ran as a third beside a heavy step and a job" "the scheduled job com.example"
+rm "$T/st/heavy/com.example.step" "$T/st/heavy/com.example.other"
+
 # The turn folder cannot be written (the Codex sandbox): say so and run.
 mkdir -p "$T/ro" && chmod 500 "$T/ro"
 out="$(MAC_WINDOW_STATE="$T/ro/st" "$H" echo anyway 2>"$T/err")"; rc=$?

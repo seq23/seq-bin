@@ -124,8 +124,9 @@ done
 mkdir -p "$(dirname "$LOG")" 2>/dev/null
 # THE REPAIR FOLLOWS THE CHECK (her words 13 Dec 2026: "the checks and sweep should happen overnight and it should all be
 # fixed"): however this nightly run ends, night-repair starts next, told how the check went, and works the fix sheets.
-# It runs inside this job's own heavy slot. The start it replaces (the Boss OS live-repair worker, #297) asked mac-window
-# for a second slot while this job held one: on 12 Dec 2026 it waited all night and never ran.
+# This job holds no heavy slot (it waits on models); night-repair takes one only while a worker runs (mac-window
+# take). The start this replaces (the Boss OS live-repair worker, #297) asked for a second slot while this job held
+# one: on 12 Dec 2026 it waited all night and never ran.
 start_night_repair() { # $1 this check's exit code
   [ -z "$NOW_KEY$DRY$SAME_KEY$OUTCOMES_ONLY" ] || return 0
   [ -n "${POST_LAND_NIGHT_REPAIR:-}" ] || [ -z "${POST_LAND_DUE_FILE:-}" ] || return 0   # a test's own list never starts real repairs

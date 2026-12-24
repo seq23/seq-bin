@@ -603,7 +603,7 @@ check "an unreadable list: the repair still starts, and is told the check failed
 check "a night with nothing due starts it once, told 0" eval 'POST_LAND_DUE_FILE="$W/empty-list.md" "$PLC" </dev/null >/dev/null 2>&1; [ "$(cat "$W/repair-calls")" = "run --check-rc 0" ]'
 : > "$W/repair-calls"
 check "land's own single check and a dry run never start it" eval 'POST_LAND_DUE_FILE="$W/empty-list.md" "$PLC" --now seq23/x#1 </dev/null >/dev/null 2>&1; POST_LAND_DUE_FILE="$W/empty-list.md" "$PLC" --dry-run </dev/null >/dev/null 2>&1; [ ! -s "$W/repair-calls" ]'
-check "it runs in this job's own slot: no second one is asked for" eval '! grep -vE "^ *#" "$(dirname "$0")/../post-land-check" | grep -q "mac-window"'
+check "post-land-check asks for no slot itself: night-repair takes one per worker" eval '! grep -vE "^ *#" "$(dirname "$0")/../post-land-check" | grep -q "mac-window"'
 unset POST_LAND_NIGHT_REPAIR
 
 # Engineering check chunking + 0-verdict circuit breaker + AGY Gemini step-down (14 Dec 2026)

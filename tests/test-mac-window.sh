@@ -255,5 +255,41 @@ grep -q 'kickstart.*com.seq.other-heavy' "$T/lctl.log" && no "a heavy job with n
 MAC_WINDOW_NOW=23:41 "$MW" run HEAVY com.seq.whats-broken-night -- true >/dev/null; MAC_WINDOW_NOW=23:41 "$MW" run HEAVY com.seq.post-land-check -- true >/dev/null
 : > "$T/lctl.log"; MAC_WINDOW_NOW=23:50 "$MW" catch-up >/dev/null; grep -q 'kickstart' "$T/lctl.log" && no "a night that finished was started again" || ok
 left com.seq.whats-broken-night; MAC_WINDOW_NOW=12:00 "$MW" catch-up | grep -q 'PENDING_WAITS com.seq.whats-broken-night' && ! grep -q 'kickstart.*whats-broken-night' "$T/lctl.log" && ok || no "past the window it must wait for the next night"
+
+# 9. post-land-check only waits on a model, so its run holds no slot; its one heavy step (take/give) does.
+rm -rf "$T/state"; rm -f "$T/release-"*
+rec="$T/state/heavy"; two() { MAC_WINDOW_NOW=23:30 MAC_WINDOW_SLOTS=2 "$MW" run HEAVY com.seq.two-slots --no-wait -- sh -c "echo two-ran"; }
+MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.post-land-check -- sh -c "$(held plc)" > "$T/plc.out" & plc=$!
+until_true test -e "$rec/com.seq.post-land-check" || no "post-land-check never registered"
+two | grep -q '^two-ran' && ok || no "a waiting post-land-check held a slot"
+grep -q "HEAVY_NO_SLOT com.seq.post-land-check" "$T/plc.out" && ok || no "the run did not say it holds no slot"
+MAC_WINDOW_NOW=23:31 "$MW" run HEAVY com.seq.post-land-check -- true | grep -q 'HEAVY_SAME_JOB' && ok || no "a second post-land-check was not seen as the same job"
+# the step: a slot is held for as long as its process holds it
+sh -c "$(held step)" & step=$!
+MAC_WINDOW_STATE="$T/state" "$MW" take com.seq.night-repair-step "$step" && ok || no "the step got no slot on a free Mac"
+out="$(two)"; { echo "$out" | grep -q 'HEAVY_SLOTS_BUSY' && echo "$out" | grep -q 'com.seq.night-repair-step' && ! echo "$out" | grep -q 'post-land'; } && ok || no "the step's slot was not counted, or the waiting check was: $out"
+"$MW" give com.seq.night-repair-step 4242; [ -e "$rec/com.seq.night-repair-step" ] && ok || no "another process freed the step's slot"
+# a crash frees it: the holder is killed and never gives
+kill -9 "$step"; wait "$step" 2>/dev/null
+two | grep -q '^two-ran' && ok || no "a dead step still held its slot"
+"$MW" give com.seq.night-repair-step "$step"; [ ! -e "$rec/com.seq.night-repair-step" ] && ok || no "give did not remove its own record"
+"$MW" take com.seq.night-repair-step "$step" >/dev/null; { [ $? = 64 ] && [ ! -e "$rec/com.seq.night-repair-step" ]; } && ok || no "a process that is not running was given a slot"
+rm -f "$rec/com.seq.night-repair-step"   # a failure above must not leave the next cases waiting all night
+# both slots busy: nothing is taken and it says so; a waiting take gets the slot when one frees
+MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.busy-a -- sh -c "$(held busy-a)" & a=$!
+MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.busy-b -- sh -c "$(held busy-b)" & b=$!
+until_true test -e "$rec/com.seq.busy-a" -a -e "$rec/com.seq.busy-b" || no "the two busy jobs never registered"
+out="$("$MW" take com.seq.night-repair-step $$)"; got=$?
+{ [ "$got" = 75 ] && echo "$out" | grep -q 'HEAVY_STEP_NO_SLOT' && [ ! -e "$rec/com.seq.night-repair-step" ]; } && ok || no "a third slot was handed out (rc $got): $out"
+MAC_WINDOW_WAIT_POLL=0.1 "$MW" take com.seq.night-repair-step $$ --wait 30 > "$T/take.out" & tk=$!
+until_true grep -q HEAVY_WAITING "$T/take.out" || no "the waiting step never said it waits"
+touch "$T/release-busy-a"; wait $a; wait $tk; got=$?
+{ [ "$got" = 0 ] && [ -e "$rec/com.seq.night-repair-step" ]; } && ok || no "the waiting step did not get the freed slot (rc $got)"
+"$MW" give com.seq.night-repair-step $$
+touch "$T/release-busy-b" "$T/release-plc" "$T/release-step"; wait $b $plc
+# a cut-off night whose record holds no slot is still started again
+mkdir -p "$rec"; echo '{"pid": 999999, "start": "gone", "slots": 0}' > "$rec/com.seq.post-land-check"; : > "$T/lctl.log"
+MAC_WINDOW_NOW=23:40 "$MW" catch-up >/dev/null; grep -q 'kickstart.*com.seq.post-land-check' "$T/lctl.log" && ok || no "a cut-off no-slot night was not started again"
+
 echo "test-mac-window: $pass passed, $fail failed"
-[ "$fail" = 0 ] && [ "$pass" -ge 75 ]
+[ "$fail" = 0 ] && [ "$pass" -ge 88 ]

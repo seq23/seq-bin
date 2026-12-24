@@ -551,6 +551,14 @@ jobs:
           npx --prefix journeys-lib playwright install --with-deps chromium
           node --test tests/test-journeys.mjs
 
+      # 24 Dec 2026: the live-site sweep. Each check is shown catching its fault on a local fixture site; a clean
+      # site comes back clean and a site that could not be read is named, never passed.
+      - name: site-sweep names each fault on the right page and never passes an unread site
+        run: |
+          set -euo pipefail
+          npm ci --prefix site-sweep-lib --no-audit --no-fund
+          node --test tests/test-site-sweep.mjs
+
   # Says whether mac-snapshot has anything to test: always on main, on a pull request only for its own files.
   mac-needed:
     runs-on: ubuntu-latest

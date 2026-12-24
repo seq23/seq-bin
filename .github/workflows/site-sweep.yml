@@ -2,8 +2,12 @@
 # missing search listings). ONE read-only crawl of every live row of Boss OS's sites map (site-sweep-lib/), at most 2
 # requests a second per host, our own sites only. Run it by hand: Actions > site-sweep > Run workflow.
 # It writes one table (the job summary and the `site-sweep` artifact). Validation lane: no secrets, nothing is changed.
+# A pull request that changes the sweeper also runs it, so a change to it is proven on the live sites before it lands
+# (GitHub only offers Run workflow once the file is on main).
 name: site-sweep
 on:
+  pull_request:
+    paths: ["site-sweep-lib/**", ".github/workflows/site-sweep.yml"]
   workflow_dispatch:
     inputs:
       only:
@@ -31,7 +35,7 @@ jobs:
           node-version: 22
       - name: Install the crawler (and Lighthouse, when asked)
         env:
-          LIGHTHOUSE: ${{ inputs.lighthouse }}
+          LIGHTHOUSE: ${{ github.event_name == 'pull_request' || inputs.lighthouse }}
         run: |
           set -euo pipefail
           npm ci --prefix site-sweep-lib --no-audit --no-fund
@@ -39,11 +43,12 @@ jobs:
       - name: Crawl the live sites
         env:
           ONLY: ${{ inputs.only }}
-          MAX_PAGES: ${{ inputs.max_pages }}
-          LIGHTHOUSE: ${{ inputs.lighthouse }}
+          MAX_PAGES: ${{ inputs.max_pages || '80' }}
+          LIGHTHOUSE: ${{ github.event_name == 'pull_request' || inputs.lighthouse }}
         run: |
-          set -uo pipefail
-          args=(--sites "https://raw.githubusercontent.com/seq23/boss-os/main/src/shared/boss/maps/sites.json" --max-pages "$MAX_PAGES" --out sweep-out)
+          # +e: a sweep that stops (exit 3) must still put its table on the summary.
+          set +e -uo pipefail
+          args=(--sites "https://raw.githubusercontent.com/seq23/boss-os/main/src/shared/boss/maps/sites.json" --audited "https://raw.githubusercontent.com/seq23/boss-os/main/src/shared/boss/searchReadiness/sites.json" --max-pages "$MAX_PAGES" --out sweep-out)
           [ -n "$ONLY" ] && args+=(--only "$ONLY")
           if [ "$LIGHTHOUSE" = "true" ]; then export CHROME_PATH="$(command -v google-chrome || command -v chromium || true)"; args+=(--lighthouse --lighthouse-bin "$PWD/site-sweep-lib/node_modules/.bin/lighthouse"); fi
           node site-sweep-lib/site-sweep.mjs "${args[@]}" | tail -80

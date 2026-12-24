@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 // site-sweep: crawl every live site and write ONE table (her ask 23 Dec 2026: a sweep of every live site for broken
 // links, slow pages and missing search listings). Read-only: plain GETs to our own sites, at most 2 requests a second
-// per host, a plain User-Agent, never past a CAPTCHA, never a form. See README.md.
+// per host, a plain User-Agent, never past a CAPTCHA, never a form.
 //
 //   node site-sweep.mjs --sites <sites.json path or url> [--policy policy.json] [--only id,id] [--max-pages 80]
-//                       [--out DIR] [--lighthouse] [--rps 2]
+//                       [--audited <boss-os searchReadiness/sites.json path or url>] [--out DIR] [--lighthouse] [--rps 2]
 //
+// Hosts the Search Readiness audit already checks (--audited) get no second verdict on what it covers (AUDIT_COVERS).
 // A site it could not read is NOT_READ (named), never "clean". Reading zero sites exits 3 NAMED STOP [SWEEP_NOTHING_READ].
 import { load } from 'cheerio';
 import robotsParser from 'robots-parser';
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,7 +54,7 @@ function errName(e) {
 
 async function readCapped(res, max) {
   const reader = res.body?.getReader();
-  if (!reader) return '';
+  if (!reader) return { text: '', bytes: 0 };
   const chunks = []; let n = 0;
   for (;;) {
     const { done, value } = await reader.read();
@@ -166,11 +167,18 @@ export function spread(list, n) {
 export const GROUPS = {
   broken: ['BROKEN_INTERNAL_LINK', 'BROKEN_OUTBOUND_LINK', 'SITEMAP_URL_BROKEN'],
   slow: ['SLOW_TTFB', 'HEAVY_HTML', 'SLOW_LCP', 'LAYOUT_SHIFT'],
-  index: ['SITEMAP_MISSING', 'SITEMAP_EMPTY', 'SITEMAP_UNREADABLE', 'SITEMAP_URL_REDIRECTS', 'SITEMAP_URL_NOINDEX', 'SITEMAP_URL_BLOCKED',
+  redirects: ['REDIRECT_CHAIN', 'SITEMAP_URL_REDIRECTS'],
+  index: ['SITEMAP_MISSING', 'SITEMAP_EMPTY', 'SITEMAP_UNREADABLE', 'SITEMAP_URL_NOINDEX', 'SITEMAP_URL_BLOCKED',
     'SITEMAP_OFF_HOST', 'NOINDEX_PAGE', 'CANONICAL_MISSING', 'CANONICAL_MISMATCH', 'ROBOTS_MISSING', 'ROBOTS_BLOCKS_HOME', 'SOFT_404',
-    'REDIRECT_CHAIN', 'HTTP_NOT_HTTPS', 'TITLE_MISSING'],
+    'HTTP_NOT_HTTPS', 'TITLE_MISSING', 'NOT_IN_SITEMAP'],
 };
 export const groupOf = (code) => Object.keys(GROUPS).find((g) => GROUPS[g].includes(code)) || 'other';
+
+// What boss-os scripts/ops/search-readiness-audit.mjs already decides for its hosts (checklist a1-a5, a9, a10, b1).
+// The sweep gives no second verdict on these there; it still finds dead pages and links, chains and slow pages.
+export const AUDIT_COVERS = new Set(['HTTP_NOT_HTTPS', 'ROBOTS_MISSING', 'ROBOTS_BLOCKS_HOME', 'SITEMAP_MISSING', 'SITEMAP_EMPTY',
+  'SITEMAP_UNREADABLE', 'SITEMAP_OFF_HOST', 'SITEMAP_URL_REDIRECTS', 'SITEMAP_URL_NOINDEX', 'SITEMAP_URL_BLOCKED', 'NOINDEX_PAGE',
+  'CANONICAL_MISSING', 'CANONICAL_MISMATCH', 'TITLE_MISSING', 'SOFT_404', 'SLOW_LCP', 'LAYOUT_SHIFT']);
 
 export async function sweepSite(site, optsIn = {}) {
   const ctx = optsIn.ctx || makeCtx(optsIn);
@@ -178,9 +186,10 @@ export async function sweepSite(site, optsIn = {}) {
   const host = new URL(site.url).host;
   const aliases = new Set([bareHost(host), ...(site.aliases || []).map(bareHost)]);
   const res = { id: site.id, url: site.url, repo: site.repo, owner: site.owner || 'fix', status: 'read', findings: [],
-    sitemapUrls: 0, crawled: 0, links: { internal: 0, outbound: 0, unverified: 0 }, speed: {} };
+    audited: !!site.audited, sitemapUrls: 0, crawled: 0, links: { internal: 0, outbound: 0, unverified: 0 }, speed: {} };
   const seen = new Set();
   const add = (code, level, url, detail = '', from = '') => {
+    if (site.audited && AUDIT_COVERS.has(code)) return;
     const k = `${code} ${url}`; if (seen.has(k)) return; seen.add(k);
     res.findings.push({ code, level, url, detail, from });
   };
@@ -218,21 +227,25 @@ export async function sweepSite(site, optsIn = {}) {
   // 4. sitemaps (declared in robots.txt, else /sitemap.xml), following an index two levels down
   const declared = robots ? robots.getSitemaps() : [];
   const queue = [...new Set(declared.length ? declared : [`${origin}/sitemap.xml`])];
-  const urls = []; let readOne = false; let visited = 0;
+  const urls = []; let readOne = false; let visited = 0; let skipped = 0;
   while (queue.length && visited < 25 && urls.length < ctx.sitemapCap) {
     const sm = queue.shift(); visited++;
     const r = await fetchChain(sm, ctx);
-    if (r.error || r.status !== 200) { add('SITEMAP_UNREADABLE', 'error', sm, r.error || `answered ${r.status}`); continue; }
-    if (/\.gz($|\?)/i.test(sm)) { add('SITEMAP_UNREADABLE', 'info', sm, 'gzip sitemap not read by the sweep'); continue; }
+    if (r.error || r.status !== 200) { skipped++; add('SITEMAP_UNREADABLE', 'error', sm, r.error || `answered ${r.status}`); continue; }
+    if (/\.gz($|\?)/i.test(sm)) { skipped++; add('SITEMAP_UNREADABLE', 'info', sm, 'gzip sitemap not read by the sweep'); continue; }
     const p = parseSitemap(r.text);
-    if (p.kind === 'unknown') { add('SITEMAP_UNREADABLE', 'error', sm, 'not a sitemap (no urlset or sitemapindex)'); continue; }
+    if (p.kind === 'unknown') { skipped++; add('SITEMAP_UNREADABLE', 'error', sm, 'not a sitemap (no urlset or sitemapindex)'); continue; }
     readOne = true;
     queue.push(...p.sitemaps.filter((x) => !queue.includes(x)));
     urls.push(...p.urls);
   }
-  if (!readOne && !res.findings.some((f) => f.code === 'SITEMAP_UNREADABLE')) add('SITEMAP_MISSING', 'error', `${origin}/sitemap.xml`, 'no sitemap found');
-  else if (!readOne) add('SITEMAP_MISSING', 'error', `${origin}/sitemap.xml`, 'no readable sitemap');
-  else if (urls.length === 0) add('SITEMAP_EMPTY', 'error', `${origin}/sitemap.xml`, 'the sitemap lists no pages');
+  // A sitemap we only could not open (gzip, info level) is there: never call it missing. Nor empty while part is unread.
+  if (!readOne && res.findings.some((f) => f.code === 'SITEMAP_UNREADABLE' && f.level === 'error')) add('SITEMAP_MISSING', 'error', `${origin}/sitemap.xml`, 'no readable sitemap');
+  else if (readOne && urls.length === 0 && !skipped) add('SITEMAP_EMPTY', 'error', `${origin}/sitemap.xml`, 'the sitemap lists no pages');
+  if (!readOne) res.sampleNote = 'no readable sitemap: only the home page and the links on it were checked';
+  // "not in the sitemap" is only known when every sitemap file was read; a failed or capped one is unknown
+  const wholeSitemap = readOne && !skipped && !queue.length;
+  if (readOne && !wholeSitemap) res.sampleNote = 'part of the sitemap was not read: pages missing from it were not looked for';
   const uniq = [...new Set(urls)];
   res.sitemapUrls = uniq.length;
   const inSitemap = new Set(uniq.map(canon));
@@ -285,12 +298,18 @@ export async function sweepSite(site, optsIn = {}) {
   const intWork = [...intList];
   await Promise.all(Array.from({ length: 4 }, async () => { for (;;) {
     const l = intWork.shift(); if (!l) return;
-    const r = await fetchChain(l, ctx, { body: false });
+    const r = await fetchChain(l, ctx);
     const from = internal.get(l);
     if (r.error) add('BROKEN_INTERNAL_LINK', 'error', l, r.error, from);
     else if (r.status >= 400) add('BROKEN_INTERNAL_LINK', 'error', l, `answered ${r.status}`, from);
     else if (r.chain.length >= 2) add('REDIRECT_CHAIN', 'warn', l, `${r.chain.length} redirects to ${r.final}`, from);
     else if (r.chain.length === 1) add('LINK_REDIRECTS', 'info', l, `redirects ${r.chain[0].status} to ${r.final}`, from);
+    else if (wholeSitemap && uniq.length && /html/i.test(r.type) && !new URL(l).search && bareHost(new URL(l).host) === bareHost(host) && !inSitemap.has(canon(l))) {
+      // a live, indexable page (its own canonical) that the sitemap leaves out
+      const a = analysePage(r, l);
+      const blocked = robots && robots.isAllowed(l, 'Googlebot') === false;
+      if (!a.noindex && !blocked && (!a.canonical || canon(a.canonical) === canon(l))) add('NOT_IN_SITEMAP', 'warn', l, 'a live page the sitemap does not list', from);
+    }
   } }));
   const outList = [...outbound.keys()].slice(0, ctx.maxOutbound);
   res.links.outbound = outList.length;
@@ -344,7 +363,7 @@ export function runLighthouse(url, { bin, chrome, timeoutMs = 180000 } = {}) {
 }
 
 // ---- the sites list --------------------------------------------------------------------------------------------
-export function pickSites(map, policy, only = []) {
+export function pickSites(map, policy, only = [], audited = new Set()) {
   const rows = map.rows || [];
   const sites = []; const left = [];
   const seenOrigin = new Set();
@@ -355,24 +374,26 @@ export function pickSites(map, policy, only = []) {
     const origin = new URL(r.url).origin;
     if (seenOrigin.has(origin)) continue; seenOrigin.add(origin);
     const report = policy.report_only_repos?.includes(r.repo) || policy.report_only_hosts?.includes(r.host);
-    sites.push({ id: r.id, url: r.url, repo: r.repo, host: r.host, aliases: r.aliases || [], owner: report ? 'report' : 'fix', noCrawl: policy.no_crawl_ids?.[r.id] || '' });
+    sites.push({ id: r.id, url: r.url, repo: r.repo, host: r.host, aliases: r.aliases || [], owner: report ? 'report' : 'fix', noCrawl: policy.no_crawl_ids?.[r.id] || '', audited: audited.has(bareHost(new URL(r.url).host)) });
   }
   return { sites, left };
 }
 
 // ---- the table -------------------------------------------------------------------------------------------------
 export function summarise(r) {
-  const c = { broken: 0, slow: 0, index: 0, other: 0 };
+  const c = { broken: 0, redirects: 0, slow: 0, index: 0, other: 0 };
   for (const f of r.findings) if (f.level !== 'info') c[groupOf(f.code)]++;
   return c;
 }
 
 export function renderTable(results) {
-  const rows = ['| site | repo | owner | sitemap URLs | crawled | broken | slow | index problems | LCP s | CLS | fixed in PR |', '|---|---|---|---|---|---|---|---|---|---|---|'];
+  const rows = ['| site | repo | owner | sitemap URLs | crawled | broken | redirects | slow | index problems | LCP s | CLS |', '|---|---|---|---|---|---|---|---|---|---|---|'];
   for (const r of results) {
     if (r.status === 'NOT_READ') { rows.push(`| ${r.id} | ${r.repo} | ${r.owner} | NOT READ: ${r.why} | | | | | | | |`); continue; }
     const c = summarise(r);
-    rows.push(`| ${r.id} | ${r.repo} | ${r.owner} | ${r.sitemapUrls} | ${r.crawled} | ${c.broken} | ${c.slow} | ${c.index + c.other} | ${r.speed.lcpMs ? (r.speed.lcpMs / 1000).toFixed(1) : r.speed.lcpNote ? 'not read' : '-'} | ${r.speed.cls ?? '-'} | |`);
+    // an audited host's empty cell must not read as clean: it says where that answer lives
+    const lcp = r.audited ? 'see audit' : r.speed.lcpMs ? (r.speed.lcpMs / 1000).toFixed(1) : r.speed.lcpNote ? 'not read' : '-';
+    rows.push(`| ${r.id} | ${r.repo} | ${r.owner} | ${r.sitemapUrls} | ${r.crawled} | ${c.broken} | ${c.redirects} | ${c.slow} | ${c.index + c.other}${r.audited ? ' + audit' : ''} | ${lcp} | ${r.audited ? 'see audit' : r.speed.cls ?? '-'} |`);
   }
   return rows.join('\n');
 }
@@ -381,9 +402,10 @@ export function renderFindings(results, per = 6) {
   const out = [];
   for (const r of results) {
     const fs = r.findings.filter((f) => f.level !== 'info');
-    if (!fs.length && r.status !== 'NOT_READ') continue;
+    if (!fs.length && r.status !== 'NOT_READ' && !r.sampleNote) continue;
     out.push(`## ${r.id} (${r.url}) - repo ${r.repo}, ${r.owner}`);
     if (r.status === 'NOT_READ') out.push(`- NOT READ: ${r.why}`);
+    if (r.sampleNote) out.push(`- ${r.sampleNote}`);
     const byCode = {};
     for (const f of fs) (byCode[f.code] ||= []).push(f);
     for (const [code, list] of Object.entries(byCode)) {
@@ -410,7 +432,18 @@ export async function main(argv) {
   if (!sitesSrc) { console.error('usage: site-sweep.mjs --sites <sites.json path or url> [--only id,id] [--max-pages N] [--out DIR] [--lighthouse]'); return 2; }
   const policy = await readJson(arg(argv, '--policy', path.join(here, 'policy.json')));
   const only = (arg(argv, '--only', '') || '').split(',').filter(Boolean);
-  const { sites, left } = pickSites(await readJson(sitesSrc), policy, only);
+  // The audit's host list. Unreadable or empty means unknown: every check then runs everywhere, and the table says so.
+  let audited = new Set(); let auditNote = 'No Search Readiness audit list given: every check ran on every site.';
+  const auditSrc = arg(argv, '--audited');
+  if (auditSrc) {
+    try {
+      const list = (await readJson(auditSrc)).grid_repos;
+      if (!Array.isArray(list) || !list.length) throw new Error('no grid_repos in it');
+      audited = new Set(list.map((g) => bareHost(g.domain)));
+    } catch (e) { auditNote = `Search Readiness audit list not read (${e.message}): every check ran on every site.`; console.error(auditNote); }
+  }
+  const { sites, left } = pickSites(await readJson(sitesSrc), policy, only, audited);
+  if (audited.size) auditNote = `${sites.filter((s) => s.audited).length} site(s) are also checked by the Search Readiness audit: index, title, 404, HTTPS and mobile speed are left to it ("see audit"; it samples 12 pages a site).`;
   const out = arg(argv, '--out', 'sweep-out');
   mkdirSync(out, { recursive: true });
   const ctx = makeCtx({ rps: +arg(argv, '--rps', DEFAULTS.rps), maxPages: +arg(argv, '--max-pages', DEFAULTS.maxPages) });
@@ -425,7 +458,7 @@ export async function main(argv) {
   } }));
   if (argv.includes('--lighthouse')) {
     const bin = arg(argv, '--lighthouse-bin', 'lighthouse');
-    const todo = results.filter((r) => r.status === 'read' && !r.note);
+    const todo = results.filter((r) => r.status === 'read' && !r.note && !r.audited);
     for (let i = 0; i < todo.length; i += 2) await Promise.all(todo.slice(i, i + 2).map(async (r) => {
       const run = await runLighthouse(r.url, { bin, chrome: process.env.CHROME_PATH });
       if (run.notRead) { r.speed.lcpNote = run.notRead; console.log(`site-sweep ${r.id}: lighthouse NOT READ (${run.notRead})`); return; }
@@ -439,7 +472,7 @@ export async function main(argv) {
   results.sort((a, b) => a.id.localeCompare(b.id));
   const read = results.filter((r) => r.status === 'read').length;
   const table = renderTable(results);
-  const md = `# Site sweep ${new Date().toISOString().slice(0, 10)}\n\n${table}\n\nSites read: ${read} of ${results.length}. Left out: ${left.map((l) => `${l.id} (${l.why})`).join(', ') || 'none'}.\n\n${renderFindings(results)}\n`;
+  const md = `# Site sweep ${new Date().toISOString().slice(0, 10)}\n\n${table}\n\n${auditNote}\n\nSites read:${read} of ${results.length}. Left out: ${left.map((l) => `${l.id} (${l.why})`).join(', ') || 'none'}.\n\n${renderFindings(results)}\n`;
   writeFileSync(path.join(out, 'table.md'), md);
   writeFileSync(path.join(out, 'results.json'), JSON.stringify({ at: new Date().toISOString(), left, results }, null, 1));
   console.log(table);

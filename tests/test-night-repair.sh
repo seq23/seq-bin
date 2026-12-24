@@ -16,6 +16,7 @@ mkdir -p "$W/cwd"; cd "$W/cwd" || exit 1
 export HOME="$W/home" PATH="$W/bin:$PATH" GH_TOKEN=her-login CLOUDFLARE_API_TOKEN=her-cloud
 mkdir -p "$HOME"
 export PYTHONDONTWRITEBYTECODE=1
+unset AI_RUN_WP_VAULT_REPO AI_RUN_VAULT_HOME AI_RUN_LANE_FILE
 export AI_RUN_CLAUDE_USAGE_FILE="$W/no-usage" AI_RUN_AGY_BIN="$W/no-agy" NIGHT_REPAIR_CONFIG="$W/config.json"
 
 config() { # config '{"waiting_limit":1}': the real night-repair.json with the test's quick clocks on top
@@ -62,6 +63,14 @@ case "$(pwd -P)/" in "$(cd "$F/../repos" && pwd -P)"/*) ;; *) echo "$PWD" >> "$(
 slug="$(basename "$PWD")"; slug="${slug#.wt-}"; box="${AI_RUN_ADD_DIRS:-}"
 echo "$slug" >> "$F/worker-log"; printf '%s' "$prompt" > "$F/prompt-$slug"
 echo "$slug role=$role overnight=$night token=${CLAUDE_CODE_OAUTH_TOKEN:-none} hers=${GH_TOKEN:-}${GITHUB_TOKEN:-} fence=$([ "${AI_RUN_CLAUDE_BIN:-}" = "$box/claude" ] && echo 1) box=$box cwd=$PWD" >> "$F/env-log"
+echo "$slug vaulthome=${AI_RUN_VAULT_HOME:-} wprepo=${AI_RUN_WP_VAULT_REPO:-}" >> "$F/vault-log"
+grep -o '(deny file-read.*' "$box/claude" >> "$F/fence-read" 2>/dev/null
+# ai-run's usage lines for this run, where night-repair asked for them: a fall from Codex, then the lane that answered.
+row="$(cat "$F/lane-$slug" 2>/dev/null || cat "$F/lane" 2>/dev/null)"
+if [ -n "$row" ] && [ -n "${AI_RUN_LANE_FILE:-}" ]; then
+  printf 't\trole=worker\tengine=codex\texit=75\tlane=codex\tnext=wp-claude\n' >> "$AI_RUN_LANE_FILE"
+  printf 't\trole=worker\t%s\n' "$(printf '%s' "$row" | tr ' ' '\t')" >> "$AI_RUN_LANE_FILE"
+fi
 mkdir -p "$F/running" "$F/arrived"; mkdir "$F/running/$slug" "$F/arrived/$slug" 2>/dev/null
 ls "$F/running" | grep -c . >> "$F/peaks"
 if [ -f "$F/barrier" ]; then
@@ -377,6 +386,42 @@ check "the partner repair waits while the night's worker holds that repo" "kill 
 wait $np; wait $pp
 workers 2
 state "$p" ready
+
+# 30. EVERY REPAIR NAMES ITS LANE AND SEAT in the morning list, from ai-run's own line for that one run.
+lane_line() { # lane_line <repo> <words the line must end with>: that repo's repair line names them
+  check "the $1 line says: $2" "grep -F -- '**$1, ' $D/morning | grep -qF -- $(printf '%q' "; $2")"
+}
+fresh; config '{"waiting_limit":50}'
+for r in shop mill barn dock cafe inn; do repo $r; note livefix-$r-1 $r 1 "12 Dec"; done
+echo 'engine=claude-wp exit=0 seat=westpeek' > "$FAKE/lane-livefix-shop-1"
+echo 'engine=codex exit=0' > "$FAKE/lane-livefix-mill-1"
+echo 'engine=agy:gemini-4-carbon-medium exit=0' > "$FAKE/lane-livefix-barn-1"
+echo 'engine=claude exit=0 seat=seq.taylor-token' > "$FAKE/lane-livefix-dock-1"
+echo 'engine=claude exit=0 seat=caller-token' > "$FAKE/lane-livefix-cafe-1"
+night 0; morning
+lane_line shop "done by West Peek's Claude (lane=wp-claude seat=westpeek)"
+lane_line mill "done by Codex (lane=codex)"
+lane_line barn "done by Antigravity (lane=agy:gemini-4-carbon-medium)"
+lane_line dock "done by your Claude (lane=claude seat=hers)"
+lane_line cafe "lane=claude seat=not recorded"
+lane_line inn "lane not recorded"
+has "the worker's ai-run is told where the vaults are" "$FAKE/vault-log" "vaulthome=$W/home wprepo=$W/home/GitHub/west-peek-os"
+has "the fenced worker cannot read West Peek's vault folder" "$FAKE/fence-read" "/.west-peek-os\")"
+
+# A repair still broken and one landed keep naming who did them.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; echo 1 > "$FAKE/ci"; echo "unit tests: 2 failed" > "$FAKE/ci-detail"
+echo 'engine=claude-wp exit=0 seat=westpeek' > "$FAKE/lane"
+night; morning
+check "the still-broken line says who did it" "grep -F -- 'shop, still broken' $D/morning | grep -qF -- 'seat=westpeek'"
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; echo 'engine=claude exit=0 seat=seq.taylor-token' > "$FAKE/lane"
+night 0; echo MERGED > "$FAKE/state-901"; NOW=$NEXT night 0; morning
+check "the landed line says who did it" "grep -F -- 'shop, landed' $D/morning | grep -qF -- 'seat=hers'"
+
+# A partner repair runs on West Peek's plan by a token night-repair hands it.
+fresh; westpeek; echo 'engine=claude exit=0 seat=caller-token' > "$FAKE/lane"
+p="$(partner src/mail/reply.ts 'The reply never leaves the outbox.')"
+night 0; state "$p" ready; morning
+lane_line west-peek-os "done by West Peek's Claude (lane=claude seat=westpeek)"
 
 D="$W/end"; mkdir -p "$D"
 check "no fake worker ran outside its case's checkouts" "[ ! -s $W/escapes ]"

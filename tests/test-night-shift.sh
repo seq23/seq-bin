@@ -309,7 +309,9 @@ rm -f "$W/node.log"; real; rc=$?
 check "no passcode in the vault is not sent, and says so" eq "$rc:$(test -e "$W/node.log" && echo ran):$(grep -c 'no BOSS_PASSCODE' "$W/rep.out")" "1::1"
 
 # ---- never finished over an open step (her yes 24 Dec 2026)
-reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j OPEN "$APPROVED" "$S1"
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j building "$APPROVED" "$S1"
+# line 1 the way job-steps leaves it when land could not finish the job
+sed -i.bak '1s/.*/STATUS: OPEN t\/r#7 sha 2026-12-22 — 1 open: s1 (todo); would be PASS/' "$W/tasks/j.md"
 python3 "$NS" run --config-dir "$W/cfgdir-b" --job j > /dev/null 2>&1
 check "a sheet land left OPEN is still worked" has "$W/calls.log" "j s1 cfg="
 check "…and reads finished again once its last step is marked done" has <(head -1 "$W/tasks/j.md") "STATUS: PASS - 2026-12-22 (every step closed "

@@ -1,0 +1,28 @@
+name: tmp finish-check mutation proof
+# THROWAWAY (never merged). Each job breaks one check and is green only when that check's named test goes red.
+on:
+  push:
+    branches: [tmp/finish-check-mutation]
+permissions:
+  contents: read
+jobs:
+  mutate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        m: [M1, M2, M3, M4, M5, M6, M7, M8, M9]
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools
+        run: |
+          set -euo pipefail
+          if ! command -v shellcheck >/dev/null 2>&1 || ! command -v zsh >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck zsh
+          fi
+      - name: break one check, its test must go red
+        env:
+          M: ${{ matrix.m }}
+        run: python3 .github/tmp-mutate.py "$M"

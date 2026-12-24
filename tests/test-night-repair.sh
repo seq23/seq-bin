@@ -10,6 +10,13 @@ export HOME="$W/home" PATH="$W/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 GH_TOKEN=her
 mkdir -p "$HOME" "$W/bin"
 export NIGHT_REPAIR_AI_RUN="$W/bin/ai-run" NIGHT_REPAIR_MAC_WINDOW="$W/bin/mac-window" NIGHT_REPAIR_CI_STATUS="$W/bin/ci-status" NIGHT_REPAIR_AUDIT="$W/bin/audit"
 pass=0; failn=0; cases=0
+# No real plan usage is read, and the run never sits waiting for a check that a fake will not change.
+export AI_RUN_CLAUDE_USAGE_FILE="$W/no-usage" AI_RUN_AGY_BIN="$W/no-agy" NIGHT_REPAIR_CONFIG="$W/config.json"
+config() { # [json]: settings on top of the real config, for the case that follows
+  local extra="${1:-}"; [ -n "$extra" ] || extra='{}'
+  jq --argjson x "$extra" '. + {watch_seconds: 0, check_wait_seconds: 0, check_every_seconds: 0, tick_seconds: 0.05} + $x' "$HERE/../night-repair.json" > "$NIGHT_REPAIR_CONFIG"
+}
+config
 check() { local d="$1"; shift; if "$@"; then pass=$((pass + 1)); echo "  ok  $d"; else failn=$((failn + 1)); echo "  FAIL $d"; tail -5 "$W/out" | sed 's/^/       /'; fi; }
 has() { grep -qF -- "$1" "$W/out"; }
 hasnt() { ! has "$1"; }

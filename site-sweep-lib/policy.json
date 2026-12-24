@@ -11,7 +11,12 @@
     "west-peek-os": "sign-in app: home answers only",
     "studios": "sign-in app: home answers only",
     "aplayermode-app": "web app behind a sign-in: home answers only",
-    "aplayermode-api": "API health route, not a page"
+    "aplayermode-api": "API health route, not a page",
+    "network": "behind a Google sign-in (Cloudflare Access): home answers only"
+  },
+  "url_overrides": {
+    "westpeek-ventures-site": "https://westpeek.ventures",
+    "pitch-lab": "https://pitchlab.joinwestpeek.com"
   },
   "report_only_repos": [
     "p-n-p", "approvalprep", "peace-be-still", "dream-wedding-builder", "aplayer-mode", "keepmyproof",

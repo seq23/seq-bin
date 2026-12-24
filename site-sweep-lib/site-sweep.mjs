@@ -200,7 +200,9 @@ export async function sweepSite(site, optsIn = {}) {
   if (home.error || !home.status || home.status >= 500) {
     return { ...res, status: 'NOT_READ', why: home.error || `home answered ${home.status}` };
   }
-  if (home.status >= 400) add('SITEMAP_URL_BROKEN', 'error', site.url, `home answered ${home.status}`);
+  // a sign-in app that answers 401/403 at the front door is its gate working, not a broken page
+  const gate = site.noCrawl && [401, 403].includes(home.status);
+  if (home.status >= 400 && !gate) add('SITEMAP_URL_BROKEN', 'error', site.url, `home answered ${home.status}`);
   if (site.noCrawl) { // sign-in apps and APIs: the front door only
     res.crawled = 1; res.note = site.noCrawl;
     return res;
@@ -290,6 +292,8 @@ export async function sweepSite(site, optsIn = {}) {
   // 6. links on the sampled pages
   const internal = new Map(); const outbound = new Map();
   for (const p of pages) for (const l of p.a.links) {
+    // /cdn-cgi/ is Cloudflare's own: its email-address link is rewritten by script in a browser and 404s here
+    if (isOurs(l) && new URL(l).pathname.startsWith('/cdn-cgi/')) continue;
     const m = isOurs(l) ? internal : outbound;
     if (!m.has(l)) m.set(l, p.u);
   }
@@ -303,7 +307,8 @@ export async function sweepSite(site, optsIn = {}) {
     if (r.error) add('BROKEN_INTERNAL_LINK', 'error', l, r.error, from);
     else if (r.status >= 400) add('BROKEN_INTERNAL_LINK', 'error', l, `answered ${r.status}`, from);
     else if (r.chain.length >= 2) add('REDIRECT_CHAIN', 'warn', l, `${r.chain.length} redirects to ${r.final}`, from);
-    else if (r.chain.length === 1) add('LINK_REDIRECTS', 'info', l, `redirects ${r.chain[0].status} to ${r.final}`, from);
+    // one hop off the site is a go or share link doing its job; one that stays on it is an old address
+    else if (r.chain.length === 1) { if (isOurs(r.final)) add('LINK_REDIRECTS', 'info', l, `redirects ${r.chain[0].status} to ${r.final}`, from); }
     else if (wholeSitemap && uniq.length && /html/i.test(r.type) && !new URL(l).search && bareHost(new URL(l).host) === bareHost(host) && !inSitemap.has(canon(l))) {
       // a live, indexable page (its own canonical) that the sitemap leaves out
       const a = analysePage(r, l);
@@ -319,7 +324,7 @@ export async function sweepSite(site, optsIn = {}) {
     let r = await fetchChain(l, ctx, { method: 'HEAD' });
     if (r.error || r.status >= 400) r = await fetchChain(l, ctx, { body: false }); // many hosts refuse HEAD
     const from = outbound.get(l);
-    if (r.error) { if (['ENOTFOUND', 'ECONNREFUSED', 'ERR_SSL_WRONG_VERSION_NUMBER'].includes(r.error) || /^(CERT|ERR_TLS|DEPTH|UNABLE)/.test(r.error)) add('BROKEN_OUTBOUND_LINK', 'warn', l, r.error, from); else res.links.unverified++; }
+    if (r.error) { if (['ENOTFOUND', 'ECONNREFUSED', 'ERR_SSL_WRONG_VERSION_NUMBER'].includes(r.error) || /^(CERT|ERR_TLS|DEPTH)/.test(r.error)) add('BROKEN_OUTBOUND_LINK', 'warn', l, r.error, from); else res.links.unverified++; }
     else if (r.status === 404 || r.status === 410 || (r.status >= 500 && r.status < 600)) add('BROKEN_OUTBOUND_LINK', 'warn', l, `answered ${r.status}`, from);
     else if (r.status >= 400) res.links.unverified++; // 401/403/429/999: a host that refuses robots, not proof the link is dead
   } }));
@@ -371,10 +376,11 @@ export function pickSites(map, policy, only = [], audited = new Set()) {
     if (only.length && !only.includes(r.id)) continue;
     if (r.status !== 'live') { left.push({ id: r.id, why: `status ${r.status}` }); continue; }
     if (policy.skip_ids?.[r.id]) { left.push({ id: r.id, why: policy.skip_ids[r.id] }); continue; }
-    const origin = new URL(r.url).origin;
+    const url = policy.url_overrides?.[r.id] || r.url;
+    const origin = new URL(url).origin;
     if (seenOrigin.has(origin)) continue; seenOrigin.add(origin);
     const report = policy.report_only_repos?.includes(r.repo) || policy.report_only_hosts?.includes(r.host);
-    sites.push({ id: r.id, url: r.url, repo: r.repo, host: r.host, aliases: r.aliases || [], owner: report ? 'report' : 'fix', noCrawl: policy.no_crawl_ids?.[r.id] || '', audited: audited.has(bareHost(new URL(r.url).host)) });
+    sites.push({ id: r.id, url, repo: r.repo, host: r.host, aliases: [...(r.aliases || []), new URL(r.url).host], owner: report ? 'report' : 'fix', noCrawl: policy.no_crawl_ids?.[r.id] || '', audited: audited.has(bareHost(new URL(url).host)) });
   }
   return { sites, left };
 }

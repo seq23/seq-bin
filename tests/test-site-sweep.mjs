@@ -288,6 +288,36 @@ test('http that stays http, an empty sitemap, no title, a heavy page and a redir
   assert.ok(!has(ok, 'HTTP_NOT_HTTPS'), 'a redirect to https is right');
 });
 
+test('not faults: a Cloudflare email link, a go link that leaves the site, a certificate chain this runtime cannot complete', async () => {
+  const chain = Object.assign(new TypeError('fetch failed'), { cause: { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' } });
+  const f = faked({
+    'https://s.test/': [200, '<title>t</title><link rel="canonical" href="https://s.test/"><a href="/cdn-cgi/l/email-protection">mail</a><a href="/go">app</a><a href="/old">old</a><a href="https://far.test/x">far</a>'],
+    'https://s.test/go': [302, '', { location: 'https://store.test/app' }],
+    'https://store.test/app': [200, 'store'],
+    'https://s.test/old': [301, '', { location: 'https://s.test/' }],
+  });
+  const r = await sweepSite({ id: 's', url: 'https://s.test/', repo: 'x' }, { rps: 500, fetch: async (u, o) => { if (String(u) === 'https://far.test/x') throw chain; return f.fetch(u, o); } });
+  assert.ok(!has(r, 'BROKEN_INTERNAL_LINK'), 'the cdn-cgi path is Cloudflare\'s');
+  assert.ok(!has(r, 'LINK_REDIRECTS', '/go'), 'a go link is by design');
+  assert.ok(has(r, 'LINK_REDIRECTS', '/old'), 'an old address on the site is still named');
+  assert.ok(!has(r, 'BROKEN_OUTBOUND_LINK'), 'browsers complete the chain');
+  assert.equal(r.links.unverified, 1);
+});
+
+test('a sign-in gate answering 401 at the front door is not broken', async () => {
+  const r = await sweepSite({ id: 'app', url: 'https://app.test/', repo: 'x', noCrawl: 'sign-in' }, faked({ 'https://app.test/': [401, 'who'] }));
+  assert.equal(r.status, 'read');
+  assert.ok(!has(r, 'SITEMAP_URL_BROKEN'), codes(r).join());
+});
+
+test('pickSites: a site is read at the address it names as its own, the map\'s host still counts as it', () => {
+  const map = { rows: [{ id: 'v', url: 'https://old.test', repo: 'x', status: 'live', aliases: ['other.test'] }] };
+  const [s] = pickSites(map, { url_overrides: { v: 'https://main.test' } }, [], new Set(['main.test'])).sites;
+  assert.equal(s.url, 'https://main.test');
+  assert.deepEqual(s.aliases, ['other.test', 'old.test']);
+  assert.equal(s.audited, true);
+});
+
 test('a front door that answers 404 is broken, a sign-in app included', async () => {
   const s = await serve((q, r) => { r.writeHead(404, { 'content-type': 'text/html' }); r.end('gone'); });
   try {

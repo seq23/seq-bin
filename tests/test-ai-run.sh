@@ -118,7 +118,11 @@ fi
 if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ "$(cat "$FAKE/token-mode" 2>/dev/null)" = refused ]; then echo "OAuth token has expired · Please run /login"; exit 1; fi
 # The Mac's own sign-in has ended: Claude's real notice ("Not logged in · Please run /login"), unless a sign-in token came with the call.
 if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ "$(cat "$FAKE/mac-login" 2>/dev/null)" = ended ]; then echo "Not logged in · Please run /login"; exit 1; fi
-case "$(cat "$FAKE/claude-mode" 2>/dev/null)" in
+# One seat can be out while the other works: claude-mode-<checksum of the sign-in> wins over claude-mode.
+mode="$FAKE/claude-mode"; seat="$FAKE/claude-mode-$(printf '%s' "${CLAUDE_CODE_OAUTH_TOKEN:-}" | cksum | tr ' ' '-')"
+[ -f "$seat" ] && mode="$seat"
+case "$(cat "$mode" 2>/dev/null)" in
+  refused) echo "OAuth token has expired · Please run /login"; exit 1 ;;
   weekly0) echo "You've hit your weekly limit · resets Oct 30 at 9am (America/New_York)"; exit 0 ;;
   weekly1) echo "You've hit your weekly limit · resets 9am (America/New_York)"; exit 1 ;;
   hour5)   echo "5-hour limit reached ∙ resets 3pm"; exit 1 ;;
@@ -127,6 +131,9 @@ case "$(cat "$FAKE/claude-mode" 2>/dev/null)" in
   partial) echo "Step 1 of 3 is done."; echo "You've hit your weekly limit · resets 9am (America/New_York)"; exit 1 ;;
   essay)   for i in $(seq 1 30); do echo "Paragraph $i: we discussed how you've hit your weekly limit in planning and what resets 9am means for the schedule."; done; exit 0 ;;
   slow)    echo "STARTED"; sleep 30; echo "LATE-ANSWER" ;;
+  broken)  echo "API Error: subscription access is disabled for this organization"; exit 1 ;;
+  silent)  exit 0 ;;
+  killed)  echo "STARTED"; kill -TERM $$; sleep 5 ;;
   *)       echo "BRAIN-DONE" ;;
 esac
 SH
@@ -173,6 +180,10 @@ export npm_lifecycle_event=vault:run PATH="/fake/node_modules/.bin:$PATH"
 # included (27 Nov 2026: npm's NODE, dropped with the rest, took the credit child's own $NODE with it and
 # the first real run was thrown away). None of them may break the run or reach claude.
 export NODE=/fake/node INIT_CWD=/fake S=x KEEP=x DIR=/fake PATH0=x RAW_ANSWER=x READER=x CPID=x v=x
+# West Peek OS's own vault holds its own names only, never Boss OS's key or token.
+case "$PWD|$(cat "$FAKE/vault-mode" 2>/dev/null)" in */west-peek-os\|open)
+  [ -s "$FAKE/vault/wptoken" ] && { WP_CLAUDE_CODE_OAUTH_TOKEN="$(cat "$FAKE/vault/wptoken")"; export WP_CLAUDE_CODE_OAUTH_TOKEN; }
+  "$@"; exit $? ;; esac
 case "$(cat "$FAKE/vault-mode" 2>/dev/null)" in
   open)  ANTHROPIC_API_KEY="$(cat "$FAKE/vault/key")" FAKE_OTHER_SECRET="$(cat "$FAKE/vault/other")"; export ANTHROPIC_API_KEY FAKE_OTHER_SECRET
          # Her one-year Claude sign-in, when the vault holds it, under its vault name AND the CLI's (boss-os #608 maps it).
@@ -187,7 +198,10 @@ esac
 SH
 chmod +x "$BIN"/*
 export FAKE="$TMP" AI_RUN_LOG="$TMP/ai-run.log" AI_RUN_PAUSE_FILE="$TMP/no-pause-file" AI_RUN_VAULT_REPO="$TMP/boss-os"
-mkdir -p "$TMP/boss-os" "$TMP/vault" "$TMP/tmp" "$TMP/home"
+mkdir -p "$TMP/boss-os" "$TMP/vault" "$TMP/tmp" "$TMP/home" "$TMP/west-peek-os"
+# Nothing of this Mac decides a case: never the real West Peek vault, its token, or her plan-usage file.
+export AI_RUN_WP_VAULT_REPO="$TMP/west-peek-os" AI_RUN_CLAUDE_USAGE_FILE="$TMP/no-usage"
+unset WP_CLAUDE_CODE_OAUTH_TOKEN AI_RUN_NO_CLAUDE_SEAT
 export TMPDIR="$TMP/tmp"   # ai-run's own temp files land inside what the key search reads
 # THE ONE MODEL ORDER: the real boss-os chains pair (tests/model-plan.sh). The chain tests read their expected order from it.
 . "$ROOT/tests/model-plan.sh"; model_plan "$TMP"
@@ -200,7 +214,7 @@ model_plan_codex_first "$TMP"; CODEX_FIRST="$AI_RUN_CHAINS_MJS"
 plan_lanes() { node --input-type=module -e '
   const [f, k] = process.argv.slice(-2); const { pathToFileURL } = await import("node:url");
   const { chainFor } = await import(pathToFileURL(f).href);
-  console.log(chainFor(k).flatMap((s) => s.lane === "claude_seat" ? ["claude"] : s.lane === "claude_api" ? ["credit"]
+  console.log(chainFor(k).flatMap((s) => s.lane === "claude_seat" ? ["claude"] : s.lane === "wp_claude_seat" ? ["wp-claude"] : s.lane === "claude_api" ? ["credit"]
     : s.lane === "codex_seat" ? ["codex"] : s.lane.startsWith("agy_") ? ["agy:" + s.modelId] : []).join(" "));' "${2:-$AI_RUN_CHAINS_MJS}" "$1"; }
 plan_model() { node --input-type=module -e '
   const [f, k, lane] = process.argv.slice(-3); const { pathToFileURL } = await import("node:url");
@@ -1219,6 +1233,119 @@ reset; echo ok > "$TMP/codex-mode"
 out="$(AI_RUN_NO_COOLDOWN=0 AI_RUN_COOLDOWN_DIR="$CD_DIR" AI_RUN_NO_CLAUDE_FALLBACK=1 run "$AI" --role worker --cwd "$REPO" -- "second" 2>&1)"; rc2=$?
 check "per-lane cooldown: second call during cooldown skips Codex without calling it (rc=$rc2, calls=$(codex_calls))" eval '[ "$rc2" -eq 75 ] && [ "$(codex_calls)" -eq 0 ]'
 check "per-lane cooldown: second call explains cached cooldown" grep -q "cached cooldown" <<<"$out"
+
+echo "=== 22. overnight repairs: Codex, West Peek's Claude seat, Antigravity, her Claude seat, then one named stop ==="
+# Her words 24 Dec 2026: "ok we can use westpeek's seat claude for overnight repairs as a second step and mine can be
+# last just before free models". The order is boss-os chains.json kind 2 `overnight`, read by the test itself below.
+export AI_RUN_CHAINS_MJS="$LIVE_CHAINS_MJS"
+WPTOK="sk-ant-oat01-FAKE-westpeek-test-only-55b1c9"; WPSUM="$(printf '%s' "$WPTOK" | cksum | tr ' ' '-')"
+night() { run env "$@" "$AI" --role worker --routine --overnight-build --cwd "$REPO" -- "repair it"; }
+night_full() { run env "$@" "$AI" --role worker --overnight-build --cwd "$REPO" -- "repair it"; }
+called() { paste -sd' ' - < "$TMP/order.log" 2>/dev/null; }
+want_print="$(node --input-type=module -e '
+  const [f] = process.argv.slice(-1); const { pathToFileURL } = await import("node:url");
+  const { chainFor } = await import(pathToFileURL(f).href);
+  const n = { claude_seat: "claude", wp_claude_seat: "wp-claude", claude_api: "credit" };
+  console.log(chainFor("2", { overnight: true }).flatMap((s) => s.lane === "codex_seat" ? ["codex"]
+    : n[s.lane] ? [`${n[s.lane]}/${s.modelId}`] : s.lane.startsWith("agy_") ? [`agy:${s.modelId}`] : []).join(" "));' "$AI_RUN_CHAINS_MJS")"
+got_print="$(run "$AI" --role worker --routine --overnight-build --print-chain)"
+check "--print-chain is the plan's overnight order, lane for lane ($got_print)" [ "$got_print" = "kind 2: $want_print" ]
+check "…West Peek's seat is the second step and her seat comes after every Antigravity lane" \
+  grep -qE '^kind 2: codex wp-claude/[^ ]+( agy:[^ ]+)+ claude/[^ ]+( credit/[^ ]+)?$' <<<"$got_print"
+got_day="$(run "$AI" --role worker --print-chain)"
+absent "a daytime run's order has no West Peek seat ($got_day)" grep -q 'wp-claude' <<<"$got_day"
+
+# West Peek's seat answers, with the token from the caller's environment.
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"
+night WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" AI_RUN_LANE_FILE="$TMP/lanefile" > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "Codex out: West Peek's seat does the repair, and only it (rc=$rc, called: $(called))" eval '[ "$rc" -eq 0 ] && [ "$(called)" = "codex claude" ]'
+check "…signed in with West Peek's token" [ "$(token_of 1)" = "$WPSUM" ]
+check "…that claude's environment names were recorded" grep -qx CLAUDE_CODE_OAUTH_TOKEN <<<"$(names_of 1)"
+absent "…and it holds neither the WP_ name nor any ANTHROPIC_ one" grep -qE '^(WP_|ANTHROPIC_)' <<<"$(names_of 1)"
+check "…Codex's environment was recorded" grep -qE '^REPLY_CHECK_HARD_ONLY=' "$TMP/codex-env.log"
+absent "…and Codex never saw West Peek's token" grep -q 'WP_CLAUDE' "$TMP/codex-env.log"
+check "…the synthetic-data line reaches West Peek's claude, ahead of the task" eval 'grep -q "use only synthetic data" "$TMP/claude-stdin" && grep -q "repair it" "$TMP/claude-stdin"'
+check "…the log says whose seat: lane=wp-claude seat=westpeek" grep -qE 'engine=claude-wp.*seat=westpeek' "$AI_RUN_LOG"
+check "…and the caller's lane file says the same" grep -qE 'engine=claude-wp.*exit=0.*seat=westpeek' "$TMP/lanefile"
+check "…no vault was opened for a token the caller already carries" no_vault
+check "…the search can see the run's files" grep -rqF -- "$WPSUM" "$TMP/claude-token.log"
+check "…and West Peek's token is in none of them" [ -z "$(leaks "$WPTOK")" ]
+
+# The token from West Peek OS's vault.
+reset; rm -f "$TMP/lanefile"; echo limit > "$TMP/codex-mode"; echo open > "$TMP/vault-mode"; printf '%s' "$WPTOK" > "$TMP/vault/wptoken"
+night > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "no token in the environment: it is read from West Peek OS's vault (rc=$rc)" eval '[ "$rc" -eq 0 ] && [ "$(token_of 1)" = "$WPSUM" ]'
+check "…and that vault only" [ "$(sed 's#.*/##' "$TMP/npm-pwd.log" | sort -u)" = west-peek-os ]
+check "…printed and logged nowhere" [ -z "$(leaks "$WPTOK")" ]
+rm -f "$TMP/vault/wptoken"
+
+# No token anywhere: the walk moves on; her token never stands in for West Peek's.
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo open > "$TMP/vault-mode"; echo 0.5 > "$TMP/agy-usage-gemini"
+night > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "no West Peek token: Antigravity is next, no claude runs on anyone else's (rc=$rc, called: $(called))" eval '[ "$rc" -eq 0 ] && no_claude && [ "$(calls agy)" -ge 1 ]'
+check "…logged by name" grep -q WP_SEAT_TOKEN_MISSING "$AI_RUN_LOG"
+
+# A refused token: the same.
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo refused > "$TMP/claude-mode-$WPSUM"; echo 0.5 > "$TMP/agy-usage-gemini"
+night WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "West Peek's token refused: Antigravity is next (rc=$rc, called: $(called))" eval '[ "$rc" -eq 0 ] && grep -q "^codex claude agy:" <<<"$(called)" && [ "$(claude_calls)" -eq 1 ]'
+check "…logged by name" grep -q WP_SEAT_TOKEN_REFUSED "$AI_RUN_LOG"
+
+# West Peek's seat fails in words nobody listed, or answers nothing: it sits mid-walk, so the next lane gets the work.
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo broken > "$TMP/claude-mode-$WPSUM"; echo 0.5 > "$TMP/agy-usage-gemini"
+night WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "West Peek's claude fails: Antigravity is next (rc=$rc, called: $(called))" eval '[ "$rc" -eq 0 ] && grep -q "^codex claude agy:" <<<"$(called)" && [ "$(claude_calls)" -eq 1 ]'
+check "…logged by name" grep -q WP_CLAUDE_ERROR "$AI_RUN_LOG"
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo silent > "$TMP/claude-mode-$WPSUM"; echo 0.5 > "$TMP/agy-usage-gemini"
+night WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "West Peek's claude answers nothing: Antigravity is next (rc=$rc, called: $(called))" eval '[ "$rc" -eq 0 ] && grep -q "^codex claude agy:" <<<"$(called)"'
+check "…logged by name" grep -q WP_CLAUDE_EMPTY "$AI_RUN_LOG"
+# A run stopped by a signal is stopped: no other lane picks the work up behind the person who stopped it.
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo killed > "$TMP/claude-mode-$WPSUM"; echo 0.5 > "$TMP/agy-usage-gemini"
+night WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "West Peek's claude is killed: the run stops there (rc=$rc, called: $(called))" eval '[ "$rc" -eq 143 ] && [ "$(called)" = "codex claude" ]'
+
+# A Codex-alone overnight run never walks the order: Codex's own stop name stands, not the end-of-walk one.
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"
+night_full AI_RUN_NO_CLAUDE_FALLBACK=1 WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "Codex alone overnight: exit 75 NAMED STOP [CODEX_LIMIT] (rc=$rc)" eval '[ "$rc" -eq 75 ] && grep -q "NAMED STOP \[CODEX_LIMIT\]" "$TMP/so" "$TMP/se"'
+absent "…never named as the end of the walk" grep -q NO_OVERNIGHT_LANE "$TMP/so" "$TMP/se"
+check "…and no other lane was called ($(called))" [ "$(called)" = "codex" ]
+
+# Every lane out: the walk in order, her seat last, then the one stop. night-repair sets AI_RUN_NO_CREDIT=1.
+want_walk="$(sed -E 's# credit/[^ ]+##; s#(wp-claude|claude)/[^ ]+#claude#g' <<<"$want_print")"
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"
+echo limit > "$TMP/agy-mode"; echo weekly0 > "$TMP/claude-mode"; echo open > "$TMP/vault-mode"
+night_full WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" AI_RUN_NO_CREDIT=1 > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "every lane out: exit 75 NAMED STOP [NO_OVERNIGHT_LANE] (rc=$rc)" eval '[ "$rc" -eq 75 ] && grep -q "NAMED STOP \[NO_OVERNIGHT_LANE\]" "$TMP/so" "$TMP/se"'
+check "…walked in the plan's order ($(called))" [ "$(called)" = "$want_walk" ]
+check "…West Peek's seat on its own token, then hers on hers" [ "$(token_of 1) $(token_of 2)" = "$WPSUM $CALLSUM" ]
+check "…her claude gets no synthetic-data line and no WP_ name" eval '! grep -q "use only synthetic data" "$TMP/claude-stdin" && names_of 2 | grep -qx CLAUDE_CODE_OAUTH_TOKEN && ! names_of 2 | grep -q "^WP_"'
+absent "…and the API credit was never tried" grep -qx credit "$TMP/order.log"
+
+# Her plan's reserve holds back her seat, never West Peek's.
+UF22="$TMP/usage22.json"
+printf '{"saved_at":%s,"rate_limits":{"seven_day":{"used_percentage":90,"resets_at":%s}}}' "$(date +%s)" "$(($(date +%s) + 86400))" > "$UF22"
+reset; echo limit > "$TMP/codex-mode"
+night_full WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" AI_RUN_CALLER=night-repair AI_RUN_CLAUDE_USAGE_FILE="$UF22" AI_RUN_NO_CREDIT=1 > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "her plan nearly spent: West Peek's seat still works (rc=$rc)" eval '[ "$rc" -eq 0 ] && [ "$(token_of 1)" = "$WPSUM" ]'
+reset; echo limit > "$TMP/codex-mode"; echo weekly0 > "$TMP/claude-mode-$WPSUM"
+night_full WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" AI_RUN_CALLER=night-repair AI_RUN_CLAUDE_USAGE_FILE="$UF22" AI_RUN_NO_CREDIT=1 > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "…and hers is not called once West Peek's is out (rc=$rc, claude calls $(claude_calls))" eval '[ "$rc" -eq 75 ] && [ "$(claude_calls)" -eq 1 ]'
+
+# A login-seat job (Chrome or a connector) is hers alone: another account's seat is never used for it.
+reset; echo limit > "$TMP/codex-mode"
+night_full WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" AI_RUN_SEAT=login > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "a login-seat run never uses West Peek's seat (rc=$rc)" eval '[ "$rc" -eq 0 ] && [ "$(claude_calls)" -eq 1 ] && [ "$(token_of 1)" != "$WPSUM" ]'
+
+# Its own cooldown: a West Peek limit is remembered for West Peek's seat and for no other.
+CD22="$TMP/cooldown22"; rm -rf "$CD22"
+reset; echo limit > "$TMP/codex-mode"; echo weekly0 > "$TMP/claude-mode-$WPSUM"
+night_full WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" AI_RUN_NO_COOLDOWN=0 AI_RUN_COOLDOWN_DIR="$CD22" AI_RUN_NO_CREDIT=1 > "$TMP/so" 2> "$TMP/se"
+check "a West Peek limit writes its own cooldown, not hers" eval '[ -f "$CD22/wp-claude" ] && [ ! -f "$CD22/claude" ]'
+reset; echo limit > "$TMP/codex-mode"
+night_full WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" AI_RUN_NO_COOLDOWN=0 AI_RUN_COOLDOWN_DIR="$CD22" AI_RUN_NO_CREDIT=1 > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "…the next run skips West Peek's seat and goes on to hers (rc=$rc)" eval '[ "$rc" -eq 0 ] && [ "$(claude_calls)" -eq 1 ] && [ "$(token_of 1)" = "$CALLSUM" ]'
 
 echo
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [ZERO_ASSERTIONS] nothing was checked."; exit 3; }

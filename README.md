@@ -36,7 +36,7 @@ West Peek's Claude seat, Antigravity (Gemini, then Claude), then her Claude seat
 are text-only and cannot edit a repo); when none of those can answer, the run ends `NAMED STOP [NO_OVERNIGHT_LANE]`
 (exit 75) and the work waits. Night repair never uses the API credit. West Peek's seat (`wp-claude`) is `claude -p` on
 `WP_CLAUDE_CODE_OAUTH_TOKEN`, from the caller's environment or read for that one run from West Peek OS's vault, never
-printed, logged or put on a command line; it has its own cooldown, her Claude reserve does not apply to it, and `ai-run`
+printed, logged or put on a command line; it has its own cooldown, her Claude reserve does not apply to it, a failed or empty run there hands the work to the next lane (a run stopped by a signal stops), and `ai-run`
 puts a synthetic-data-only line ahead of its task (an instruction to the model, not a technical block). Both also pass `--routine`,
 so a Codex usage limit that resets within 24 hours ends their run `WAIT_FOR_CODEX_RESET` before Claude is tried. Every
 scheduled job hands its prompt to one runner, `~/bin/ai-run`, and names the role or kind; nothing calls

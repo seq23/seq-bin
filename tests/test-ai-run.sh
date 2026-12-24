@@ -131,6 +131,9 @@ case "$(cat "$mode" 2>/dev/null)" in
   partial) echo "Step 1 of 3 is done."; echo "You've hit your weekly limit · resets 9am (America/New_York)"; exit 1 ;;
   essay)   for i in $(seq 1 30); do echo "Paragraph $i: we discussed how you've hit your weekly limit in planning and what resets 9am means for the schedule."; done; exit 0 ;;
   slow)    echo "STARTED"; sleep 30; echo "LATE-ANSWER" ;;
+  broken)  echo "API Error: subscription access is disabled for this organization"; exit 1 ;;
+  silent)  exit 0 ;;
+  killed)  echo "STARTED"; kill -TERM $$; sleep 5 ;;
   *)       echo "BRAIN-DONE" ;;
 esac
 SH
@@ -1287,6 +1290,27 @@ reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo refused > "$TMP/c
 night WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" > "$TMP/so" 2> "$TMP/se"; rc=$?
 check "West Peek's token refused: Antigravity is next (rc=$rc, called: $(called))" eval '[ "$rc" -eq 0 ] && grep -q "^codex claude agy:" <<<"$(called)" && [ "$(claude_calls)" -eq 1 ]'
 check "…logged by name" grep -q WP_SEAT_TOKEN_REFUSED "$AI_RUN_LOG"
+
+# West Peek's seat fails in words nobody listed, or answers nothing: it sits mid-walk, so the next lane gets the work.
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo broken > "$TMP/claude-mode-$WPSUM"; echo 0.5 > "$TMP/agy-usage-gemini"
+night WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "West Peek's claude fails: Antigravity is next (rc=$rc, called: $(called))" eval '[ "$rc" -eq 0 ] && grep -q "^codex claude agy:" <<<"$(called)" && [ "$(claude_calls)" -eq 1 ]'
+check "…logged by name" grep -q WP_CLAUDE_ERROR "$AI_RUN_LOG"
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo silent > "$TMP/claude-mode-$WPSUM"; echo 0.5 > "$TMP/agy-usage-gemini"
+night WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "West Peek's claude answers nothing: Antigravity is next (rc=$rc, called: $(called))" eval '[ "$rc" -eq 0 ] && grep -q "^codex claude agy:" <<<"$(called)"'
+check "…logged by name" grep -q WP_CLAUDE_EMPTY "$AI_RUN_LOG"
+# A run stopped by a signal is stopped: no other lane picks the work up behind the person who stopped it.
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"; echo killed > "$TMP/claude-mode-$WPSUM"; echo 0.5 > "$TMP/agy-usage-gemini"
+night WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "West Peek's claude is killed: the run stops there (rc=$rc, called: $(called))" eval '[ "$rc" -eq 143 ] && [ "$(called)" = "codex claude" ]'
+
+# A Codex-alone overnight run never walks the order: Codex's own stop name stands, not the end-of-walk one.
+reset; : > "$AI_RUN_LOG"; echo limit > "$TMP/codex-mode"
+night_full AI_RUN_NO_CLAUDE_FALLBACK=1 WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" > "$TMP/so" 2> "$TMP/se"; rc=$?
+check "Codex alone overnight: exit 75 NAMED STOP [CODEX_LIMIT] (rc=$rc)" eval '[ "$rc" -eq 75 ] && grep -q "NAMED STOP \[CODEX_LIMIT\]" "$TMP/so" "$TMP/se"'
+absent "…never named as the end of the walk" grep -q NO_OVERNIGHT_LANE "$TMP/so" "$TMP/se"
+check "…and no other lane was called ($(called))" [ "$(called)" = "codex" ]
 
 # Every lane out: the walk in order, her seat last, then the one stop. night-repair sets AI_RUN_NO_CREDIT=1.
 want_walk="$(sed -E 's# credit/[^ ]+##; s#(wp-claude|claude)/[^ ]+#claude#g' <<<"$want_print")"

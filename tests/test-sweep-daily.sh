@@ -122,10 +122,15 @@ esac
 SH
 # Claude runs a round only when Codex is out (fallback chain, 6 Nov 2026). Every call is recorded;
 # claude-mode: fail (default: exit 1, no sentinel), fixed (finishes the round), limit (Claude's own limit).
+# The overnight order (24 Dec 2026) has two Claude seats: West Peek's second, hers last. This fake tells them
+# apart by the FAKE token it was handed: West Peek's calls go to claude-wp-calls.log (mode file wp-mode),
+# hers to claude-calls.log (mode file claude-mode). The token itself is never written down.
 cat > "$BIN/claude" <<'SH'
 #!/bin/bash
-echo "$*" >> "$FAKE_DIR/claude-calls.log"
-case "$(cat "$FAKE_DIR/claude-mode" 2>/dev/null)" in
+who=claude mode=claude-mode
+case "${CLAUDE_CODE_OAUTH_TOKEN:-}" in *FAKE-sweep-wp-*) who=claude-wp mode=wp-mode ;; esac
+echo "$*" >> "$FAKE_DIR/$who-calls.log"
+case "$(cat "$FAKE_DIR/$mode" 2>/dev/null)" in
   fixed) cat > /dev/null; echo "Worked the red repo on Claude; PR merged, checks green."; echo "CI-SWEEP-COMPLETE: fixed"; exit 0 ;;
   limit) cat > /dev/null; echo "Claude AI usage limit reached|1762470000"; exit 1 ;;
   *) exit 1 ;;
@@ -261,11 +266,12 @@ LOGS="$TMP/logs"; LEDGER="$LOGS/state/outcomes.tsv"; CARRY="$LOGS/state/carryove
 # setup <probe-seq...> — fresh fakes for one scenario
 setup() {
   printf '%s\n' "$@" > "$TMP/probe-seq"; rm -f "$TMP/probe-n" "$TMP"/merged-* "$TMP"/checks-* "$TMP/audit-called" "$TMP/hand-land" "$TMP/no-dispatch" "$TMP/probe-now" "$TMP/audit-repos"
-  : > "$TMP/open-prs"; : > "$TMP/worked-probes.log"; : > "$TMP/gh-calls.log"; : > "$TMP/codex-args.log"; : > "$TMP/claude-calls.log"; : > "$TMP/land-calls.log"; : > "$TMP/ai-run.log"; : > "$TMP/agy-calls.log"; : > "$TMP/round-engine-caps.log"; : > "$TMP/gh-share-env.log"
-  echo clean > "$TMP/audit-mode"; echo fixed > "$TMP/codex-mode"; echo fail > "$TMP/claude-mode"; echo out > "$TMP/agy-mode"
+  : > "$TMP/open-prs"; : > "$TMP/worked-probes.log"; : > "$TMP/gh-calls.log"; : > "$TMP/codex-args.log"; : > "$TMP/claude-calls.log"; : > "$TMP/claude-wp-calls.log"; : > "$TMP/land-calls.log"; : > "$TMP/ai-run.log"; : > "$TMP/agy-calls.log"; : > "$TMP/round-engine-caps.log"; : > "$TMP/gh-share-env.log"
+  echo clean > "$TMP/audit-mode"; echo fixed > "$TMP/codex-mode"; echo fail > "$TMP/claude-mode"; echo fail > "$TMP/wp-mode"; echo out > "$TMP/agy-mode"
 }
 # ai-run's Claude lane runs only on a plan token (ai-run THE SEAT, 9 Dec 2026); the real sweep's comes from the vault,
-# which the test has none of, so the sweep's caller carries a fake one.
+# which the test has none of, so the sweep's caller carries a fake one. West Peek's seat (second in the overnight
+# order) gets a fake token too, and its vault points nowhere, so this test never reads the real one.
 sweep() { # sweep <run-id> [ENV=VAL ...]
   local id="$1"; shift
   env PATH="$BIN:$PATH" CI_SWEEP_LOG_DIR="$LOGS" CI_SWEEP_PROMPT="$TMP/prompt.md" \
@@ -273,6 +279,7 @@ sweep() { # sweep <run-id> [ENV=VAL ...]
       CI_SWEEP_NOTIFY_BIN="$ROOT/ci-sweep-notify.sh" CI_SWEEP_NOTIFY_DRY=1 \
       CI_SWEEP_AI_RUN_BIN="$ROOT/ai-run" AI_RUN_LOG="$TMP/ai-run.log" AI_RUN_VAULT_REPO="$TMP/no-boss-os" \
       CLAUDE_CODE_OAUTH_TOKEN="sk-ant-oat01-FAKE-sweep-test-only-5c1e9b" \
+      WP_CLAUDE_CODE_OAUTH_TOKEN="sk-ant-oat01-FAKE-sweep-wp-test-only-8a2d" AI_RUN_WP_VAULT_REPO="$TMP/no-west-peek" AI_RUN_CLAUDE_USAGE_FILE="$TMP/no-usage" \
       AI_RUN_AGY_BIN="$BIN/agy" AI_RUN_AGY_USAGE_SECS=5 \
       CI_SWEEP_LAND_BIN="$TMP/land" CI_SWEEP_POLL_SECS=1 \
       CI_SWEEP_GITHUB_DIR="$TMP/github" CI_SWEEP_RUN_ID="$id" \
@@ -283,7 +290,7 @@ no_merge() { [ ! -s "$TMP/land-calls.log" ] && ! grep -q '^pr merge' "$TMP/gh-ca
 last_verdict() { awk -F'\t' 'END{print $3}' "$LEDGER" 2>/dev/null; }
 last_line() { tail -1 "$LOGS/$1.log"; }
 rounds() { grep -c . "$TMP/codex-args.log"; }
-every_round_is_codex() { [ "$(rounds)" -gt 0 ] && ! grep -v -- '^exec -s workspace-write .*network_access=true' "$TMP/codex-args.log" | grep -q . && [ ! -s "$TMP/claude-calls.log" ] && [ ! -s "$TMP/agy-calls.log" ]; }
+every_round_is_codex() { [ "$(rounds)" -gt 0 ] && ! grep -v -- '^exec -s workspace-write .*network_access=true' "$TMP/codex-args.log" | grep -q . && [ ! -s "$TMP/claude-calls.log" ] && [ ! -s "$TMP/claude-wp-calls.log" ] && [ ! -s "$TMP/agy-calls.log" ]; }
 no_retry_anywhere() { ! grep -qiE 'RETRY:|next attempt is|ESCALATING' "$LOGS/$1.log"; }
 
 # =============================================================================
@@ -529,7 +536,7 @@ out="$(env PATH="$BIN:$PATH" CI_SWEEP_DRY_RUN=1 CI_SWEEP_LOG_DIR="$LOGS" CI_SWEE
         CI_SWEEP_AI_RUN_BIN="$ROOT/ai-run" CI_SWEEP_LAND_BIN="$TMP/land" CI_SWEEP_GITHUB_DIR="$TMP/github" "$SWEEP" 2>&1)"; rc=$?
 check "dry run exits 0 (rc=$rc)" [ "$rc" -eq 0 ]
 check "it names the schedule and the model" grep -q 'nightly 22:00 CT through whats-broken night.*never retries itself' <<<"$out"
-check "…the engine (her model plan, routine), its lanes read from chains.json" grep -qE 'engine: every round runs ai-run --role worker --routine --overnight-build, whose lanes come from boss-os chains.json: kind 2: codex agy:' <<<"$out"
+check "…the engine (her model plan, routine), its lanes read from chains.json" grep -qE 'engine: every round runs ai-run --role worker --routine --overnight-build, whose lanes come from boss-os chains.json: kind 2: codex wp-claude/[^ ]+ agy:' <<<"$out"
 check "…and the repos round 1 would dispatch to, and whether land can land them" grep -q 'beta — build — land route: none' <<<"$out"
 check "no round was run" [ "$(rounds)" -eq 0 ]
 check "no lock was taken" [ ! -d "$LOGS/.lock" ]
@@ -773,11 +780,13 @@ sweep run-codex-limit; rc=$?
 check "ai-run ran the round as routine (only --routine can WAIT_FOR_CODEX_RESET)" grep -q 'stop=WAIT_FOR_CODEX_RESET' "$TMP/ai-run.log"
 check "the run ends MAIN-RED-UNFINISHED (rc=$rc, verdict $(last_verdict))" [ "$(last_verdict)" = "MAIN-RED-UNFINISHED" ]
 check "…named WAIT_FOR_CODEX_RESET with the reset time" grep -q 'NAMED STOP \[WAIT_FOR_CODEX_RESET\] Codex resets 3:05 PM' "$LOGS/run-codex-limit.log"
-check "claude was never run" [ ! -s "$TMP/claude-calls.log" ]
+check "her claude was never run" [ ! -s "$TMP/claude-calls.log" ]
+check "West Peek's seat was asked once, right after Codex" \
+  eval '[ "$(grep -c . "$TMP/claude-wp-calls.log")" -eq 1 ] && grep -q "stop=CODEX_LIMIT_TO_WP_CLAUDE" "$TMP/ai-run.log"'
 check "agy at 0% was skipped, never called" [ ! -s "$TMP/agy-calls.log" ]
 check "…after exactly one round" [ "$(rounds)" -eq 1 ]
-check "each fall is logged by ai-run (Codex -> agy Gemini -> agy Sonnet)" \
-  [ "$(grep -cE 'stop=(CODEX_LIMIT_TO_AGY|AGY_LIMIT_TO_AGY|AGY_LIMIT_TO_CLAUDE)' "$TMP/ai-run.log")" -eq 3 ]
+check "each fall is logged by ai-run (Codex -> West Peek's seat -> agy Gemini -> agy Sonnet -> her seat)" \
+  [ "$(grep -cE 'stop=(CODEX_LIMIT_TO_WP_CLAUDE|WP_CLAUDE_ERROR_TO_AGY|AGY_LIMIT_TO_AGY|AGY_LIMIT_TO_CLAUDE)' "$TMP/ai-run.log")" -eq 4 ]
 check "the next run is carried the unfinished list" grep -q '^## UNFINISHED — resume from here' "$CARRY"
 absent "the sweep has no hand-off of its own any more" grep -q 'handing the same brief to Claude\|(on Claude)' "$LOGS/run-codex-limit.log"
 echo "=== 21-agy. Codex at its limit, agy has room: agy works the round, credits off, no Claude ==="
@@ -788,7 +797,15 @@ check "the run ends MAIN-GREEN on agy (rc=$rc, verdict $(last_verdict))" [ "$(la
 check "agy ran the Gemini lane first" grep -q -- '--model gemini-' "$TMP/agy-calls.log"
 check "every agy call switched her Google AI credits off" \
   eval '[ -s "$TMP/agy-calls.log" ] && ! grep -v -- "--settings {\"useG1Credits\":false}" "$TMP/agy-calls.log" | grep -q .' 
-check "claude was never run" [ ! -s "$TMP/claude-calls.log" ]
+check "her claude was never run" [ ! -s "$TMP/claude-calls.log" ]
+check "…West Peek's seat was asked once before agy" [ "$(grep -c . "$TMP/claude-wp-calls.log")" -eq 1 ]
+echo "=== 21-wp. Codex at its limit: West Peek's seat, second in the overnight order, finishes the round green ==="
+rm -f "$CARRY"; setup red-a1 green
+echo limit > "$TMP/codex-mode"; echo fixed > "$TMP/wp-mode"; echo fixed > "$TMP/agy-mode"
+sweep run-codex-wp; rc=$?
+check "the run ends MAIN-GREEN on West Peek's seat (rc=$rc, verdict $(last_verdict))" [ "$(last_verdict)" = "MAIN-GREEN" ]
+check "…one call on West Peek's seat" [ "$(grep -c . "$TMP/claude-wp-calls.log")" -eq 1 ]
+check "…agy and her seat were never asked" eval '[ ! -s "$TMP/agy-calls.log" ] && [ ! -s "$TMP/claude-calls.log" ]'
 echo "=== 21a. Codex UNAVAILABLE (logged out, no reset to wait for) and agy out: Claude finishes the run green ==="
 rm -f "$CARRY"; setup red-a1 green
 echo logged-out > "$TMP/codex-mode"; echo fixed > "$TMP/claude-mode"
@@ -816,7 +833,7 @@ sweep run-codex-limit-wait AI_RUN_NO_CLAUDE_FALLBACK=1; rc=$?
 check "the run ends MAIN-RED-UNFINISHED (rc=$rc)" [ "$(last_verdict)" = "MAIN-RED-UNFINISHED" ]
 check "…after exactly one round (the limit stops the loop)" [ "$(rounds)" -eq 1 ]
 check "the log names CODEX_LIMIT with its reset time" grep -q 'NAMED STOP \[CODEX_LIMIT\] resets 3:05 PM' "$LOGS/run-codex-limit-wait.log"
-check "claude was never run" [ ! -s "$TMP/claude-calls.log" ]
+check "claude was never run, on either seat" eval '[ ! -s "$TMP/claude-calls.log" ] && [ ! -s "$TMP/claude-wp-calls.log" ]'
 check "the next run is carried the unfinished list" grep -q '^## UNFINISHED — resume from here' "$CARRY"
 rm -f "$CARRY"
 setup red-a1; echo silent > "$TMP/codex-mode"

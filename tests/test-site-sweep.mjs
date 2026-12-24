@@ -306,6 +306,20 @@ test('not faults: a Cloudflare email link, a go link that leaves the site, a cer
   assert.equal(r.links.unverified, 1);
 });
 
+test('a 429 is us asking too fast: never broken and never clean, on a link, a listed page or the front door', async () => {
+  const r = await sweepSite({ id: 's', url: 'https://s.test/', repo: 'x' }, faked({
+    'https://s.test/': [200, '<title>t</title><link rel="canonical" href="https://s.test/"><a href="/go?x=1">app</a>'],
+    'https://s.test/sitemap.xml': [200, '<urlset><url><loc>https://s.test/busy</loc></url></urlset>', { 'content-type': 'application/xml' }],
+    'https://s.test/busy': [429, 'slow down'],
+    'https://s.test/go?x=1': [429, 'slow down'],
+  }));
+  assert.ok(!has(r, 'BROKEN_INTERNAL_LINK'), codes(r).join());
+  assert.ok(!has(r, 'SITEMAP_URL_BROKEN'), codes(r).join());
+  assert.equal(r.links.unverified, 2, 'the listed page and the link are both counted as not verified');
+  const door = await sweepSite({ id: 'd', url: 'https://d.test/', repo: 'x' }, faked({ 'https://d.test/': [429, 'slow down'] }));
+  assert.equal(door.status, 'NOT_READ');
+});
+
 test('a sign-in gate answering 401 at the front door is not broken', async () => {
   const r = await sweepSite({ id: 'app', url: 'https://app.test/', repo: 'x', noCrawl: 'sign-in' }, faked({ 'https://app.test/': [401, 'who'] }));
   assert.equal(r.status, 'read');

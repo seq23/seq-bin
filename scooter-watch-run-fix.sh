@@ -46,7 +46,11 @@ ENGINEERING_REPORT=""
 if [ "$RC" -eq 0 ] && [ -f "$ENGINEERING_FILE" ]; then
   if HANDOFF="$( "$(dirname "$0")/night-repair" enqueue-partner "$ENGINEERING_FILE" )"; then
     printf '%s\n' "$HANDOFF" >> "$REPORT_LOG"
-    ENGINEERING_REPORT="Engineering: code repair queued for the overnight batch. The original card stays open for follow-through."
+    # Partner repairs start now, at any hour, never at the night window (her words 24 Dec 2026). Detached: the
+    # email goes out without waiting; the night run picks up whatever this one leaves.
+    nohup "${SCOOTER_WATCH_NIGHT_REPAIR:-$(dirname "$0")/night-repair}" partner-now </dev/null >> "$STATE_DIR/partner-now.log" 2>&1 &
+    disown "$!" 2>/dev/null
+    ENGINEERING_REPORT="Engineering: code repair queued and started now. The original card stays open for follow-through."
   else
     printf '%s\n' "$HANDOFF" >> "$REPORT_LOG"
     ENGINEERING_REPORT="Engineering: the repair handoff could not be accepted. The original card still needs follow-through."

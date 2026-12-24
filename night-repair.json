@@ -1,8 +1,14 @@
 {
   "_what": "Settings for ~/bin/night-repair. skip_repos: repos whose notes another session owns; the pass leaves them alone and says how many it left. Times are Central.",
   "skip_repos": ["WKYS", "spry-vc-ai"],
-  "last_start": "05:00",
-  "finish_by": "06:00",
+  "last_start": "06:00",
+  "finish_by": "06:30",
+  "concurrency": 4,
+  "waiting_limit": 8,
+  "check_every_seconds": 120,
+  "check_wait_seconds": 60,
+  "watch_seconds": 1200,
+  "pacing_gap_seconds": 1200,
   "worker_minutes": 40,
   "max_tries": 2,
   "antigravity_reserve": 30

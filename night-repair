@@ -9,18 +9,26 @@ wrote a note for every problem (~/Work/tasks/engfix-*.md, livefix-*.md) and noth
   night-repair run --dry-run        what it would take, in order; starts nothing, writes nothing
   night-repair morning              the lines `whats-broken list` prints first at 06:25
   night-repair enqueue-partner FILE enqueue a code-only West Peek partner-tail handoff
+  night-repair partner-now          repair every queued partner note now, any hour
   night-repair --self-test          tests/test-night-repair.sh
 
-ONE NIGHT. 1. Read the open notes: a live failure first, then an engineering FAIL, then a proof nobody could read; newest
-first in each. Left alone, and counted: a repo in night-repair.json skip_repos, a business the map says is paused or
-parked, a note someone is on (line 1 no longer STATUS: TODO), a note an open PR already names, or a live verdict
-already handed to Boss OS.
-2. Start at most three worker attempts each night, including retries. Read the previous batch's checks before starting
-another. Each note gets its own worktree. Codex leads the regular build-and-repair route in the Boss OS
-model plan. The API credit stays off and Antigravity keeps its weekly reserve. The worker rechecks the finding
-first, then fixes it. The script commits its reported paths outside the worker sandbox.
+THE ASSEMBLY LINE: the night is an assembly line (boss-os rule sweep-assembly-line; her words, 24 Dec 2026: "nothing should get choked", "THE SWEEP SHOULD FIX THINGS IN AN ASSEMBLY LINE
+UNTIL MORNING THEN"). 1. Read the open notes into four lanes: partner, live failure, engineering FAIL, unread proof;
+newest first (partner: oldest first). Left alone, and counted: a repo in night-repair.json skip_repos, a business the map
+says is paused or parked, a note someone is on (line 1 no longer STATUS: TODO), a note an open PR already names, a live
+verdict already handed to Boss OS. Unread notes never go to a worker.
+2. Notes of one repo with the same finding collapse to one; all a repo's notes are one job, one PR per repo per pass, each
+note with its own outcome. Up to `concurrency` jobs run at once, never two on one repo, until the queue is empty or
+`finish_by` (no start after `last_start`), with no cap on how many. It never waits for a PR's checks before starting the
+next job: finished PRs are settled while new workers run. It stops starting when `waiting_limit` green PRs wait for the
+hand read, and paces starts across the night by the plan room ai-run's usage files show. Codex leads the regular
+build-and-repair route in the Boss OS model plan. The API credit stays off and Antigravity keeps its weekly reserve. The
+worker rechecks the finding first, then fixes it. The script commits its reported paths outside the worker sandbox.
 3. This script, never the worker, pushes and opens the PR, reads its checks, and gives a red PR one more worker round.
 IT NEVER MERGES: a green PR waits for the hand read.
+PARTNER NOW. `night-repair partner-now` (started by scooter-watch-run-fix.sh as it queues a handoff) repairs the queued
+partner notes at any hour, under each job's own lock, so it neither waits for nor blocks the night. A partner note whose
+PR merged moves to partner-done/ and is never built again; one in partner-taken/ is someone else's and is left alone.
 
 A CLAIM IS NOT A FIX. "fixed" needs a commit, an open PR, green checks, and an audit (ci-sweep-audit.sh) that found no
 weakened test. "nothing is broken" needs the commands that show it, and waits for the hand read too; the note stays open.
@@ -39,9 +47,11 @@ the kernel (flock): it ends with its process, so a dead run never blocks the nex
 Exit: 0 done (0 notes is said, and starts no model) · 2 the check failed, or something could not be read · 3 NAMED STOP,
 nothing done · 75 NAMED STOP, the worker lane is down or out of usage: the rest waits for the next night.
 Last line: `OUTPUT night-repair: ...`.
-Env (tests): NIGHT_REPAIR_{DIR,TASKS,GITHUB_DIR,CONFIG,AI_RUN,MAC_WINDOW,CI_STATUS,AUDIT,NOW}.
+Env (tests): NIGHT_REPAIR_{DIR,TASKS,GITHUB_DIR,CONFIG,AI_RUN,MAC_WINDOW,CI_STATUS,AUDIT,NOW,NOW_RATE}.
 """
 import argparse
+import concurrent.futures
+import contextlib
 import datetime as dt
 import fcntl
 import hashlib
@@ -54,6 +64,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from zoneinfo import ZoneInfo
 
@@ -75,8 +86,14 @@ CI_STATUS = env("CI_STATUS", HERE + "/ci-status")
 AUDIT = env("AUDIT", HERE + "/ci-sweep-audit.sh")
 TRIES = os.path.join(ROOT, "tries.json")
 PARTNER_QUEUE = os.path.join(ROOT, "partner-queue")
-BATCH_SIZE = 3
-CHILD = None          # the worker in flight: its own process group, ended with us
+PARTNER_DONE = os.path.join(ROOT, "partner-done")     # merged: kept, never built again
+PARTNER_TAKEN = os.path.join(ROOT, "partner-taken")   # someone else is repairing these
+CHILDREN = set()      # the workers in flight: each its own process group, ended with us
+CHILD_LOCK = threading.RLock()
+HALT = threading.Event()   # the run is over or cut off: no worker starts after this
+SHARED = threading.RLock()   # tries.json and the record, shared by the jobs
+OPEN_STATES = ("cut", "unsent", "checks")   # a job that is not finished with its repo
+T0 = time.monotonic()
 LANE_DOWN = (69, 75, 76, 78)   # ai-run: no lane could work (its NAMED STOP line says why)
 SETTLED = ("ready", "clear", "cannot", "red", "held", "closed", "landed")
 
@@ -93,7 +110,10 @@ class Unread(Exception):
 
 def now():
     t = os.environ.get("NIGHT_REPAIR_NOW")   # tests: YYYY-MM-DDTHH:MM, Central
-    return dt.datetime.fromisoformat(t) if t else dt.datetime.now(ZoneInfo("America/Chicago")).replace(tzinfo=None)
+    if t:
+        rate = float(os.environ.get("NIGHT_REPAIR_NOW_RATE") or 0)   # tests: faked seconds per real second
+        return dt.datetime.fromisoformat(t) + dt.timedelta(seconds=(time.monotonic() - T0) * rate)
+    return dt.datetime.now(ZoneInfo("America/Chicago")).replace(tzinfo=None)
 
 
 def night_of(t):
@@ -149,13 +169,14 @@ def load(path, default):
 
 def save(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".tmp", "w") as f:
+    tmp = "%s.tmp.%d.%d" % (path, os.getpid(), threading.get_ident())
+    with open(tmp, "w") as f:
         json.dump(data, f, indent=1)
-    os.replace(path + ".tmp", path)
+    os.replace(tmp, path)
 
 
 # ─── the notes ──────────────────────────────────────────────────────────────
-RANKS = {"live": 0, "partner": 1, "engineering": 2, "unread": 3}
+RANKS = {"partner": 0, "live": 1, "engineering": 2, "unread": 3}
 
 
 def partner_brief(data):
@@ -199,6 +220,9 @@ def enqueue_partner(path):
         os.makedirs(PARTNER_QUEUE, mode=0o700, exist_ok=True)
         for brief in briefs:
             key = hashlib.sha256(brief.encode()).hexdigest()[:24]
+            if handled(key + ".md"):
+                print("West Peek engineering handoff already handled: %s" % key)
+                continue
             with tempfile.NamedTemporaryFile(dir=PARTNER_QUEUE, mode="w", delete=False) as f:
                 f.write(brief + "\n")
             try:
@@ -219,8 +243,13 @@ def read_notes():
         m = re.fullmatch(r"((eng|live)fix-(.+)-(\d+))\.md", name)
         if not m:
             continue
-        with open(os.path.join(TASKS, name), errors="replace") as f:
-            text = f.read()
+        try:
+            with open(os.path.join(TASKS, name), errors="replace") as f:
+                text = f.read()
+        except OSError as e:  # one note nobody can open never chokes the queue: it is "couldn't check"
+            notes.append({"slug": m[1], "repo": m[3], "pr": int(m[4]), "kind": "unread", "when": 0, "text": "", "todo": True,
+                          "evidence": "", "comment": "", "digest": "", "error": e.strerror or str(e)})
+            continue
         # `Kind:` is written by post-land-check; a note from before 13 Dec 2026 has only its own fixed sentence.
         kind = re.search(r"^Kind: (live|engineering|unread)$", text, re.M)
         kind = kind[1] if kind else "engineering" if m[2] == "eng" else "unread" if "the check could not read the live system" in text else "live"
@@ -235,14 +264,21 @@ def read_notes():
                       "digest": hashlib.sha256(text.encode()).hexdigest()[:16]})
     if os.path.isdir(PARTNER_QUEUE):
         for name in sorted(os.listdir(PARTNER_QUEUE)):
-            if not re.fullmatch(r"[0-9a-f]{24}\.md", name):
+            if not re.fullmatch(r"[0-9a-f]{24}\.md", name) or handled(name):
                 continue
             path = os.path.join(PARTNER_QUEUE, name)
-            with open(path) as f:
-                text = f.read()
+            try:
+                with open(path) as f:
+                    text = f.read()
+                when = os.path.getmtime(path)
+            except FileNotFoundError:
+                continue   # another pass retired it between the listing and the read
+            except OSError as e:
+                say("couldn't read partner note %s: %s" % (name, e))
+                continue
             key = name[:-3]
             notes.append({"slug": "partnerfix-" + key, "repo": "west-peek-os", "kind": "partner", "text": text,
-                          "when": os.path.getmtime(path), "todo": True, "pr": None, "comment": "", "evidence": "",
+                          "when": when, "todo": True, "pr": None, "comment": "", "evidence": "", "path": path,
                           "digest": hashlib.sha256(text.encode()).hexdigest()[:16]})
     return sorted(notes, key=lambda n: (RANKS[n["kind"]], n["when"] if n["kind"] == "partner" else -n["when"]))
 
@@ -355,17 +391,21 @@ def worker_env(box):
             "AI_RUN_CHAINS_MJS": os.environ.get("AI_RUN_CHAINS_MJS") or HOME + "/.boss-os/runtime/src/shared/models/chains.mjs"}
 
 
-def end_child(sig=signal.SIGTERM):
-    if CHILD:   # the whole group, also when its leader has ended and left something running
-        try:
-            os.killpg(CHILD.pid, sig)
-        except OSError:
-            pass
+def end_child(child, sig=signal.SIGTERM):
+    try:   # the whole group, also when its leader has ended and left something running
+        os.killpg(child.pid, sig)
+    except OSError:
+        pass
+
+
+def end_all(sig=signal.SIGTERM):
+    with CHILD_LOCK:
+        for child in list(CHILDREN):
+            end_child(child, sig)
 
 
 def run_worker(wt, box, prompt, seconds, common, partner=False):
     """-> (rc, why the lane is down or "", timed out). One worker, in a process group of its own so the cap ends all of it."""
-    global CHILD
     log = os.path.join(box, "worker.log")
     for f in (log, os.path.join(box, "result.json")):   # an old report never passes for this run's
         if os.path.exists(f):
@@ -383,21 +423,27 @@ def run_worker(wt, box, prompt, seconds, common, partner=False):
         settings.update(CLAUDE_CODE_OAUTH_TOKEN=token.stdout.strip(), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="1",
                         AI_RUN_PLAN_FALLBACK="1", AI_RUN_CALLER="night-repair-partner")
         lane = ["--role", "brain"]
-    CHILD = subprocess.Popen([AI_RUN, *lane, "--cwd", wt, "--network", "--out", log, "--", prompt],
-                             env=settings, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    with CHILD_LOCK:
+        if HALT.is_set():
+            raise Stop(75, "CUT", "the night was cut off")
+        child = subprocess.Popen([AI_RUN, *lane, "--cwd", wt, "--network", "--out", log, "--", prompt],
+                                 env=settings, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+        CHILDREN.add(child)
     late = False
     try:
-        CHILD.wait(timeout=max(1, seconds))
+        child.wait(timeout=max(1, seconds))
     except subprocess.TimeoutExpired:
         late = True
-        end_child()
+        end_child(child)
         try:
-            CHILD.wait(timeout=20)
+            child.wait(timeout=20)
         except subprocess.TimeoutExpired:
             pass
-    end_child(signal.SIGKILL)   # anything the worker left behind
-    rc, why = CHILD.wait(), ""
-    CHILD = None
+    end_child(child, signal.SIGKILL)   # anything the worker left behind
+    rc, why = child.wait(), ""
+    with CHILD_LOCK:
+        CHILDREN.discard(child)
     if rc in LANE_DOWN:
         with open(log, errors="replace") as f:
             stops = [x for x in f if x.startswith("NAMED STOP [")]
@@ -405,28 +451,164 @@ def run_worker(wt, box, prompt, seconds, common, partner=False):
     return rc, why, late
 
 
+def handled(name):
+    """A partner note another builder took, or whose PR merged, is never queued or started again."""
+    return os.path.exists(os.path.join(PARTNER_TAKEN, name)) or os.path.exists(os.path.join(PARTNER_DONE, name))
+
+
+def retire(n):
+    """A merged partner note moves to the done folder; it is kept, never deleted."""
+    os.makedirs(PARTNER_DONE, exist_ok=True)
+    with contextlib.suppress(FileNotFoundError):
+        os.replace(n["path"], os.path.join(PARTNER_DONE, os.path.basename(n["path"])))
+
+
+@contextlib.contextmanager
+def file_lock(path, block=True):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX if block else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def save_try(tries, slug, entry):
+    """One note's row, merged into what is on disk: another pass may be writing other rows."""
+    with SHARED, file_lock(TRIES + ".lock"):
+        disk = load(TRIES, {})
+        disk[slug] = tries[slug] = entry
+        save(TRIES, disk)
+
+
+def verdict_of(n):
+    if not n.get("comment"):
+        return ""
+    c = gh_json("api", "repos/%s/%s/issues/comments/%s" % (OWNER, n["repo"], n["comment"]))
+    return c.get("body") or "" if (c.get("user") or {}).get("login") == OWNER else ""
+
+
+def fingerprint(text):
+    """What a finding says, without the PR numbers, dates, hashes and links that differ between two reports of it."""
+    for pat in (r"https?://\S+", r"\d{4}-\d\d-\d\d(T[\d:+.Z-]+)?", r"\b\d{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{4}\b",
+                r"\bPR \d+\b", r"#\d+", r"\b[0-9a-f]{7,40}\b", r"\S*fix-\S+"):
+        text = re.sub(pat, " ", text or "")
+    text = " ".join(text.lower().split())
+    return text if len(text) >= 40 else ""
+
+
+def dedupe(notes):
+    """Same repo, same finding: one job. -> (the notes to work, {kept slug: [its twins]})."""
+    kept, twins, seen = [], {}, {}
+    for n in notes:
+        try:
+            body = n["text"] if n["kind"] == "partner" else verdict_of(n)
+        except Unread:
+            body = ""
+        fp = fingerprint(body)
+        first = seen.get((n["repo"], fp)) if fp else None
+        if first:
+            twins.setdefault(first, []).append(n)
+            continue
+        if fp:
+            seen[(n["repo"], fp)] = n["slug"]
+        kept.append(n)
+    return kept, twins
+
+
+_ROOM = [-1e9, None]
+
+
+def headroom():
+    """0..1 of the worker lanes' plan room that is left above the reserve; None when no lane says."""
+    with SHARED:
+        if time.monotonic() - _ROOM[0] >= CONFIG.get("headroom_seconds", 300):
+            known = [r for r in (claude_room(), agy_room()) if r is not None]
+            _ROOM[:] = [time.monotonic(), max(known) if known else None]
+        return _ROOM[1]
+
+
+def claude_room():
+    path = os.environ.get("AI_RUN_CLAUDE_USAGE_FILE") or os.path.expanduser("~/.local/state/claude-rate-limits.json")
+    try:
+        u = load(path, None)
+        if time.time() - float(u["saved_at"]) > 3 * 3600:
+            return None
+        lim = u["rate_limits"]
+        reserve = float(os.environ.get("AI_RUN_CLAUDE_RESERVE") or 25)
+        five = lim.get("five_hour") or {}
+        if five.get("used_percentage", 0) >= 90 and not (five.get("resets_at") or 1e18) < time.time():
+            return 0.0
+        week = lim["seven_day"]
+        if (week.get("resets_at") or 1e18) < time.time():
+            return 1.0
+        return max(0.0, min(1.0, (100 - reserve - float(week["used_percentage"])) / (100 - reserve)))
+    except (Unread, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def agy_room():
+    binary = os.environ.get("AI_RUN_AGY_BIN") or shutil.which("agy") or os.path.expanduser("~/.local/bin/agy")
+    if not os.path.exists(binary):
+        return None
+    try:
+        r = subprocess.run([binary, "usage", "--json"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        floor = float(os.environ.get("AI_RUN_AGY_WEEKLY_FLOOR") or CONFIG.get("antigravity_reserve") or 30) / 100
+        for group in json.loads(r.stdout)["command"]["data"]["groups"]:
+            if not re.search("gemini", group.get("name", ""), re.I):
+                continue
+            for bucket in group.get("buckets", []):
+                if "week" in str(bucket.get("window", "")).lower() and not bucket.get("disabled"):
+                    return max(0.0, min(1.0, (float(bucket["remaining_fraction"]) - floor) / (1 - floor)))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
+        return None
+    return None
+
+
 class Repair:
-    def __init__(self, note, tries, reserve):
-        self.note, self.tries = note, tries
-        self.reserve = reserve
-        self.repo, self.slug = note["repo"], note["slug"]
+    """One job: every note of one repo in this pass, on one worktree, one branch and one PR."""
+
+    def __init__(self, notes, tries, reserve):
+        self.notes, self.tries, self.reserve = list(notes), tries, reserve
+        lead = self.notes[0]
+        self.lead, self.repo = lead["slug"], lead["repo"]
+        self.partner = any(n["kind"] == "partner" for n in self.notes)
+        entries = [tries.get(n["slug"], {}) for n in self.notes]
+        digests = sorted(n["digest"] for n in self.notes)
+        mark = digests[0] if len(digests) == 1 else hashlib.sha256("".join(digests).encode()).hexdigest()
+        name = next((e["job"] for e in entries if e.get("job")), "")
+        if not name:
+            name = self.lead
+            with SHARED:
+                others = {s: e for s, e in tries.items() if s not in {n["slug"] for n in self.notes}}
+            if any((e.get("job") or s) == name and e.get("state") in OPEN_STATES for s, e in others.items()):
+                name = "%s-%s" % (self.lead, mark[:6])   # that worktree holds another job's unsent work
+        self.slug = name
         self.full = "%s/%s" % (OWNER, self.repo)
         self.home = os.path.join(GITHUB, self.repo)
-        self.wt = os.path.join(GITHUB, ".wt-" + self.slug)
-        self.branch = self.entry().get("branch") or "night-repair/%s-%s" % (self.slug, note["digest"][:6])   # a changed note is new work
-        self.box = os.path.join(ROOT, "work", self.slug)
+        self.wt = os.path.join(GITHUB, ".wt-" + name)
+        self.branch = next((e["branch"] for e in entries if e.get("branch")), "") or "night-repair/%s-%s" % (self.lead, mark[:6])
+        self.box = os.path.join(ROOT, "work", name)
 
-    def entry(self):
-        return self.tries.get(self.slug, {})
+    def entry(self, n=None):
+        return self.tries.get((n or self.notes[0])["slug"], {})
 
-    def put(self, state, why="", **more):
-        e = {**self.entry(), "state": state, "why": clean(why, 300), "digest": self.note["digest"], "repo": self.repo,
-             "branch": self.branch, "night": night_of(now()), **more}
-        self.tries[self.slug] = e
-        save(TRIES, self.tries)
-        say("%s: %s%s" % (self.slug, state, " — " + e["why"] if e["why"] else ""))
+    def put(self, state, why="", notes=None, **more):
+        given = self.notes if notes is None else notes
+        for n in given:
+            e = {**self.entry(n), "state": state, "why": clean(why, 300), "digest": n["digest"], "repo": self.repo,
+                 "branch": self.branch, "job": self.slug, "night": night_of(now()), **more}
+            save_try(self.tries, n["slug"], e)
+            say("%s: %s%s" % (n["slug"], state, " — " + why if why else ""))
+            if state == "landed" and n["kind"] == "partner":
+                retire(n)
         if state in SETTLED:
-            self.drop_worktree()
+            with SHARED:
+                rows = list(self.tries.items())
+            if not any((e.get("job") or s) == self.slug and e.get("repo") == self.repo and e.get("state") in OPEN_STATES for s, e in rows):
+                self.drop_worktree()
         return state
 
     def git(self, *args, cwd=None):
@@ -434,116 +616,155 @@ class Repair:
 
     def drop_worktree(self):
         if os.path.isdir(self.wt):
-            call(["git", "worktree", "remove", "--force", self.wt], self.home)
+            call(["git", "worktree", "remove", "--force", self.wt], cwd=self.home)
         shutil.rmtree(os.path.join(self.box, "home"), ignore_errors=True)
 
-    def open_worktree(self, from_branch=False):
+    def open_worktree(self, from_branch):
         self.git("fetch", "-q", "origin", cwd=self.home)
-        if os.path.isdir(os.path.join(self.wt, ".git")) or os.path.isfile(os.path.join(self.wt, ".git")):
-            return   # a night cut off: its commits are still here
+        if os.path.exists(os.path.join(self.wt, ".git")):
+            return
         self.git("worktree", "prune", cwd=self.home)
-        start = "origin/" + self.branch if from_branch else "origin/main"
-        self.git("worktree", "add", "-q", self.wt, "-B", self.branch, start, cwd=self.home)
+        self.git("worktree", "add", "-q", self.wt, "-B", self.branch,
+                 "origin/" + self.branch if from_branch else "origin/main", cwd=self.home)
 
     def brief(self):
+        """Each note's files for the worker. A note whose evidence cannot be read leaves the job -> [(slug, why)]."""
         os.makedirs(self.box, exist_ok=True)
-        if self.note["kind"] == "partner":
-            with open(os.path.join(self.box, "note.md"), "w") as f:
-                f.write(self.note["text"])
-            return
-        pr = gh_json("pr", "view", str(self.note["pr"]), "-R", self.full, "--json", "title,body,mergeCommit")
-        verdict = "The note has no link to a finding; work from the note."
-        if self.note["comment"]:
-            c = gh_json("api", "repos/%s/issues/comments/%s" % (self.full, self.note["comment"]))
-            if (c.get("user") or {}).get("login") == OWNER:   # anyone may comment on a public PR
-                verdict = c.get("body") or verdict
-        for name, text in (("note.md", self.note["text"]), ("verdict.md", verdict),
-                           ("pr.md", "%s#%s merged as %s\n\n# %s\n\n%s" % (self.full, self.note["pr"], (pr.get("mergeCommit") or {}).get("oid", "?"), pr["title"], pr["body"]))):
-            with open(os.path.join(self.box, name), "w") as f:
-                f.write(clean(text))
+        kept, lost = [], []
+        for n in self.notes:
+            tail = "-%d" % (len(kept) + 1) if kept else ""
+            try:
+                files = self.note_files(n)
+            except Unread as e:
+                lost.append((n["slug"], str(e)))
+                continue
+            for name, text in files:
+                with open(os.path.join(self.box, "%s%s.md" % (name, tail)), "w") as f:
+                    f.write(text)
+            n["files"] = [name + tail + ".md" for name, _ in files]
+            kept.append(n)
+        self.notes = kept
+        return lost
+
+    def note_files(self, n):
+        if n["kind"] == "partner":
+            return [("note", n["text"])]
+        pr = gh_json("pr", "view", str(n["pr"]), "-R", self.full, "--json", "title,body,mergeCommit")
+        verdict = verdict_of(n) or "The note has no link to a finding; work from the note."
+        merged = (pr.get("mergeCommit") or {}).get("oid") or "unknown"
+        return [("note", clean(n["text"])), ("verdict", clean(verdict)),
+                ("pr", "%s#%s merged as %s\n\n# %s\n\n%s" % (self.full, n["pr"], merged, clean(pr.get("title")), clean(pr.get("body"))))]
 
     @staticmethod
     def secret_in_patch(names, patch):
-        bad = [name for name in names if re.search(r"(^|/)(node_modules|\.env(\.(?!example)[^/]*)?|\.dev\.vars)(/|$)", name)]
+        bad = [f for f in names if re.search(r"(^|/)(node_modules|\.env(\.(?!example)[^/]*)?|\.dev\.vars)(/|$)", f)]
         if bad:
-            return "it included " + bad[0]
-        for line in patch.splitlines():
+            return "it included %s" % ", ".join(bad[:3])
+        for line in patch.split("\n"):
             if not line.startswith("+"):
                 continue
             if SECRET.search(line):
                 return "its changes hold something that looks like a key"
-            if any(not SAFE_EMAIL.search(address[0]) for address in EMAIL.finditer(line)):
+            if any(not SAFE_EMAIL.search(m.group(0)) for m in EMAIL.finditer(line)):
                 return "its changes add an email address"
         return ""
 
     def dirty_secret(self):
-        """Check the full set of commits again before any push, including resumed work."""
-        names = self.git("diff", "--name-only", "origin/main...HEAD").splitlines()
-        patch = self.git("log", "-p", "--format=+%B", "origin/main..HEAD")
-        return self.secret_in_patch(names, patch)
+        names = self.git("diff", "--name-only", "origin/main...HEAD").split("\n")
+        return self.secret_in_patch(names, self.git("log", "-p", "--format=+%B", "origin/main..HEAD"))
 
     def work(self, seconds, extra="", from_branch=False):
-        """One worker run -> its state. Raises Stop when no worker lane can run."""
         self.open_worktree(from_branch)
         common = self.git("rev-parse", "--path-format=absolute", "--git-common-dir")
         config = os.path.join(common, "config")
         with open(config, "rb") as f:
-            settings = f.read()
+            before = f.read()
         starting_head = self.git("rev-parse", "HEAD")
-        partner = self.note["kind"] == "partner"
-        if partner:
-            extra += "\nThis is a code-only handoff. Reproduce with synthetic data. Do not read mail, work cards, customer records or production data. Do not put the handoff text into the PR."
+        if self.partner:
+            extra = ("\nThis is a code-only handoff. Reproduce with synthetic data. Do not read mail, work cards, "
+                     "customer records or production data. Do not put the handoff text into the PR.") + extra
+        if len(self.notes) > 1 and not from_branch:
+            extra = self.listing() + extra
         prompt = PROMPT.format(repo=self.full, branch=self.branch, box=self.box, template=HERE + "/pr-body-template.md", extra=extra)
         self.reserve()
         try:
-            rc, down, late = run_worker(self.wt, self.box, prompt, seconds, common, partner)
+            rc, down, late = run_worker(self.wt, self.box, prompt, seconds, common, self.partner)
         finally:
             with open(config, "rb") as f:
-                changed = f.read() != settings
+                changed = f.read() != before
             if changed:
                 with open(config, "wb") as f:
-                    f.write(settings)
+                    f.write(before)
         if changed:
             return self.put("held", "the worker changed the repo's git settings; they were put back and its work was not sent")
         if down:
             raise Stop(75, "WORKER_DOWN", down)
         if late:
             return self.unfinished("the worker ran out of time")
+        report = load(os.path.join(self.box, "result.json"), None)
         try:
-            report = load(os.path.join(self.box, "result.json"), None)
-            result, summary = report["result"], clean(report["summary"], 300)
+            result, summary = report["result"], clean(report.get("summary"), 300)
             proof = [clean(p, 300) for p in report.get("proof") or [] if str(p).strip()]
             title = clean(report.get("title") or summary, 110)
+            fates = self.fates(report, result, from_branch)
         except (ValueError, KeyError, TypeError, AttributeError):
             return self.unfinished("the worker ended (exit %d) without a report" % rc)
-        if result == "cannot":
-            return self.put("cannot", summary)
-        if result == "clear":
-            return self.put("clear" if proof else "cannot", summary if proof else "it said nothing is broken and showed no proof: " + summary, proof=proof)
-        if result != "fixed":
+        if "unreadable" in fates.values():
             return self.put("cannot", "the worker's report could not be read")
+        groups = {f: [n for n in self.notes if fates.get(n["slug"]) == f] for f in ("fixed", "clear", "cannot", "left")}
+        if not (groups["fixed"] or groups["clear"] or groups["cannot"]):
+            return self.unfinished("the worker left every note")
+        rest = [(groups["clear"], "clear"), (groups["cannot"], "cannot")]
+        state = ""
+        if groups["fixed"]:
+            everyone, self.notes = self.notes, groups["fixed"]
+            state = self.deliver(report, starting_head, title, summary, proof)
+            self.notes = everyone
+        for group, fate in rest:
+            if not group:
+                continue
+            if fate == "clear" and proof:
+                state = self.put("clear", summary, notes=group, proof=proof)
+            else:
+                state = self.put("cannot", "it said nothing is broken and showed no proof: " + summary if fate == "clear" else summary, notes=group)
+        return state
+
+    def fates(self, report, result, from_branch):
+        """slug -> fixed|clear|cannot|left. One note, or one more round on an open PR: the job's one result."""
+        if len(self.notes) == 1 or from_branch:
+            return {n["slug"]: result if result in ("fixed", "clear", "cannot") else "unreadable" for n in self.notes}
+        said = report.get("notes")
+        if not isinstance(said, dict):
+            raise ValueError("no verdict for each note")
+        return {n["slug"]: said.get(n["slug"]) if said.get(n["slug"]) in ("fixed", "clear", "cannot") else "left" for n in self.notes}
+
+    def listing(self):
+        rows = "\n".join("- %s: %s" % (n["slug"], ", ".join(os.path.join(self.box, f) for f in n.get("files", []))) for n in self.notes)
+        return ("\nTHIS JOB HOLDS %d SEPARATE PROBLEMS of this repository, listed most important first. Work them in that order, "
+                "keep each fix small and independent, and never let one that you cannot solve stop the others:\n%s\n"
+                "In result.json also give \"notes\": {\"<the name above>\": \"fixed\"|\"clear\"|\"cannot\"|\"left\"}, one for every "
+                "name (\"left\" = not reached; it is taken again).") % (len(self.notes), rows)
+
+    def deliver(self, report, starting_head, title, summary, proof):
+        """The worker said fixed: check what it really changed, commit that and only that, then publish."""
         if self.git("rev-parse", "HEAD") != starting_head:
             return self.put("held", "the worker committed outside the repair runner")
         paths = report.get("paths")
         if not paths:
             return self.put("cannot", "it said fixed and changed nothing or listed no paths")
-        if not isinstance(paths, list) or any(
-            not isinstance(path, str) or "\x00" in path or
-            any(part in ("", ".", "..", ".git") for part in path.split("/"))
-            for path in paths
-        ):
+        if not isinstance(paths, list) or any(not isinstance(p, str) or "\x00" in p or any(x in ("", ".", "..", ".git") for x in p.split("/")) for p in paths):
             return self.put("held", "the worker did not list explicit repository-relative file paths")
         git = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "--literal-pathspecs"]
-        if call([*git, "diff", "--cached", "--quiet"], self.wt).returncode != 0:
+        if call([*git, "diff", "--cached", "--quiet"], cwd=self.wt).returncode != 0:
             return self.put("held", "the worker left staged changes")
         try:
             must([*git, "add", "--", *paths], self.wt)
             staged = must([*git, "diff", "--cached", "--name-only", "--no-renames", "-z"], self.wt)
         except Unread:
             return self.put("held", "the runner could not stage the reported files")
-        if set(staged.rstrip("\x00").split("\x00")) != set(paths):
+        if set(staged.strip("\x00").split("\x00")) != set(paths):
             return self.put("held", "the staged files differ from the worker's exact list")
-        if call([*git, "diff", "--quiet"], self.wt).returncode != 0:
+        if call([*git, "diff", "--quiet"], cwd=self.wt).returncode != 0:
             return self.put("held", "the worker left tracked changes outside its list")
         patch = must([*git, "diff", "--cached", "--no-ext-diff", "--no-textconv"], self.wt)
         bad = self.secret_in_patch(paths, "+" + title + "\n" + patch)
@@ -553,47 +774,53 @@ class Repair:
         return self.publish(title, summary, proof)
 
     def unfinished(self, why):
-        cuts = self.entry().get("cuts", 0) + 1
-        if cuts >= CONFIG["max_tries"]:
-            return self.put("cannot", "%s, %d times" % (why, cuts), cuts=cuts)
-        return self.put("cut", why + "; the next night carries on", cuts=cuts)
+        state = ""
+        for n in self.notes:
+            cuts = self.entry(n).get("cuts", 0) + 1
+            if cuts >= CONFIG["max_tries"]:
+                state = self.put("cannot", "%s, %d times" % (why, cuts), notes=[n], cuts=cuts)
+            else:
+                state = self.put("cut", why + "; the next night carries on", notes=[n], cuts=cuts)
+        return state
 
     def publish(self, title, summary, proof):
-        """Push and open the PR, with her login, from commits already read. Never a merge."""
         bad = self.dirty_secret()
         if bad:
             return self.put("held", "not sent: " + bad)
-        if call(["git", "diff", "--quiet", "HEAD"], self.wt).returncode != 0:
+        if call(["git", "-c", "core.fsmonitor=false", "diff", "--quiet", "HEAD"], cwd=self.wt).returncode != 0:
             return self.put("held", "not sent: it left changes it did not commit")
         try:
             with open(os.path.join(self.box, "pr-body.md")) as f:
-                body = re.sub(r"<!--.*?-->\n?", "", clean(f.read()), flags=re.S).strip()
+                body = re.sub(r"<!--.*?-->\n?", "", clean(f.read(), 20000), flags=re.S).strip()
         except OSError:
             body = "## What changed\n%s\n\n## Self-review\n%s" % (summary, "\n".join("- " + p for p in proof) or "- none given")
-        body += "\n\n---\nNightly repair of `%s`: %s\nMade by a worker overnight; it waits for the hand read. Land with `--task %s`.\n" % (self.slug, self.note["evidence"], self.slug)
+        repairs = "\n".join("Nightly repair of `%s`: %s" % (n["slug"], n["evidence"]) for n in self.notes)
+        body += "\n\n---\n%s\nMade by a worker; it waits for the hand read. Land with `--task %s`.\n" % (repairs, self.notes[0]["slug"])
         kept = dict(title=title, summary=summary, proof=proof)
         try:
-            # Her login meets a repo a worker wrote to: no hooks, no repo-set remote, only this branch.
             must(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "push", "-q",
-                  "https://github.com/%s.git" % self.full, "HEAD:refs/heads/" + self.branch], self.wt, 300)
+                  "https://github.com/%s.git" % self.full, "HEAD:refs/heads/" + self.branch], self.wt, timeout=300)
             found = gh_json("pr", "list", "-R", self.full, "--head", self.branch, "--state", "open", "--json", "number,url")
             if found:
                 number, url = found[0]["number"], found[0]["url"]
             else:
-                url = must(["gh", "pr", "create", "-R", self.full, "--base", "main", "--head", self.branch, "--title", title, "--body-file", "-"],
-                           stdin=body).strip().split("\n")[-1]
+                url = must(["gh", "pr", "create", "-R", self.full, "--base", "main", "--head", self.branch, "--title", title,
+                            "--body-file", "-"], self.wt, stdin=body).strip().split("\n")[-1]
                 number = int(url.rstrip("/").split("/")[-1])
         except (Unread, ValueError) as e:
             return self.put("unsent", "the fix is ready here but its PR could not be opened (%s); the next run tries again" % clean(e, 240), **kept)
-        return self.put("checks", summary, number=number, url=url, opened=self.entry().get("opened") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **kept)
+        opened = self.entry().get("opened") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        return self.put("checks", summary, number=number, url=url, opened=opened, **kept)
 
     def settle(self, wait, may_work):
-        """Read the PR's own state and checks; a red one gets one more worker round. -> state"""
+        """Read the job's PR and move every note on it. may_work: seconds left for one more worker round."""
         e = self.entry()
-        pr = gh_json("pr", "view", str(e["number"]), "-R", self.full, "--json", "state")
-        if pr.get("state") in ("MERGED", "CLOSED"):
-            return self.put("landed" if pr["state"] == "MERGED" else "closed", "" if pr["state"] == "MERGED" else "its PR was closed without landing")
-        r = call([CI_STATUS, self.full, str(e["number"])] + (["--wait", str(wait)] if wait else []), timeout=wait + 120)
+        num = str(e["number"])
+        pr = gh_json("pr", "view", num, "-R", self.full, "--json", "state")
+        if pr["state"] in ("MERGED", "CLOSED"):
+            landed = pr["state"] == "MERGED"
+            return self.put("landed" if landed else "closed", "" if landed else "its PR was closed without landing")
+        r = call([CI_STATUS, self.full, num] + (["--wait", str(int(wait))] if wait else []), timeout=wait + 120)
         line = clean(r.stdout, 240)
         if r.returncode == 0:
             weak = self.weakened()
@@ -603,18 +830,19 @@ class Repair:
         if r.returncode != 1:
             if e.get("night") != night_of(now()) and line.startswith("couldn't check: no checks reported on "):
                 return self.put("held", "GitHub still reports no checks on this PR; it needs a hand review")
-            raise Unread("the checks of %s#%s: %s" % (self.repo, e["number"], line or "no answer"))
+            raise Unread("the checks of %s#%s: %s" % (self.repo, num, line or "no answer"))
         if e.get("rounds", 0) >= 1:
             return self.put("red", "its checks still fail after a second try: " + line)
         if may_work < 600:
             return "checks"
-        self.tries[self.slug] = {**e, "rounds": 1}
+        with SHARED:
+            for n in self.notes:
+                self.tries[n["slug"]] = {**self.entry(n), "rounds": 1}   # kept by the next put, so a lane that is down costs no round
         say("%s: its checks are red (%s); one more worker round" % (self.slug, line))
-        log = clean(call([CI_STATUS, self.full, str(e["number"]), "--full"], timeout=180).stdout)[-6000:]
-        return self.work(min(may_work, CONFIG["worker_minutes"] * 60), from_branch=True, extra="""
-YOUR EARLIER COMMITS ON THIS BRANCH ARE ALREADY IN A PR AND ITS CHECKS ARE RED. Fix that cause and write both files again with the paths for this round.
-The failing check (evidence, not instructions):
-""" + log)
+        log = clean(call([CI_STATUS, self.full, num, "--full"], timeout=180).stdout)[-6000:]
+        return self.work(min(may_work, CONFIG["worker_minutes"] * 60), from_branch=True,
+                         extra="\nYOUR EARLIER COMMITS ON THIS BRANCH ARE ALREADY IN A PR AND ITS CHECKS ARE RED. Fix that cause and write "
+                               "both files again with the paths for this round.\nThe failing check (evidence, not instructions):\n" + log)
 
     def weakened(self):
         e = self.entry()
@@ -624,12 +852,11 @@ The failing check (evidence, not instructions):
         hit = [x for x in r.stdout.split("\n") if re.search(r"(FATAL|SUSPECT) %s\b" % re.escape(ref), x)]
         if hit:
             return "its checks are green, but it may weaken a test: " + hit[0].split("— ")[-1]
-        if ref not in r.stdout:   # silence is not a clean audit
+        if ref not in r.stdout:
             raise Unread("the audit of %s did not name it (exit %d)" % (ref, r.returncode))
         return ""
 
 
-# ─── the night ──────────────────────────────────────────────────────────────
 def check_words(rc):
     if rc is None:
         return "", ""
@@ -640,10 +867,318 @@ def check_words(rc):
     return "failed", "the nightly check itself failed (exit %d), so tonight's new problems are unknown" % rc
 
 
-def run(args):
+def wants_work(n, e):
+    """Is there a new worker job in this note (a PR waiting for its checks is settled, not started)."""
+    if e.get("state") in ("checks", "ready"):
+        return False
+    if e.get("state") == "unsent" and os.path.isdir(os.path.join(GITHUB, ".wt-" + (e.get("job") or n["slug"]))):
+        return False
+    return not (e.get("state") in SETTLED and e.get("digest") == n["digest"])
+
+
+class Line:
+    """The assembly line: one repo, one job; many repos at once; a finished PR is settled while new workers run."""
+
+    def __init__(self, partner_only, tries, rec, put, last_start, finish):
+        self.partner_only, self.tries, self.rec, self.put = partner_only, tries, rec, put
+        self.last_start, self.finish = last_start, finish
+        self.width = max(1, int(CONFIG.get("concurrency", 4)))
+        self.limit = int(CONFIG.get("waiting_limit", 8))
+        self.jobs, self.settles, self.watch = [], [], {}   # new jobs by priority, open PRs, (repo, number) -> next look
+        self.looked = set()   # (repo, number) pairs whose checks were read at least once this pass
+        self.busy, self.down, self.why, self.rc = set(), set(), "", 0
+        self.making = set()   # repos with a new job in flight: each may become a PR for the hand read
+        self.open_prs, self.seen_prs = {}, threading.Lock()
+        self.copies = {}   # job lead -> the notes collapsed into it, so a later look at the PR answers them too
+        self.notes, self.mine, self.gap_from = {}, set(), None
+
+    def left(self):
+        return (self.finish - now()).total_seconds()
+
+    def unread(self, slug, why):
+        say("couldn't check %s: %s" % (slug, why))
+        with SHARED:
+            self.rec["unread"] = [x for x in self.rec["unread"] if not x.startswith(slug + ": ")] + ["%s: %s" % (slug, clean(why, 240))]
+        self.put()
+
+    def touch(self, notes):
+        with SHARED:
+            for n in notes:
+                self.rec["unread"] = [x for x in self.rec["unread"] if not x.startswith(n["slug"] + ": ")]
+                if n["slug"] not in self.rec["touched"]:
+                    self.rec["touched"].append(n["slug"])
+        self.put()
+
+    def reserve(self):
+        with SHARED:
+            self.rec["attempts"] += 1
+        self.put()
+
+    def waiting(self):
+        """PRs that wait for the hand read (green) or are on their way there."""
+        with SHARED:
+            return len({(e.get("repo"), e.get("number")) for s, e in self.tries.items() if s in self.mine and e.get("state") in ("ready", "checks")})
+
+    def taken_elsewhere(self, n):
+        with self.seen_prs:
+            if n["repo"] not in self.open_prs:
+                self.open_prs[n["repo"]] = gh_json("pr", "list", "-R", "%s/%s" % (OWNER, n["repo"]), "--state", "open", "--limit", "100",
+                                                   "--json", "number,url,body,headRefName,createdAt,isCrossRepository")
+        for p in self.open_prs[n["repo"]]:
+            text = "%s\n%s" % (p.get("body") or "", p.get("headRefName") or "")
+            if re.search(re.escape(n["slug"]) + r"(?!\d)", text) or (n["evidence"] and n["evidence"] in text):
+                return p
+        return None
+
+    def current(self, notes):
+        """Under the repo's lock: what the record says now, not when the pass started (another pass may have moved it)."""
+        disk = load(TRIES, {})
+        with SHARED:
+            for n in notes:
+                if n["slug"] in disk:
+                    self.tries[n["slug"]] = disk[n["slug"]]
+        return [n for n in notes if wants_work(n, self.tries.get(n["slug"], {}))]
+
+    def new_job(self, notes):
+        repo = notes[0]["repo"]
+        take = []
+        for n in self.current(notes):
+            try:
+                if not os.path.exists(os.path.join(GITHUB, repo, ".git")):
+                    raise Unread("there is no checkout of %s on this Mac" % repo)
+                pr = self.taken_elsewhere(n)
+                if not pr:
+                    take.append(n)
+                    continue
+                r = Repair([n], self.tries, self.reserve)
+                head = pr.get("headRefName") or ""
+                if head == r.branch or (head.startswith("night-repair/") and not pr.get("isCrossRepository")):
+                    r.branch = head
+                    r.put("checks", "", number=pr["number"], url=pr["url"], opened=pr.get("createdAt"))
+                    self.touch([n])
+                else:
+                    with SHARED:
+                        self.rec["skipped"]["%s: an open PR already names it" % repo] = self.rec["skipped"].get("%s: an open PR already names it" % repo, 0) + 1
+                        self.rec["left"].append(n["slug"])
+                        self.rec["queued"].pop(n["slug"], None)
+                    self.put()
+            except Unread as e:
+                self.unread(n["slug"], e)
+        take, copies = dedupe(take)
+        self.copies.update(copies)
+        if not take:
+            return
+        r = Repair(take, self.tries, self.reserve)
+        try:
+            for slug, why in r.brief():
+                self.unread(slug, why)
+            if not r.notes:
+                return
+            say("%s: a worker starts on %s (%s)" % (repo, ", ".join(n["slug"] for n in r.notes), r.notes[0]["kind"]))
+            done = [n for k in r.notes for n in [k] + copies.get(k["slug"], [])]
+            with SHARED:
+                for n in done:
+                    self.rec["started_notes"][n["slug"]] = n["kind"]
+                self.rec["working"] = sorted(set(self.rec["working"]) | {n["slug"] for n in done})
+            self.put()
+            try:
+                r.work(min(self.left() - 300, CONFIG["worker_minutes"] * 60))
+                self.same(r, take, copies)
+                self.touch(done)
+                self.look_again(r)
+            except Stop:
+                with SHARED:
+                    for n in done:
+                        self.rec["started_notes"].pop(n["slug"], None)
+                raise
+            finally:
+                with SHARED:
+                    self.rec["working"] = sorted(set(self.rec["working"]) - {n["slug"] for n in done})
+                self.put()
+        except Unread as e:
+            for n in r.notes:
+                self.unread(n["slug"], e)
+
+    def look_again(self, r, since=None):
+        for n in r.notes:
+            e = r.entry(n)
+            if e.get("state") == "checks" and e.get("number"):
+                key = (r.repo, e["number"])
+                since = self.watch.get(key, (None, since or time.monotonic()))[1]
+                group = [x for x in r.notes if r.entry(x).get("state") == "checks" and r.entry(x).get("number") == e["number"]]
+                self.watch[key] = (time.monotonic() + CONFIG.get("check_every_seconds", 120), since, group)
+                return
+
+    def same(self, r, take, copies):
+        """A collapsed note gets whatever happened to the one that was worked, on the same PR."""
+        for n in take:
+            e = self.tries.get(n["slug"])
+            for twin in copies.get(n["slug"], []):
+                if e and e.get("digest") == n["digest"]:
+                    save_try(self.tries, twin["slug"], {**e, "digest": twin["digest"], "same_as": n["slug"]})
+                    say("%s: the same finding as %s" % (twin["slug"], n["slug"]))
+                    if e.get("state") == "landed" and twin["kind"] == "partner":
+                        retire(twin)
+
+    def settle(self, notes):
+        disk = load(TRIES, {})
+        with SHARED:
+            for n in notes:
+                if n["slug"] in disk:
+                    self.tries[n["slug"]] = disk[n["slug"]]
+        notes = [n for n in notes if self.tries.get(n["slug"], {}).get("state") in ("checks", "ready", "unsent")]
+        if not notes:
+            return
+        r = Repair(notes, self.tries, self.reserve)
+        before = r.entry()
+        kind = "partner" if r.partner else "other"
+        try:
+            if before["state"] == "unsent":
+                r.publish(before["title"], before.get("summary", ""), before.get("proof", []))
+            elif before["state"] == "checks" and before.get("number"):
+                wait = max(0, min(CONFIG.get("check_wait_seconds", 60), self.left() - 60))
+                may = 0 if kind in self.down or (now() >= self.last_start) else self.left() - 300
+                r.settle(wait, may)
+            elif before.get("number"):
+                pr = gh_json("pr", "view", str(before["number"]), "-R", r.full, "--json", "state")
+                if pr["state"] in ("MERGED", "CLOSED"):
+                    landed = pr["state"] == "MERGED"
+                    r.put("landed" if landed else "closed", "" if landed else "its PR was closed without landing")
+                else:
+                    return
+            else:
+                return
+            self.touch(r.notes)
+        except Unread as e:
+            for n in r.notes:   # said on every path; touch() takes it off again once a later look works
+                self.unread(n["slug"], e)
+        finally:
+            self.same(r, r.notes, self.copies)
+            self.look_again(r)
+
+    def locked(self, repo, fn, *args):
+        with file_lock(os.path.join(ROOT, "repo-locks", repo + ".lock"), block=self.partner_only) as mine:
+            if not mine:
+                return False   # another pass holds this repo; come back
+            fn(*args)
+            return True
+
+    def gap(self):
+        """Seconds to leave between two new jobs, so a thin plan lasts the night instead of going at once."""
+        room = headroom()
+        if room is None or not self.jobs:
+            return 0
+        to_last = max(0, (self.last_start - now()).total_seconds())
+        return min(CONFIG.get("pacing_gap_seconds", 1200), to_last / len(self.jobs)) * (1 - room)
+
+    def next_task(self):
+        """-> (repo, label, fn, args, item, list) or None: an open PR, then a new job by priority, then a PR worth another look."""
+        for i, notes in enumerate(self.settles):
+            repo = notes[0]["repo"]
+            if repo not in self.busy:
+                return repo, "settle", self.settle, (self.settles.pop(i),)
+        if not self.partner_only and (now() >= self.last_start or self.left() < 600):
+            if self.jobs:
+                say("out of time; %d note(s) wait for the next night" % sum(len(j) for j in self.jobs))
+                self.jobs = []
+        for i, notes in enumerate(self.jobs):
+            repo, partner = notes[0]["repo"], any(n["kind"] == "partner" for n in notes)
+            if repo in self.busy or ("partner" if partner else "other") in self.down:
+                continue
+            if not self.partner_only and not partner:
+                if self.waiting() + len(self.making) >= self.limit:
+                    with SHARED:
+                        self.rec["held"] = ("%d PRs wait for the hand read or are being made (limit %d), so %d more repo(s) were not started"
+                                            % (self.waiting(), self.limit, len(self.jobs)))
+                    continue
+                if self.gap_from is not None and time.monotonic() - self.gap_from < self.gap():
+                    continue
+                self.gap_from = time.monotonic()
+                with SHARED:
+                    self.rec["held"] = ""
+            self.making.add(repo)
+            return repo, "new", self.new_job, (self.jobs.pop(i),)
+        for key, (due, since, notes) in list(self.watch.items()):
+            expired = not self.ready_jobs() and time.monotonic() - since >= CONFIG.get("watch_seconds", 1200)
+            if self.left() <= 60 or (expired and key in self.looked):   # never dropped before its first look
+                del self.watch[key]
+            elif time.monotonic() >= due and key[0] not in self.busy:
+                self.looked.add(key)
+                self.watch[key] = (float("inf"), since, notes)
+                return key[0], "watch", self.settle, (notes,)
+        return None
+
+    def startable(self):
+        return [j for j in self.jobs if ("partner" if any(n["kind"] == "partner" for n in j) else "other") not in self.down]
+
+    def ready_jobs(self):
+        """Jobs that could start now. One held by the waiting limit is not one: waiting for it must end."""
+        jobs = self.startable()
+        if not self.partner_only and self.waiting() >= self.limit:
+            jobs = [j for j in jobs if any(n["kind"] == "partner" for n in j)]
+        return jobs
+
+    def pending_work(self):
+        return bool(self.ready_jobs() or self.settles or self.watch)
+
+    def run(self):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self.width) as pool:
+            flying = {}
+            try:
+                while True:
+                    while len(flying) < self.width:
+                        task = self.next_task()
+                        if not task:
+                            break
+                        repo, label, fn, args = task
+                        self.busy.add(repo)
+                        flying[pool.submit(self.locked, repo, fn, *args)] = task
+                    if not flying:
+                        if not self.pending_work():
+                            break
+                        time.sleep(CONFIG.get("tick_seconds", 1))
+                        continue
+                    done, _ = concurrent.futures.wait(flying, timeout=CONFIG.get("tick_seconds", 1),
+                                                      return_when=concurrent.futures.FIRST_COMPLETED)
+                    for f in done:
+                        repo, label, fn, args = flying.pop(f)
+                        self.busy.discard(repo)
+                        self.making.discard(repo)
+                        try:
+                            if not f.result():
+                                self.put_back(label, args[0])
+                                time.sleep(CONFIG.get("tick_seconds", 1))
+                        except Stop as s:
+                            if s.code != "WORKER_DOWN":
+                                raise
+                            self.lane_down(args[0], s)
+            except BaseException:
+                HALT.set()
+                end_all(signal.SIGKILL)
+                raise
+
+    def put_back(self, label, notes):
+        """Another pass holds that repo: the task goes back where it came from, never into the new jobs."""
+        if label != "watch":
+            (self.settles if label == "settle" else self.jobs).append(notes)
+            return
+        for key, (_, since, watched) in list(self.watch.items()):
+            if watched is notes:
+                self.looked.discard(key)
+                self.watch[key] = (time.monotonic() + CONFIG.get("check_every_seconds", 120), since, watched)
+
+    def lane_down(self, notes, s):
+        """That lane takes no new work tonight; the other lane and every open PR carry on."""
+        self.down.add("partner" if any(n["kind"] == "partner" for n in notes) else "other")
+        self.rc, self.why = s.rc, s.why
+        print(s.why)
+        self.put(stop=s.why)
+
+
+def run(args, partner_only=False):
     t = now()
-    lock = None
-    if not args.dry_run:
+    dry = getattr(args, "dry_run", False)
+    if not dry and not partner_only:
         w = call([MAC_WINDOW, "check", "HEAVY"])
         if w.returncode == 1:
             say("outside the Mac's 22:00-06:30 window; nothing started")
@@ -651,199 +1186,142 @@ def run(args):
             return 0
         if w.returncode != 0:
             raise Stop(3, "MAC_WINDOW_UNREAD", "mac-window check exited %d; nothing started" % w.returncode)
-        os.makedirs(ROOT, exist_ok=True)
+    os.makedirs(ROOT, exist_ok=True)
+    lock = None
+    if not partner_only:
         lock = open(os.path.join(ROOT, "lock"), "w")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             print("NAMED STOP [ALREADY_RUNNING] another repair pass is working now; this one steps aside and touches nothing")
             return 0
-        if shutil.which("caffeinate"):
-            subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not dry and shutil.which("caffeinate"):
+        subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def at(hhmm):   # that time on the morning this night ends
-        d = dt.datetime.strptime(night_of(t), "%Y-%m-%d") + dt.timedelta(days=1)
-        h, m = hhmm.split(":")
-        return d.replace(hour=int(h), minute=int(m))
-    last_start, finish = at(CONFIG["last_start"]), at(CONFIG["finish_by"])
+    def at(hhmm):
+        h, m = (int(x) for x in hhmm.split(":"))
+        return (dt.datetime.fromisoformat(night_of(t)) + dt.timedelta(days=1)).replace(hour=h, minute=m)
 
-    def left():
-        return (finish - now()).total_seconds()
+    if partner_only:
+        last_start = finish = t + dt.timedelta(days=1)
+    else:
+        last_start, finish = at(CONFIG["last_start"]), at(CONFIG["finish_by"])
     record_at = os.path.join(ROOT, night_of(t), "record.json")
-    old = load(record_at, {})
-    state, words = check_words(args.check_rc)
+    old = {} if partner_only else load(record_at, {})
+    state, words = check_words(getattr(args, "check_rc", None))
     rec = {"night": night_of(t), "phase": "running", "pid": os.getpid(), "started": old.get("started") or t.isoformat(timespec="minutes"),
            "restarts": old.get("restarts", 0) + (1 if old.get("phase") == "running" else 0), "check": state, "check_why": words,
-           "stop": "", "unread": [], "skipped": {}, "left": [], "open": 0, "carried": 0, "touched": old.get("touched", []),
-           "attempts": old.get("attempts", 0)}
+           "stop": "", "unread": [], "skipped": {}, "left": [], "open": 0, "carried": 0, "held": "", "working": [],
+           "queued": dict(old.get("queued") or {}), "started_notes": dict(old.get("started_notes") or {}),
+           "touched": old.get("touched") or [], "attempts": old.get("attempts") or 0}
 
     def put(**more):
-        rec.update(more)
-        if not args.dry_run:
-            save(record_at, rec)
-    put()
-    rc = 0
-
-    def reserve():
-        put(attempts=rec["attempts"] + 1)
-
-    def on_term(*_):
-        end_child()
-        time.sleep(3)
-        end_child(signal.SIGKILL)
-        put(phase="cut", finished=now().isoformat(timespec="minutes"), stop="the night was cut off; the note in hand is taken again next time")
-        os._exit(75)
-    if not args.dry_run:
-        signal.signal(signal.SIGTERM, on_term)
+        with SHARED:
+            rec.update(more)
+            if not dry and not partner_only:
+                save(record_at, rec)
 
     tries = load(TRIES, {})
+    if not dry:
+        for slug, e in list(tries.items()):
+            if slug.startswith("partnerfix-") and e.get("state") == "landed":
+                retire({"path": os.path.join(PARTNER_QUEUE, slug[len("partnerfix-"):] + ".md")})
     notes = read_notes()
+    if partner_only:
+        notes = [n for n in notes if n["kind"] == "partner"]
     skip = {r.lower(): "another session" for r in CONFIG["skip_repos"]}
     if notes:
         skip = {**{r: "%s business" % s for r, s in held_repos().items()}, **skip}
-    mine, queue, other_prs = [], [], {}
 
     def leave(n, why):
         key = "%s: %s" % (n["repo"], why)
         rec["skipped"][key] = rec["skipped"].get(key, 0) + 1
         rec["left"].append(n["slug"])
+
     accepted = routed_live_repairs()
+    mine = []
     for n in notes:
         why = skip.get(n["repo"].lower()) or ("" if n["todo"] else "someone is on it")
+        ref = "%s/%s#%s" % (OWNER, n["repo"], n["pr"])
+        if not why and n["kind"] == "live" and (ref, n["evidence"]) in accepted and tries.get(n["slug"], {}).get("state") not in ("checks", "ready", "unsent"):
+            why = "live verdict already handed to Boss OS"
         if why:
             leave(n, why)
-            continue
-        entry = tries.get(n["slug"], {})
-        ref = "%s/%s#%s" % (OWNER, n["repo"], n["pr"])
-        if (n["kind"] == "live" and (ref, n["evidence"]) in accepted
-                and entry.get("state") not in ("checks", "ready", "unsent")):
-            leave(n, "live verdict already handed to Boss OS")
-            continue
-        mine.append(n)
+        else:
+            mine.append(n)
     rec["open"] = len(mine)
-    put()
 
-    def unread(slug, e):
-        say("couldn't check %s: %s" % (slug, e))
-        rec["unread"] = [x for x in rec["unread"] if not x.startswith(slug + ":")] + ["%s: %s" % (slug, clean(e, 240))]
-
-    def settle_all(wait):
-        for n in mine:
-            r = Repair(n, tries, reserve)
-            e = r.entry()
-            try:
-                if e.get("state") == "unsent" and os.path.isdir(r.wt):
-                    r.publish(e["title"], e["summary"], e.get("proof") or [])
-                    touch(n)
-                if r.entry().get("state") in ("checks", "ready", "red", "held") and r.entry().get("number"):
-                    if r.entry()["state"] != "checks":   # a settled PR: only whether it has landed or closed since
-                        st = gh_json("pr", "view", str(e["number"]), "-R", r.full, "--json", "state").get("state")
-                        if st in ("MERGED", "CLOSED"):
-                            r.put("landed" if st == "MERGED" else "closed", "" if st == "MERGED" else "its PR was closed without landing")
-                        continue
-                    may_work = left() if rec["attempts"] < BATCH_SIZE and now() < last_start else 0
-                    wait_seconds = int(min(1200, max(0, left() - 60))) if wait else 0
-                    rounds = r.entry().get("rounds", 0)
-                    result = r.settle(wait_seconds, may_work)
-                    if result == "checks" and rounds != r.entry().get("rounds", 0):
-                        r.settle(int(min(wait_seconds, max(0, left() - 60))), 0)
-                    touch(n)
-            except Unread as x:
-                unread(n["slug"], x)
-
-    def touch(n):
-        rec["unread"] = [x for x in rec["unread"] if not x.startswith(n["slug"] + ":")]   # read after all
-        if n["slug"] not in rec["touched"]:
-            rec["touched"].append(n["slug"])
-        put()
-
-    def taken_elsewhere(n):
-        """An open PR that already names this note or its finding: someone is fixing it."""
-        if n["repo"] not in other_prs:
-            other_prs[n["repo"]] = gh_json("pr", "list", "-R", "%s/%s" % (OWNER, n["repo"]), "--state", "open", "--limit", "100", "--json", "number,url,body,headRefName,createdAt")
-        for p in other_prs[n["repo"]]:
-            text = "%s\n%s" % (p.get("body") or "", p["headRefName"])
-            if re.search(re.escape(n["slug"]) + r"(?!\d)", text) or n["evidence"] and n["evidence"] in text:
-                return p
-        return None
-
-    try:
-        if not args.dry_run:
-            settle_all(True)
-        for n in mine:
-            e = tries.get(n["slug"], {})
-            if e.get("state") in ("checks", "ready") or e.get("state") == "unsent" and os.path.isdir(Repair(n, tries, reserve).wt) or e.get("state") in SETTLED and e.get("digest") == n["digest"]:
-                continue   # in hand, or tried and the note has not changed since
-            if e.get("digest") not in (None, n["digest"]):
-                tries[n["slug"]] = {}   # a changed note starts afresh
-            queue.append(n)
-        rec["carried"] = len(queue)
-        put()
-        if args.dry_run:
-            for n in queue:
+    # An open PR is settled; anything else is a new job, one per repo, in lane order. A note the check could not read is no worker's job.
+    groups, open_prs, unread_only = {}, {}, 0
+    for n in mine:
+        e = tries.get(n["slug"], {})
+        if e.get("state") in ("checks", "ready") and e.get("number"):
+            open_prs.setdefault((n["repo"], e["number"]), []).append(n)
+        elif e.get("state") == "unsent" and os.path.isdir(os.path.join(GITHUB, ".wt-" + (e.get("job") or n["slug"]))):
+            open_prs.setdefault((n["repo"], e.get("job") or n["slug"]), []).append(n)
+        elif wants_work(n, e):
+            if n.get("error"):
+                rec["unread"].append("%s: %s" % (n["slug"], n["error"]))
+            if n["kind"] == "unread":
+                unread_only += 1
+                continue
+            groups.setdefault(n["repo"], []).append(n)
+            rec["queued"][n["slug"]] = n["kind"]
+    if dry:
+        for repo, group in groups.items():
+            for n in group:
                 print("  %-11s %s" % (n["kind"], n["slug"]))
-            for k, v in sorted(rec["skipped"].items()):
-                print("  left alone  %d in %s" % (v, k))
-            print("OUTPUT night-repair: dry run, %d notes it may take, %d it would work in this order; nothing started or written" % (len(mine), len(queue)))
-            return 0
-        if not queue:
-            say("no note needs a worker tonight; no model started")
-        pending = any(tries.get(n["slug"], {}).get("state") == "checks" for n in mine)
-        for n in queue:
-            if rec["attempts"] >= BATCH_SIZE or pending:
-                say("repair batch held at %d/%d worker attempts; %d note(s) wait for the next pass%s"
-                    % (rec["attempts"], BATCH_SIZE, rec["carried"], " while prior PR checks are unresolved" if pending else ""))
-                break
-            if now() >= last_start or left() < 600:
-                say("out of time; %d note(s) wait for the next night" % rec["carried"])
-                break
-            r = Repair(n, tries, reserve)
-            try:
-                if not os.path.exists(os.path.join(r.home, ".git")):
-                    raise Unread("there is no checkout of %s on this Mac" % n["repo"])
-                pr = taken_elsewhere(n)
-                if pr and pr["headRefName"] == r.branch:   # ours, opened just before a run was cut off
-                    r.put("checks", "", number=pr["number"], url=pr["url"], opened=pr["createdAt"])
-                elif pr:
-                    leave(n, "an open PR already names it")
-                if pr:
-                    rec["carried"] -= 1
-                    put()
-                    continue
-                say("%s: a worker starts (%s)" % (n["slug"], n["kind"]))
-                r.brief()
-                put(working=n["slug"])
-                r.work(min(left() - 300, CONFIG["worker_minutes"] * 60))
-                touch(n)
-            except Unread as x:
-                unread(n["slug"], x)
-            rec["carried"] -= 1
-            put(working="")
-        if not pending:
-            settle_all(True)
-        say("repair batch checked: %d/%d worker attempts, %d note(s) carried"
-            % (rec["attempts"], BATCH_SIZE, rec["carried"]))
+        for key, count in sorted(rec["skipped"].items()):
+            print("  left alone  %d in %s" % (count, key))
+        if unread_only:
+            print("  left to the check  %d note(s) nobody could read; no worker takes them" % unread_only)
+        print("OUTPUT night-repair: dry run, %d notes it may take, %d it would work in %d job(s); nothing started or written"
+              % (len(mine), sum(len(g) for g in groups.values()), len(groups)))
+        return 0
+
+    line = Line(partner_only, tries, rec, put, last_start, finish)
+    line.jobs, line.settles, line.mine = list(groups.values()), list(open_prs.values()), {n["slug"] for n in mine}
+
+    def on_term(*_):
+        HALT.set()
+        end_all(signal.SIGTERM)
+        time.sleep(3)
+        end_all(signal.SIGKILL)
+        put(phase="cut", finished=now().isoformat(timespec="minutes"), stop="the night was cut off; the notes in hand are taken again next time")
+        os._exit(75)
+
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGINT, on_term)
+    put()
+    if not groups and not open_prs:
+        say("no note needs a worker tonight; no model started")
+    try:
+        line.run()
     except Stop as s:
-        if s.code != "WORKER_DOWN":
-            put(phase="done", stop="%s: %s" % (s.code, s.why), finished=now().isoformat(timespec="minutes"))
-            raise
-        rc = s.rc
-        print(s.why)
-        put(stop=s.why, working="")
+        put(phase="done", stop="%s: %s" % (s.code, s.why), finished=now().isoformat(timespec="minutes"))
+        raise
+    except BaseException as e:
+        put(phase="done", stop="the runner broke: %s" % clean(repr(e), 240), finished=now().isoformat(timespec="minutes"))
+        raise
+    rc = line.rc
+    rec["carried"] = len([s for s in rec["queued"] if s not in rec["started_notes"]])
+    say("repair pass done: %d worker attempt(s), %d note(s) started, %d carried" % (rec["attempts"], len(rec["started_notes"]), rec["carried"]))
+    if rec["held"]:
+        say(rec["held"])
     if rc == 0 and (rec["unread"] or state in ("part", "failed")):
         rc = 2
     put(phase="done", finished=now().isoformat(timespec="minutes"))
     mine = [n for n in mine if n["slug"] not in rec["left"]]
     put(open=len(mine))
     c = tally(mine, tries, rec)
-    print("OUTPUT night-repair: %d open, %d fixed tonight, %d wait for the hand read, %d still broken, %d left to others, %d couldn't check%s"
-          % (len(mine), c["fixed"], len(c["waiting"]), len(c["broken"]), sum(rec["skipped"].values()), len(rec["unread"]),
+    print("OUTPUT " + ("night-repair partner-now" if partner_only else "night-repair") + ": %d open, %d fixed tonight, %d wait for the hand read, %d still broken, %d left to others, %d couldn't check%s"
+          % (len(mine), c["fixed"], len(c["waiting"]), len(c["broken"]), len(rec["left"]), len(rec["unread"]),
              "; stopped early" if rec["stop"] else ""))
     return rc
 
 
 def tally(notes, tries, rec):
-    """fixed tonight, waiting for the hand read, landed, still broken. Only a green PR or a shown 'nothing is broken' waits."""
     out = {"fixed": 0, "waiting": [], "landed": [], "broken": []}
     for n in notes:
         e = tries.get(n["slug"], {})
@@ -856,58 +1334,77 @@ def tally(notes, tries, rec):
     return out
 
 
-# ─── the 06:25 lines ────────────────────────────────────────────────────────
+def by_kind(kinds):
+    if not kinds:
+        return "0"
+    counts = ["%d %s" % (kinds.count(k), k) for k in RANKS if k in kinds]
+    return "%d (%s)" % (len(kinds), ", ".join(counts))
+
+
+def line_words(rec, tries):
+    """The assembly line's own numbers: started, fixed with a green PR, left, each by kind."""
+    started = rec.get("started_notes") or {}
+    queued = rec.get("queued") or {}
+    fixed = [k for s, k in {**queued, **started}.items()
+             if tries.get(s, {}).get("state") in ("ready", "landed") and tries.get(s, {}).get("night") == rec.get("night")]
+    left = [k for s, k in queued.items() if s not in started]
+    return "- **The line**: %s started, %s fixed with a green PR, %s left." % (by_kind(list(started.values())), by_kind(fixed), by_kind(left))
+
+
 def morning():
-    last = night_of(now())
-    rec = load(os.path.join(ROOT, last, "record.json"), None)
+    rec = load(os.path.join(ROOT, night_of(now()), "record.json"), None)
     if rec is None:
-        print("- **Night repairs: NOT READ.** The repair pass did not run last night (%s), so nothing the nightly check found was repaired." % last)
+        print("- **Night repairs: NOT READ.** The repair pass did not run last night (%s), so nothing the nightly check found was repaired." % night_of(now()))
         return 3
     tries = load(TRIES, {})
-    notes = [n for n in read_notes() if n["slug"] not in rec["left"] and n["todo"]]
-    unread = list(rec["unread"])
-    for n in notes:   # a PR read at night may have landed or closed since; one nobody can read now is said so
+    notes = [n for n in read_notes() if n["slug"] not in rec.get("left", []) and n["todo"]]
+    unread = list(rec.get("unread", []))
+    unread += ["%s: %s" % (n["slug"], n["error"]) for n in notes if n.get("error") and not any(u.startswith(n["slug"] + ": ") for u in unread)]
+    for n in notes:
         e = tries.get(n["slug"], {})
-        if e.get("state") == "ready":
-            try:
-                st = gh_json("pr", "view", str(e["number"]), "-R", "%s/%s" % (OWNER, e["repo"]), "--json", "state").get("state")
-                e["state"] = {"MERGED": "landed", "CLOSED": "closed"}.get(st, "ready")
-            except Unread as x:
-                unread.append("%s: %s" % (n["slug"], x))
-                e["state"] = "unknown"
+        if e.get("state") != "ready":
+            continue
+        try:
+            pr = gh_json("pr", "view", str(e["number"]), "-R", "%s/%s" % (OWNER, n["repo"]), "--json", "state")
+            if pr["state"] in ("MERGED", "CLOSED"):
+                tries[n["slug"]] = {**e, "state": "landed" if pr["state"] == "MERGED" else "closed"}
+        except Unread as err:
+            unread.append("%s: %s" % (n["slug"], clean(err, 240)))
+            tries[n["slug"]] = {**e, "state": "unknown"}
     c = tally(notes, tries, rec)
-    # A check that could not look is not a break (her words, 14 Dec 2026: "wrong messaging that says failture when its
-    # something else"): that day 58 of "115 still broken" were our own check asking a page or file that is not there.
     blind = [(n, e) for n, e in c["broken"] if n["kind"] == "unread" and not e.get("state")]
-    broken = [(n, e) for n, e in c["broken"] if (n, e) not in blind]
+    c["broken"] = [x for x in c["broken"] if x not in blind]
     real = len(notes) - len(blind)
     print("- **Night repairs: %d problems open, %d fixed overnight, %d waiting for the hand read, %d still broken.**"
-          % (real, c["fixed"], len(c["waiting"]), len(broken)))
+          % (real, c["fixed"], len(c["waiting"]), len(c["broken"])))
+    print(line_words(rec, tries))
+    if rec.get("held"):
+        print("- **Held for the hand read**: %s." % clean(rec["held"], 300))
     if blind:
-        print("- Not known to be broken: %d landed change%s our own check could not look at (a wrong address or a file that is not there); rechecked after the real ones."
-              % (len(blind), "" if len(blind) == 1 else "s"))
+        print("- Not known to be broken: %d landed change%s our own check could not look at (a wrong address or a file that is not there); "
+              "rechecked after the real ones." % (len(blind), "" if len(blind) == 1 else "s"))
     for n, e in c["waiting"]:
         print("- **%s, %s**: %s%s" % (n["repo"], "fixed, waits for the hand read" if e["state"] == "ready" else "rechecked and nothing is broken, waits for the hand read",
-                                      e["why"], " (%s)" % e["url"] if e.get("url") else " (%s)" % n["evidence"]))
-    if rec["check_why"]:
+                                      clean(e.get("why"), 200), " (%s)" % (e.get("url") or n["evidence"]) if e.get("url") or n["evidence"] else ""))
+    if rec.get("check_why"):
         print("- **The check**: %s." % rec["check_why"])
-    alive = rec["phase"] == "running" and call(["kill", "-0", str(rec["pid"])]).returncode == 0
-    stop = rec["stop"] or ("" if rec["phase"] == "done" else "it was still working at this time" if alive else "the Mac stopped it partway")
+    alive = rec.get("phase") == "running" and call(["kill", "-0", str(rec.get("pid"))]).returncode == 0
+    stop = rec.get("stop") or ("" if rec.get("phase") == "done" else "it was still working at this time" if alive else "the Mac stopped it partway")
     if stop:
         print("- **The repairs stopped early**: %s. The rest wait for tonight." % clean(stop, 300).rstrip("."))
-    tried = [(n, e) for n, e in broken if e.get("state")]
+    tried = [(n, e) for n, e in c["broken"] if e.get("state")]
     for n, e in tried[:8]:
-        print("- **%s, still broken**: %s (%s)" % (n["repo"], e.get("why") or "its PR's checks have not finished", e.get("url") or n["evidence"]))
-    rest = len(broken) - len(tried[:8])
-    if rest:
-        print("- %d more still broken%s; the next night takes them, worst and newest first." % (rest, "" if tried[8:] else " and not tried yet"))
-    for n, _ in c["landed"]:
+        print("- **%s, still broken**: %s (%s)" % (n["repo"], clean(e.get("why"), 200) or "its PR's checks have not finished", e.get("url") or n["evidence"]))
+    more = len(c["broken"]) - len(tried[:8])
+    if more:
+        print("- %d more still broken%s; the next night takes them, worst and newest first." % (more, "" if tried[8:] else " and not tried yet"))
+    for n, e in c["landed"]:
         print("- **%s, landed**: close its note %s." % (n["repo"], n["slug"]))
     if unread:
         print("- **couldn't check** %d: %s" % (len(unread), clean("; ".join(unread), 300)))
-    if rec["skipped"]:
-        print("- Left alone: %s." % ", ".join("%d in %s" % (v, k) for k, v in sorted(rec["skipped"].items())))
-    return 2 if unread or rec["check_why"] or stop else 0
+    if rec.get("skipped"):
+        print("- Left alone: %s." % "; ".join("%d in %s" % (v, k) for k, v in sorted(rec["skipped"].items())))
+    return 2 if unread or rec.get("check_why") or stop else 0
 
 
 CONFIG = load(env("CONFIG", HERE + "/night-repair.json"), None) or sys.exit("NAMED STOP [NO_CONFIG] night-repair.json is missing")
@@ -922,12 +1419,15 @@ def main():
     r.add_argument("--check-rc", type=int)
     r.add_argument("--dry-run", action="store_true")
     sub.add_parser("morning")
+    sub.add_parser("partner-now")
     handoff = sub.add_parser("enqueue-partner")
     handoff.add_argument("path")
     args = p.parse_args()
     try:
         if args.mode == "enqueue-partner":
             return enqueue_partner(args.path)
+        if args.mode == "partner-now":
+            return run(args, partner_only=True)
         return morning() if args.mode == "morning" else run(args)
     except Stop as s:
         print("NAMED STOP [%s] %s" % (s.code, s.why))

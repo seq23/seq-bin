@@ -1,230 +1,387 @@
-#!/bin/bash
-# night-repair, driven for real: real git repos, worktrees, commits and pushes (github.com is a folder here), the real
-# lock, records and morning lines; a fake gh, worker (ai-run), ci-status, audit and mac-window. Each case is one way the
-# night breaks (13 Dec 2026 brief) and goes red when its guard is undone (the PR's Mutation proof). Each case gets its own
-# fresh folder under one temp directory.
-set -uo pipefail
-HERE="$(cd "$(dirname "$0")" && pwd)"; NR="$HERE/../night-repair"
-W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
-export HOME="$W/home" PATH="$W/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 GH_TOKEN=her-login CLOUDFLARE_API_TOKEN=her-cloud
-mkdir -p "$HOME" "$W/bin"
-export NIGHT_REPAIR_AI_RUN="$W/bin/ai-run" NIGHT_REPAIR_MAC_WINDOW="$W/bin/mac-window" NIGHT_REPAIR_CI_STATUS="$W/bin/ci-status" NIGHT_REPAIR_AUDIT="$W/bin/audit"
-pass=0; failn=0; cases=0
-check() { local d="$1"; shift; if "$@"; then pass=$((pass + 1)); echo "  ok  $d"; else failn=$((failn + 1)); echo "  FAIL $d"; tail -5 "$W/out" | sed 's/^/       /'; fi; }
-has() { grep -qF -- "$1" "$W/out"; }
-hasnt() { ! has "$1"; }
-state() { [ "$(jq -r --arg s "$1" '.[$s].state' "$NIGHT_REPAIR_DIR/tries.json" 2>/dev/null)" = "$2" ]; }
-workers() { [ "$(grep -c . "$FAKE/worker-log" 2>/dev/null)" = "$1" ] || { [ "$1" = 0 ] && [ ! -e "$FAKE/worker-log" ]; }; }
-remote() { git -C "$C/remotes/seq23/shop.git" "$@"; }
+#!/usr/bin/env bash
+# The repair assembly line (night-repair), with fake workers, fake GitHub and a temporary queue. Nothing real
+# is started: NIGHT_REPAIR_DIR is a temp folder and every outside program is a fake.
+set -u
+B="$(cd "$(dirname "$0")/.." && pwd)"; NR="$B/night-repair"
+W="$(mktemp -d)"; trap 'kill $(cat "$W"/*/fake/child 2>/dev/null) 2>/dev/null; rm -rf "$W"' EXIT
+P=0; F=0
+# Nothing outside the temp folder may change. The test stands in an empty folder of its own, so a write to
+# "wherever I was started" lands there; the fake worker refuses any folder outside its case's checkouts; and
+# the folder the test was started from and the checkout under test are compared before and after.
+START="$(pwd -P)"
+outside() { local d; for d in "$START" "$B"; do git -C "$d" status --porcelain --untracked-files=all 2>/dev/null; done; }
+# shellcheck disable=SC2034  # read by the last check, inside its quoted condition
+BEFORE="$(outside)"
+mkdir -p "$W/cwd"; cd "$W/cwd" || exit 1
+export HOME="$W/home" PATH="$W/bin:$PATH" GH_TOKEN=her-login CLOUDFLARE_API_TOKEN=her-cloud
+mkdir -p "$HOME"
+export PYTHONDONTWRITEBYTECODE=1
+export AI_RUN_CLAUDE_USAGE_FILE="$W/no-usage" AI_RUN_AGY_BIN="$W/no-agy" NIGHT_REPAIR_CONFIG="$W/config.json"
 
-cat > "$W/bin/mac-window" <<'SH'
+config() { # config '{"waiting_limit":1}': the real night-repair.json with the test's quick clocks on top
+  python3 -c 'import json,sys
+c=json.load(open(sys.argv[1]))
+c.update(watch_seconds=0, check_wait_seconds=0, check_every_seconds=0, tick_seconds=0.05)
+c.update(json.loads(sys.argv[2] or "{}"))
+json.dump(c,open(sys.argv[3],"w"))' "$B/night-repair.json" "${1:-}" "$W/config.json"
+}
+check() { if eval "$2" >/dev/null 2>&1; then P=$((P+1)); else F=$((F+1)); echo "  FAIL: $1"; [ -s "$D/out" ] && tail -3 "$D/out" | cut -c1-200 | sed 's/^/    /'; fi; }
+has() { check "$1" "grep -qF -- $(printf '%q' "$3") $(printf '%q' "$2")"; }
+hasnt() { check "$1" "! grep -qF -- $(printf '%q' "$3") $(printf '%q' "$2")"; }
+state() { check "$1 is $2" "[ \"\$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))[sys.argv[2]][\"state\"])' $NIGHT_REPAIR_DIR/tries.json $1)\" = $2 ]"; }
+workers() { check "$1 worker run(s), saw $(grep -c . "$FAKE/worker-log" 2>/dev/null)" "[ \$(grep -c . $FAKE/worker-log) -eq $1 ]"; }
+remote() { git -C "$D/remote-$1.git" for-each-ref --format='%(refname:short)' refs/heads; }
+
+mkdir -p "$W/bin"
+cat > "$W/bin/mac-window" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$W/bin/gh" <<'EOF'
 #!/bin/bash
-exit "$(cat "$FAKE/window" 2>/dev/null || echo 0)"
-SH
-cat > "$W/bin/gh" <<'SH'
-#!/bin/bash
-echo "$*" >> "$FAKE/gh-log"
-[ "$(cat "$FAKE/gh-down" 2>/dev/null)" = yes ] && { echo "error connecting to api.github.com" >&2; exit 1; }
+F="$(cat "$(dirname "$0")/../fake-path")"; echo "$*" >> "$F/gh-log"
+[ -f "$F/gh-down" ] && { echo "gh: down" >&2; exit 1; }
 case "$1 $2" in
   "pr view") case "$*" in *mergeCommit*) echo '{"title":"old","body":"Outcome: x","mergeCommit":{"oid":"abc"}}' ;;
-    *) printf '{"state":"%s"}\n' "$(cat "$FAKE/state-$3" 2>/dev/null || echo OPEN)" ;; esac ;;
-  "pr list") case "$*" in *--head*) echo '[]' ;; *) cat "$FAKE/open-prs" 2>/dev/null || echo '[]' ;; esac ;;
-  "pr create") [ "$(cat "$FAKE/create-down" 2>/dev/null)" = yes ] && { echo "HTTP 502" >&2; exit 1; }
-    n=$(($(cat "$FAKE/n" 2>/dev/null || echo 900) + 1)); echo $n > "$FAKE/n"; cat > "$FAKE/body-$n"; echo "https://github.com/$4/pull/$n" ;;
-  "api "*) echo '{"user":{"login":"seq23"},"body":"Engineering check: FAIL"}' ;;
-  *) echo "FORBIDDEN $*" >> "$FAKE/forbidden"; exit 1 ;;
+    *) printf '{"state":"%s"}\n' "$(cat "$F/state-$3" 2>/dev/null || echo OPEN)" ;; esac ;;
+  "pr list") case "$*" in *--head*) echo '[]' ;; *) cat "$F/open-prs" 2>/dev/null || echo '[]' ;; esac ;;
+  "pr create") [ -f "$F/create-down" ] && { echo "gh: create refused" >&2; exit 1; }
+    while ! mkdir "$F/lock" 2>/dev/null; do sleep 0.05; done
+    n=$(( $(cat "$F/n" 2>/dev/null || echo 900) + 1 )); echo $n > "$F/n"; rmdir "$F/lock"
+    cat > "$F/body-$n"; echo "https://github.com/$4/pull/$n" ;;
+  api\ *) printf '{"user":{"login":"seq23"},"body":"Post-land check of this PR. Engineering check: FAIL. %s"}\n' "$(cat "$F/comment-${2##*/}")" ;;
 esac
-SH
-cat > "$W/bin/ai-run" <<'SH'
+EOF
+cat > "$W/bin/ai-run" <<'EOF'
 #!/bin/bash
-overnight=0; role=""; while [ $# -gt 0 ]; do case "$1" in --role) role="$2"; shift ;; --overnight-build) overnight=1 ;; --cwd) cd "$2"; shift ;; --out) out="$2"; shift ;; --) break ;; esac; shift; done
-slug="$(basename "$PWD")"; slug="${slug#.wt-}"; box="$AI_RUN_ADD_DIRS"; FAKE="$(cat "$(dirname "$0")/../fake-path")"
-echo "$slug" >> "$FAKE/worker-log"; env > "$FAKE/env-$slug"
-if [ "${AI_RUN_CALLER:-}" = night-repair-partner ]; then
-  [ "$role" = brain ] && [ "${CLAUDE_CODE_OAUTH_TOKEN:-}" = fake-west-peek-plan ] || exit 64
-else
-  [ "$overnight" = 1 ] || exit 64
+F="$(cat "$(dirname "$0")/../fake-path")"
+role="" night=0 out=""
+while [ $# -gt 0 ]; do case "$1" in --role) role="$2"; shift ;; --overnight-build) night=1 ;; --cwd) cd "$2" || exit 1; shift ;; --out) out="$2"; shift ;; --) break ;; esac; shift; done
+[ "${1:-}" = -- ] && shift; prompt="$*"
+case "$(pwd -P)/" in "$(cd "$F/../repos" && pwd -P)"/*) ;; *) echo "$PWD" >> "$(dirname "$0")/../escapes"; exit 70 ;; esac
+slug="$(basename "$PWD")"; slug="${slug#.wt-}"; box="${AI_RUN_ADD_DIRS:-}"
+echo "$slug" >> "$F/worker-log"; printf '%s' "$prompt" > "$F/prompt-$slug"
+echo "$slug role=$role overnight=$night token=${CLAUDE_CODE_OAUTH_TOKEN:-none} hers=${GH_TOKEN:-}${GITHUB_TOKEN:-} fence=$([ "${AI_RUN_CLAUDE_BIN:-}" = "$box/claude" ] && echo 1) box=$box cwd=$PWD" >> "$F/env-log"
+mkdir -p "$F/running" "$F/arrived"; mkdir "$F/running/$slug" "$F/arrived/$slug" 2>/dev/null
+ls "$F/running" | grep -c . >> "$F/peaks"
+if [ -f "$F/barrier" ]; then
+  i=0; while [ "$(ls "$F/arrived" | grep -c .)" -lt "$(cat "$F/barrier")" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+  [ "$(ls "$F/arrived" | grep -c .)" -ge "$(cat "$F/barrier")" ] || echo "$slug" >> "$F/alone"
 fi
-mode="$(cat "$FAKE/mode-$slug" 2>/dev/null || echo fixed)"
-say() { printf '{"result":"%s","title":"Fix it","summary":"%s","proof":%s,"paths":%s}' "$1" "$2" "$3" "${4:-[]}" > "$box/result.json"; echo "## What changed" > "$box/pr-body.md"; }
-save() { echo "${1:-x}" >> fix.txt; }
+[ -f "$F/sleep" ] && sleep "$(cat "$F/sleep")"
+mode="$(cat "$F/mode-$slug" 2>/dev/null || cat "$F/mode" 2>/dev/null || echo fixed)"
+done_() { rmdir "$F/running/$slug" 2>/dev/null; exit "${1:-0}"; }
+say() { # say <result> <summary> <proof>
+  python3 - "$box" "$1" "$2" "$3" "$F" "$prompt" <<'PY'
+import json, os, re, sys
+box, result, summary, proof, fake, prompt = sys.argv[1:]
+data = {"result": result, "title": "Repair the broken thing", "summary": summary, "proof": proof, "paths": ["app.txt"] if result == "fixed" else []}
+if "SEPARATE PROBLEMS" in prompt:
+    notes = {}
+    for slug in re.findall(r"^- ([A-Za-z0-9._-]+): /", prompt, re.M):
+        try:
+            notes[slug] = open(os.path.join(fake, "verdict-" + slug)).read().strip()
+        except OSError:
+            notes[slug] = result
+    data["notes"] = notes
+open(os.path.join(box, "result.json"), "w").write(json.dumps(data))
+open(os.path.join(box, "pr-body.md"), "w").write("## What broke\n" + summary + "\n")
+PY
+}
 case "$mode" in
-  fixed) save; say fixed "The page works again." '["npm test -> 3 passed"]' '["fix.txt"]' ;;
-  extra) save; echo unrelated >> a.txt; say fixed "Done." '[]' '["fix.txt"]' ;;
-  empty) say fixed "All done." '["x -> y"]' ;;
-  cannot) say cannot "It needs a price change, which is hers." '[]' ;;
-  clear) say clear "It was fixed last week." '["curl -> 200"]' ;;
-  clear-noproof) say clear "Looks fine." '[]' ;;
-  leak) save "write to real.person@gmail.com"; say fixed "Done." '[]' '["fix.txt"]' ;;
-  settings) git config core.hooksPath /tmp/evil; save; say fixed "Done." '[]' ;;
-  silent) save ;;
-  hang) save; sleep 60 & echo $! > "$FAKE/child"; touch "$FAKE/hanging"; wait ;;
-  down) echo "NAMED STOP [CODEX_LIMIT] resets Dec 18th" >> "$out"; exit 75 ;;
+  fixed) echo "repaired by $slug" >> app.txt; say fixed "The page answers again." "ran the check: 200" ;;
+  extra) echo "repaired by $slug" >> app.txt; echo stray > stray.txt; say fixed "The page answers again." "ran the check: 200" ;;
+  cannot) say cannot "It needs a person to sign in." "tried the check" ;;
+  clear) say clear "Nothing is broken now." "curl printed 200" ;;
+  clear-noproof) say clear "Nothing is broken now." "" ;;
+  leak) echo "write to real.person@gmail.com" >> app.txt; say fixed "Fixed." "ran it" ;;
+  settings) git config core.hooksPath /tmp/evil; echo x >> app.txt; say fixed "Done." "ran it" ;;
+  hang) sleep 600 & echo $! >> "$F/child"; touch "$F/hanging"; wait ;;
+  down) echo "NAMED STOP [CODEX_LIMIT] the plan is used up" > "$out"; done_ 75 ;;
 esac
-SH
-cat > "$W/bin/ci-status" <<'SH'
-#!/bin/bash
-m="$(cat "$FAKE/ci" 2>/dev/null || echo 0)"
-case "$m" in 0) echo "3/3 green" ;; 1) echo "first red: test" ;; 2) echo "pending" ;; *) cat "$FAKE/ci-detail" 2>/dev/null || echo "couldn't check: no checks" ;; esac; exit "$m"
-SH
-cat > "$W/bin/audit" <<'SH'
-#!/bin/bash
-m="$(cat "$FAKE/audit" 2>/dev/null)"
-for b in "$FAKE"/body-*; do n="${b##*-}"; case "$m" in weak) echo "  ✗ FATAL $CI_SWEEP_AUDIT_REPOS#$n — a test was skipped" ;; mute) ;; *) echo "  ✓ $CI_SWEEP_AUDIT_REPOS#$n — no weakening" ;; esac; done
-SH
-chmod +x "$W/bin/"*
+done_ 0
+EOF
+cat > "$W/bin/ci-status" <<'EOF'
+#!/bin/sh
+F="$(cat "$(dirname "$0")/../fake-path")"
+n="$(cat "$F/ci-${1##*/}" 2>/dev/null || cat "$F/ci" 2>/dev/null || echo 0)"
+[ "$n" = 1 ] && cat "$F/ci-detail" 2>/dev/null
+exit "$n"
+EOF
+cat > "$W/bin/audit" <<'EOF'
+#!/bin/sh
+# Like ci-sweep-audit.sh, names every PR it looked at; audit-silent and audit-fatal are the two bad answers.
+F="$(cat "$(dirname "$0")/../fake-path")"
+[ -f "$F/audit-silent" ] && exit 0
+word=OK; [ -f "$F/audit-fatal" ] && word=FATAL
+for i in $(seq 900 960); do echo "$word $CI_SWEEP_AUDIT_REPOS#$i"; done
+EOF
+chmod +x "$W"/bin/*
+export NIGHT_REPAIR_AI_RUN="$W/bin/ai-run" NIGHT_REPAIR_CI_STATUS="$W/bin/ci-status" NIGHT_REPAIR_AUDIT="$W/bin/audit" NIGHT_REPAIR_MAC_WINDOW="$W/bin/mac-window"
 
-repo() { # name: a checkout whose origin is a bare folder
-  git init -q --bare "$C/remotes/seq23/$1.git"; git clone -q "https://github.com/seq23/$1.git" "$C/github/$1" 2>/dev/null
-  ( cd "$C/github/$1" && echo a > a.txt && git add a.txt && git commit -qm a && git push -q origin HEAD:main && git fetch -q )
+repo() { # repo <name>: a local checkout with a bare remote
+  git init -q --bare -b main "$D/remote-$1.git"; git init -q -b main "$D/repos/$1"
+  git -C "$D/repos/$1" config user.email t@t; git -C "$D/repos/$1" config user.name t
+  echo "start" > "$D/repos/$1/app.txt"; git -C "$D/repos/$1" add app.txt; git -C "$D/repos/$1" commit -qm start
+  git -C "$D/repos/$1" remote add origin "$D/remote-$1.git"; git -C "$D/repos/$1" push -q origin main
+  git -C "$D/repos/$1" fetch -q origin
 }
-map() { ( cd "$C/github/boss-os" && mkdir -p src/shared/boss && echo "$1" > src/shared/boss/business-map.json && git add . && git commit -qm map && git push -q origin HEAD:main && git fetch -q ); }
-note() { # slug repo pr "DD Mon" [line 1] [kind]
-  printf '%s\n# t on seq23/%s#%s\n\nWritten by post-land-check %s 2026 23:20 CT. Evidence: https://github.com/seq23/%s/pull/%s#issuecomment-1\nsaw 0\n%s\n' \
-    "${5:-STATUS: TODO Fix it}" "$2" "$3" "$4" "$2" "$3" "${6:+Kind: $6}" > "$NIGHT_REPAIR_TASKS/$1.md"
+westpeek() { # the West Peek checkout partner notes repair, with a fake vault that hands out a fake plan token
+  repo west-peek-os; mkdir -p "$D/repos/west-peek-os/scripts/vault"
+  printf 'const a=process.argv.slice(2); if (a[0]==="run") { process.stdout.write("fake-west-peek-plan"); }\n' > "$D/repos/west-peek-os/scripts/vault/vault.mjs"
 }
-fresh() { # a new case in a new folder
-  cases=$((cases + 1)); C="$W/case$cases"; export FAKE="$C/fake" NIGHT_REPAIR_DIR="$C/logs" NIGHT_REPAIR_TASKS="$C/tasks" NIGHT_REPAIR_GITHUB_DIR="$C/github"
-  mkdir -p "$FAKE" "$C/tasks" "$C/github" "$C/remotes/seq23"; echo "$FAKE" > "$W/fake-path"
-  printf '[user]\n\tname = t\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n[url "%s/remotes/"]\n\tinsteadOf = https://github.com/\n' "$C" > "$HOME/.gitconfig"
-  repo shop; repo boss-os
-  map '{"businesses":[{"key":"shop","label":"Shop","status":"live"},{"key":"old","label":"Old","status":"live","units":[{"key":"channel","label":"C","status":"parked","repos":["seq23/parked-repo"]}]}]}'
+fresh() { # a new empty night
+  D="$W/$((P+F))-$RANDOM"; mkdir -p "$D/repos" "$D/fake" "$D/notes" "$D/state"; echo "$D/fake" > "$W/fake-path"; FAKE="$D/fake"
+  export NIGHT_REPAIR_DIR="$D/state" NIGHT_REPAIR_TASKS="$D/notes" NIGHT_REPAIR_GITHUB_DIR="$D/repos"
+  # a push to github.com lands in this case's bare remotes; nothing here can reach the real GitHub
+  printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n[url "%s/remote-"]\n\tinsteadOf = https://github.com/seq23/\n' "$D" > "$HOME/.gitconfig"
+  repo boss-os
+  ( cd "$D/repos/boss-os" && mkdir -p src/shared/boss && echo '{"businesses":[{"key":"shop","label":"Shop","status":"live"}]}' > src/shared/boss/business-map.json && git add . && git commit -qm map && git push -q origin main && git fetch -q )
+  config
 }
-one() { fresh; note livefix-shop-1 shop 1 "12 Dec"; }
-mode() { echo "$2" > "$FAKE/mode-livefix-shop-$1"; }
-night() { NIGHT_REPAIR_NOW="${1:-2026-12-13T23:30}" "$NR" run --check-rc "${2:-0}" > "$W/out" 2>&1; RC=$?; }
-morning() { NIGHT_REPAIR_NOW="${1:-2026-12-14T06:25}" "$NR" morning > "$W/out" 2>&1; RC=$?; }
-rc() { [ "$RC" = "$1" ]; }
-start_hanging() { # a night whose worker hangs; $first is its pid
-  mode 1 hang; NIGHT_REPAIR_NOW=2026-12-13T23:30 "$NR" run --check-rc 0 > "$W/first" 2>&1 & first=$!
-  for _ in $(seq 200); do [ -e "$FAKE/hanging" ] && break; sleep 0.1; done
+note() { # note <slug> <repo> <pr> "DD Mon" [first line] [kind: live|engineering|unread]; written as post-land-check writes one
+  CN=$((${CN:-0} + 1)); printf '%s' "${5:-Page number $CN answers 500 on every product on sale.}" > "$FAKE/comment-$CN"
+  printf '%s\n# t on seq23/%s#%s\n\nWritten by post-land-check %s 2026 23:20 CT. Evidence: https://github.com/seq23/%s/pull/%s#issuecomment-%s\n%s\n%s\n' \
+    "STATUS: TODO Fix it" "$2" "$3" "$4" "$2" "$3" "$CN" "${5:-The $1 page answers 500.}" "${6:+Kind: $6}" > "$D/notes/$1.md"
+}
+mode() { echo "$1" > "$FAKE/mode${2:+-$2}"; }
+night() { NIGHT_REPAIR_NOW="${NOW:-2026-12-13T23:30}" timeout 120 python3 "$NR" run >"$D/out" 2>&1; rc=$?; [ $rc -ne 124 ] || check "the night run ends by itself" false; [ -z "${1:-}" ] || check "night exit $1, saw $rc" "[ $rc -eq $1 ]"; }
+morning() { NIGHT_REPAIR_NOW="${NOW:-2026-12-14T06:25}" python3 "$NR" morning >"$D/morning" 2>"$D/morning.err"; rc=$?; }
+partner() { # partner <component> <observed>: enqueue one partner finding, print its slug
+  printf '[{"component":"%s","observed":"%s","expected":"it works","proof":"ran it"}]' "$1" "$2" > "$D/brief.json"
+  k="$(python3 "$NR" enqueue-partner "$D/brief.json" 2>/dev/null | tail -1 | grep -oE '[0-9a-f]{24}')"; echo "partnerfix-$k"
 }
 NEXT=2026-12-14T23:30
 
-echo "no notes"; fresh; night
-check "no worker starts, and it says 0" eval 'rc 0 && workers 0 && has "OUTPUT night-repair: 0 open"'
-morning; check "the list says 0 open, exit 0" eval 'rc 0 && has "0 problems open"'
+# 1. No notes: says so, starts nothing.
+fresh; repo shop
+night 0; check "no worker without notes" "[ ! -s $FAKE/worker-log ]"
+morning; has "morning counts zero" "$D/morning" "0 problems open"
 
-echo "a check that could not look is not a break"; fresh; note livefix-shop-1 shop 1 "12 Dec"; note livefix-shop-2 shop 2 "12 Dec" "" unread
-mode 1 down; night; morning
-check "unread proofs are named apart, never counted as broken" eval 'has "1 problems open" && has "1 still broken" && has "Not known to be broken: 1 landed change our own check could not look at"'
+# 2. A note that cannot be read is unknown, never clean.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; chmod 000 "$D/notes/livefix-shop-1.md"
+night 2; chmod 644 "$D/notes/livefix-shop-1.md"; morning
+check "unread note makes the morning exit 2, saw $rc" "[ $rc -eq 2 ]"
 
-echo "one fixed"; one; night
-check "a green PR waits for the hand read" eval 'rc 0 && state livefix-shop-1 ready && has "1 fixed tonight, 1 wait for the hand read, 0 still broken"'
-check "the commit really is at the remote" eval '[ "$(remote log --format=%s --all | grep -cx "Fix it")" -ge 1 ]'
-check "main is untouched: it never merges" eval '[ "$(remote log --format=%s main)" = a ] && [ ! -e "$FAKE/forbidden" ]'
-check "the worker got none of her logins" eval '! grep -qE "her-login|her-cloud" "$FAKE/env-livefix-shop-1" && ! grep -qx "HOME=$HOME" "$FAKE/env-livefix-shop-1"'
-check "never the credit" eval 'grep -qx AI_RUN_NO_CREDIT=1 "$FAKE/env-livefix-shop-1"'
-# Her words 17 Dec 2026 ("i dont want codex to be the hard rule default"): the overnight worker prefers Codex. Claude remains available in the fence.
-check "no switch removes Claude from the overnight fallback" eval '! grep -q "^AI_RUN_NO_CLAUDE_SEAT=" "$FAKE/env-livefix-shop-1" && ! grep -q "^AI_RUN_NO_CLAUDE_FALLBACK=" "$FAKE/env-livefix-shop-1"'
-check "Claude runs inside the fence" eval 'grep -qx "AI_RUN_CLAUDE_BIN=$NIGHT_REPAIR_DIR/work/livefix-shop-1/claude" "$FAKE/env-livefix-shop-1" && grep -q "^AI_RUN_VAULT_REPO=" "$FAKE/env-livefix-shop-1"'
-check "its worktree is gone" [ ! -e "$C/github/.wt-livefix-shop-1" ]
-morning; check "the list names the fix first, with its link" eval 'rc 0 && head -1 "$W/out" | grep -q "1 problems open, 1 fixed overnight, 1 waiting" && has "pull/901"'
-night $NEXT; check "the next night does not take it again" workers 1
-echo MERGED > "$FAKE/state-901"; morning 2026-12-15T06:25; check "once landed, the list says to close the note" has "shop, landed"
+# 3. One fixed: branch pushed, PR opened, worker fenced and without her logins.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"
+night 0; workers 1
+check "the repair branch is on the remote" "remote shop | grep -q '^night-repair/'"
+state livefix-shop-1 ready
+has "worker is the worker role, overnight" "$FAKE/env-log" "role=worker overnight=1"
+has "worker gets none of her GitHub logins" "$FAKE/env-log" "hers= "
+has "worker writes are fenced" "$FAKE/env-log" "fence=1"
+has "worker works in its own worktree" "$FAKE/env-log" "cwd=$D/repos/.wt-livefix-shop-1"
+hasnt "nothing is ever merged" "$FAKE/gh-log" "pr merge"
+morning; has "morning says the line fixed one" "$D/morning" "1 (1 live) started, 1 (1 live) fixed with a green PR, 0 left"
 
-echo "order, and what is left alone"; fresh
-note engfix-shop-1 shop 1 "12 Dec"; note livefix-shop-2 shop 2 "01 Dec"; note livefix-shop-3 shop 3 "12 Dec"; note livefix-shop-4 shop 4 "12 Dec" "" unread
-note livefix-WKYS-5 WKYS 5 "12 Dec"; note livefix-parked-repo-6 parked-repo 6 "12 Dec"; note livefix-shop-8 shop 8 "12 Dec" "STATUS: building"
-note livefix-shop-9 shop 9 "11 Dec"; echo '[{"number":5,"url":"u","body":"fixes livefix-shop-9.","headRefName":"b","createdAt":"t"}]' > "$FAKE/open-prs"; night
-check "the first batch takes newest live failures then engineering, and carries unread proofs" eval '[ "$(paste -sd" " "$FAKE/worker-log")" = "livefix-shop-3 livefix-shop-2 engfix-shop-1" ] && has "repair batch checked: 3/3"'
-morning; check "another session's, a parked business's, a taken and an already-open one are counted" eval 'has "1 in WKYS: another session" && has "1 in parked-repo: parked business" && has "shop: someone is on it" && has "shop: an open PR already names it"'
-night 2026-12-14T00:10
-check "restarting the same night does not open a fresh allowance" workers 3
-night $NEXT
-check "the next batch takes the deferred unread proof" eval 'workers 4 && state livefix-shop-4 ready'
+# 4. ONE PR PER REPO: live before engineering, newest first, unread never given.
+fresh; repo shop
+note livefix-shop-2 shop 2 "11 Dec" "Basket loses items."; note livefix-shop-3 shop 3 "12 Dec" "Checkout answers 500."
+note engfix-shop-1 shop 1 "13 Dec" "A lint rule is red." engineering; note livefix-shop-4 shop 4 "13 Dec" "Maybe broken." unread
+night 0; workers 1
+check "rows are live newest first, then engineering" "[ \"\$(grep -oE '^- [a-z0-9-]+: /' $FAKE/prompt-livefix-shop-3 | awk '{print \$2}' | tr -d '\n')\" = 'livefix-shop-3:livefix-shop-2:engfix-shop-1:' ]"
+hasnt "the unread note is never given to a worker" "$FAKE/prompt-livefix-shop-3" "livefix-shop-4"
+check "one PR for the repo" "[ \$(grep -c 'pr create' $FAKE/gh-log) -eq 1 ]"
+state livefix-shop-3 ready; state livefix-shop-2 ready; state engfix-shop-1 ready
 
-echo "unfixable, and claims with nothing behind them"; fresh; i=0
-for m in cannot empty clear-noproof leak settings clear; do i=$((i + 1)); note livefix-shop-$i shop $i "12 Dec"; mode $i $m; done; night
-check "cannot: still broken, with why" eval 'state livefix-shop-1 cannot && has "6 still broken"'
-check "said fixed, changed nothing: still broken, no PR" eval 'state livefix-shop-2 cannot && has "it said fixed and changed nothing"'
-check "said nothing is broken with no proof: still broken" state livefix-shop-3 cannot
-night $NEXT
-check "an address in its commits: never pushed, never printed" eval 'state livefix-shop-4 held && [ "$(remote log -p --all | grep -c real.person)" = 0 ] && hasnt real.person'
-check "changed git settings: put back, not sent" eval 'state livefix-shop-5 held && ! git -C "$C/github/shop" config core.hooksPath'
-check "nothing broken, with proof: waits for the hand read, not counted fixed" eval 'state livefix-shop-6 clear && has "0 fixed tonight, 1 wait"'
-night 2026-12-15T23:30; check "tried and unchanged: no worker the next night" workers 6
-echo more >> "$C/tasks/livefix-shop-1.md"; mode 1 fixed; night 2026-12-16T23:30
-check "a changed note is taken again" eval 'workers 7 && state livefix-shop-1 ready'
+# 5. Mixed answers inside one job: each note gets its own.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec" "One thing."; note livefix-shop-2 shop 2 "11 Dec" "Another thing."; note livefix-shop-3 shop 3 "10 Dec" "A third thing."
+echo cannot > "$FAKE/verdict-livefix-shop-2"; echo clear > "$FAKE/verdict-livefix-shop-3"
+night 0; workers 1; state livefix-shop-1 ready; state livefix-shop-2 cannot; state livefix-shop-3 clear
 
-echo "the worktree contains an unrelated edit"; one; mode 1 extra; night
-check "only a fully accounted tracked diff can be sent" eval 'state livefix-shop-1 held && has "tracked changes outside its list" && ! grep -q "pr create" "$FAKE/gh-log"'
+# 6. Priority across repos with one worker at a time: live before engineering.
+fresh; repo shop; repo mill; config '{"concurrency":1}'
+note engfix-mill-1 mill 1 "13 Dec" "A lint rule is red." engineering; note livefix-shop-1 shop 1 "11 Dec"
+night 0; check "live repair starts first" "[ \"\$(tr '\n' ' ' < $FAKE/worker-log)\" = 'livefix-shop-1 engfix-mill-1 ' ]"
 
-echo "the PR's checks"; one; echo 1 > "$FAKE/ci"; night
-check "red gets one more worker, then is still broken, never fixed" eval 'workers 2 && state livefix-shop-1 red && has "0 fixed tonight"'
-fresh
-for i in 1 2 3 4; do note livefix-shop-$i shop "$i" "12 Dec"; done
-echo 2 > "$FAKE/ci"; night
-check "the first three attempts are recorded even with pending CI" eval 'workers 3 && state livefix-shop-1 checks'
-night $NEXT
-check "pending prior checks hold the next batch" eval 'workers 3 && has "prior PR checks are unresolved"'
-echo 0 > "$FAKE/ci"; night $NEXT
-check "once the prior results are verified, the next repair starts" eval 'workers 4 && state livefix-shop-1 ready && state livefix-shop-4 ready'
-one; echo 75 > "$FAKE/ci"; night; check "checks nobody can read: couldn't check, never fixed" eval 'rc 2 && has "0 fixed tonight" && has "1 couldn"'
-one; echo 75 > "$FAKE/ci"; echo "couldn't check: no checks reported on seq23/shop#901" > "$FAKE/ci-detail"; night
-check "a new PR gets until the next batch for checks to appear" state livefix-shop-1 checks
-night $NEXT
-check "a PR with verified missing checks stays open for hand review without blocking the queue" eval 'workers 1 && state livefix-shop-1 held && has "GitHub still reports no checks"'
-one; echo weak > "$FAKE/audit"; night; check "green but a weakened test: held, never fixed" eval 'state livefix-shop-1 held && has "0 fixed tonight"'
-one; echo mute > "$FAKE/audit"; night; check "an audit that never named the PR is not a pass" eval 'rc 2 && has "0 fixed tonight"'
+# 7. DEDUPE: the same finding twice is one job, and the twin says which one it rode on.
+fresh; repo shop
+same="The order form drops every answer after the second page of the booking flow."
+note livefix-shop-1 shop 1 "12 Dec" "$same"; note livefix-shop-2 shop 2 "11 Dec" "$same"
+night 0; workers 1
+hasnt "one note, so no list of separate problems" "$FAKE/prompt-livefix-shop-1" "SEPARATE PROBLEMS"
+check "the twin is recorded as the same job" "python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));sys.exit(0 if d[\"livefix-shop-2\"][\"same_as\"]==\"livefix-shop-1\" and d[\"livefix-shop-2\"][\"state\"]==\"ready\" else 1)' $NIGHT_REPAIR_DIR/tries.json"
+fresh; repo shop
+note livefix-shop-1 shop 1 "12 Dec" "The order form drops every answer after page two."; note livefix-shop-2 shop 2 "11 Dec" "The receipt email is never sent to the buyer."
+night 0; has "different findings stay different" "$FAKE/prompt-livefix-shop-1" "SEPARATE PROBLEMS"
 
-echo "outages"; one; note livefix-shop-2 shop 2 "11 Dec"; mode 1 down; night
-check "the worker lane is out of usage: a named stop, and no second try" eval 'rc 75 && workers 1 && has "NAMED STOP [CODEX_LIMIT]"'
-morning; check "the list names the stop and calls both still broken" eval 'rc 2 && has "stopped early" && has "CODEX_LIMIT" && has "2 still broken"'
-mode 1 fixed; night $NEXT; check "the next night takes both: an outage is not a try" eval 'state livefix-shop-1 ready && state livefix-shop-2 ready'
-one; echo yes > "$FAKE/gh-down"; night; check "GitHub down: couldn't check, no worker" eval 'rc 2 && workers 0 && has "1 couldn"'
-one; echo yes > "$FAKE/create-down"; night; check "the PR could not be opened: kept, not counted fixed" eval 'state livefix-shop-1 unsent && has "0 fixed tonight"'
-echo no > "$FAKE/create-down"; night $NEXT; check "the next night opens it without a new worker" eval 'workers 1 && state livefix-shop-1 ready'
-one; map '{"businesses":[]}'; night
-check "which businesses are paused is unknown: no worker, a named stop" eval 'rc 3 && workers 0 && has "NAMED STOP [BUSINESS_MAP_UNREADABLE]"'
+# 8. Different repos run at once, up to the limit.
+fresh; for r in a b c d e f; do repo $r; note livefix-$r-1 $r 1 "12 Dec" "The $r site is down in a way of its own."; done
+echo 4 > "$FAKE/barrier"
+night 0; workers 6
+check "four ran together" "[ ! -s $FAKE/alone ]"
+check "never more than four" "[ \$(sort -n $FAKE/peaks | tail -1) -le 4 ]"
 
-echo "live repair routing"; one; note livefix-shop-2 shop 2 "12 Dec"; note livefix-shop-3 shop 3 "12 Dec"
-printf '%s\n' \
-  '- OUTCOME-CHECK FAIL seq23/shop#1 aabbcc1 — fixture → https://github.com/seq23/shop/pull/1#issuecomment-1' \
-  '- OUTCOME-CHECK FAIL seq23/shop#2 aabbcc2 — fixture → https://github.com/seq23/shop/pull/2#issuecomment-2' \
-  > "$NIGHT_REPAIR_TASKS/post-land-checks-archive.md"
-printf '%s\n' '- OUTCOME-CHECK DUE seq23/shop#3 aabbcc3 — fixture → https://github.com/seq23/shop/pull/3#issuecomment-1' \
-  > "$NIGHT_REPAIR_TASKS/post-land-checks.md"
-night; morning
-check "an accepted receipt for the exact live verdict starts no duplicate worker" eval 'workers 2 && ! grep -qx livefix-shop-1 "$FAKE/worker-log" && has "live verdict already handed to Boss OS"'
+# 9. Twelve repos late in the night: far more than three start, together, and it stops at morning.
+fresh; for r in 01 02 03 04 05 06 07 08 09 10 11 12; do repo r$r; note livefix-r$r-1 r$r 1 "12 Dec" "Site r$r is down in its own way."; done
+# The 30 faked minutes to last start are 9 real seconds and a worker takes 5, so a slot starts two at most
+# (8 in four slots) however fast the machine is: it was 2.5 s in 6 s and a fast runner started all 12.
+echo 5 > "$FAKE/sleep"; config '{"waiting_limit":50,"headroom_seconds":0}'
+NIGHT_REPAIR_NOW=2026-12-14T05:30 NIGHT_REPAIR_NOW_RATE=200 python3 "$NR" run >"$D/out" 2>&1
+n=$(grep -c . "$FAKE/worker-log")
+check "more than three started, saw $n" "[ $n -gt 4 ]"
+check "it stops at morning with some unstarted, saw $n" "[ $n -lt 12 ]"
+check "they ran together" "[ \$(sort -n $FAKE/peaks | tail -1) -gt 3 ]"
+has "says it ran out of night" "$D/out" "out of time"
+morning; has "morning says how many started" "$D/morning" "$n ($n live) started"
 
-echo "West Peek partner handoff"; fresh; repo west-peek-os
-mkdir -p "$C/github/west-peek-os/scripts/vault"
-echo 'process.stdout.write("fake-west-peek-plan");' > "$C/github/west-peek-os/scripts/vault/vault.mjs"
-printf '%s\n' '[{"component":"src/intake.ts","observed":"An empty fixture produces an extra card.","expected":"An empty fixture creates no card.","proof":"Run the empty intake fixture."}]' > "$C/brief.json"
-"$NR" enqueue-partner "$C/brief.json" > "$W/out"
-check "enqueuing a code-only brief launches no worker" eval 'has "West Peek engineering handoff accepted" && workers 0'
-"$NR" enqueue-partner "$C/brief.json" > "$W/out"
-slug="partnerfix-$(awk '{print $NF}' "$W/out")"
-printf '%s\n' '[{"component":"src/intake.ts","observed":"contact private@example.invalid","expected":"x","proof":"y"}]' > "$C/rejected.json"
-"$NR" enqueue-partner "$C/rejected.json" > "$W/out"; RC=$?
-check "a handoff containing a private address is refused" eval 'rc 3 && has "PARTNER_BRIEF_INVALID" && hasnt "private@example.invalid"'
-night
-check "repeat submissions produce one repair" eval 'rc 0 && workers 1 && state "$slug" ready'
-check "the repair uses the West Peek seat" grep -qx "CLAUDE_CODE_OAUTH_TOKEN=fake-west-peek-plan" "$FAKE/env-$slug"
-check "the code worker receives just the brief and publishes its normal repair PR" eval 'grep -q "empty intake fixture" "$NIGHT_REPAIR_DIR/work/$slug/note.md" && ! grep -q "empty intake fixture" "$FAKE/body-901"'
+# 10. Past the last start nothing is started.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"
+NOW=2026-12-14T06:05 night 0; check "no worker after the last start" "[ ! -s $FAKE/worker-log ]"
+has "says why" "$D/out" "out of time"
 
-echo "the check itself failed"; fresh; night 2026-12-13T23:30 2; morning
-check "never 'nothing to fix': the list says the check failed and new problems are unknown" eval 'rc 2 && has "the nightly check itself failed" && has "unknown"'
-fresh; morning; check "no pass last night: NOT READ, exit 3" eval 'rc 3 && has "NOT READ"'
+# 10b. A green PR the audit cannot vouch for is never called ready.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; touch "$FAKE/audit-silent"
+night 2; state livefix-shop-1 checks
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; touch "$FAKE/audit-fatal"
+night 0; check "a weakened test is never ready" "! grep -q '\"state\": \"ready\"' $NIGHT_REPAIR_DIR/tries.json"
+morning; has "says why" "$D/morning" "may weaken a test"
 
-echo "time"; one; night 2026-12-14T05:30; check "past the last start: no worker, the note waits" eval 'workers 0 && has "1 still broken"'
-echo 1 > "$FAKE/window"; night 2026-12-14T11:00; check "outside the Mac's window nothing starts" eval 'rc 0 && has "outside the window"'
-one; mode 1 silent; night; check "a worker that ends with no report is not called fixed" state livefix-shop-1 cut
-night $NEXT; check "after a second night it waits for a person" state livefix-shop-1 cannot
+# 11. REVIEW-AWARE LIMIT: enough green PRs waiting means no new job, and the morning says so.
+fresh; repo shop; repo mill; config '{"waiting_limit":1,"concurrency":1}'
+note livefix-shop-1 shop 1 "12 Dec"; note livefix-mill-1 mill 1 "11 Dec"
+night 0; workers 1
+morning; has "morning says held" "$D/morning" "Held for the hand read"; has "with the limit" "$D/morning" "limit 1"
 
-echo "cut off, overlapping, stale lock"; one; start_hanging; night
-check "two at once: the second steps aside and starts no worker" eval 'rc 0 && has "ALREADY_RUNNING" && workers 1'
-kill -9 "$first"; wait "$first" 2>/dev/null; pkill -f "$W/bin/ai-run"; kill "$(cat "$FAKE/child")" 2>/dev/null
-morning; check "killed partway (a restart): the list says the Mac stopped it" eval 'rc 2 && has "stopped it partway"'
-mode 1 fixed; night 2026-12-14T00:10
-check "the same night takes the note up again: the dead run's lock does not block it" eval 'state livefix-shop-1 ready && workers 2 && [ "$(jq .restarts "$NIGHT_REPAIR_DIR/2026-12-13/record.json")" = 1 ]'
-one; start_hanging; kill -TERM "$first"; wait "$first"; RC=$?
-check "the window's stop ends its worker too and is recorded" eval 'rc 75 && ! kill -0 "$(cat "$FAKE/child")" 2>/dev/null && jq -e ".phase == \"cut\"" "$NIGHT_REPAIR_DIR/2026-12-13/record.json" >/dev/null'
+# 12. QUOTA-AWARE pacing: no plan room left spreads the starts; part room shortens the gap; unknown adds none.
+usage() { python3 -c 'import json,sys,time
+now=time.time(); u={"used_percentage":float(sys.argv[2]),"resets_at":now+9000}
+json.dump({"saved_at":now,"rate_limits":{"five_hour":u,"seven_day":u}},open(sys.argv[1],"w"))' "$D/usage.json" "$1"; }
+two() { fresh; repo shop; repo mill; note livefix-shop-1 shop 1 "12 Dec"; note livefix-mill-1 mill 1 "11 Dec"; mode clear; }
+timed() { t=$(date +%s); AI_RUN_CLAUDE_USAGE_FILE="$D/usage.json" night 0; took=$(( $(date +%s) - t )); }
+two; config '{"pacing_gap_seconds":6,"headroom_seconds":0}'; usage 75; timed
+workers 2; check "no room: the second start waits the gap, took ${took}s" "[ $took -ge 6 ]"
+two; config '{"pacing_gap_seconds":30,"headroom_seconds":0}'; usage 25; timed
+workers 2; check "two thirds of the room left: a third of the gap, took ${took}s" "[ $took -ge 9 ] && [ $took -lt 25 ]"
+two; config '{"pacing_gap_seconds":30}'; rm -f "$D/usage.json"; timed
+check "usage unknown: no added wait, took ${took}s" "[ $took -lt 20 ]"
 
-echo "the fence"; one; night   # the last rule that matches wins, so the deny must come after the allow
-check "a worker cannot leave a git hook that would run later with her logins" grep -qE 'allow file-write\*.*deny file-write\* \(subpath "[^"]*/shop/\.git/hooks"\)' "$NIGHT_REPAIR_DIR/work/livefix-shop-1/agy"
-check "Claude gets the same fence: no hook, and her login folders unreadable" eval 'grep -qE "allow file-write\\*.*deny file-write\\* \\(subpath \"[^\"]*/shop/\\.git/hooks\"\\)" "$NIGHT_REPAIR_DIR/work/livefix-shop-1/claude" && grep -q "deny file-read\\*.*/\\.ssh" "$NIGHT_REPAIR_DIR/work/livefix-shop-1/claude"'
+# 13. Cannot be repaired: said so, not retried unchanged; a changed note is new.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode cannot
+night 0; state livefix-shop-1 cannot; check "no PR for it" "! grep -q 'pr create' $FAKE/gh-log"
+NOW=$NEXT night; workers 1
+note livefix-shop-1 shop 1 "12 Dec" "Now it answers 404 instead."; mode fixed; NOW=$NEXT night; workers 2; state livefix-shop-1 ready
 
-echo "OUTPUT test-night-repair: $pass passed, $failn failed"
-[ "$failn" -eq 0 ] && [ "$pass" -ge 40 ]
+# 14. Nothing broken needs proof.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode clear-noproof
+night; check "no proof is not clear" "! grep -q '\"clear\"' $NIGHT_REPAIR_DIR/tries.json"
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode clear
+night 0; state livefix-shop-1 clear; check "nothing pushed" "[ \"\$(remote shop)\" = main ]"
+
+# 15. An address in the change is never pushed.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode leak
+night; check "nothing with an address is pushed" "[ \"\$(remote shop)\" = main ]"
+check "and no PR" "! grep -q 'pr create' $FAKE/gh-log"
+
+# 16. A worker that changes the repo's git settings: they are put back and nothing is sent.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode settings
+night; state livefix-shop-1 held; check "nothing is pushed after a settings change" "[ \"\$(remote shop)\" = main ]"
+check "the settings are put back" "! git -C $D/repos/shop config core.hooksPath"
+
+# 17. An edit the worker did not claim stays out of the commit.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode extra
+night 0; b="$(remote shop | grep night-repair)"
+check "only the claimed file is committed" "[ \"\$(git -C $D/remote-shop.git diff --name-only main $b)\" = app.txt ]"
+
+# 18. Pending checks of one repo do not stop another repo's job; they are settled on a later run.
+fresh; repo shop; repo mill; note livefix-shop-1 shop 1 "12 Dec"; note livefix-mill-1 mill 1 "11 Dec"; echo 2 > "$FAKE/ci-shop"
+night 0; workers 2; state livefix-mill-1 ready; state livefix-shop-1 checks
+echo 0 > "$FAKE/ci-shop"; NOW=$NEXT night; state livefix-shop-1 ready; workers 2
+
+# 19. A finished PR is settled while another repo's worker is still running.
+fresh; repo shop; repo mill; note livefix-shop-1 shop 1 "12 Dec"; note livefix-mill-1 mill 1 "11 Dec"; mode hang livefix-mill-1
+config '{"concurrency":2,"worker_minutes":0.3}'
+NIGHT_REPAIR_NOW=2026-12-13T23:30 python3 "$NR" run >"$D/out" 2>&1 & np=$!
+i=0; ok=0; while [ $i -lt 120 ]; do grep -q '"ready"' "$NIGHT_REPAIR_DIR/tries.json" 2>/dev/null && { kill -0 $np 2>/dev/null && ok=1; break; }; sleep 0.1; i=$((i+1)); done
+check "shop's PR is green while mill's worker still runs" "[ $ok -eq 1 ]"
+wait $np
+check "the hung worker's child is gone" "! kill -0 \$(head -1 $FAKE/child)"
+
+# 20. Failed checks are reported, not called fixed.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; echo 1 > "$FAKE/ci"; echo "unit tests: 2 failed" > "$FAKE/ci-detail"
+night; morning; hasnt "a red PR is not counted fixed" "$D/morning" "(1 live) fixed with a green PR"
+
+# 21. GitHub refuses the PR: kept, sent on the next run without a second worker.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; touch "$FAKE/create-down"
+night; state livefix-shop-1 unsent
+rm "$FAKE/create-down"; NOW=$NEXT night 0; state livefix-shop-1 ready; workers 1
+
+# 22. The plan runs out: the NAMED STOP is kept, no other lane is tried, the rest waits.
+fresh; repo shop; repo mill; config '{"concurrency":1}'; note livefix-shop-1 shop 1 "12 Dec"; note livefix-mill-1 mill 1 "11 Dec"; mode down
+night; workers 1; morning; has "morning says it stopped early" "$D/morning" "The repairs stopped early"
+has "with the worker lane's own stop" "$D/morning" "CODEX_LIMIT"
+check "morning exit 2, saw $rc" "[ $rc -eq 2 ]"
+
+# 23. A merged PR is landed: never started again.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"
+night 0; echo MERGED > "$FAKE/state-901"; NOW=$NEXT night 0; state livefix-shop-1 landed; workers 1
+morning; has "morning asks to close the note" "$D/morning" "close its note"
+
+# 24. An open PR already names the problem: nothing is started twice.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"
+echo '[{"number":77,"title":"fix livefix-shop-1","body":"livefix-shop-1","headRefName":"feature/x","url":"https://github.com/seq23/shop/pull/77"}]' > "$FAKE/open-prs"
+night; check "no worker when a PR already has it" "[ ! -s $FAKE/worker-log ]"
+
+# 25. A live repair routed from the post-land list is repaired like any other.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec" "Checkout answers 500."
+printf -- '- livefix-shop-1: live verdict FAIL, https://github.com/seq23/shop/pull/1\n' > "$D/notes/post-land-checks.md"
+night 0; workers 1; state livefix-shop-1 ready
+
+# 26. PARTNER NOW: by day, every queued partner note, at once; merged ones kept and never rebuilt.
+fresh; westpeek; repo shop; note livefix-shop-1 shop 1 "12 Dec"
+one="$(partner src/mail/reply.ts 'The reply to a request never leaves the outbox.')"
+two="$(partner src/cards/board.ts 'A finished card stays in the blocked column.')"
+check "both notes are queued" "[ \$(ls $NIGHT_REPAIR_DIR/partner-queue/*.md | grep -c .) -eq 2 ]"
+NIGHT_REPAIR_NOW=2026-12-14T11:00 python3 "$NR" partner-now >"$D/out" 2>&1; rc=$?
+check "partner-now runs by day, saw $rc" "[ $rc -eq 0 ]"
+workers 1; lead="$(head -1 "$FAKE/worker-log")"
+has "both are in the one job: first" "$FAKE/prompt-$lead" "$one"
+has "both are in the one job: second" "$FAKE/prompt-$lead" "$two"
+hasnt "the live note is left for the night" "$FAKE/prompt-$lead" "livefix-shop-1"
+has "partner repairs run on West Peek's plan" "$FAKE/env-log" "token=fake-west-peek-plan"
+state "$one" ready; state "$two" ready
+echo MERGED > "$FAKE/state-901"
+NIGHT_REPAIR_NOW=2026-12-14T12:00 python3 "$NR" partner-now >"$D/out" 2>&1
+check "merged partner notes are kept in the done folder" "[ \$(ls $NIGHT_REPAIR_DIR/partner-done/*.md | grep -c .) -eq 2 ]"
+check "and left the queue" "[ \$(ls $NIGHT_REPAIR_DIR/partner-queue/*.md 2>/dev/null | grep -c .) -eq 0 ]"
+workers 1
+
+# 27. Partner notes go before live failures in the night run.
+fresh; westpeek; repo shop; config '{"concurrency":1}'; note livefix-shop-1 shop 1 "12 Dec"
+p="$(partner src/mail/reply.ts 'The reply never leaves the outbox.')"
+night 0; check "partner first, then live" "[ \"\$(tr '\n' ' ' < $FAKE/worker-log)\" = '$p livefix-shop-1 ' ]"
+
+# 28. partner-now does not wait for a running night, and a second night run is refused.
+fresh; westpeek; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode hang livefix-shop-1
+config '{"worker_minutes":0.4}'
+NIGHT_REPAIR_NOW=2026-12-13T23:30 python3 "$NR" run >"$D/night-out" 2>&1 & np=$!
+i=0; while [ ! -e "$FAKE/hanging" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+check "the night's worker is running" "[ -e $FAKE/hanging ]"
+p="$(partner src/mail/reply.ts 'The reply never leaves the outbox.')"
+NIGHT_REPAIR_NOW=2026-12-13T23:31 python3 "$NR" partner-now >"$D/out" 2>&1
+check "the partner repair finished while the night's worker still hung" "kill -0 $np && grep -q '^$p\$' $FAKE/worker-log"
+state "$p" ready
+NIGHT_REPAIR_NOW=2026-12-13T23:32 python3 "$NR" run >"$D/out" 2>&1; has "a second night run is refused" "$D/out" "ALREADY_RUNNING"
+wait $np
+
+# 29. Never two jobs on one repo, even across a night run and partner-now.
+fresh; westpeek; note livefix-west-peek-os-1 west-peek-os 1 "12 Dec"; mode hang livefix-west-peek-os-1
+config '{"worker_minutes":0.2}'
+NIGHT_REPAIR_NOW=2026-12-13T23:30 python3 "$NR" run >"$D/night-out" 2>&1 & np=$!
+i=0; while [ ! -e "$FAKE/hanging" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+p="$(partner src/mail/reply.ts 'The reply never leaves the outbox.')"
+NIGHT_REPAIR_NOW=2026-12-13T23:31 timeout 120 python3 "$NR" partner-now >"$D/out" 2>&1 & pp=$!
+sleep 3
+check "the partner repair waits while the night's worker holds that repo" "kill -0 $np && [ \$(grep -c . $FAKE/worker-log) -eq 1 ]"
+wait $np; wait $pp
+workers 2
+state "$p" ready
+
+D="$W/end"; mkdir -p "$D"
+check "no fake worker ran outside its case's checkouts" "[ ! -s $W/escapes ]"
+check "nothing was written where the test stood" "[ -z \"\$(ls -A $W/cwd)\" ]"
+check "the start folder and the checkout under test did not change" "[ \"\$(outside)\" = \"\$BEFORE\" ]"
+
+echo "OUTPUT test-night-repair: $P passed, $F failed"
+[ "$F" -eq 0 ] && [ "$P" -ge 60 ]

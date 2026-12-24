@@ -404,6 +404,9 @@ jobs:
       - name: night-repair fixes the nightly check's notes to a green PR, never merges, and never calls a claim fixed
         run: ./tests/test-night-repair.sh
 
+      - name: A partner repair batch keeps its good rows when one is bad or long
+        run: ./tests/test-night-repair-partner-batch.sh
+
       - name: whats-broken lists what waits for the hand read, hands red PRs to the workers, starts no land (the real land-after in the loop), and its list never says green unread
         run: ./tests/test-whats-broken.sh && ./tests/test-run-cause.sh
 
@@ -448,6 +451,9 @@ jobs:
 
       - name: Partner tail gets its full 2 h and retries a capped email once
         run: ./tests/test-scooter-watch-cap.sh
+
+      - name: A partner tail that could not fix something emails red
+        run: ./tests/test-scooter-watch-red.sh
 
 
   # 22 Nov 2026 (her ask: land faster, same quality): the lane is parallel jobs, so the merge gate

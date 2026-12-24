@@ -441,6 +441,11 @@ RECORD, for every event (fixed or not):
      Sequoia as-is. First line: the partner's subject(s). Then: what was asked, what the OS did
      (employee, card ids, final state), friction resolved and repairs still open,
      and one line "FRICTION_FIXED: <n>" counting only verified fixes. No markdown tables.
+     When anything is still stopping the partner's work and you could not fix it yourself this run (a card
+     still BLOCKED or failing, a repair not live, an email he never got), the report's SECOND line is
+     "STUCK: <what is stopped, for whom, and the one thing that unsticks it>" in plain words. Judge it by
+     meaning: a genuine wait on the partner's own decision is not STUCK; anything else that leaves his ask
+     undone is.
 PROMPT
 
   mkdir -p "$FIXLOCK"

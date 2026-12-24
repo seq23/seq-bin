@@ -113,6 +113,13 @@ if [ -n "$REPORT_FILE" ]; then
   SUBJ="Partner tail: ${SUBJECT:-partner email} — ${N:-0} fixed"
   grep -q "^WAITING: " "$REPORT_FILE" && SUBJ="Partner tail: ${SUBJECT:-partner email} — waiting for the West Peek login"
   grep -q "INCOMPLETE" "$REPORT_FILE" && SUBJ="Partner tail: ${SUBJECT:-partner email} — INCOMPLETE (killed at the 2h cap)"
+  # Her ruling 24 Dec 2026: a tail that cannot fix something must read red from the subject. The tail's own STUCK line
+  # (a model's judgement) wins; a run that fixed nothing and left code repairs open is stuck too (fallback).
+  STUCK_LINE="$(grep -m1 -E '^STUCK: ' "$REPORT_FILE" | cut -c8- | tr -s '[:space:]' ' ' | cut -c1-140)"
+  if [ -z "$STUCK_LINE" ] && [ "${N:-0}" = "0" ] && [ -s "${TAIL_LOG%.log}.engineering.json" ]; then
+    STUCK_LINE="${SUBJECT:-partner email}: $(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "${TAIL_LOG%.log}.engineering.json" 2>/dev/null || echo some) code repair(s) not live, nothing fixed"
+  fi
+  [ -n "$STUCK_LINE" ] && SUBJ="🔴 STUCK — NEEDS YOU: Partner tail: $STUCK_LINE"
   if OUT="$(cd "$REPO" && node scripts/vault/vault.mjs run -- node "$HOME/bin/scooter-watch-report.mjs" "$REPORT_FILE" "$SUBJ" 2>&1)"; then
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $OUT" >> "$REPORT_LOG"
   else

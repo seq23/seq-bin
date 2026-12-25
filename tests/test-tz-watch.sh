@@ -76,11 +76,15 @@ run America/New_York || bad "first Eastern run exited non-zero: $(tail -8 "$T/ou
 grep -q "NAMED STOP \[RETIRED_JOB\] com.seq.ci-sweep-retry" "$T/ret.out" || bad "installing a retired job was not NAMED STOP [RETIRED_JOB]: $(cat "$T/ret.out")"
 [ "$(cat "$T/state/seq-bin")" = "America/New_York 1" ] || bad "zone not recorded: $(cat "$T/state/seq-bin" 2>/dev/null)"
 b=$(boots); sum=$(cat "$T"/agents/*.plist | cksum)
+# The lines the daily check reads: one OWED, then what was done (boss-os supervision/owed.mjs).
+counts(){ [ "$(grep -c '^OWED ' "$T/out")" = 1 ] && grep -q "^OWED $1 installers" "$T/out" && grep -q "^OUTPUT $2 installers moved" "$T/out"; }
+counts 1 1 || bad "a moving run did not say OWED 1, OUTPUT 1: $(cat "$T/out")"
 
 run America/New_York || bad "unchanged zone exited non-zero"
 [ "$(boots)" = "$b" ] || bad "unchanged zone reloaded jobs"
 [ "$(cat "$T"/agents/*.plist | cksum)" = "$sum" ] || bad "unchanged zone rewrote a plist"
 grep -q "in step" "$T/out" || bad "unchanged zone did not say it was in step"
+counts 0 0 && grep -q '^NOTHING OWED because ' "$T/out" || bad "a quiet run did not say OWED 0 with its reason: $(cat "$T/out")"
 
 run America/Chicago || bad "Central run exited non-zero"
 [ "$(hour com.seq.drive-backup)" = 22 ] || bad "Central: drive-backup should be Hour 22, got $(hour com.seq.drive-backup)"
@@ -90,6 +94,7 @@ echo com.seq.drive-backup > "$T/busy"; b=$(boots)
 run America/New_York || bad "deferred run exited non-zero"
 grep -q "TZ_WATCH_DEFERRED" "$T/out" || bad "a running job did not defer the reinstall"
 [ "$(boots)" = "$b" ] && [ "$(hour com.seq.drive-backup)" = 22 ] || bad "reinstalled under a running job"
+counts 1 0 && grep -qE '^WAITING until 20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z for ' "$T/out" || bad "a deferred run did not say what it waits for: $(cat "$T/out")"
 rm -f "$T/busy"
 run America/New_York || bad "back-to-Eastern run exited non-zero"
 [ "$(hour com.seq.drive-backup)" = 23 ] || bad "back to Eastern: drive-backup should be Hour 23 again, got $(hour com.seq.drive-backup)"
@@ -97,6 +102,7 @@ run America/New_York || bad "back-to-Eastern run exited non-zero"
 
 run America/Chicago "broken|exit 7" && bad "a failing installer exited 0"
 grep -q "NAMED STOP \[TZ_WATCH_INSTALL_FAILED\] broken" "$T/out" || bad "a failing installer was not a named stop"
+counts 1 0 && ! grep -q '^WAITING ' "$T/out" || bad "a failed installer was not OWED 1, OUTPUT 0: $(cat "$T/out")"
 grep -q '"stop":"TZ_WATCH_INSTALL_FAILED"' "$T/posts.jsonl" 2>/dev/null || bad "a failing installer opened no Open Loops row"
 run America/Chicago "broken|true" || bad "the repaired installer exited non-zero"
 grep -q '"cleared":true' "$T/posts.jsonl" 2>/dev/null || bad "success did not close the Open Loops row"

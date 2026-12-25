@@ -197,6 +197,9 @@ async function main() {
   const token = process.env.BOSS_OPEN_LOOPS_TOKEN;
   if (!token) throw stop("OPEN_LOOPS_TOKEN_MISSING", 3, "BOSS_OPEN_LOOPS_TOKEN is not in the environment; run through housekeeping.sh (it injects it from the Boss OS vault). Nothing was posted.");
   const actions = {}, failed = [];
+  // The daily check reads these two lines (boss-os supervision/owed.mjs).
+  console.log(`OWED ${posts.length} Open Loops rows to update`);
+  if (posts.length === 0) console.log("NOTHING OWED because no check had a row to open or clear");
   for (const p of posts) {
     try { const a = await post(p, token); actions[a] = (actions[a] || 0) + 1; if (!p.cleared || a === "closed") console.log(`${a}: ${p.stop}${p.title ? ` — ${p.title}` : ""}`); }
     catch (e) { failed.push(`${p.stop} (${e.message})`); }
@@ -209,6 +212,7 @@ async function main() {
     fs.mkdirSync(STATE_DIR, { recursive: true });
     fs.writeFileSync(STATE_FILE, JSON.stringify(next, null, 2));
   }
+  console.log(`OUTPUT ${posts.length - failed.length} Open Loops rows updated`);
   console.log(`housekeeping ${TODAY_CT}: ${read} checkouts read (${skipped} agent worktrees left alone); ${posts.length} posts: ${Object.entries(actions).map(([k, v]) => `${v} ${k}`).join(", ") || "none"}`);
   if (failed.length) throw stop("OPEN_LOOPS_POST_FAILED", 9, `${failed.length} of ${posts.length} posts to Boss OS Open Loops failed: ${failed.slice(0, 3).join("; ")}. Boss OS may be down or the token retired; the next nightly run posts again.`);
 }

@@ -61,6 +61,7 @@ run() {  # extra env as args; prints the exit code
 
 [ "$(run)" = 0 ] || { bad "four good backups did not pass"; cat "$T/out"; }
 grep -q '^OUTPUT 4 backups restored and proven' "$T/out" || bad "no OUTPUT 4 line"
+grep -q '^OWED 4 backups restored and proven' "$T/out" || bad "no OWED 4 line"
 grep -q 'vault: vault copy 2026-12-01 restored: 222 tables' "$T/out" || bad "the vault drill did not report its restore"
 grep -q '"cleared":true' "$T/out" || bad "a clean run did not close the row"
 grep -q 'drive: 25 files restored.*24 match the Mac' "$T/out" || bad "drive drill did not compare the unchanged files (and skip the edited one)"
@@ -72,6 +73,7 @@ grep -rq 'SIGNED-LINK-NEVER-LOGGED\|r2.cloudflarestorage' "$T/logs" "$T/out" && 
 echo "tampered" > "$T/drive/bin/f5.sh"
 [ "$(run)" = 1 ] || bad "a backup file that differs from the Mac passed"
 grep -q 'NAMED STOP \[RESTORE_DRILL_FAILED\] drive' "$T/out" || bad "the drive failure was not named"
+grep -q '^OWED 4 backups' "$T/out" && grep -q '^OUTPUT 3 backups' "$T/out" || bad "a failed drill was not OWED 4, OUTPUT 3"
 grep -q '"stop":"RESTORE_DRILL"' "$T/out" && ! grep -q '"cleared":true' "$T/out" || bad "a failed drill did not open the row"
 cp "$T/home/bin/f5.sh" "$T/drive/bin/f5.sh"
 

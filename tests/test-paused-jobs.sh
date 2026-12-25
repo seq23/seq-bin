@@ -88,14 +88,17 @@ out="$("$HERE/mac-window" catch-up)"
 # 4. resume-paused: quiet day, then the date comes
 out="$("$HERE/resume-paused")"; rc=$?
 [ $rc -eq 0 ] && grep -q '0 jobs due' <<<"$out" && ok || no "quiet day not exit 0: $rc $out"
+grep -q '^OWED 0 paused jobs' <<<"$out" && grep -q '^NOTHING OWED because ' <<<"$out" && grep -q '^OUTPUT 0 paused jobs' <<<"$out" && ok || no "quiet day did not say OWED 0 with its reason: $out"
 out="$(PAUSED_JOBS_TODAY=2026-12-11 "$HERE/resume-paused")"; rc=$?
 [ $rc -eq 0 ] && loaded com.t.dated && [ -f "$T/LaunchAgents/com.t.dated.plist" ] && ok || no "dated job not back on its date: $rc $out"
+grep -q '^OWED 1 paused jobs' <<<"$out" && grep -q '^OUTPUT 1 paused jobs' <<<"$out" && ok || no "one due job was not OWED 1, OUTPUT 1: $out"
 grep -q '^com.t.dated' "$PAUSED_JOBS_FILE" && no "resumed line still on the list" || ok
 grep -qE '^com.t.manual	' "$PAUSED_JOBS_FILE" && ! loaded com.t.manual && ! loaded com.t.gone && ok || no "resume touched a manual or retired job"
 reboot; loaded com.t.dated && ok || no "resumed job did not survive a reboot"
 printf 'com.t.lost\t2026-12-01\tx\n' >> "$PAUSED_JOBS_FILE"
 out="$("$HERE/resume-paused")"; rc=$?
 [ $rc -eq 1 ] && grep -q 'RESUME_NO_FILE' <<<"$out" && ok || no "a due job with no file passed: $rc $out"
+grep -q '^OWED 1 paused jobs' <<<"$out" && grep -q '^OUTPUT 0 paused jobs' <<<"$out" && ok || no "a job that did not come back was not OWED 1, OUTPUT 0: $out"
 
 # 5. unreadable / malformed list is refused, never read as "nothing paused"
 printf 'com.t.keep\tsoon\tbad date\n' > "$PAUSED_JOBS_FILE"

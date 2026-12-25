@@ -436,6 +436,9 @@ jobs:
       - name: a named job is tailed, her own replies included
         run: ./tests/test-scooter-watch-named.sh
 
+      - name: the weekly digest tells the daily check what it owed and sent
+        run: ./tests/test-scooter-watch-digest.sh
+
       - name: a card a developer has taken over never launches a tail
         run: ./tests/test-scooter-watch-takeover.sh
 

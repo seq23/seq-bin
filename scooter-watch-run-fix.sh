@@ -2,11 +2,11 @@
 # Runs the partner-tail agent for one event, emails her the report, then releases the fix lock.
 # Launched detached (nohup, disowned) by scooter-watch.sh so a long tail never blocks a tick.
 #
-# 14 Dec 2026, her words: "scooter watch agent should only be using the westpeek login since its for westpeek os and it
-# can always use free models just mask names". The agent is Claude on the West Peek plan token (from West Peek's own
-# vault), no other account and no paid credit. Any named stop (69, 75, 76, 78) WAITS: the events are un-tailed so a
-# later tick retries them, $STATE_DIR/codex-wait pauses dispatch for an hour at a time, and she gets ONE email for the
-# wait, with the partner's asks as a free model read them, names masked (scooter-watch-free-read.mjs).
+# 25 Dec 2026, her words: "tail uses claude info@westpeek , then seq.taylor, then antigravity", Codex last, no free
+# models and no paid credit. ai-run owns that order (AI_RUN_TAIL=1). Any named stop (69, 75, 76, 78) WAITS: the events
+# are un-tailed so a later tick retries them and $STATE_DIR/codex-wait pauses dispatch for an hour at a time. With all
+# four plans out (TAIL_NO_PAID_LANE) no email goes: the stop and each lane's reason go to report.log, which Wren's
+# session note reads. Any other wait emails her once, naming the stop that actually happened.
 #
 # 6 Oct 2026: claude now runs as a background child whose PID is recorded in $FIXLOCK/claude_pid,
 # because the watchdog used to kill THIS wrapper's PID and leave claude running orphaned. The
@@ -27,18 +27,11 @@ REPORT_LOG="$STATE_DIR/report.log"
 # the 2 h watchdog it was designed for, with no report. The run gets the watchdog's budget less 5 min,
 # so ai-run stops it cleanly (rc 124) before the watchdog's hard kill.
 TAIL_SECS="${SCOOTER_WATCH_FIX_CAP:-7200}"; TAIL_SECS=$(( TAIL_SECS > 600 ? TAIL_SECS - 300 : TAIL_SECS ))
-WP_TOKEN="$(cd "$REPO" 2>/dev/null && node scripts/vault/vault.mjs run -- node -e 'process.stdout.write(process.env.WP_CLAUDE_CODE_OAUTH_TOKEN||"")' 2>/dev/null)"
-if [ -z "$WP_TOKEN" ]; then
-  echo "NAMED STOP [WP_SEAT_TOKEN_MISSING] West Peek's vault gave no Claude plan token; no other account is used" > "$TAIL_LOG"
-  RC=75
-else
-CLAUDE_CODE_OAUTH_TOKEN="$WP_TOKEN" CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 AI_RUN_MAX_SECS="$TAIL_SECS" AI_RUN_MAX_RUNS="${SCOOTER_WATCH_MAX_RUNS:-4}" AI_RUN_NO_CREDIT="${SCOOTER_WATCH_NO_CREDIT:-1}" AI_RUN_PLAN_FALLBACK=1 AI_RUN_ADD_DIRS="$STATE_DIR" AI_RUN_CALLER="scooter-watch-run-fix.sh" \
+AI_RUN_TAIL=1 CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 AI_RUN_MAX_SECS="$TAIL_SECS" AI_RUN_MAX_RUNS="${SCOOTER_WATCH_MAX_RUNS:-4}" AI_RUN_ADD_DIRS="$STATE_DIR" AI_RUN_CALLER="scooter-watch-run-fix.sh" \
   "$AI_RUN" --role brain --cwd "$REPO" --network --out "$TAIL_LOG" -- "$(cat "$PROMPT_FILE")" \
   < /dev/null > /dev/null 2>&1 &
 echo $! > "$FIXLOCK/claude_pid"
 wait $! ; RC=$?
-fi
-unset WP_TOKEN
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) agent exited rc=$RC log=$TAIL_LOG" >> "$REPORT_LOG"
 
 ENGINEERING_FILE="${TAIL_LOG%.log}.engineering.json"
@@ -67,16 +60,24 @@ if [ "$RC" -eq 69 ] || [ "$RC" -eq 75 ] || [ "$RC" -eq 76 ] || [ "$RC" -eq 78 ];
   if [ -s "$FIXLOCK/ids" ] && [ -f "$TAILED_FILE" ]; then
     grep -vxF -f "$FIXLOCK/ids" "$TAILED_FILE" > "$TAILED_FILE.tmp"; mv "$TAILED_FILE.tmp" "$TAILED_FILE"
   fi
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $STOPLINE — events re-queued; dispatch waits" >> "$REPORT_LOG"
+  LOGLINE="$STOPLINE — events re-queued; dispatch waits"
+  case "$STOPLINE" in
+    *"[TAIL_NO_PAID_LANE]"*)
+      # Every paid plan is out: no email (her ruling). Wren's note (west-peek-os partner-session.mjs) keeps only the
+      # first 300 characters of a report.log line, so it carries each lane's stop name; the full text is in codex-wait.
+      LANES_OUT="$(printf '%s' "${STOPLINE#*take the tail: }" | tr '|' '\n' | sed -E 's/^ *([^ ]+): *([A-Z0-9_]*).*/\1 \2/' | paste -sd, -)"
+      LOGLINE="NAMED STOP [TAIL_NO_PAID_LANE] events re-queued; out: $LANES_OUT"
+      REPORT_FILE="" ;;
+  esac
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $LOGLINE" >> "$REPORT_LOG"
   if [ "$FIRST_WAIT" -eq 1 ] && [ -n "$REPORT_FILE" ]; then
+    WAIT_STOP="$(printf '%s' "$STOPLINE" | sed -E 's/^NAMED STOP \[([A-Z_]*)\].*/\1/')"
     { echo "${SUBJECT:-partner email}"; echo
-      echo "WAITING: the West Peek Claude login could not take this one: $STOPLINE."
+      echo "WAITING: the tail could not run: $STOPLINE."
       echo "Nothing was changed. The email stays queued, is tried again every hour, and you hear from me next with the real report."
-      echo; echo "What was asked, as a free model read it with names masked:"
-      (cd "$REPO" 2>/dev/null && node scripts/vault/vault.mjs run -- node "$HOME/bin/scooter-watch-free-read.mjs" "$PROMPT_FILE" 2>/dev/null) || echo "(not read)"
       echo; echo "FRICTION_FIXED: 0"; } > "$REPORT_FILE"
   else
-    REPORT_FILE=""   # told once already; the real report follows when the login is back
+    REPORT_FILE=""   # no email for this wait, or told once already
   fi
 else
   rm -f "$CODEX_WAIT"
@@ -115,7 +116,7 @@ if [ -n "$REPORT_FILE" ]; then
   fi
   N="$(grep -oE '^FRICTION_FIXED: *[0-9]+' "$REPORT_FILE" | tail -1 | grep -oE '[0-9]+' || true)"
   SUBJ="Partner tail: ${SUBJECT:-partner email} — ${N:-0} fixed"
-  grep -q "^WAITING: " "$REPORT_FILE" && SUBJ="Partner tail: ${SUBJECT:-partner email} — waiting for the West Peek login"
+  [ -z "${WAIT_STOP:-}" ] || SUBJ="Partner tail: ${SUBJECT:-partner email} — waiting: $WAIT_STOP"
   grep -q "INCOMPLETE" "$REPORT_FILE" && SUBJ="Partner tail: ${SUBJECT:-partner email} — INCOMPLETE (killed at the 2h cap)"
   # Her ruling 24 Dec 2026: a tail that cannot fix something must read red from the subject. The tail's own STUCK line
   # (a model's judgement) wins; a run that fixed nothing and left code repairs open is stuck too (fallback).

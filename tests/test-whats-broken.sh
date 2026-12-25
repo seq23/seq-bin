@@ -150,13 +150,15 @@ check "only read verbs reached gh" eval '[ ! -s "$F/forbidden" ]'
 
 echo "=== the 06:25 list from that night ==="
 echo OPEN > "$F/state-seq23_dailystory-184"; echo MERGED > "$F/state-seq23_boss-os-700"; echo OPEN > "$F/state-seq23_boss-os-701"; echo MERGED > "$F/state-seq23_dailystory-185"
+jq 'map(select(.url | test("boss-os/pull/700$|dailystory/pull/185$") | not))' "$F/list" > "$F/l" && mv "$F/l" "$F/list"   # an open-PR search never returns a merged one
 : > "$F/gh-log"; list
 check "exit 0 and a census line" eval '[ "$LRC" -eq 0 ] && lhas "OUTPUT whats-broken list: 6 repos read, 4 red mains, 5 stuck PRs, 1 waiting for the hand read, 0 couldn'"'"'t check"'
 check "the four red mains, with their workflows" eval 'lhas "**aplayer-mode broken on main**: \`CI\`" && lhas "**approvalprep broken on main**" && lhas "**authority-backlink-network broken on main**" && lhas "**creator-studios broken on main**: \`CI\`, \`Lint\`"'
 check "a run GitHub had no machine for is said as not tested, never as broken" eval 'lhas "dailystory not broken, not tested**: \`App preview\` did not run: GitHub had no machine" && ! lhas "dailystory broken on main"'
 check "a green main is not listed" eval '! lhas "boss-os broken on main" && ! lhas "dailystory broken on main"'
 check "what the night did with each PR, read back from GitHub" eval 'lhas "seq23/dailystory#184 waiting for the hand read**" && lhas "seq23/boss-os#700 landed** since the night pass" && lhas "seq23/boss-os#701 still open after the workers" && lhas "seq23/dailystory#185 landed** since the night pass"'
-check "…one GitHub read per waiting or handed PR, never a fresh probe of every repo" eval '[ "$(grep -c . "$F/gh-log")" -eq 4 ] && ! grep -q "run list\|search prs" "$F/gh-log"'
+# 4 read-backs, one open-PR search, and view+checks for the two open PRs the night did not record as waiting
+check "…the read-backs and one live look at the open PRs, never a fresh probe of every repo" eval '[ "$(grep -c . "$F/gh-log")" -eq 9 ] && [ "$(grep -c "search prs" "$F/gh-log")" -eq 1 ] && ! grep -q "run list\|view 184 " "$F/gh-log"'
 check "the block is in HANDOFF Today under Jobs, the rest kept; one banner" eval 'grep -A2 "JOBS:END" "$WHATS_BROKEN_HANDOFF" | grep -c "WHATS-BROKEN:START" >/dev/null && grep -q "notes kept" "$WHATS_BROKEN_HANDOFF" && [ "$(grep -c . "$F/banners")" -eq 1 ] && grep -q "4 red mains, 1 waiting for the hand read" "$F/banners"'
 list
 check "a second list replaces the block, never stacks it" eval '[ "$(grep -c "WHATS-BROKEN:START" "$WHATS_BROKEN_HANDOFF")" -eq 1 ]'
@@ -381,6 +383,41 @@ TILDE='~'
 check "the RUNBOOK names that folder's latest.log" grep -qF "$TILDE/$REAL_DIR/$SWEEP_SUB/latest.log" "$RB"
 check "the RUNBOOK says the old ci-sweep folder is retired" eval 'grep -q "Logs/ci-sweep/.* retired" "$RB"'
 check "the folder the RUNBOOK names is not the retired default of ci-sweep.sh" eval '! grep -q "~/Library/Logs/ci-sweep/latest.log" "$RB"'
+
+echo "=== a PR green and waiting is on the list whatever the hour it turned green ==="
+reset; night                                   # the night saw no open PR at all
+pr seq23/dailystory 200 seq23 5 pass           # green 5 minutes ago
+pr seq23/boss-os 701 seq23 5 pass; echo review > "$F/la-seq23_boss-os-701"
+pr seq23/boss-os 702 seq23 5 pass; echo desc > "$F/la-seq23_boss-os-702"    # its description is refused
+pr seq23/boss-os 703 seq23 5 fail
+pr seq23/boss-os 704 dependabot 5 pass
+pr seq23/boss-os 705 seq23 5 pass; touch "$F/held-seq23_boss-os-705"      # a land holds it
+: > "$F/gh-log"; list
+check "a PR that turned green after the night is listed as waiting, however new" eval '[ "$LRC" -eq 0 ] && lhas "seq23/dailystory#200 waiting for the hand read**: green, read just now (https://github.com/seq23/dailystory/pull/200)"'
+check "…and one that still needs the read clears it says so" eval 'lhas "seq23/boss-os#701 waiting for the hand read**" && grep -q "boss-os#701.*land asks for REVIEW_PASS_MISSING" "$W/lout"'
+check "…both counted; a red one, a refused description, another author and a held one are not" eval 'lhas "2 waiting for the hand read, 0 couldn'"'"'t check" && ! lhas "#702" && ! lhas "#703" && ! lhas "#704" && ! lhas "#705"'
+check "…in the HANDOFF block too, and nothing landed or handed" eval 'grep -q "dailystory#200 waiting" "$WHATS_BROKEN_HANDOFF" && [ ! -e "$F/started" ] && [ ! -e "$F/sweep-inbox.2" ]'
+check "…and marked notified, so the day watch does not ring it again" eval 'cat "$W"/logs/state/notified-* 2>/dev/null | grep -qx "seq23/dailystory#200"'
+
+reset; pr seq23/dailystory 184 seq23 45 pass; night
+list
+check "a PR the night already names is on the list once, not twice" eval '[ "$(grep -c "dailystory#184" "$W/lout")" -eq 1 ] && lhas "1 waiting for the hand read"'
+
+reset; pr seq23/boss-os 9 seq23 60 fail; night
+pr_green() { jq -n '[{name: "ci", bucket: "pass", startedAt: "2026-12-09T13:00:00Z", completedAt: "2026-12-09T13:01:00Z", link: "x"}]' > "$F/checks-seq23_boss-os-9"; }
+pr_green; echo OPEN > "$F/state-seq23_boss-os-9"; list
+check "a PR red at night and green now: the live line replaces the night's" eval 'lhas "boss-os#9 waiting for the hand read**" && [ "$(grep -c "boss-os#9\b\|boss-os/pull/9)" "$W/lout")" -eq 1 ]'
+
+reset; night; echo down > "$F/list-mode"; list
+check "the open PRs unreadable in the morning: said, counted as couldn't check, never silently none" eval 'lhas "couldn'"'"'t check** the open PRs could not be listed just now" && lhas "1 couldn'"'"'t check" && ! lhas "none:" && ! lhas "all green:"'
+
+reset; pr seq23/dailystory 201 seq23 5 pass; list
+# shellcheck disable=SC2034  # read inside the eval of the check below
+cut="$(eval "$(sed -n '/^live_waiting()/,/^}/p' "$WB")"; scan() { printf 'seq23/x#1\037- half a line\n'; return 1; }; live_waiting /dev/null)"
+check "a live read cut off part-way is couldn't check, never its half list" eval 'grep -qF "the live read did not finish" <<<"$cut" && ! grep -qF "half a line" <<<"$cut"'
+
+reset; pr seq23/dailystory 201 seq23 5 pass; list
+check "no night at all: still NOT READ, exit 3, and the waiting PR is still named" eval '[ "$LRC" -eq 3 ] && lhas "NOT READ" && lhas "dailystory#201 waiting for the hand read**" && grep -q "dailystory#201 waiting" "$WHATS_BROKEN_HANDOFF"'
 
 echo
 echo "whats-broken: $pass passed, $failn failed"

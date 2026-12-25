@@ -1,0 +1,27 @@
+name: tmp-mutations
+on:
+  push:
+    branches: ["tmp/**"]
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure zsh is present
+        run: command -v zsh >/dev/null || { sudo apt-get update && sudo apt-get install -y zsh; }
+      - name: each undone counting line turns its test red
+        run: python3 tmp-mutations.py
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install rclone
+        run: |
+          command -v rclone >/dev/null && exit 0
+          curl -fsSL "https://downloads.rclone.org/rclone-current-osx-amd64.zip" -o /tmp/rclone.zip
+          unzip -q /tmp/rclone.zip -d /tmp/rclone && sudo install -m 0755 /tmp/rclone/rclone-*/rclone /usr/local/bin/rclone
+          rclone version | head -1
+      - name: each undone counting line turns its test red
+        run: python3 tmp-mutations.py mac

@@ -57,7 +57,7 @@ esac
 SH
 chmod +x "$W/bin/gh"
 export PATH="$W/bin:$PATH" STATE="$W"
-export LAND_DIR="$(dirname "$LAND")" # where land finds gha-push-paths
+LAND_DIR="$(dirname "$LAND")"; export LAND_DIR # where land finds gha-push-paths
 
 CI_YML=$'name: Deploy\non:\n  workflow_run:\n    workflows: [CI]\n    types: [completed]\n    branches: [main]\n  workflow_dispatch:\njobs: {}'
 PUSH_YML=$'name: Deploy\non:\n  push:\n    branches: [ main ]\n  workflow_run:\n    workflows:\n      - Nightly\n    types: [ completed ]\njobs: {}'

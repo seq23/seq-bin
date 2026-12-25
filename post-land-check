@@ -38,7 +38,7 @@
 #
 # An OUTCOME-CHECK is decided in three steps, and nothing skips the first two. (1) CODE runs the PR's own check
 # through `outcome-read` (beside this file): no shell, none of her logins, only fixed read tools (a public GET with
-# no token, a file in the task or log folders, text tools on stdin). A check that needs anything else is never run
+# no token, a file a job wrote, text tools on stdin). A check that needs anything else, or that would only show the change was written (a source file, a PR file list, ~/bin, a task sheet, claude.ai), is never run
 # and is COULDNT-CHECK ("the check was not run"). 5-min timeout. Code reads the count it printed (an integer on its
 # only non-empty line when it is an integer, else the non-empty line count). A read that did not answer or an
 # Actions window without a conclusive attempt stays COULDNT-CHECK. An explicit, conclusive count below the
@@ -103,7 +103,7 @@ fi
 # allowed read tools, and no access to her logins"). The first design handed the check to `bash -c` with her gh and
 # wrangler logins and tried to SPOT a write with a hand-built shell parser; it failed review twice. Now the check's
 # text never reaches a shell: `outcome-read` (beside this file) splits it into words itself and does each read with
-# a fixed tool that can only read (a public GET with no token, a file in the task/log folders, a text tool on stdin
+# a fixed tool that can only read (a public GET with no token, a file a job wrote, a text tool on stdin
 # in a no-network, no-write sandbox). Anything else is refused, never run. `land` asks the same file
 # (`outcome-read --provenance`) when the PR is opened, so an unusable or foreign check is caught before it lands.
 OUTCOME_READ="${POST_LAND_OUTCOME_READ:-$(cd "$(dirname "$0")" && pwd)/outcome-read}"
@@ -584,9 +584,12 @@ READ_TOOLS='A check is ONE read and its pipes. No shell runs it, so no variables
   first, one of:  gh api <path> [--jq <filter>]      a GET of the public GitHub API, with no sign-in (every repo is public)
                   curl -fsS[L] [-A <agent>] <https url>      a GET of a public page
                   curl -s -o /dev/null -w '"'"'%{http_code}'"'"' <https url>      a public page'"'"'s status code
-                  cat|grep|wc|head|tail <file>, ls <folder>      only under ~/Work/tasks, ~/Library/Logs, ~/bin, ~/HANDOFF.md
+                  cat|grep|wc|head|tail <file>, ls <folder>      only what a job wrote: ~/Library/Logs, ~/.cache/post-land-check, ~/Work/tasks/{logs,lessons,measure}
   then, after each |:  grep (-c -E -F -i -v -o -w -x), jq (-r -c -s), wc, head, tail, sort, uniq, cut, tr
-Nothing behind a sign-in can be read: no D1 or database query, no admin page, no private API, no script.'
+Nothing behind a sign-in can be read: no D1 or database query, no admin page, no private API, no script.
+A check proves what runs, so these are refused too: a source file in a repo (docs/WORKING_RULES.md on seq23/boss-os is the
+one exception), a list of a PR'"'"'s or commit'"'"'s changed files, a data file the merge itself changed, anything in ~/bin,
+~/HANDOFF.md, a task sheet and any claude.ai page.'
 infer_prompt() { # $1 key $2 sha -> the instruction (the PR and its sheet are the source: infer_source)
   cat <<EOF
 PR $1 (merge $2) landed under the owner's bypass with no Outcome declared. Her order (24 Nov 2026): nothing is called

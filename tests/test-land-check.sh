@@ -92,7 +92,7 @@ clean() { [ "$RC" -eq 0 ] && has "description has everything land asks" && [ "$(
 DOCS=$'Review class: none — docs only, nothing runs\nOutcome: none — docs-only: a readme change runs nothing\n\n## Not built\nNothing cut.'
 CODE='[{"path": "README.md"}, {"path": "src/app.js"}]'
 SRSEC=$'## Self-review\n- alpha returns 2: `node -e "console.log(2)"` → 2\n\n'
-FULL=$'Changes alpha.\n\nReview class: none — a small local tool fix\nForms: none — no form page or server path here\nOutcome: alpha returns 2 — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n'"$SRSEC"$'## Mutation proof\n- put alpha back to 1 and test-alpha went red\n\n## Not built\nNothing cut.'
+FULL=$'Changes alpha.\n\nReview class: none — a small local tool fix\nForms: none — no form page or server path here\nOutcome: alpha returns 2 — check: grep -c ok ~/Work/tasks/logs/x.log — expect: >= 1 — by: same day\n\n'"$SRSEC"$'## Mutation proof\n- put alpha back to 1 and test-alpha went red\n\n## Not built\nNothing cut.'
 
 echo "=== one run lists everything (the review you will face, 1 and 2) ==="
 reset ""; chk
@@ -109,13 +109,13 @@ check "…and filled in: exit 0" clean
 # LIGHTER GATES (her yes to the redo plan, 4 Dec 2026): a missing description line warns; never a missing Outcome.
 reset "${FULL/$'\n\n## Mutation proof\n- put alpha back to 1 and test-alpha went red\n\n## Not built\nNothing cut.'/}"; echo "$CODE" > "$F/files"; chk
 check "lighter: no Mutation proof and no Not built: exit 0, both WARNED with their lines, never a stop" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = "MUTATION_PROOF_MISSING NOT_BUILT_UNDECLARED" ] && has "do not stop it" && has "       add: ## Not built" && ! has "STOPPED:"'
-reset "${FULL/$'Outcome: alpha returns 2 — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n'/}"; echo "$CODE" > "$F/files"; chk
+reset "${FULL/$'Outcome: alpha returns 2 — check: grep -c ok ~/Work/tasks/logs/x.log — expect: >= 1 — by: same day\n'/}"; echo "$CODE" > "$F/files"; chk
 check "lighter: a PR with NO Outcome lands: OUTCOME_UNDECLARED is a warning, never a stop (22 Dec 2026)" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = "OUTCOME_UNDECLARED" ] && ! has "STOPPED:"'
 
 # 5 Dec 2026 (lessons-adopt: 22 PRs on 2 and 4 Dec landed with a free-text "Outcome: none" or no Self-review).
-reset "${FULL/Outcome: alpha returns 2 — check: grep -c ok ~\/Work\/tasks\/x.log — expect: >= 1 — by: same day/Outcome: none — a helper change runs nothing}"; echo "$CODE" > "$F/files"; chk
+reset "${FULL/Outcome: alpha returns 2 — check: grep -c ok ~\/Work\/tasks\/logs\/x.log — expect: >= 1 — by: same day/Outcome: none — a helper change runs nothing}"; echo "$CODE" > "$F/files"; chk
 check "a code PR saying 'Outcome: none' with a free-text reason: warned OUTCOME_UNDECLARED, naming the fixed list" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = "OUTCOME_UNDECLARED" ] && has "no reason from the fixed list" && has "docs-only"'
-reset "${FULL/Outcome: alpha returns 2 — check: grep -c ok ~\/Work\/tasks\/x.log — expect: >= 1 — by: same day/Outcome: none — docs-only}"; echo "$CODE" > "$F/files"; chk
+reset "${FULL/Outcome: alpha returns 2 — check: grep -c ok ~\/Work\/tasks\/logs\/x.log — expect: >= 1 — by: same day/Outcome: none — docs-only}"; echo "$CODE" > "$F/files"; chk
 check "…and saying 'docs-only' on a diff that changes src/app.js: warned, naming the live file" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = "OUTCOME_UNDECLARED" ] && has "changes live behaviour (src/app.js)"'
 reset "${FULL/"$SRSEC"/}"; echo "$CODE" > "$F/files"; chk
 check "a code PR with no ## Self-review: warned SELF_REVIEW_MISSING with the section to add" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = "SELF_REVIEW_MISSING" ] && ! has "STOPPED:" && has "       add: ## Self-review"'
@@ -238,19 +238,19 @@ check "a stacked PR (base is not main): listed as STACKED_PR, exit 1" eval '[ "$
 echo "=== an Outcome that proves nothing live is WARNED, never stopped (check note 6f, 13 Dec 2026) ==="
 asks() { grep -c . "$F/proof-asks" 2>/dev/null || true; }
 proof_pr() { reset "${FULL/grep -c ok ~\/Work\/tasks\/x.log/$1}"; echo "$CODE" > "$F/files"; printf '%s' "$2" > "$F/proof"; }
-proof_pr "grep -c alpha ~/bin/land" "Proof: WEAK - it only finds text in the code"; chk
+proof_pr "grep -c alpha ~/Library/Logs/land-run.log" "Proof: WEAK - it only finds text in the code"; chk
 check "a check the reader calls weak: exit 0, one warning with the reader's why and what to check instead" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = OUTCOME_PROOF_WEAK ] && has "would not show the change running: it only finds text in the code. Point check: at what it produces" && has "do not stop it" && ! has "STOPPED:"'
-check "…the reader was given the promise and the command, not the whole PR" eval 'grep -qx "Outcome: alpha returns 2" "$F/proof-source" && grep -qx "Check: grep -c alpha ~/bin/land" "$F/proof-source" && ! grep -q "Mutation" "$F/proof-source"'
+check "…the reader was given the promise and the command, not the whole PR" eval 'grep -qx "Outcome: alpha returns 2" "$F/proof-source" && grep -qx "Check: grep -c alpha ~/Library/Logs/land-run.log" "$F/proof-source" && ! grep -q "Mutation" "$F/proof-source"'
 chk; check "…asked once: a second --check reads the kept answer" eval '[ "$(asks)" -eq 1 ] && [ "$(wcodes)" = OUTCOME_PROOF_WEAK ]'
-proof_pr "grep -c ok ~/Work/tasks/x.log" "**Proof:** LIVE — the log line is written by the run"; chk
+proof_pr "grep -c ok ~/Work/tasks/logs/x.log" "**Proof:** LIVE — the log line is written by the run"; chk
 check "a check that reads live output: no warning" eval 'clean && [ -z "$(wcodes)" ] && has "outcome proof: reads live output (the log line is written by the run)"'
-proof_pr "grep -c ok ~/Work/tasks/x.log" ""; chk
+proof_pr "grep -c ok ~/Work/tasks/logs/x.log" ""; chk
 check "the reader down: 'not judged', exit 0, never a warning and never 'live'" eval 'clean && [ -z "$(wcodes)" ] && has "outcome proof: not judged" && ! has "reads live output"'
 printf 'Proof: WEAK - late' > "$F/proof"; chk
 check "…and a reader that was down is asked again, not remembered" eval '[ "$(asks)" -eq 2 ] && [ "$(wcodes)" = OUTCOME_PROOF_WEAK ]'
-proof_pr "grep -c ok ~/Work/tasks/x.log" "Proof: it depends, could be WEAK or LIVE"; chk
+proof_pr "grep -c ok ~/Work/tasks/logs/x.log" "Proof: it depends, could be WEAK or LIVE"; chk
 check "an answer that is neither: 'not judged'" eval 'clean && has "outcome proof: not judged"'
-proof_pr "grep -c ok ~/Work/tasks/x.log" hang; export LAND_PROOF_SECS=1; chk; unset LAND_PROOF_SECS
+proof_pr "grep -c ok ~/Work/tasks/logs/x.log" hang; export LAND_PROOF_SECS=1; chk; unset LAND_PROOF_SECS
 check "a reader that hangs is cut off: 'not judged'" eval 'clean && has "outcome proof: not judged" && ! has "too late to count"'
 reset "$DOCS"; chk
 check "Outcome: none has no check to judge: the reader is not asked" eval 'clean && [ "$(asks)" = 0 ] || [ ! -e "$F/proof-asks" ]'

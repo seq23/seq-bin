@@ -2156,8 +2156,9 @@ if good:
         print(f"PR #{pr}'s Outcome check cannot be run, so post-land-check would never check it: {why or 'outcome-read refused it'}. "
               "A check is ONE read and its pipes, run with no shell and no sign-in: first `gh api <path> [--jq <filter>]` (public, no token), "
               "`curl -fsS[L] <https url>`, `curl -s -o /dev/null -w '%{http_code}' <https url>`, or cat/grep/wc/head/tail/ls on a file under "
-              "~/Work/tasks, ~/Library/Logs, ~/bin or ~/HANDOFF.md; then, after each |, grep, jq, wc, head, tail, sort, uniq, cut or tr. "
-              "Nothing behind a sign-in (a D1 query, an admin page, a script). Fix the check: command."); sys.exit(3)
+              "~/Library/Logs, ~/.cache/post-land-check or ~/Work/tasks/{logs,lessons,measure}; then, after each |, grep, jq, wc, head, tail, sort, uniq, cut or tr. "
+              "Nothing behind a sign-in (a D1 query, an admin page, a script), and nothing that only shows the change was written "
+              "(a source file, a PR's file list, ~/bin, a task sheet, ~/HANDOFF.md, claude.ai). Fix the check: command."); sys.exit(3)
     print("\t".join([d.isoformat(), ("count:" if m.group("proof") else "") + m.group("n"), m.group("out").strip(), m.group("cmd").strip()])); sys.exit(0)
 for l, _ in found:
     if re.search(r"(?i)check:", l) and not re.search(r"(?i)check:\s*(?!(?:—|–|--)(?:\s|$))\S", l):

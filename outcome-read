@@ -21,10 +21,11 @@ takes the access away instead, so there is nothing to spot:
                                                       check means the page, not its 301). Without -f an error page's
                                                       body is the output, as curl prints it; with -f it is "could not
                                                       read" (4 Dec 2026: 5 of 3 Dec's 13 unread checks were these).
-      cat|grep|wc|head|tail <file>, ls <folder>       only inside the folders in ROOTS below (task sheets, job logs,
-                                                      ~/bin, ~/HANDOFF.md): never a config, key or vault folder.
-                                                      A * or ? in a file name is matched here (inside those folders
-                                                      only), the files read in name order as one text (grep -h).
+      cat|grep|wc|head|tail <file>, ls <folder>       only what a job wrote: ~/Library/Logs, ~/.cache/post-land-check
+                                                      and ~/Work/tasks/{logs,lessons,measure}: never a config, key or
+                                                      vault folder. A * or ? in a file name is matched here (inside
+                                                      those folders only), the files read in name order as one text
+                                                      (grep -h).
       cat|grep|… <relative/path>                      a file in the PR's own repo (OUTCOME_READ_REPO, set by
                                                       post-land-check), read from its default branch on GitHub with
                                                       no token, the way the live checkout has it (4 Dec 2026).
@@ -32,6 +33,11 @@ takes the access away instead, so there is nothing to spot:
     program, started by exact path with an exact list of flags, given no file to open, an empty environment, and (on
     the Mac) a sandbox with no network, no file writes and no reads of anything under /Users.
   * Nothing here holds, reads or passes on a login: no gh token, no wrangler, no vault, no cookies, no ~/.netrc.
+
+A check proves what runs, so these are REFUSED too (24 Dec 2026): a repo's source file (code, page, config, hook; the
+published docs/WORKING_RULES.md is the one exception), a PR's, commit's or tree's file list, a data file the checked merge
+itself changed, ~/bin, ~/HANDOFF.md, a task sheet under ~/Work/tasks (only logs/, lessons/ and measure/ are job output)
+and claude.ai pages.
 
 A check that needs anything else (a D1 count, a private page, a script) is REFUSED, never run: `land --check` says so
 when the PR is opened, so the builder writes one this tool can run.
@@ -49,7 +55,20 @@ from datetime import datetime, timezone
 
 HOME = os.path.expanduser("~")
 # The only places a check may read a local file from. Paths are resolved (symlinks followed) before this is asked.
-ROOTS = [os.path.join(HOME, p) for p in ("Work/tasks", "Library/Logs", "bin", "HANDOFF.md", ".cache/post-land-check")]
+ROOTS = [os.path.join(HOME, p) for p in ("Work/tasks", "Library/Logs", ".cache/post-land-check")]
+# Under ~/Work/tasks only what a job writes. Everything else there is a sheet a session types and rewrites.
+JOB_OUTPUT = ("logs", "lessons", "measure")
+NOT_LIVE_HOMES = {
+    "HANDOFF.md": "~/HANDOFF.md is rewritten by every session, so a line in it proves nothing about what runs",
+    "bin": "~/bin is the installed source: a line or a file name in it proves what was copied, not what ran; read what the job wrote (~/Library/Logs)",
+}
+# A check proves what RUNS. A repo's code, pages and config say only what was committed, which the merge already proves.
+SOURCE_EXT = re.compile(r"\.(?:[cm]?[jt]sx?|py|sh|zsh|swift|kt|go|rs|rb|java|mdx?|html?|css|sql|toml|ya?ml|plist)", re.I)
+# The one exception, her rule rules-proof-is-public: a rule change is proven on main's published rules page.
+PROOF_PAGES = {("seq23/boss-os", "docs/WORKING_RULES.md")}
+SOURCE_LINE = "a source file in a repo is not live proof: it says what was committed, not what runs. Read what the job or site produced"
+FILE_LIST = "a PR's, commit's or tree's file list is not live proof: it says what was committed, not what runs"
+READS = []   # (owner/repo, path) for each repo file or folder the check reads
 BIN_DIRS = ("/usr/bin", "/bin", "/opt/homebrew/bin", "/usr/local/bin")   # exact places a text tool is started from; PATH is never used
 MAX_BYTES = 5_000_000
 NET_TIMEOUT = 60
@@ -122,10 +141,65 @@ def local_path(p):
     """A file or folder a check may read: inside ROOTS after symlinks are followed, or refused."""
     if not p.startswith("/"): raise Refuse(f"'{p}' is not a full path; local files are named from ~/ (only {', '.join('~' + r[len(HOME):] for r in ROOTS)})")
     real = os.path.realpath(p)
+    for home, why in NOT_LIVE_HOMES.items():
+        r = os.path.realpath(os.path.join(HOME, home))
+        if real == r or real.startswith(r + os.sep): raise Refuse(why)
+    tasks = os.path.realpath(os.path.join(HOME, "Work/tasks"))
+    if (real == tasks or real.startswith(tasks + os.sep)) and real[len(tasks) + 1:].split(os.sep)[0] not in JOB_OUTPUT:
+        raise Refuse(f"'{p}' is a task sheet, typed and rewritten by sessions; under ~/Work/tasks a check reads only what jobs write "
+                     f"({', '.join(n + '/' for n in JOB_OUTPUT)})")
     for root in ROOTS:
         r = os.path.realpath(root)
         if real == r or real.startswith(r + os.sep): return real
     raise Refuse(f"'{p}' is outside the folders a check may read ({', '.join('~' + r[len(HOME):] for r in ROOTS)})")
+
+
+def judge_file(repo, path, folder_possible=False):
+    """A file (or folder) of a repo: its source is refused, anything else is noted for the merge's own-lines test."""
+    if (repo.lower(), path) in PROOF_PAGES: return
+    name = path.rstrip("/").rsplit("/", 1)[-1]
+    ext = os.path.splitext(name)[1]
+    # No extension: a script or hook, unless it is a folder (only the contents API lists one; get() judges its answer).
+    if SOURCE_EXT.fullmatch(ext) or (path and not ext and not folder_possible): raise Refuse(f"{repo}/{path}: {SOURCE_LINE}")
+    READS.append((repo, path.rstrip("/")))
+
+
+def judge_url(u):
+    """Refuses an address that cannot prove anything is live, before anything is read."""
+    host, path = (u.hostname or "").lower().rstrip(".").removeprefix("www."), urllib.parse.unquote(u.path)
+    if host in ("claude.ai", "claude.site") or host.endswith((".claude.ai", ".claude.site")):
+        raise Refuse("a claude.ai page sits behind a sign-in and is written by a session: a check cannot read it and it proves nothing about what runs")
+    if host in ("codeload.github.com", "patch-diff.githubusercontent.com"): raise Refuse(FILE_LIST)
+    m, folder_possible = None, False
+    if host == "raw.githubusercontent.com":
+        m = re.match(r"/([^/]+/[^/]+)/(?:refs/(?:heads|tags)/)?[^/]+/(.+)", path)
+    elif host == "github.com":
+        if re.match(r"/[^/]+/[^/]+/(?:pull/[0-9]+(?:/(?:files|changes|commits)|\.diff|\.patch)|commit/|compare/|tree/|archive/)", path):
+            raise Refuse(FILE_LIST)
+        m = re.match(r"/([^/]+/[^/]+)/(?:blob|raw)/[^/]+/(.+)", path)
+    elif host == "api.github.com":
+        commit = re.match(r"/repos/[^/]+/[^/]+/commits/(.+)", path)
+        if (path.startswith("/repositories/")
+                or (commit and not re.search(r"/(?:check-runs|check-suites|status|statuses|comments|pulls)/?$", commit[1]))
+                or re.match(r"/repos/[^/]+/[^/]+/(?:pulls/[0-9]+/files|compare/|git/(?:trees|blobs)/|zipball|tarball)", path)):
+            raise Refuse(FILE_LIST)
+        if re.match(r"/repos/[^/]+/[^/]+/readme(?:/|$)", path): raise Refuse(SOURCE_LINE)
+        m = re.match(r"/repos/([^/]+/[^/]+)/contents(?:/(.*))?$", path)
+        folder_possible = True
+    if m: judge_file(m[1], m[2] or "", folder_possible)
+
+
+def merge_own_lines(sha):
+    """A file the checked merge itself changed reads back its own lines, whatever kind of file it is."""
+    own = sorted({p for r, p in READS if r.lower() == REPO.lower()})
+    if not own or not re.fullmatch(r"[0-9a-f]{7,40}", sha): return
+    raw = get(f"https://api.github.com/repos/{REPO}/commits/{sha}?per_page=300", "outcome-read", merge_read=True)
+    try: changed = [f["filename"] for f in json.loads(raw)["files"]]
+    except (ValueError, KeyError, TypeError): raise CouldNot("GitHub did not say which files the merge changed")
+    for p in own:
+        if any(not p or c == p or c.startswith(p + "/") for c in changed):
+            raise Refuse(f"{p} was changed by the merge being checked, so reading it back is that merge's own source line, not live proof")
+    if len(changed) >= 300: raise CouldNot("the merge changed too many files to tell whether the check reads its own lines")
 
 
 def repo_file(p, run):
@@ -134,6 +208,7 @@ def repo_file(p, run):
     parts = p.split("/")
     if p.startswith("~") or any(x in ("", ".", "..") for x in parts) or not re.fullmatch(r"[A-Za-z0-9_./@+-]+", p):
         raise Refuse(f"'{p}' is not a plain path inside {REPO}")
+    judge_file(REPO, p)
     return get(f"https://raw.githubusercontent.com/{REPO}/HEAD/{p}", "outcome-read", True, False, True) if run else b""
 
 
@@ -192,6 +267,7 @@ class Redirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         u = urllib.parse.urlsplit(newurl)
         if u.scheme != "https" or not u.hostname or u.username: raise CouldNot("it redirected somewhere that is not a plain https address")
+        judge_url(u)
         public_host(u.hostname)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -210,18 +286,25 @@ def moved_to(asked, landed):
     return None if page(a) == page(b) else (b.hostname or "") + b.path
 
 
-def get(url, agent, follow=True, status_only=False, fail=True):
+def get(url, agent, follow=True, status_only=False, fail=True, merge_read=False):
     """ONE GET. No token, no cookies, no proxy settings from the environment."""
     u = urllib.parse.urlsplit(url)
     if u.scheme != "https" or not u.hostname: raise Refuse(f"'{url}' is not an https address")
     if u.username or u.password: raise Refuse("the address carries a sign-in (user@host)")
+    if not merge_read: judge_url(u)   # merge_read: this program's own question about the merge, never the check's
     public_host(u.hostname)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), Redirects() if follow else NoRedirects())
     req = urllib.request.Request(url, method="GET", headers={"User-Agent": agent, "Accept": "*/*"})
     try:
         with opener.open(req, timeout=NET_TIMEOUT) as r:
             if follow and moved_to(url, r.geturl()): MOVED.append((url, moved_to(url, r.geturl())))
-            return str(r.status).encode() if status_only else r.read(MAX_BYTES)
+            if status_only: return str(r.status).encode()
+            body = r.read(MAX_BYTES)
+            # A contents path with no extension answers a list for a folder and an object for a file (a script, a hook).
+            found = re.match(r"/repos/[^/]+/[^/]+/contents/(.+)", urllib.parse.unquote(u.path))
+            if u.hostname == "api.github.com" and found and not os.path.splitext(found[1].rstrip("/"))[1] and body.lstrip().startswith(b"{"):
+                raise Refuse(f"{found[1]}: {SOURCE_LINE}")
+            return body
     except urllib.error.HTTPError as e:
         if status_only: return str(e.code).encode()
         if not fail:   # curl without -f prints the error page's body and exits 0: that body is the reading
@@ -256,6 +339,7 @@ def src_gh(args, run, evidence=None, targets=None):
     if not path: raise Refuse("gh api has no path")
     if "://" in path or path.startswith("//") or "{" in path: raise Refuse("gh api takes a plain API path such as repos/<owner>/<repo>/…")
     url = "https://api.github.com/" + path.lstrip("/")
+    judge_url(urllib.parse.urlsplit(url))
     if targets is not None: targets.append(url_target(urllib.parse.urlsplit(url)))
     out = get(url, "outcome-read") if run else b""
     if run and evidence is not None:
@@ -414,6 +498,7 @@ def src_curl(args, run, targets=None):
         try: s = urllib.parse.urlsplit(u)
         except ValueError: raise Refuse(f"'{u}' is not a plain https address")
         if s.scheme != "https" or not s.hostname or s.username is not None: raise Refuse(f"'{u}' is not a plain https address")
+        judge_url(s)
         if targets is not None: targets.append(url_target(s))
     return b"".join(get(u, agent, follow, status, fail) for u in urls) if run else b""
 
@@ -598,6 +683,7 @@ def main(argv):
                     **evidence, as_of=datetime.now(timezone.utc), merge_sha=merge_sha, read=read) if evidence else None)
                 if reason:
                     raise AwaitingEvidence(reason)
+            merge_own_lines(merge_sha)
     except Refuse as e:
         print(f"not run: {e}"); return 3
     except CouldNot as e:

@@ -122,6 +122,11 @@ setup; DISK_SWEEP_LOW_GB=0 run --if-low
 setup; DISK_SWEEP_LOW_GB=999999 run --if-low
 [ "$(cat "$T/rc")" = 0 ] && [ ! -d "$T/w/X/clones/code_sign_clone.a" ] && [ ! -d "$T/w/temp/repair-fixture-old" ] && ! alive merged || bad "--if-low with space low did not sweep"
 [ "$(wc -l <"$T/w/sent")" -eq 1 ] || bad "--if-low low sweep did not send its one alert"
+# A guard run that had to sweep still says it was the guard (the live check greps for that), a daily run never does.
+tail -1 "$T/out" | grep -q '^OUTPUT .*(low-space check: under 999999 GB)$' || bad "--if-low sweep's OUTPUT line does not say it was the low-space check: $(tail -1 "$T/out")"
+setup; DISK_SWEEP_LOW_GB=999999 run; grep -q 'low-space check' "$T/out" && bad "a daily sweep was reported as the low-space check"
+setup; mkdir "$T/w/state/lock"; DISK_SWEEP_LOW_GB=999999 run --if-low
+tail -1 "$T/out" | grep -q '^OUTPUT .*another sweep is running.*(low-space check: under 999999 GB)$' || bad "--if-low behind a lock does not say it was the low-space check: $(tail -1 "$T/out")"
 # df unreadable is unknown: NAMED STOP exit 2, nothing swept (never read as low, never as fine).
 for m in --if-low ""; do
   setup; DF_OVERRIDE="$T/no-such-volume" DISK_SWEEP_LOW_GB=999999 run $m

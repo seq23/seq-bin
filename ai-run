@@ -31,6 +31,7 @@
 #   as CLAUDE_CODE_OAUTH_TOKEN and seen by no other lane (log engine=claude-wp seat=westpeek, its own cooldown, her
 #   claude_reserve not applied). IT SEES NO REAL DATA: its prompt gets a first line saying so; that is an instruction to
 #   the model (with the caller's own sandbox), not a technical block. A job that needs the Mac login never uses it.
+#   The one exception is AI_RUN_TAIL=1 below: West Peek's own partner tail reads West Peek's own mail on it, unprefixed.
 # A lane that cannot answer hands the SAME prompt to the next lane; each hand-off is one usage-log
 # line (stop=<REASON>_TO_<NEXT>, lane=, next=, why=), never silent.
 # Reasons: CODEX_LIMIT / CODEX_UNAVAILABLE / CODEX_EMPTY; AGY_LIMIT (agy usage shows the model's group at 0%: skipped
@@ -120,6 +121,14 @@
 #                          "--chrome --allowedTools=mcp__claude-in-chrome__*"). Split on spaces, no globbing.
 #   AI_RUN_ADD_DIRS        colon-separated extra writable directories for the worker (a job's state dir).
 #   AI_RUN_CALLER          name logged as the caller (default: the parent process's script).
+#   AI_RUN_TAIL=1          the partner tail (scooter-watch). Her ruling 25 Dec 2026: "tail uses claude info@westpeek ,
+#                          then seq.taylor, then antigravity" with "codex can be last", and no free models. The lanes are
+#                          West Peek's Claude, her Claude (claude_reserve applies), the plan's Antigravity lanes, Codex;
+#                          never the credit. When none of the four can answer: exit 75 TAIL_NO_PAID_LANE, each lane's
+#                          own reason in the text. A caller's CLAUDE_CODE_OAUTH_TOKEN is dropped, so "her Claude" is hers.
+#   WHOSE USAGE COUNTS is the token's (claude_reserve): the usage file is HER plan's, so a run carrying a
+#   CLAUDE_CODE_OAUTH_TOKEN that is not her plan token is never held back by it (cooldown claude-caller). If her
+#   token cannot be read, or the two match, or it is a login run, the reserve stays.
 #   AI_RUN_NO_CREDIT=1     a Claude usage limit is the named stop at once; the free API credit is never
 #                          tried (for a job that needs her claude.ai sign-in: connectors, Claude in Chrome).
 #   AI_RUN_SEAT=login      the Claude lane runs on the Mac's login, never the plan token, and the credit is never tried: ONLY
@@ -311,6 +320,8 @@ fi
 # West Peek's seat token from the caller's environment is taken out of it here, so no other lane's process ever sees it.
 _airun_wp_tok="${WP_CLAUDE_CODE_OAUTH_TOKEN:-}"; export -n _airun_wp_tok
 unset WP_CLAUDE_CODE_OAUTH_TOKEN
+# The partner tail's "claude" lane is HER seat (header, AI_RUN_TAIL): a caller's token would turn it into another one.
+[ -z "${AI_RUN_TAIL:-}" ] || unset CLAUDE_CODE_OAUTH_TOKEN
 
 usage() {
   echo 'usage: ai-run --kind 1-5|--role worker|brain [--cwd DIR] [--network] [--routine] [--overnight-build] [--out FILE] -- "<prompt>"   (or the prompt on stdin); --print-chain prints the lanes and runs nothing' >&2
@@ -1031,6 +1042,12 @@ if (typeof fh.used_percentage === "number" && fh.used_percentage >= 90 && !(fh.r
   console.log(`her plan 5-hour use ${Math.round(fh.used_percentage)}% (the last 10% kept for the agents), resets ${when(fh.resets_at)}`); process.exit(0); }
 process.exit(1);' "$f" "$res" 2>/dev/null
 }
+foreign_caller_token() { # rc 0 ONLY when the run carries a token proven not her plan's (header: whose usage counts)
+  local mine="${ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN:-}"
+  [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ "$SEAT_MODE" != login ] || return 1
+  [ -n "$mine" ] || { vault_signin || return 1; mine="$SIGNIN"; SIGNIN=""; }
+  [ "$CLAUDE_CODE_OAUTH_TOKEN" != "$mine" ]
+}
 wp_seat_pick() { # West Peek's seat: its token from the caller's environment, else West Peek OS's vault. SIGNIN, never her variables.
   SIGNIN="$_airun_wp_tok" SEAT=westpeek SEAT_WHY=""
   if [ -z "$SIGNIN" ]; then
@@ -1050,12 +1067,16 @@ lane_claude() { # lane_claude [wp]: her Claude seat, or with `wp` West Peek's se
   ENGINE=claude ENGINE_KIND=claude
   [ "$ROLE" = worker ] && [ "${AI_RUN_WORKER:-}" = claude ] && ENGINE="claude-override"
   [ -z "$seat_arg" ] || { ENGINE=claude-wp cool=wp-claude ask="$WP_SYNTHETIC$PROMPT" who="West Peek's Claude"; }
+  [ -z "$seat_arg" ] || [ -z "${AI_RUN_TAIL:-}" ] || ask="$PROMPT"
+  # Another account's token: her usage file and her plan's cooldown say nothing about it, and its limit must not rest hers.
+  local foreign=""
+  [ -n "$seat_arg" ] || ! foreign_caller_token || foreign=1 cool=claude-caller
   if cd_note="$(cooldown_active "$cool")"; then
     [ -n "$seat_arg" ] || CLAUDE_RESET="$cd_note"
     lane_fall 76 "${seat_arg:+WP_}CLAUDE_LIMIT" "cached cooldown ($cd_note) — skipped without calling $who."
     return 0
   fi
-  if [ -z "$seat_arg" ] && cd_note="$(claude_reserve)"; then
+  if [ -z "$seat_arg$foreign" ] && cd_note="$(claude_reserve)"; then
     CLAUDE_RESET="$cd_note"
     lane_fall 76 CLAUDE_LIMIT "$cd_note — skipped without calling Claude, so the agents keep room on her plan."
     return 0
@@ -1234,7 +1255,10 @@ claude_only_chain() {
   [ -z "${AI_RUN_NO_CREDIT:-}" ] || { echo "$c codex"; return; }
   echo "$c codex credit"
 }
-if [ "$CREDIT_NOW" -eq 1 ] || [ "$TEST_LIMITED" -eq 1 ]; then CHAIN="credit"
+if [ -n "${AI_RUN_TAIL:-}" ]; then   # header: her paid plans only, in her order; no credit, no free lane
+  CHAIN="wp-claude claude $(printf '%s\n' $PLAN_LANES | grep -E '^agy:' | paste -sd' ' -) codex"
+  WP_MODEL="${WP_MODEL:-$SEAT_MODEL}"
+elif [ "$CREDIT_NOW" -eq 1 ] || [ "$TEST_LIMITED" -eq 1 ]; then CHAIN="credit"
 elif [ "$ROLE" = worker ] && [ "${AI_RUN_WORKER:-}" = claude ]; then CHAIN="$(claude_only_chain)"
 # AI_RUN_WORKER=agy (her words 19 Dec 2026: "goal #5 we will do using anitgravity as the primary worker and claude will
 # supervise"): the plan's Antigravity lanes only, in plan order; when they are out the run stops and waits, never a
@@ -1254,7 +1278,7 @@ else CHAIN="$(printf '%s' "$PLAN_LANES" | sed -E 's#(^| )(wp-claude|claude|credi
 set -f; read -r -a LANES <<< "$CHAIN"; set +f
 
 if [ -n "$CWD" ]; then cd "$CWD" || exit 64; fi
-i=0
+i=0 TAIL_WHY=""
 while [ "$i" -lt "${#LANES[@]}" ]; do
   LANE="${LANES[$i]}" NEXT="${LANES[$((i + 1))]:-}"
   LANE_RESULT="" FALL_NOTE="" LOG_EXTRA="" CAPPED="" RC=0 T0=$SECONDS
@@ -1269,6 +1293,8 @@ while [ "$i" -lt "${#LANES[@]}" ]; do
   esac
   CHAIN_TRIED="${CHAIN_TRIED:+$CHAIN_TRIED, }$LANE ${FALL_NAME:-}"
   [ "$LANE_RESULT" = answered ] && break
+  [ -z "${AI_RUN_TAIL:-}" ] ||
+    TAIL_WHY="${TAIL_WHY:+$TAIL_WHY | }$LANE: ${FALL_NAME:-} $(printf '%s' "${FALL_TEXT:-}" | tr '\t\n|' '  /' | cut -c1-160)"
   [ -n "$NEXT" ] || break
   # No silent fallthrough: one usage-log line names this lane, why it could not answer, and the next lane.
   WHY="$(printf '%s' "$FALL_TEXT" | tr '\t\n' '  ' | cut -c1-200)"
@@ -1292,6 +1318,8 @@ fi
 # Every lane fell: the run ends on the last lane's named stop, with what it printed.
 [ -n "$OUT" ] || cat "$DEST"
 if [ -n "$FALL_NOTE" ]; then echo "$FALL_NOTE"; [ -n "$OUT" ] && echo "$FALL_NOTE" >> "$OUT"; fi
+# The partner tail ends on one stop too, naming why each of its four lanes could not answer (header, AI_RUN_TAIL).
+[ -z "${AI_RUN_TAIL:-}" ] || stop 75 TAIL_NO_PAID_LANE "none of the paid plans could take the tail: ${TAIL_WHY:-}"
 # The overnight order (chains.json kind 2 `overnight`) ends on ONE stop whatever the last lane said: the work waits.
 # A run whose last lane was the API credit keeps the credit's own stop, and so does a Codex-alone run
 # (AI_RUN_NO_CLAUDE_FALLBACK=1, header): it never walked the order.

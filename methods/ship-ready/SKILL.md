@@ -71,6 +71,7 @@ Old skills archived (not deleted) at `~/.claude/skills-archive/2026-11-19/`. Sep
 
 ## 3. Launch-ready (before anything NEW goes public)
 Nothing new posts, deploys, submits or sends until its launch record passes. Posters, deployers and senders check that record.
+The order of a whole launch is in `launch-anything`; this section is the bar its launch review checks.
 
 **Finished means every phase** (parts and rounds too): each one built and walked end to end as each kind of user. List them all as task-sheet steps from the start. "Waiting on someone" counts only when there is no free way round it.
 

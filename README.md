@@ -163,7 +163,8 @@ the same file. Claude runs are also capped: `AI_RUN_MAX_SECS` (default 3600) and
   once, with its own state folder; `ci-sweep.sh` never retries itself, and what one night leaves is the next
   night's carryover (the Tue/Sat days, the 22:20 retry and resume-on-wake are retired, `launchd/retired.txt`).
   Sleep is not a hang: a run the Mac slept through is `MAIN-RED-INTERRUPTED`, its open PRs parked, never merged
-  or audited as landed work. `whats-broken list` at 06:25 reads only what the night recorded.
+  or audited as landed work. `whats-broken list` at 06:25 reports what the night recorded, then reads the open PRs
+  once more and names every green one waiting only on the hand read, whatever hour it turned green.
 - **Pause:** write YYYY-MM-DD (last paused day) to `~/Library/Logs/whats-broken/sweep/state/pause-until`; the
   night's sweep logs PAUSED rows and resumes itself the day after (owner's instruction, 26 Sep 2026). The PR
   pass (the night's own PR scan) is not paused by it.

@@ -1388,6 +1388,7 @@ all_out() { tfresh; echo weekly0 > "$TMP/claude-mode-$WPSUM"; echo weekly0 > "$T
 all_out; tailrun; rc=$?
 check "all four out: exit 75 NAMED STOP [TAIL_NO_PAID_LANE] (rc=$rc)" eval '[ "$rc" -eq 75 ] && grep -q "NAMED STOP \[TAIL_NO_PAID_LANE\]" "$TMP/so" "$TMP/se"'
 check "…Codex was tried last ($(called))" grep -qE '^claude claude( agy:[^ ]+)+ codex$' <<<"$(called)"
+# shellcheck disable=SC2034  # read inside the eval of the checks below
 stopline="$(cat "$TMP/so" "$TMP/se" | grep 'NAMED STOP \[TAIL_NO_PAID_LANE\]' | head -1)"
 check "…the stop names each lane's own reason" eval 'grep -q "wp-claude: " <<<"$stopline" && grep -q " | claude: " <<<"$stopline" && grep -q " | agy:" <<<"$stopline" && grep -q " | codex: " <<<"$stopline"'
 absent "…and no free lane or API credit was ever tried" grep -qE '^(credit|free|workers|nvidia)' "$TMP/order.log"

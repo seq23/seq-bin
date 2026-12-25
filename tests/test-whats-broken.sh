@@ -412,6 +412,7 @@ reset; night; echo down > "$F/list-mode"; list
 check "the open PRs unreadable in the morning: said, counted as couldn't check, never silently none" eval 'lhas "couldn'"'"'t check** the open PRs could not be listed just now" && lhas "1 couldn'"'"'t check" && ! lhas "none:" && ! lhas "all green:"'
 
 reset; pr seq23/dailystory 201 seq23 5 pass; list
+# shellcheck disable=SC2034  # read inside the eval of the check below
 cut="$(eval "$(sed -n '/^live_waiting()/,/^}/p' "$WB")"; scan() { printf 'seq23/x#1\037- half a line\n'; return 1; }; live_waiting /dev/null)"
 check "a live read cut off part-way is couldn't check, never its half list" eval 'grep -qF "the live read did not finish" <<<"$cut" && ! grep -qF "half a line" <<<"$cut"'
 

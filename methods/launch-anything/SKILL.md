@@ -1,6 +1,6 @@
 ---
 name: launch-anything
-description: The one playbook for starting anything new, in the order the work happens. Use before the first file, page, prompt or job of a new site or app (including one for a client or a rush), a new agent or employee, a new program or idea inside an existing repo, or a new repo. One shared core, then a short branch for the kind of launch.
+description: The one playbook for starting anything new, in the order the work happens, with every step of a new site's launch and its proof. Use before the first file, page, prompt or job of a new site or app (including one for a client or a rush), a new agent or employee, a new program or idea inside an existing repo, or a new repo. One shared core, then a short branch for the kind of launch.
 ---
 # Launch anything
 
@@ -36,33 +36,8 @@ thing lived in four skills, so each launch picked its own and some skipped the b
 
 ## Branches: add the one that fits
 
-**A new site or app**
-- Brand first: `ship-ready/launch.md` (brain, real sources, search and blue-ocean decision, the one brand, design
-  system, brand note), then 3 to 5 shipped examples for any screen that earns money or keeps people.
-- The repo branch below if it needs its own repo; the search-shape audit after any redesign lands.
-
-**A site or app for someone else, or a rush** (a client, a friend, a deadline; add it to "A new site or app" above)
-WHY: a card-design library went live with designs that were not links, so nobody could start a card from one, and nothing
-walked the page the way a customer does. The fix is a written must-have list that a browser walks on every change.
-- INTAKE INTERVIEW, day one, one sitting, from `templates/new-site/intake.md`. Answer from what already exists first (the
-  repo, the accounts, the owner's own words) and ask only what is blank, all in one message. It fixes: who owns every
-  account (domain, payments, email, hosting; the owner's name, never ours, and the owner pays, never an agent); how money
-  flows; the deadline and whether it is a rush; the must-have customer actions, each written into `journeys.json` as
-  `must: true`; what must never happen; who runs it day to day; the languages.
-- RUSH MODE (the owner says rush, or the deadline is days): no expert panel and no reviewer agents; the coordinator
-  hand-reviews each change and ships daily. A floor never relaxes, rush or not: every must journey passes in a real
-  browser; every form has a marked TEST submission; every money path is walked to its last step before the pay button
-  (never pressing it); the owner's runbook is written for the person who runs the site.
-- A not-built item is fine anywhere EXCEPT a step of a must journey: that blocks the launch. Everything else goes on
-  `phase2.md`, and the coordinator shows that list to the owner once, at launch, in plain words.
-- Before a review or a status marks something "already being fixed", check what that job actually builds: its
-  diff and its output, not its title.
-- The starter kit is copied from `templates/new-site/` in seq-bin: `journeys.json` (with the card-design journey as the
-  worked example), the caller workflow for the shared journeys check, the `Journeys:` line for the PR template, a
-  `RUNBOOK.md` skeleton, `intake.md` and `phase2.md`. The check also crawls for dead ends: a grid of cards that are not
-  links, a page that leads nowhere, a filter with nothing to choose.
-- AUTOPSY at the end, same week: what slowed us, what was missing from the kit; the answers go into the kit and this
-  branch, never only into a note.
+**A new site or app**: follow "A new site: every step in order" below. An app follows the same order, with the Phone
+app list in `ship-ready` section 3 in place of the website-only steps.
 
 **A new agent or employee**
 - Role in one line, its goals with floors, and where it sits on the org chart (who it reports to, who it hands to).
@@ -84,6 +59,85 @@ walked the page the way a customer does. The fix is a written must-have list tha
 - CI calls the five-lines check from day one, and the repo is added to the OS's repo list and Schedule.
 - No secret in a public repo's CI; a deploy needs its own reviewed path.
 
+## A new site: every step in order
+
+This is the one launch list for a site, a client's or a rush one too. Other files hold the detail of a step and point
+here for the order; do not write a second list. Do the steps top to bottom. A step is done only when its Proof is real.
+
+WHY: a card-design library went live with designs that were not links, so nobody could start a card from one, and nothing
+walked the page the way a customer does. The fix is a written must-have list that a browser walks on every change.
+
+RUSH MODE (the owner says rush, or the deadline is days): no expert panel and no reviewer agents; the coordinator
+hand-reviews each change and ships daily. Rush changes who reviews, never which steps run, and a floor never relaxes:
+steps 7, 9, 10, 11, 15 and 16. Anything left out that
+sits on a must journey blocks the launch; the rest goes on `phase2.md`, which holds the test for what may wait.
+
+### Before any code
+
+1. **Five lines, answers, owner** (core steps 1 to 3).
+   Proof: the five lines are in the brief and were shown to her; one owner is named on the task sheet.
+2. **Intake interview**, day one, one sitting, from seq-bin `templates/new-site/intake.md`. Answer from what already
+   exists first (the repo, the accounts, the owner's own words) and ask only what is blank, all in one message. It fixes:
+   who owns every account (domain, payments, email, hosting; the owner's name, never ours, and the owner pays, never an
+   agent); how money flows; the deadline and whether it is a rush; the must-have customer actions; what must never
+   happen; who runs it day to day; the languages.
+   Proof: no blank left in the filled intake.
+3. **Brand first**: `ship-ready/launch.md`. No page is started without an approved Brand note.
+   Proof: the Brand note is in the business's brain with its page link, and `DESIGN.md` points to it.
+4. **Shipped examples**: 3 to 5 real ones for any screen that earns money or keeps people, before it is drawn.
+   Proof: the examples are listed in the PR.
+
+### Set up
+
+5. **The repo**: the existing one, or "A new repo" above.
+   Proof: `AGENTS.md` is there and the five-lines check runs on the first PR.
+6. **Copy the starter kit** from seq-bin `templates/new-site/`: `journeys.json` (each must-have action from the intake
+   written in as `must: true`), the caller workflow for the shared journeys check, the `Journeys:` line for the PR
+   template, `RUNBOOK.md` and `phase2.md`.
+   Proof: the journeys check ran on the PR and read this site's own `journeys.json`, not the worked example.
+
+### Build and prove
+
+7. **Every must journey walked** in a real browser (phone, tablet and desktop, Chromium and WebKit), with the dead-end
+   crawl: a grid of cards that are not links, a page that leads nowhere, a filter with nothing to choose.
+   Proof: a green journeys run on the PR, and its screenshots looked at.
+8. **The launch-ready bar**: the Website list in `ship-ready` section 3 (error pages, share image, legal basics,
+   contact route, analytics, redirects, one main action, image sizes, errors reaching us).
+   Proof: each line of that list answered on the preview.
+9. **Forms**: a marked TEST submission through every form, on the preview, and again after each change to its path.
+   Proof: the row or message id that received each TEST.
+10. **Money** (a site that sells): payments stay in test mode until the owner turns live on; a checkout health route that
+    the post-deploy live check reads; every money path walked to its last step before the pay button (never pressing it).
+    Proof: the health route shows every product on sale opening a checkout.
+11. **The owner's runbook**, written for the person who runs the site.
+    Proof: every workflow and scheduled job has a row in `RUNBOOK.md`.
+12. **Scorecard row and Schedule** (core steps 4 and 5).
+    Proof: the OS's scorecard test passes with the new row.
+13. **On the weekly audit's list**: add the site to the grid list (`sites.json`, see `ship-ready/search.md`).
+    A site left off is never audited and nothing says so.
+    Proof: the sites audit's output names the site.
+
+### Go live
+
+14. **Launch review** before the first public page (core step 7, `ship-ready`).
+    Proof: the launch record passes; her yes where it is the first of its kind.
+15. **Tell the search engines, the day the pages ship** (checklist: `ship-ready/search.md`):
+    - `sitemap.xml` lists every public page by its full canonical address, and `robots.txt` has a `Sitemap:` line;
+    - no page meant to be found carries `noindex`;
+    - Google Search Console: the site verified, the sitemap submitted, indexing requested for each new address;
+    - IndexNow (Bing and others): the key file served at the site root, then the new addresses posted. 200 means
+      received; 202 means received with the key check still pending, so look again.
+    Proof: the sitemap fetched live, Search Console's sitemap status and the IndexNow response code.
+16. **Prove it live**: after the deploy, walk the must journeys on the live site (never paying), send a marked TEST through
+    each live form, and read the checkout health route.
+    Proof: that real output, the same day. Until then say "landed, not yet proven".
+17. **Close out**: show `phase2.md` to the owner once, in plain words; the same week write the autopsy (what slowed us,
+    what was missing from the kit) into the kit and this guide, never only into a note.
+    Proof: the date on `phase2.md`, and the kit change or "nothing missing".
+
+Before a review or a status marks something "already being fixed", check what that job actually builds: its diff and its
+output, not its title.
+
 ## Done means
 The core's seven steps each point to something real (a brief, an owner, a Schedule row, a scorecard row, a PR), and
-the branch's lines are answered. Anything skipped is listed under Not built in the PR, never left silent.
+the branch's lines are answered (for a site, every step's Proof). Anything skipped is listed under Not built in the PR, never left silent.

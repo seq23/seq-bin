@@ -1,5 +1,7 @@
 # Intake: <site or app name>
 
+Step 2 of the launch guide (seq-bin `methods/launch-anything/SKILL.md`, on the Mac `~/bin/methods/launch-anything/SKILL.md`).
+
 Fill this in ONE sitting on day one, before any code. Answer from what already exists first (the repo, the owner's accounts,
 the owner's own words in the brief); ask the owner only for what is still blank, and ask it all in one message. Plain words.
 A blank answer is a question to ask, never a guess.

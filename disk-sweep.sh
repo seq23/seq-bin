@@ -80,9 +80,13 @@ below() { awk -v f="$1" -v l="$2" 'BEGIN { exit !(f < l) }'; } # GB values: f < 
 
 before_kb="$(free_kb)"
 if ! num "$before_kb"; then
+  [ "$DRY" = 1 ] || echo "OWED unknown disk sweeps"
   echo "NAMED STOP [DF_UNREADABLE] could not read free space on $DF_PATH; nothing swept." >&2; exit 2
 fi
+# OWED and OUTPUT <n> are what the daily check reads (boss-os supervision/owed.mjs); a dry run is a hand run and prints none.
+not_owed() { [ "$DRY" = 1 ] || printf '%s\n' "OWED 0 disk sweeps" "NOTHING OWED because $1" "OUTPUT 0 disk sweeps run"; }
 if [ "$IF_LOW" = 1 ] && ! below "$(gb "$before_kb")" "$LOW_GB"; then
+  not_owed "free space is at or above ${LOW_GB} GB"
   echo "OUTPUT freed 0.0 GB, free $(gb "$before_kb") GB (low-space check: at or above ${LOW_GB} GB, nothing done)"; exit 0
 fi
 GUARD=""; [ "$IF_LOW" = 1 ] && GUARD=" (low-space check: under ${LOW_GB} GB)"
@@ -91,7 +95,7 @@ if [ -n "${DISK_SWEEP_TEMP:-}" ]; then TEMP="$DISK_SWEEP_TEMP"
 else TEMP="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)"; TEMP="${TEMP%/}"; fi
 if [ -n "${DISK_SWEEP_CLONES:-}" ]; then CLONES="$DISK_SWEEP_CLONES"
 else CLONES="$(dirname "$TEMP")/X/com.google.Chrome.code_sign_clone"; fi
-[ -n "$TEMP" ] && [ -d "$TEMP" ] || { echo "NAMED STOP [NO_TEMP_DIR] the per-user temp folder could not be found ('$TEMP'); nothing swept. Run getconf DARWIN_USER_TEMP_DIR." >&2; exit 2; }
+[ -n "$TEMP" ] && [ -d "$TEMP" ] || { [ "$DRY" = 1 ] || echo "OWED 1 disk sweeps"; echo "NAMED STOP [NO_TEMP_DIR] the per-user temp folder could not be found ('$TEMP'); nothing swept. Run getconf DARWIN_USER_TEMP_DIR." >&2; exit 2; }
 
 
 allowed() {
@@ -111,9 +115,11 @@ if [ "$DRY" = 0 ]; then
   mkdir -p "$STATE"
   [ -n "$(find "$STATE/lock" -maxdepth 0 -mmin +180 2>/dev/null)" ] && rmdir "$STATE/lock" 2>/dev/null
   if ! mkdir "$STATE/lock" 2>/dev/null; then
+    not_owed "another sweep is running"
     echo "OUTPUT freed 0.0 GB, free $(gb "$before_kb") GB (another sweep is running; nothing done)${GUARD}"; exit 0
   fi
   trap 'rmdir "$STATE/lock" 2>/dev/null' EXIT
+  echo "OWED 1 disk sweeps"
 fi
 
 n_clones=0; n_fix=0; n_wt=0; kept=()
@@ -266,6 +272,7 @@ if [ "$low" = 1 ]; then
       (cd "$BOSS" && npm run -s update:post -- --key "mac-disk:${TODAY}" --from Simone --subject "Mac disk: ${free_gb} GB free" --body "$body"); rc=$?
     fi
     if [ "$rc" -ne 0 ]; then
+      echo "OUTPUT 1 disk sweeps run"
       echo "OUTPUT freed $(gb "$freed_kb") GB, free ${free_gb} GB (clones $n_clones, fixtures $n_fix, worktrees $n_wt removed; ${#kept[@]} left alone)${GUARD}"
       echo "NAMED STOP [UPDATE_REFUSED] free space is ${free_gb} GB (< ${LOW_GB}) and the line did not reach the Updates page (exit $rc)." >&2
       exit 9
@@ -274,4 +281,5 @@ if [ "$low" = 1 ]; then
   fi
 fi
 [ "$DRY" = 1 ] && note="${note} · DRY RUN"
+[ "$DRY" = 1 ] || echo "OUTPUT 1 disk sweeps run"
 echo "OUTPUT freed $(gb "$freed_kb") GB, free ${free_gb} GB (clones $n_clones, fixtures $n_fix, worktrees $n_wt removed; ${#kept[@]} left alone)${note}${GUARD}"

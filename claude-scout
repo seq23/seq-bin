@@ -612,6 +612,9 @@ async function weekly() {
   L.push("", census, !unread.length && !missing.length && !modelStop ? `${SENTINEL}: ${shaped.length} cards` : `CLAUDE-SCOUT-INCOMPLETE: ${shaped.length} cards`, "");
   writeAtomic(md, L.join("\n"));
   console.log(census); console.log(`report: ${md}`);
+  // Last OUTPUT line wins: the daily check compares finds judged with finds owed (a card count can rightly be 0).
+  console.log(unread.length ? "OWED unknown finds to judge" : `OWED ${cands.length} finds to judge${cands.length ? "" : "\nNOTHING OWED because no source had a new find"}`);
+  console.log(`OUTPUT ${cands.length - missing.length} finds judged`);
   if (modelStop) throw Object.assign(modelStop, { report: md, census });
   if (incompleteN) throw Object.assign(new Stop(9, "SCOUT_DID_NOT_COMPLETE", `${incompleteN} batch(es) of ${Math.ceil(cands.length / BATCH)} had no ${SENTINEL} line or no card list, twice; ${missing.length} of ${cands.length} finds are not judged, their sources' cursors stay, the next run judges them`), { report: md, census });
   if (!examined && unread.length) throw Object.assign(new Stop(75, "NOTHING_READ", `none of the ${sources.length} sources could be read: ${unread.map((s) => s.label).join(", ")}`), { report: md, census });
@@ -649,6 +652,7 @@ async function quarterly() {
   let names; try { names = fs.readdirSync(SKILLS).filter((n) => !n.startsWith(".") && fs.existsSync(path.join(SKILLS, n, "SKILL.md"))).sort(); }
   catch (e) { throw new Stop(2, "NO_SKILLS_DIR", `${SKILLS} cannot be read (${e.code}); nothing to propose.`); }
   if (!names.length) throw new Stop(2, "NO_SKILLS", `${SKILLS} holds no skill; nothing to propose.`);
+  console.log(`OWED ${names.length} skills to judge`); // the daily check compares it with the census OUTPUT line
   const unread = [];
   if (E.CLAUDE_SCOUT_PROJECTS) E.SKILL_CHECK_PROJECTS = E.CLAUDE_SCOUT_PROJECTS;
   let loads = new Map();

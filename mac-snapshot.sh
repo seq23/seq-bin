@@ -31,6 +31,7 @@ export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="${1:---now}"
 case "$MODE" in --now|--measure|--set-passphrase|--own-client) ;; *) echo "usage: mac-snapshot.sh [--now|--measure|--set-passphrase|--own-client]" >&2; exit 64 ;; esac
+[ "$MODE" != --now ] || echo "OWED 1 Mac snapshots"  # the daily check reads this and the OUTPUT line at the end
 H="${MAC_SNAPSHOT_HOME:-$HOME}"
 SECURITY="${MAC_SNAPSHOT_SECURITY:-/usr/bin/security}"
 REMOTE="${MAC_SNAPSHOT_REMOTE:-gdrive-sl}"
@@ -313,5 +314,6 @@ done < <(rclone lsf --files-only --include 'mac-snapshot-????-??-??.dmg' "$DEST"
 [ "$kept" -gt "$KEEP" ] && kept=$KEEP
 
 log "OUTPUT $SN files, $GB GB staged, image $IGB GB, uploaded $NAME to $DEST, kept $kept"
+echo "OUTPUT 1 Mac snapshots"
 notify ok "Mac snapshot done: $IGB GB, kept $kept"
 exit 0

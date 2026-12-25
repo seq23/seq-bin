@@ -317,6 +317,7 @@ def main():
         backfill(o["days"], report)
         ledger = load_ledger()
         if ledger is None:
+            print("OWED unknown adopt-prs")
             report += ["**NAMED STOP [LEDGER_UNREADABLE]** adopted.json cannot be read, so nothing is opened (it could open a PR twice).", ""]
             return finish(report, date, 3)
         consumed = {g for t in ledger["themes"] for g in t.get("groups", [])}
@@ -324,15 +325,18 @@ def main():
         cands = [g for g in groups if g["id"] not in consumed]
         report += [f"Groups read: {len(groups)} in the window, {len(groups) - len(cands)} already used by an adopted theme, {len(cands)} new.", ""]
         if not groups:   # Rule 0: zero examined is a stop, never a green "nothing new"
+            print("OWED unknown adopt-prs")
             report += [f"**NAMED STOP [NO_GROUPS_READ]** no lesson group in the last {o['days']} days: lessons-pass wrote empty days "
                        "or none at all, so nothing could be adopted.", ""]
             return finish(report, date, 4)
         if not cands:
+            print("OWED 0 adopt-prs\nNOTHING OWED because every lesson group is already used by an adopted theme")
             report += [f"**Nothing new to adopt**: all {len(groups)} groups are already used by an adopted theme.", ""]
             return finish(report, date, 0, groups=len(groups))
         repos = allowed_repos()
         lane, ans = ask_themes(cands, ledger, repos, work)
         if lane is None:
+            print("OWED unknown adopt-prs")
             report += [f"**MODEL DID NOT SORT THESE** ({ans}); nothing is opened today, the groups wait for tomorrow.", ""]
             return finish(report, date, 1)
         themes = parse_themes(ans, cands, ledger, repos)
@@ -343,6 +347,8 @@ def main():
             state = t.get("why_not") or ("over today's cap" if t not in go else "to build")
             report.append(f"- **{t['count']}×** {t['name']} — {t['kind']} in {t['repo']}: {t['change']} ({state})")
         report += ["", "## Built"]
+        if not o["dry"]:  # OWED before the builds, so a killed run still shows what it owed (the daily check reads it)
+            print(f"OWED {len(go)} adopt-prs" + ("" if go else "\nNOTHING OWED because no theme qualified today"), flush=True)
         opened = 0
         for t in go:
             if o["dry"]:

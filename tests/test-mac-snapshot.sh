@@ -51,6 +51,7 @@ D=$(date +%Y-%m-%d); IMG=$T/drive/Mac-Snapshots/mac-snapshot-$D.dmg
 touch "$T/no-pass"; run; rc=$?; rm "$T/no-pass"
 [ $rc -eq 3 ] || bad "missing passphrase exit $rc (want 3)"
 grep -q 'SNAPSHOT_PASSPHRASE_MISSING.*mac-snapshot.sh --set-passphrase' "$T/stdout" || bad "no passphrase stop with her pop-up line"
+grep -q '^OWED 1 Mac snapshots$' "$T/stdout" || bad "a stopped snapshot did not say it owed one"
 # 1b. A BLANK passphrase item (what a bare `security … -w` saved on 8 Nov 2026) is the same stop.
 : > "$T/stdout"; printf '\n' > "$T/pass"; run; rc=$?; printf '%s\n' "$PASS" > "$T/pass"
 [ $rc -eq 3 ] || bad "blank passphrase exit $rc (want 3)"
@@ -64,11 +65,13 @@ MAC_SNAPSHOT_TEST_TAMPER=1 run; rc=$?
 [ $rc -ne 0 ] || bad "tampered image passed (is the verify step still there?)"
 grep -q SNAPSHOT_VERIFY_FAILED "$T/stdout" || bad "no SNAPSHOT_VERIFY_FAILED stop"
 [ -e "$IMG" ] && bad "a tampered image was uploaded"
+grep -q '^OUTPUT [0-9]* Mac snapshots' "$T/stdout" && bad "a stopped snapshot was reported done"
 # 4. The real run, with two older snapshots on "Drive": newest 2 kept.
 echo old > "$T/drive/Mac-Snapshots/mac-snapshot-2001-01-01.dmg"; echo old > "$T/drive/Mac-Snapshots/mac-snapshot-2001-02-01.dmg"
-run; rc=$?
+: > "$T/stdout"; run; rc=$?
 [ $rc -eq 0 ] || bad "fixture run exit $rc"
 grep -q "OUTPUT .* files, .* GB staged, image .* GB, uploaded mac-snapshot-$D.dmg" "$T/stdout" || bad "no OUTPUT census line"
+[ "$(grep -E '^(OWED|OUTPUT [0-9]+ Mac)' "$T/stdout" | tr '\n' '|')" = "OWED 1 Mac snapshots|OUTPUT 1 Mac snapshots|" ] || bad "a good snapshot did not say owed 1, done 1"
 grep -q "^.* VERIFIED " "$T/logs/$D.log" || bad "verify step did not run"
 [ -s "$IMG" ] || bad "image not uploaded"
 [ -e "$T/drive/Mac-Snapshots/mac-snapshot-2001-01-01.dmg" ] && bad "third-newest snapshot kept"

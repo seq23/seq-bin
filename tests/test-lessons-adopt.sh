@@ -98,6 +98,7 @@ check "the missing day and the incomplete day in the window are backfilled throu
   eval '[ "$(cat "$S/lp-calls" | tr "\n" ";")" = "2026-11-29 max=11;2026-11-30 max=11;" ]'
 check "the 6× theme is built: one PR, exit 0, the report names its URL" eval '[ "$rc" = 0 ] && [ "$(grep -c "^pr create" "$S/gh-calls")" = 1 ] && grep -q "demo: https://github.com/seq23/demo/pull/41 — checker gives no verdict" "$R"'
 check "…the census line counts the PR opened and the groups examined" eval 'grep -q "^OUTPUT 1 adopt-prs opened from 6 groups examined" "$W/out"'
+check "…and owed one adopt PR before building" eval '[ "$(grep "^OWED " "$W/out")" = "OWED 1 adopt-prs" ]'
 check "…a theme seen once is listed, never built" grep -q "\*\*1×\*\* land stopped once.*(seen once)" "$R"
 check "…the branch really reached the remote with the worker's check, and CLAUDE.md is untouched" \
   eval 'git --git-dir="$W/remote/demo.git" show "lessons-adopt/checker-gives-no-verdict:tests/new-check.sh" >/dev/null && [ "$(git --git-dir="$W/remote/demo.git" show "lessons-adopt/checker-gives-no-verdict:CLAUDE.md")" = rules ]'
@@ -126,6 +127,10 @@ check "a theme the model calls SAME-AS an adopted one is never built" grep -q "s
 fixture "$THEMES"; echo '{broken' > "$L/adopted.json"; rc="$(la)"
 check "an unreadable ledger opens nothing (it could open a PR twice): exit 3, named" \
   eval '[ "$rc" = 3 ] && grep -q "LEDGER_UNREADABLE" "$R" && [ ! -f "$S/gh-calls" ]'
+check "an unreadable ledger is owed unknown, never 0" eval '[ "$(grep "^OWED " "$W/out")" = "OWED unknown adopt-prs" ]'
+fixture "$THEMES"
+python3 -c 'import json,sys;print(json.dumps({"themes":[{"name":"all used","slug":"all-used","groups":["2026-%s#%d"%(d,n) for d in ("11-27","11-28","11-29","11-30","12-01","12-02","12-03","12-04") for n in (1,2,3)]}]}))' > "$L/adopted.json"; rc="$(la)"
+check "every group already used owes 0 and says why" eval '[ "$rc" = 0 ] && [ "$(grep -E "^(OWED|NOTHING OWED)" "$W/out" | tr "\n" "|")" = "OWED 0 adopt-prs|NOTHING OWED because every lesson group is already used by an adopted theme|" ]'
 
 echo "=== refused changes ==="
 for mode in claude nocheck empty down; do
@@ -159,6 +164,7 @@ check "Claude down falls through to the free reader, on the same summaries, and 
 fixture "$THEMES"; rc="$(FAKE_BRAIN=down FAKE_FREE=down la)"
 check "both down: exit 1, the stop named, nothing opened, groups wait for tomorrow" \
   eval '[ "$rc" = 1 ] && grep -q "MODEL DID NOT SORT THESE.*CLAUDE_LIMIT" "$R" && [ ! -f "$S/gh-calls" ] && [ ! -f "$L/adopted.json" ]'
+check "…a model that did not answer is owed unknown" eval '[ "$(grep "^OWED " "$W/out")" = "OWED unknown adopt-prs" ]'
 fixture "$THEMES"; rc="$(FAKE_DECIDED_RC=6 la)"
 check "Decided for you unreachable: the PR stands, the report says it was NOT logged, exit 3" \
   eval '[ "$rc" = 3 ] && grep -q "NOT logged to Decided for you" "$R"'
@@ -167,6 +173,7 @@ echo "=== Rule 0 and dry run ==="
 fixture "$THEMES"; rm -f "$L"/2026-12-0[123].md; rc="$(la)"
 check "no groups at all (Rule 0): a NAMED STOP, exit 4, the report still written, OUTPUT 0" \
   eval '[ "$rc" = 4 ] && grep -q "NAMED STOP \[NO_GROUPS_READ\]" "$R" && grep -q "^OUTPUT 0 adopt-prs opened from 0 groups" "$W/out"'
+check "no groups read is owed unknown, never 0" eval '[ "$(grep "^OWED " "$W/out")" = "OWED unknown adopt-prs" ]'
 fixture "$THEMES"; rc="$(la --dry-run)"
 check "--dry-run sorts and reports but opens, pushes and logs nothing" \
   eval '[ "$rc" = 0 ] && grep -q "DRY RUN" "$R" && [ ! -f "$S/gh-calls" ] && [ ! -f "$S/decided-calls" ] && [ ! -f "$L/adopted.json" ]'

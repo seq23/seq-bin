@@ -681,10 +681,14 @@ async function runNight({ sites, due, state, lastState, only, night, week, deadl
     state.nights.push({ night, verdict: "NOTHING_DUE", line, at: new Date().toISOString() });
     writeAtomic(weekFile(week), JSON.stringify(state, null, 1));
     writeAtomic(path.join(OUT, `rollup-${week}.md`), rollup(sites, week, state, lastState));
+    console.log("OWED 0 questions to check\nNOTHING OWED because every site due by tonight was checked this week");
     console.log(`OUTPUT 0 questions checked — ${line}`);
     return 0;
   }
   if (process.env.CSQ_OPEN_CHROME !== "0") { spawnSync("open", ["-gna", "Google Chrome", "--args", `--profile-directory=${process.env.CSQ_CHROME_PROFILE || "Default"}`]); spawnSync("sleep", ["15"]); }
+  // OWED is what the daily check compares with the OUTPUT line: questions still unchecked, with tries left.
+  const unchecked = (s) => QUESTIONS - Object.values(state.sites[s.id]?.asked || {}).filter((r) => r.status === "CHECKED" || (r.tries || 0) >= MAX_TRIES).length;
+  console.log(`OWED ${due.reduce((n, s) => n + unchecked(s), 0)} questions to check`);
   let wall = null, checkedTonight = 0, broke = [];
   const asked = [];
   for (const site of due) {

@@ -80,12 +80,14 @@ zsh "$S" >/dev/null 2>&1; rc=$?
 rm -rf $T/Work/claude-work/new
 # time limit: no time left -> named stop
 out=$(DRIVE_BACKUP_MAX_SECS=0 zsh "$S" 2>&1); rc=$?
+grep -q '^OWED 1 nightly Drive backup' <<<"$out" && ! grep -q '^OUTPUT ' <<<"$out" || bad "a run stopped by its time limit claimed the backup: $out"
 [ $rc -eq 3 ] || bad "time limit exit $rc (want 3)"
 print -r -- "$out" | grep -q DRIVE_BACKUP_TOO_SLOW || bad "no named stop for time limit"
 # the run leaves its own result for housekeeping (27 Nov 2026), not just a log named for its start day
 grep -q "^TOO_SLOW $(date +%Y-%m-%d) [0-9]" "$T/Library/Application Support/drive-backup/last-run.txt" || bad "time-limit run left no TOO_SLOW result: $(cat "$T/Library/Application Support/drive-backup/last-run.txt" 2>&1)"
-zsh "$S" >/dev/null 2>&1; rc=$?
+out=$(zsh "$S" 2>&1); rc=$?
 [ $rc -eq 0 ] || bad "clean rerun exit $rc"
+grep -q '^OWED 1 nightly Drive backup' <<<"$out" && grep -q '^OUTPUT 1 nightly Drive backup' <<<"$out" || bad "a clean run was not OWED 1, OUTPUT 1: $out"
 grep -q "^OK $(date +%Y-%m-%d) [0-9]" "$T/Library/Application Support/drive-backup/last-run.txt" || bad "clean run left no OK result"
 # An old copy whose purge Drive answers with an error (3 Dec 2026: 403 appNotAuthorizedToChild; 5-9 Dec
 # every night failed on it). A fake rclone fails `purge` on _old/2000-01-01: FAKE_PURGE=did removes it first

@@ -17,8 +17,14 @@ LIST="${PAUSED_JOBS_FILE:-$HOME/.config/paused-jobs.tsv}"
 LOG="${PAUSED_JOBS_LOG:-$HOME/Library/Logs/paused-jobs.log}"
 DOM="gui/$(id -u)"
 if [ "${1:-}" = "--now" ] && [ -n "${2:-}" ]; then due="$2"
-else due="$("$BIN/paused-jobs" due)" || { echo "NAMED STOP [PAUSED_LIST_UNREADABLE] nothing resumed"; exit 1; }; fi
-[ -n "$due" ] || { echo "OUTPUT resume-paused: 0 jobs due today; nothing to resume"; exit 0; }
+else due="$("$BIN/paused-jobs" due)" || { echo "OWED unknown paused jobs due back"; echo "NAMED STOP [PAUSED_LIST_UNREADABLE] nothing resumed"; exit 1; }; fi
+# OWED and OUTPUT <n> are what the daily check reads (boss-os supervision/owed.mjs).
+if [ -z "$due" ]; then
+  echo "OUTPUT resume-paused: 0 jobs due today; nothing to resume"
+  printf '%s\n' "OWED 0 paused jobs due back" "NOTHING OWED because no paused job is due today" "OUTPUT 0 paused jobs loaded again"
+  exit 0
+fi
+echo "OWED $(wc -w <<<"$due" | tr -d ' ') paused jobs due back"
 n=0 ok=0 bad=""
 for l in $due; do
   n=$((n + 1))
@@ -42,5 +48,6 @@ for l in $due; do
   else bad="$bad $l(not-loaded)"; echo "NAMED STOP [RESUME_NOT_LOADED] $l: file is back but launchd did not load it"; fi
 done
 echo "$(date '+%F %T') resumed $ok of $n${bad:+, FAILED:$bad}" >> "$LOG"
+echo "OUTPUT $ok paused jobs loaded again"
 [ -z "$bad" ] || { echo "NAMED STOP [RESUME_FAILED] resumed $ok of $n; failed:$bad"; exit 1; }
 echo "OUTPUT resume-paused: $ok of $n due job(s) loaded again"

@@ -159,6 +159,7 @@ drill_vault() {
 drills=("$@"); [ ${#drills[@]} -gt 0 ] || drills=(drive snapshot d1 vault)
 log "=== restore drill $TODAY: ${drills[*]} (scratch $S) ==="
 passed=0; failed=()
+echo "OWED ${#drills[@]} backups restored and proven" | tee -a "$LOG"
 for d in "${drills[@]}"; do
   case "$d" in drive|snapshot|d1|vault) ;; *) echo "usage: restore-drill.sh [drive] [snapshot] [d1] [vault]" >&2; exit 64 ;; esac
   if "drill_$d"; then passed=$((passed + 1)); else failed+=("$d"); fi

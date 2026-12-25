@@ -16,6 +16,7 @@ D=$(date +%Y-%m-%d); LOG=~/Library/Logs/drive-backup/$D.log; DEST=${DRIVE_BACKUP
 # reads this file instead: "<RUNNING|OK|FAILED|TOO_SLOW|BIG_FOLDER> <night> <epoch seconds>".
 RESULT="$STATE/last-run.txt"; print -r -- "RUNNING $D $(date +%s)" > "$RESULT"
 trap 'rc=$?; case $rc in 0) r=OK;; 3) r=TOO_SLOW;; 4) r=BIG_FOLDER;; *) r=FAILED;; esac; print -r -- "$r $D $(date +%s)" > "$RESULT"' EXIT
+echo "OWED 1 nightly Drive backup"  # the daily check reads this and the OUTPUT line at the end
 EXCL=(--exclude 'vault/**' --exclude '*token*' --exclude '*.env' --exclude '.env*' --exclude '*secret*'
       --exclude '*credential*' --exclude 't2r-test-accounts.txt' --exclude 'browser/**' --exclude 'kdp-profile/**'
       --exclude 'kdp/**' --exclude 'node_modules/**' --exclude '.git/**' --exclude '.DS_Store'
@@ -130,4 +131,5 @@ if [ -n "$slow" ]; then stop "NAMED STOP: DRIVE_BACKUP_TOO_SLOW — the run hit 
 rm -f "$STATE/needs-decision.txt"
 [ ${#flagged[@]} -gt 0 ] && print -r -- "NOTE big folders left out of the backup for good (one-offs, her ruling 6 Dec 2026): ${flagged[*]}. Listed in $STATE/big-folders-skip.txt" | tee -a "$LOG"
 if [ $fail -ne 0 ]; then stop "NAMED STOP: DRIVE_BACKUP_FAILED — see $LOG (if 'token' or 'client_id' errors: reconnect with: rclone config reconnect gdrive:)"; exit 2; fi
+echo "OUTPUT 1 nightly Drive backup"
 echo "drive-backup OK $D"

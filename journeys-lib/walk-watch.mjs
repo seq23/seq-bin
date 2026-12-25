@@ -31,6 +31,17 @@ export function isAllowed(allow, f) {
   return (allow || []).find((a) => hay.includes(a.name.trim().toLowerCase())) || null;
 }
 
+// The walk's own screenshot. In WebKit, Playwright adds an inline <style>body {}</style> to every frame before each
+// screenshot; a site whose CSP allows no inline style refuses it, and the browser reports that as the page's console
+// error (https://github.com/microsoft/playwright/blob/v1.62.1/packages/playwright-core/src/server/screenshotter.ts).
+// Only that one message, only while the screenshot is being taken, at most once per frame: any other refusal is the site's.
+const OWN_SHOT_REFUSAL = /^Refused to apply a stylesheet because its hash, its nonce, or 'unsafe-inline' does not appear in the style-src directive/i;
+const shots = new WeakMap(); // page -> how many such refusals the screenshot now being taken may still cause
+export async function screenshot(page, opts) {
+  shots.set(page, page.frames().length);
+  try { return await page.screenshot(opts); } finally { shots.delete(page); }
+}
+
 // Attach to a page. `sink` is the shared list; `ctx.step` (a string) and `ctx.aborted` (urls the walker itself refused)
 // are read at the moment of each event. Returns { checkImages }.
 export function watchPage(page, { allowedHosts, ctx, sink, allow }) {
@@ -46,6 +57,8 @@ export function watchPage(page, { allowedHosts, ctx, sink, allow }) {
   const sameSite = (u) => { try { return allowedHosts.has(new URL(u).host); } catch { return false; } };
   page.on("console", (m) => {
     if (m.type() !== "error") return;
+    const left = shots.get(page);
+    if (left > 0 && OWN_SHOT_REFUSAL.test(m.text())) { shots.set(page, left - 1); return; }
     const loc = m.location()?.url || "";
     // the browser reporting the walker's own refusal: Chromium by the url it failed to load, WebKit by naming the url as "Blocked by Web Inspector"
     if (/^Failed to load resource/i.test(m.text()) && ctx.aborted?.has(loc)) return;

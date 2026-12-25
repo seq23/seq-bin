@@ -12,11 +12,12 @@ fail=0; bad(){ echo "FAIL: $1"; fail=1; }
 
 # The one mover, from boss-os (a local checkout, else main on GitHub; boss-os is public).
 # The mover reads the Schedule manifest beside it (each Mac job's macWindow), so both come together.
+. "$BIN/tests/boss-file.sh"
 BOSS="$T/boss"; mkdir -p "$BOSS/scripts/ops" "$BOSS/src/shared/boss/schedule"
 for rel in scripts/ops/plist-central.mjs src/shared/boss/schedule/clock.mjs src/shared/boss/schedule/manifest.json; do
   src="${BOSS_OS_REPO:-$HOME/GitHub/boss-os}/$rel"
   if [ -f "$src" ]; then cp "$src" "$BOSS/$rel"
-  else curl -fsSL --retry 5 "https://raw.githubusercontent.com/seq23/boss-os/main/$rel" -o "$BOSS/$rel" \
+  else boss_file "$rel" "$BOSS/$rel" \
     || { echo "FAIL: could not fetch boss-os $rel; nothing was tested"; exit 1; }; fi
 done
 

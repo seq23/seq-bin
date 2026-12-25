@@ -336,13 +336,13 @@ if pgrep -f "$T/sender.js" >/dev/null; then no "the hung sender was left running
 [ "$rc" = 0 ] && grep -q 'RUN_NOT_RECORDED' "$L" && ok || no "a missing sender was silent (rc $rc)"
 # a stop sent to the wrapper reaches the job, and the run is recorded with how the job ended
 : > "$L"; : > "$SENT"
-MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- sh -c "trap 'exit 7' TERM; touch '$T/rec-ready'; while :; do sleep 0.1; done" >> "$L" & rp=$!
+MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- sh -c "trap 'exit 7' TERM; touch '$T/rec-ready'; n=0; while [ \$n -lt 200 ]; do sleep 0.1; n=\$((n+1)); done" >> "$L" & rp=$!
 until_true test -e "$T/rec-ready" || no "the signal job never started"
 kill -TERM $rp; wait $rp; rc=$?
 [ "$rc" = 7 ] && grep -q -- '--exit 7 ' "$SENT" && ok || no "a stop did not reach the job through the wrapper (rc $rc): $(cat "$SENT")"
 # a run stopped at the window end says when it goes on
 rplist com.seq.rec-heavy; : > "$SENT"
-MAC_WINDOW_NOW=06:30 MAC_WINDOW_STOP_IN=0 MAC_WINDOW_STOP_WHEN="$T/heavy-ready" "$MW" run HEAVY com.seq.rec-heavy -- sh -c "trap 'exit 0' TERM; touch '$T/heavy-ready'; while :; do sleep 0.1; done" >> "$T/com.seq.rec-heavy.log"
+MAC_WINDOW_NOW=06:30 MAC_WINDOW_STOP_IN=0 MAC_WINDOW_STOP_WHEN="$T/heavy-ready" "$MW" run HEAVY com.seq.rec-heavy -- sh -c "trap 'exit 0' TERM; touch '$T/heavy-ready'; n=0; while [ \$n -lt 200 ]; do sleep 0.1; n=\$((n+1)); done" >> "$T/com.seq.rec-heavy.log"
 grep -qE -- '--wait-until [0-9]{13} --wait-for the night window' "$SENT" && ok || no "a stopped run did not say when it goes on: $(cat "$SENT")"
 # nothing ran: nothing is recorded (outside its window, or paused)
 : > "$SENT"; MAC_WINDOW_NOW=08:00 "$MW" run LIGHT com.seq.rec -- true >> "$L"; [ "$(sent_lines)" = 0 ] && ok || no "a run outside its window was recorded"

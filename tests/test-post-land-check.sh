@@ -130,6 +130,7 @@ check "no verdict leaves the line DUE" grep -q '^- FORM-PROOF DUE o/site#1 ' "$W
 SC="- FORM-PROOF DUE seq23/westpeek-live#7 0123456789abcdef — forms: request"
 reset; due_list "$SC"; export VERDICT_7="Form proof (production): PASS — request TEST stored"; run >/dev/null
 check "westpeek.live's form proof marks its own submission with a run id the site accepts" eval 'grep -qE "siteCheck=plc-7-0123456-[0-9]{14}$" "$W/store/ai-prompt" && grep -q "checks hidden" "$W/store/ai-prompt" && grep -q "Never put it in the URL" "$W/store/ai-prompt"'
+check "…and the log keeps the run id it was asked to send" grep -qE "form proof for seq23/westpeek-live#7 asked to send site check mark plc-7-0123456-[0-9]{14}$" "$POST_LAND_LOG"
 reset; due_list "$F1"; export VERDICT_1="Form proof (production): PASS — x"; run >/dev/null
 check "…another site's form proof is asked for no mark" eval 'grep -q "clearly marked TEST" "$W/store/ai-prompt" && ! grep -q "siteCheck" "$W/store/ai-prompt"'
 unset VERDICT_7

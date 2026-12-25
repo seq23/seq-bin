@@ -4,10 +4,15 @@
 // (it adds the vault), or: cd ~/GitHub/boss-os && npm run -s vault:run -- node ~/bin/loop.mjs <command> …
 //
 //   loop add "<title>" [--hers|--mine] [--state open|parked|unproven|decide] [--on <day>] [--due <day>]
-//            [--link <url>] [--biz <brain slug>] [--next "<next step>"] [--pr owner/repo#123]
+//            [--link <url>] [--biz <brain slug>] [--next "<next step>"] [--pr owner/repo#123] [--check]
 //   loop move <id> [--state …] [--on <day>] [--due <day>|none] [--link <url>|none] [--hers|--mine] [--title "…"] [--next "…"]
+//            [--check|--no-check]
 //   loop done <id> ["what happened"]
-//   loop list [--state …] [--hers|--mine]
+//   loop list [--state …] [--hers|--mine] [--checks]
+//
+// --check marks a row that only waits to be looked at, with no PR to prove it (her words 25 Dec 2026: "checks for next
+// day prob need their own section"). `list` and `snapshot` print the groups Boss OS sends with each row (the same one
+// function its page uses), checks by day; this file never decides a row's group itself.
 //   loop snapshot   writes today's list as one plain page (OPEN_LOOPS_SNAPSHOT, default ~/.boss-os/open-loops-snapshot.html)
 //                   for the session to put on the Open Loops artifact when she asks (her pick 18 Dec 2026: "snapshot when I
 //                   ask"). No hook, no mirror: the page says when it was taken. A list it cannot read writes no page.
@@ -29,10 +34,10 @@ const ALIAS = { proving: "unproven", "not-yet-proven": "unproven", decision: "de
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const VALUE_FLAGS = ["state", "on", "due", "link", "biz", "next", "pr", "title"];
 export const USAGE = `usage:
-  loop add "<title>" [--hers|--mine] [--state open|parked|unproven|decide] [--on <day>] [--due <day>] [--link <url>] [--biz <slug>] [--next "<step>"] [--pr owner/repo#n]
-  loop move <id> [--state …] [--on <day>] [--due <day>|none] [--link <url>|none] [--hers|--mine] [--title "…"] [--next "…"]
+  loop add "<title>" [--hers|--mine] [--state open|parked|unproven|decide] [--on <day>] [--due <day>] [--link <url>] [--biz <slug>] [--next "<step>"] [--pr owner/repo#n] [--check]
+  loop move <id> [--state …] [--on <day>] [--due <day>|none] [--link <url>|none] [--hers|--mine] [--title "…"] [--next "…"] [--check|--no-check]
   loop done <id> ["what happened"]
-  loop list [--state …] [--hers|--mine]
+  loop list [--state …] [--hers|--mine] [--checks]
   loop snapshot
 <day>: YYYY-MM-DD, today, tomorrow, or a weekday (fri, sat, …), Central time.`;
 
@@ -45,6 +50,8 @@ export function parse(argv) {
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === "--hers" || a === "--mine") { if (f.who && f.who !== a.slice(2)) throw new Stop("LOOP_BAD_ARGS", "say --hers or --mine, not both"); f.who = a.slice(2); continue; }
+    if (a === "--check" || a === "--no-check") { const v = a === "--check"; if (f.check != null && f.check !== v) throw new Stop("LOOP_BAD_ARGS", "say --check or --no-check, not both"); f.check = v; continue; }
+    if (a === "--checks") { f.checks = true; continue; }
     if (a.startsWith("--")) {
       const k = a.slice(2);
       if (!VALUE_FLAGS.includes(k)) throw new Stop("LOOP_BAD_ARGS", `unknown flag ${a}`);
@@ -82,16 +89,18 @@ export function bodyFrom(f, today, { adding }) {
   if (f.next) b.next_step = f.next;
   if (f.pr) b.proof_pr = f.pr;
   if (f.title) b.title = f.title;
+  if (f.check != null) b.is_check = f.check;
   return b;
 }
 
 const short = (id) => String(id).slice(-6);
+const titleOf = (l) => String(l.title ?? "").trim() || "(no title)";
 /** One row in one line: tail id · dot word · state · day (week) · title. Pure. */
 export function rowLine(l) {
   const who = l.owner === "sequoia" ? "yours" : "Claude's";
   const day = isDay(l.next_date) && l.state !== "parked" && l.state !== "decide" ? ` · ${dayWords(l.next_date)} (week of ${weekWords(weekStart(l.next_date))})` : "";
   const due = isDay(l.due_date) ? ` · due ${dayWords(l.due_date)}` : "";
-  return `${short(l.id)} · ${who} · ${STATE_WORDS[l.state] ?? l.state}${day}${due} · ${l.title}`;
+  return `${short(l.id)} · ${who} · ${STATE_WORDS[l.state] ?? l.state}${day}${due} · ${titleOf(l)}`;
 }
 
 /** Finds the one open row an id or id tail names. */
@@ -123,29 +132,61 @@ export async function client(origin, passcode) {
 }
 
 export const SNAPSHOT_ARTIFACT = "https://claude.ai/artifact/QhkCPRzzuNm9Kd1ystTuDd";
-const sorted = (rows) => rows.sort((a, b) => STATES.indexOf(a.state) - STATES.indexOf(b.state) || String(a.next_date ?? "9").localeCompare(String(b.next_date ?? "9")));
+// The order and words of the groups Boss OS names on each row (`group`, and `bucket` for a check's day). Which row is in
+// which is Boss OS's answer, never decided here. A row with no group (a Boss OS that sends none) is listed and said so.
+const GROUP_WORDS = { needs: "Needs you", broken: "Not working", work: "Working on", checks: "Checks", waiting: "Yours, waiting on another step", parked: "Parked", none: "Open (Boss OS sent no group)" };
+const DAY_WORDS = { late: "Late", today: "Today", tomorrow: "Tomorrow", week: "This week", later: "Later", none: "No day set" };
+const byDay = (rows) => [...rows].sort((a, b) => String(a.next_date ?? "9").localeCompare(String(b.next_date ?? "9")) || titleOf(a).localeCompare(titleOf(b)));
+
+/** Rows under their group, checks also by day, empty ones left out. Every row lands exactly once. Pure. */
+export function grouped(rows) {
+  const groupOf = (l) => (Object.hasOwn(GROUP_WORDS, l.group) ? l.group : "none");
+  const dayOf = (l) => (Object.hasOwn(DAY_WORDS, l.bucket) ? l.bucket : "none");
+  return Object.keys(GROUP_WORDS).map((group) => {
+    const list = byDay(rows.filter((l) => groupOf(l) === group));
+    const days = group !== "checks" ? [] : Object.keys(DAY_WORDS).map((day) => ({ day, words: DAY_WORDS[day], rows: list.filter((l) => dayOf(l) === day) })).filter((d) => d.rows.length);
+    const count = (day) => days.find((d) => d.day === day)?.rows.length ?? 0;
+    const tail = group !== "checks" ? "" : `: ${count("late") ? `${count("late")} late, ` : ""}${count("today")} today, ${count("tomorrow")} tomorrow`;
+    return { group, head: `${GROUP_WORDS[group]} (${list.length})${tail}`, rows: list, days };
+  }).filter((g) => g.rows.length);
+}
+
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-/** One plain page: hers first, then Claude's, each by state; the time it was taken on top. Pure. */
+/** One plain page in the list's groups, what needs them first, checks by day; the time it was taken on top. Pure. */
 export function snapshotHtml(rows, at) {
   const when = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(at);
-  const item = (l) => {
-    const day = isDay(l.next_date) && l.state === "open" ? dayWords(l.next_date) : "";
+  const item = (group) => (l) => {
+    const day = isDay(l.next_date) && (group === "work" || group === "needs") ? dayWords(l.next_date) : "";
     const due = isDay(l.due_date) ? `due ${dayWords(l.due_date)}` : "";
     const meta = [day, due].filter(Boolean).join(" · ");
-    return `<li>${esc(l.title)}${meta ? ` <span>${esc(meta)}</span>` : ""}</li>`;
+    return `<li>${esc(titleOf(l))}${meta ? ` <span>${esc(meta)}</span>` : ""}</li>`;
   };
-  const group = (title, list) => {
-    const parts = STATES.map((st) => [st, list.filter((l) => l.state === st)]).filter(([, ls]) => ls.length)
-      .map(([st, ls]) => `<h3>${esc(STATE_WORDS[st])} (${ls.length})</h3><ul>${ls.map(item).join("")}</ul>`).join("");
-    return `<h2>${title} (${list.length})</h2>${parts || "<p>Nothing open.</p>"}`;
-  };
-  const hers = rows.filter((l) => l.owner === "sequoia"), mine = rows.filter((l) => l.owner !== "sequoia");
+  const ul = (group, list) => `<ul>${list.map(item(group)).join("")}</ul>`;
+  const body = grouped(rows).map((g) => `<h2>${esc(g.head)}</h2>${g.days.length
+    ? g.days.map((d) => `<h3>${esc(d.words)} (${d.rows.length})</h3>${ul(g.group, d.rows)}`).join("")
+    : ul(g.group, g.rows)}`).join("");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Open Loops</title>
-<style>body{font:16px/1.5 -apple-system,system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1.25rem;color:#1a1a1a}h1{margin-bottom:.2rem}.at{color:#666;margin-top:0}h2{margin-top:2rem;border-bottom:1px solid #ddd;padding-bottom:.3rem}h3{font-size:1rem;color:#444;margin:1.2rem 0 .3rem}ul{margin:0;padding-left:1.2rem}li{margin:.25rem 0}li span{color:#777;font-size:.9em;white-space:nowrap}a{color:#1a1a1a}</style></head>
+<style>body{font:16px/1.5 -apple-system,system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1.25rem;color:#1a1a1a;overflow-wrap:anywhere}h1{margin-bottom:.2rem}.at{color:#666;margin-top:0}h2{margin-top:2rem;font-size:1.2rem;border-bottom:1px solid #ddd;padding-bottom:.3rem}h3{font-size:1rem;color:#444;margin:1.2rem 0 .3rem}ul{margin:0;padding-left:1.2rem}li{margin:.25rem 0}li span{color:#777;font-size:.9em;white-space:nowrap}a{color:#1a1a1a}</style></head>
 <body><h1>Open Loops</h1><p class="at">Snapshot taken ${esc(when)} Central · ${rows.length} open · <a href="https://boss.sequoiataylor.com/?tab=loops" target="_blank" rel="noopener">live list in Boss OS</a></p>
-${group("Yours", hers)}${group("Claude's", mine)}</body></html>
+${body || "<p>Nothing open.</p>"}</body></html>
 `;
+}
+
+/** What `list` prints: the groups, checks by day, then the counts apart (a check is never counted as work). Pure. */
+export function listLines(rows, { checksOnly = false } = {}) {
+  const groups = grouped(rows);
+  if (checksOnly && groups.some((g) => g.group === "none")) throw new Stop("LOOP_NO_GROUPS", "Boss OS sent no groups with the rows, so which are checks is unknown");
+  const out = [];
+  for (const g of groups.filter((x) => !checksOnly || x.group === "checks")) {
+    out.push(g.head);
+    if (g.days.length) for (const d of g.days) out.push(` ${d.words} (${d.rows.length})`, ...d.rows.map((l) => `  ${rowLine(l)}`));
+    else out.push(...g.rows.map((l) => `  ${rowLine(l)}`));
+  }
+  const n = (group) => groups.find((g) => g.group === group)?.rows.length ?? 0;
+  if (checksOnly) out.push(`${n("checks")} check${n("checks") === 1 ? "" : "s"}`);
+  else out.push(`${rows.length} open row${rows.length === 1 ? "" : "s"}${n("none") || !rows.length ? "" : `: ${n("needs")} need you, ${n("broken")} not working, ${n("work")} working on, ${n("checks")} checks`}`);
+  return out;
 }
 
 export async function run(argv, { origin, passcode, today, out = console.log, snapshotPath, takenAt } = {}) {
@@ -155,32 +196,42 @@ export async function run(argv, { origin, passcode, today, out = console.log, sn
   if ((cmd === "move" || cmd === "done") && !args[0]) throw new Stop("LOOP_BAD_ARGS", `${cmd} takes a row id (loop list shows them)`);
   // Every word is checked before anything is sent: a bad day or flag never reaches Boss OS half-read.
   const early = cmd === "add" || cmd === "move" ? bodyFrom(f, today, { adding: cmd === "add" }) : null;
-  if (cmd === "move" && !Object.keys(early).length) throw new Stop("LOOP_BAD_ARGS", "move needs at least one change: --state, --on, --due, --link, --hers/--mine, --title or --next");
+  if (cmd === "move" && !Object.keys(early).length) throw new Stop("LOOP_BAD_ARGS", "move needs at least one change: --state, --on, --due, --link, --hers/--mine, --title, --next or --check/--no-check");
+  if (f.check != null && cmd !== "add" && cmd !== "move") throw new Stop("LOOP_BAD_ARGS", "--check and --no-check go with add or move (list --checks shows the checks)");
+  if (f.checks && cmd !== "list") throw new Stop("LOOP_BAD_ARGS", "--checks goes with list (add and move take --check)");
   const api = await client(origin, passcode);
-  const loops = async () => (await api("/open-loops")).j?.data?.loops ?? [];
+  // An answer with no list is "did not load", never an empty list.
+  const loops = async () => {
+    const list = (await api("/open-loops")).j?.data?.loops;
+    if (!Array.isArray(list)) throw new Stop("LOOP_LIST_UNREAD", "Open loops did not load: Boss OS sent no list");
+    return list;
+  };
   // POST/PUT answer with the stored row; only GET carries its state (Boss OS's stateOf), so read it back once.
   const reread = async (l) => (await loops()).find((x) => x.id === l.id) ?? { ...l, state: "?" };
   if (cmd === "list") {
-    const rows = sorted((await loops()).filter((l) => l.status === "open" && (!f.state || l.state === f.state) && (!f.who || (f.who === "hers") === (l.owner === "sequoia"))));
-    for (const l of rows) out(rowLine(l));
-    out(`${rows.length} open row${rows.length === 1 ? "" : "s"}`);
+    const rows = (await loops()).filter((l) => l.status === "open" && (!f.state || l.state === f.state) && (!f.who || (f.who === "hers") === (l.owner === "sequoia")));
+    for (const line of listLines(rows, { checksOnly: f.checks })) out(line);
     return;
   }
   if (cmd === "snapshot") {
     const { j } = await api("/open-loops");
     if (!Array.isArray(j?.data?.loops)) throw new Stop("LOOP_SNAPSHOT_UNREAD", "Boss OS sent no list, so no page was written");
-    const rows = sorted(j.data.loops.filter((l) => l.status === "open"));
+    const rows = j.data.loops.filter((l) => l.status === "open");
     const file = snapshotPath ?? join(homedir(), ".boss-os", "open-loops-snapshot.html");
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, snapshotHtml(rows, takenAt ?? new Date()));
     out(`wrote ${file} (${rows.length} open rows): put it on ${SNAPSHOT_ARTIFACT}`);
     return;
   }
+  const keptCheck = (l) => {
+    if (f.check != null && Boolean(l.is_check) !== f.check) throw new Stop("LOOP_CHECK_NOT_SAVED", `row ${short(l.id)} was saved, but its check mark is not what you asked for (use loop move; if that fails too, Boss OS may be without migration 0441)`);
+  };
   if (cmd === "add") {
     const b = { title: args[0].trim(), finish_line: args[0].trim(), business: "personal", ...early };
     const { r, j } = await api("/open-loops", { method: "POST", body: JSON.stringify(b) });
     const l = j?.data?.loop;
     if (!l?.id) throw new Stop("LOOP_REFUSED", "Boss OS saved nothing");
+    keptCheck(l);
     out(`${j.data.deduped ? "kept (same title already open)" : r.status === 201 ? "added" : "saved"} ${rowLine(await reread(l))}`);
     return;
   }
@@ -195,6 +246,7 @@ export async function run(argv, { origin, passcode, today, out = console.log, sn
   const { j } = await api(`/open-loops/${encodeURIComponent(row.id)}`, { method: "PUT", body: JSON.stringify(b) });
   const l = j?.data?.loop;
   if (!l?.id) throw new Stop("LOOP_REFUSED", "Boss OS saved nothing");
+  keptCheck(l);
   out(`moved ${rowLine(await reread(l))}`);
 }
 

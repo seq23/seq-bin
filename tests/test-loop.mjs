@@ -1,7 +1,8 @@
 // loop (her one-line Open Loops edits, 5 Dec 2026) against a fake Boss OS.
 // Proves: add/move/done/list send exactly the change asked (owner, state, Central day words, hard deadline, link);
 // an id tail picks one row and refuses two; Boss OS's refusal, an outage and a missing passcode each end in a NAMED
-// STOP with a non-zero exit, never a quiet 0; bad words are refused before anything is sent.
+// STOP with a non-zero exit, never a quiet 0; bad words are refused before anything is sent; --check is sent and read
+// back; list and snapshot print the groups Boss OS names on each row, checks by day, every row once (25 Dec 2026).
 // Run: node --test tests/test-loop.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -105,14 +106,84 @@ test("done closes with the words given, or a dated default", async () => {
   assert.equal(b.url, "/api/boss/open-loops/olp_cccc33x9y8/close"); assert.deepEqual(b.body, { reason: "Done, marked by hand Sat 5 Dec" });
 });
 
-test("list filters by state and owner and ends with the count", async () => {
+test("list filters by state and owner and ends with the count; rows with no group are listed and said so", async () => {
   const srv = await fake();
   const out = await go(srv, ["list", "--hers"]);
   await srv.close();
-  assert.equal(out.length, 3);
-  assert.equal(out[0], "33x9y8 · yours · Parked · TEST three");
-  assert.equal(out[1], "22b2c3 · yours · Needs decision · TEST two");
-  assert.equal(out[2], "2 open rows");
+  assert.deepEqual(out, ["Open (Boss OS sent no group) (2)", "  33x9y8 · yours · Parked · TEST three", "  22b2c3 · yours · Needs decision · TEST two", "2 open rows"]);
+});
+
+// One row of every group and day, handed over out of order. `group` and `bucket` are what Boss OS sends.
+const row = (id, title, group, extra = {}) => ({ id: `olp_${id}`, title, status: "open", owner: "claude", state: "open", next_date: null, ...(group ? { group } : {}), ...extra });
+const GROUPED = [
+  row("g_park01", "TEST parked", "parked", { state: "parked" }),
+  row("g_chktom", "TEST tomorrow check", "checks", { bucket: "tomorrow", state: "unproven", next_date: "2026-12-06" }),
+  row("g_work01", "TEST work", "work", { next_date: "2026-12-08" }),
+  row("g_chktod", "", "checks", { bucket: "today", next_date: SAT }),
+  row("g_needs1", "TEST needs", "needs", { owner: "sequoia", state: "decide" }),
+  row("g_wait01", "TEST waiting", "waiting", { owner: "sequoia" }),
+  row("g_chklat", "TEST late check", "checks", { bucket: "late", state: "unproven", next_date: "2026-12-04" }),
+  row("g_broke1", "TEST broken", "broken", { next_date: SAT }),
+];
+const grouped200 = (req) => (req.method === "GET" ? [200, { ok: true, data: { loops: GROUPED } }] : null);
+const at = (lines, text) => lines.findIndex((l) => l.includes(text));
+
+test("list prints the groups in order, checks by day, every row once, and counts work, checks and needs apart", async () => {
+  const srv = await fake(grouped200);
+  const out = await go(srv, ["list"]);
+  await srv.close();
+  assert.deepEqual(out.filter((l) => !l.startsWith(" ")), ["Needs you (1)", "Not working (1)", "Working on (1)", "Checks (3): 1 late, 1 today, 1 tomorrow", "Yours, waiting on another step (1)", "Parked (1)", "8 open rows: 1 need you, 1 not working, 1 working on, 3 checks"]);
+  assert.ok(at(out, " Late (1)") < at(out, "TEST late check") && at(out, "TEST late check") < at(out, " Today (1)"), "late first");
+  assert.ok(at(out, " Today (1)") < at(out, " Tomorrow (1)") && at(out, " Tomorrow (1)") < at(out, "TEST tomorrow check"));
+  assert.ok(out[at(out, " Today (1)") + 1].endsWith("(no title)"), "a row with no title is still a row");
+  for (const l of GROUPED) assert.equal(out.filter((x) => x.startsWith(`  ${l.id.slice(-6)} `)).length, 1, `${l.id} once`);
+});
+
+test("list --checks prints only the checks; with no groups to read it stops instead of saying none", async () => {
+  const srv = await fake(grouped200);
+  const out = await go(srv, ["list", "--checks"]);
+  await srv.close();
+  assert.equal(out[0], "Checks (3): 1 late, 1 today, 1 tomorrow");
+  assert.equal(out.at(-1), "3 checks");
+  assert.equal(out.filter((l) => l.startsWith("  ")).length, 3);
+  assert.doesNotMatch(out.join("\n"), /TEST work|TEST needs|TEST broken/);
+  const old = await fake();
+  await assert.rejects(go(old, ["list", "--checks"]), (e) => e instanceof Stop && e.code === "LOOP_NO_GROUPS");
+  await old.close();
+});
+
+test("a list Boss OS did not send is \"did not load\", never an empty list", async () => {
+  const srv = await fake(() => [200, { ok: true, data: {} }]);
+  const got = [];
+  await assert.rejects(run(["list"], { origin: srv.origin, passcode: "x", today: SAT, out: (l) => got.push(l) }), (e) => e instanceof Stop && e.code === "LOOP_LIST_UNREAD");
+  await srv.close();
+  assert.deepEqual(got, []);
+});
+
+test("--check and --no-check are sent as is_check, and a mark that did not stick stops non-zero", async () => {
+  const srv = await fake(saved);
+  await go(srv, ["add", "TEST look at the page", "--on", "tomorrow", "--check"]);
+  await go(srv, ["move", "11b2c3", "--check"]);
+  await go(srv, ["move", "11b2c3", "--no-check"]);
+  await srv.close();
+  const [a, b, c] = writes(srv);
+  assert.equal(a.body.is_check, true);
+  assert.deepEqual(b.body, { is_check: true });
+  assert.deepEqual(c.body, { is_check: false });
+  // A Boss OS that drops the field answers 200 with no mark.
+  const drops = await fake((req) => (req.method === "GET" || req.url.endsWith("/unlock") ? null : [req.method === "POST" ? 201 : 200, { ok: true, data: { loop: { ...ROWS[0] } } }]));
+  await assert.rejects(go(drops, ["add", "TEST look", "--check"]), (e) => e instanceof Stop && e.code === "LOOP_CHECK_NOT_SAVED");
+  await assert.rejects(go(drops, ["move", "11b2c3", "--check"]), (e) => e instanceof Stop && e.code === "LOOP_CHECK_NOT_SAVED");
+  await drops.close();
+});
+
+test("check flags in the wrong place are refused before anything is sent", async () => {
+  const srv = await fake(saved);
+  for (const argv of [["add", "x", "--check", "--no-check"], ["done", "11b2c3", "--check"], ["list", "--no-check"], ["add", "x", "--checks"]]) {
+    await assert.rejects(go(srv, argv), (e) => e instanceof Stop && e.code === "LOOP_BAD_ARGS", argv.join(" "));
+  }
+  await srv.close();
+  assert.equal(srv.calls.length, 0);
 });
 
 const cli = (origin, args, env = {}) => new Promise((resolve) => {
@@ -144,17 +215,18 @@ test("an outage, a missing passcode and bad words each stop non-zero; nothing is
   assert.equal(none.code, 64); assert.match(none.o, /usage:/);
 });
 
-test("snapshot: one page, hers first, with the time it was taken; an unread list writes no page (18 Dec 2026)", async () => {
+test("snapshot: one page in the list's groups, needs-you first, with the time it was taken; an unread list writes no page (18 Dec 2026)", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loop-snap-"));
   const file = path.join(dir, "snap.html");
-  const srv = await fake();
+  const srv = await fake(grouped200);
   const out = []; await run(["snapshot"], { origin: srv.origin, passcode: "x", today: SAT, out: (l) => out.push(l), snapshotPath: file, takenAt: new Date("2026-12-05T15:40:00Z") });
   await srv.close();
   const html = fs.readFileSync(file, "utf8");
-  assert.match(out[0], /3 open rows/);
+  assert.match(out[0], /8 open rows/);
   assert.match(html, /Snapshot taken Sat, Dec 5, 9:40/);
-  assert.ok(html.indexOf("Yours (2)") < html.indexOf("Claude's (1)"), "hers comes first");
-  assert.match(html, /TEST one/); assert.match(html, /Needs decision \(1\)/); assert.match(html, /Parked \(1\)/);
+  assert.deepEqual([...html.matchAll(/<h2>([^<]*)<\/h2>/g)].map((m) => m[1]), ["Needs you (1)", "Not working (1)", "Working on (1)", "Checks (3): 1 late, 1 today, 1 tomorrow", "Yours, waiting on another step (1)", "Parked (1)"]);
+  assert.deepEqual([...html.matchAll(/<h3>([^<]*)<\/h3>/g)].map((m) => m[1]), ["Late (1)", "Today (1)", "Tomorrow (1)"]);
+  for (const t of ["TEST needs", "TEST broken", "TEST work", "TEST late check", "(no title)", "TEST tomorrow check", "TEST waiting", "TEST parked"]) assert.equal(html.split(t).length, 2, `${t} once`);
   const bad = await fake(() => [200, { ok: true, data: {} }]);
   const f2 = path.join(dir, "none.html");
   await assert.rejects(run(["snapshot"], { origin: bad.origin, passcode: "x", today: SAT, out: () => {}, snapshotPath: f2 }), (e) => e instanceof Stop && e.code === "LOOP_SNAPSHOT_UNREAD");

@@ -350,5 +350,13 @@ printf 'com.seq.rec\t2099-01-01\ttest\n' > "$T/rec-paused"
 : > "$SENT"; : > "$L"; PAUSED_JOBS_FILE="$T/rec-paused" MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- true >> "$L"
 grep -q 'SKIPPED \[PAUSED\]' "$L" && [ "$(sent_lines)" = 0 ] && ok || no "a paused run was recorded, or was not paused: $(cat "$L")"
 
+# 10. A job whose plist names no StandardOutPath asks for its record itself: `record <label> <exit> <log> <from>`.
+: > "$SENT"; XPC_SERVICE_NAME=com.seq.rec "$MW" record com.seq.rec 3 "$L" 7; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$SENT")" = "--label com.seq.rec --exit 3 --log $L --from 7" ] && ok || no "record did not send the run it was asked for (rc $rc): $(cat "$SENT")"
+: > "$SENT"; XPC_SERVICE_NAME=0 "$MW" record com.seq.rec 0 "$L" 0; rc=$?
+[ "$rc" = 0 ] && [ "$(sent_lines)" = 0 ] && ok || no "a hand run asked for a record and one was sent (rc $rc)"
+: > "$SENT"; XPC_SERVICE_NAME=com.seq.rec MAC_WINDOW_RECORDING=1 "$MW" record com.seq.rec 0 "$L" 0; rc=$?
+[ "$rc" = 0 ] && [ "$(sent_lines)" = 0 ] && ok || no "record sent a second record inside a recorded run (rc $rc)"
+
 echo "test-mac-window: $pass passed, $fail failed"
 [ "$fail" = 0 ] && [ "$pass" -ge 105 ]

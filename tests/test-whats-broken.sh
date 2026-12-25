@@ -171,6 +171,8 @@ check "the block is in HANDOFF Today under Jobs, the rest kept; one banner" eval
 list
 check "a second list replaces the block, never stacks it" eval '[ "$(grep -c "WHATS-BROKEN:START" "$WHATS_BROKEN_HANDOFF")" -eq 1 ]'
 check "…and the daily work check reads one list written" eval '[ "$(grep -c "^OWED " "$W/lout")" -eq 1 ] && lhas "OWED 1 What" && lhas "OUTPUT 1 What"'
+mkdir -p "$W/handoff-is-a-folder"; WHATS_BROKEN_HANDOFF="$W/handoff-is-a-folder" list
+check "a list that did not reach HANDOFF is owed and counts 0, exit 4" eval '[ "$LRC" -eq 4 ] && lhas "OWED 1 What" && lhas "OUTPUT 0 What"'
 rm -f "$F/state-seq23_boss-os-701"; list
 check "a PR GitHub won't answer for: couldn't check, exit 2, never landed or green" eval '[ "$LRC" -eq 2 ] && lhas "couldn'"'"'t check** seq23/boss-os#701"'
 

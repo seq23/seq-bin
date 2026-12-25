@@ -20,6 +20,14 @@ const FOOTER = `<footer style="padding:16px"><ul style="list-style:none;margin:0
 const doc = ({ title, head = "", body, footer = FOOTER, style = "" }) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><style>body{margin:0;font:16px system-ui}${style}</style>${head}</head><body>${body}${footer}</body></html>`;
 const steady = (extra = "", opts = {}) => doc({ title: "Steady", body: `<main style="padding:16px"><h1>Pitch</h1><label for="e">Email</label><input id="e" style="display:block;margin-bottom:16px"><img src="/ok.png" width="40" height="40" alt="dot">${para(26)}${extra}</main>`, ...opts });
 
+// A site with a strict CSP (style-src 'self', no inline styles): its own files are served with these two headers and types.
+const STRICT = "default-src 'self'; style-src 'self'; script-src 'self'";
+const strict = (head = "") => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Strict</title><link rel="stylesheet" href="/fx.css">${head}</head><body><main><h1>Pitch</h1><p>A founder reads this on a phone the night before a pitch.</p></main></body></html>`;
+const ASSETS = {
+  "/fx.css": ["text/css", "body{margin:0;padding:16px;font:16px system-ui}p{line-height:1.5}"],
+  // the page's own refusal, raised DURING a WebKit screenshot: it answers the walker's <style> with one of its own
+  "/fx-echo.js": ["application/javascript", "new MutationObserver(function(ms){ms.forEach(function(m){m.addedNodes.forEach(function(n){if(n.nodeName==='STYLE'&&n.textContent==='body {}'){var s=document.createElement('style');s.textContent='p{color:red}';document.head.appendChild(s)}})})}).observe(document.head,{childList:true});"],
+};
 const routes = {
   "/": () => steady(`<a href="/steady">Next</a>`),
   "/steady": () => steady(),
@@ -57,6 +65,11 @@ const routes = {
   "/err-img": () => steady(`<img src="/missing.png" width="40" height="40" alt="gone">`),
   "/err-img-lie": () => steady(`<img src="/garbage.png" width="40" height="40" alt="lie">`),
   "/err-on-scroll": () => steady(`<script>var d=0;addEventListener('scroll',function(){if(!d&&scrollY>200){d=1;console.error("lazy section failed")}})</script>`),
+  "/csp-strict": () => strict(),
+  "/csp-inline": () => strict("<style>p{color:red}</style>"),
+  "/csp-echo": () => strict(`<script src="/fx-echo.js"></script>`),
+  // a page barely taller than the screen (4 px) where the finger gesture does not move it: the bottom must still be reached
+  "/barely-tall": () => doc({ title: "Short", body: `<main><h1>Pitch</h1></main>`, footer: "", style: "html{touch-action:none}body{margin:0}h1{margin:0}main{height:calc(100vh + 4px);overflow:hidden}" }),
   "/third-party": () => steady(`<script>fetch("http://127.0.0.1:1/analytics-tag.js").catch(function(){})</script>`),
 };
 let server, BASE, W, n = 0;
@@ -65,9 +78,11 @@ before(async () => {
     const u = new URL(req.url, "http://x");
     if (u.pathname === "/ok.png") { res.writeHead(200, { "content-type": "image/png" }); return res.end(PNG); }
     if (u.pathname === "/garbage.png") { res.writeHead(200, { "content-type": "image/png" }); return res.end("not an image"); }
+    const asset = ASSETS[u.pathname];
+    if (asset) { res.writeHead(200, { "content-type": asset[0], "content-security-policy": STRICT }); return res.end(asset[1]); }
     const r = routes[u.pathname];
     if (!r) { res.writeHead(404, { "content-type": "text/html" }); return res.end("<h1>Not found</h1>"); }
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(r());
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", ...(u.pathname.startsWith("/csp-") ? { "content-security-policy": STRICT } : {}) }); res.end(r());
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   BASE = `http://127.0.0.1:${server.address().port}`;
@@ -209,6 +224,29 @@ test("green: a page that moves the scroll 500 ms after the gesture is waited for
   const o = await walkPage("/late-gesture", { extra: [] });
   assert.equal(o.code, 0, o.out);
   assert.ok(!/FAIL SCROLL_JUMP|should be at/.test(o.out), o.out);
+});
+
+// ---- the walker's own traces are not the site's bugs ----
+test("green: a strict-CSP page stays green in WebKit, where each screenshot adds a <style> the page refuses", async () => {
+  const o = await walkPage("/csp-strict", { extra: [] });
+  assert.equal(o.code, 0, o.out);
+  assert.match(o.out, /x chromium\+webkit = 8 runs/);
+  assert.match(o.out, /walk errors: 0 open, 0 allow-listed/);
+});
+
+for (const [p, what] of [["/csp-inline", "an inline style the page itself carries"], ["/csp-echo", "a style the page adds while a screenshot is being taken"]]) {
+  test(`red: ${p}, ${what}, is still a WALK_ERROR`, async () => {
+    const o = await walkPage(p, { extra: [] });
+    assert.equal(o.code, 1, o.out);
+    assert.ok(walkLines(o).some((l) => l.includes(`WALK_ERROR console on ${BASE}${p}`) && /Refused to apply/.test(l)), o.out);
+  });
+}
+
+test("green: a page 4 px taller than the screen reaches its bottom even when the finger gesture does not move it", async () => {
+  const o = await walkPage("/barely-tall", { extra: [] });
+  assert.equal(o.code, 0, o.out);
+  assert.ok(!/never reached its bottom/.test(o.out), o.out);
+  assert.match(o.out, /gesture did not scroll the page; used scrollBy/);
 });
 
 // ---- both browsers: WebKit runs too, and says it cannot measure layout shift ----

@@ -3742,6 +3742,46 @@ gate_wait() { # $1 merge sha  $2 gate workflow names, one per line -> 0 once a r
   done
 }
 # --- gate_wait end ---
+# A PATH FILTER IS NOT A MISSING RUN (24 Dec 2026). topbarz-voting's Validate skips booth/**, so a booth-only merge
+# started no "Validate" run, and land waited for it until MAIN_CI_NOT_FOUND: a run GitHub was never going to start.
+# "Not expected" needs proof: every gate deploy.yml waits for is excluded by its OWN push filters (gha-push-paths)
+# for every file this merge changed, and no run of it carries the commit. Anything unread or unreadable returns 1,
+# which keeps the wait above and its stop.
+# --- no_main_ci begin (tests/test-land-gate-wait.sh evals this block) ---
+MAIN_ALSO="" # the workflows these files DO start on a push to main: their runs are still owed
+main_ci_not_expected() { # $1 merge sha  $2 deploy.yml's gate names, one per line -> 0 only when no gate run is expected
+  local sha="$1" a b files wfs wf text out rc ran g excluded="" started=""
+  MAIN_ALSO=""
+  # both reads: a rebase merge's last commit is only part of the PR, and the PR's list is not the squash commit's
+  a="$(git diff --name-only --no-renames "$sha^1" "$sha" 2>/dev/null)" || return 1
+  b="$(gh pr diff "$PR" --name-only 2>/dev/null)" || return 1
+  files="$(printf '%s\n%s\n' "$a" "$b" | sed '/^$/d' | sort -u)"
+  [ -n "$files" ] || return 1
+  wfs="$(git ls-tree --name-only "$sha" .github/workflows/ 2>/dev/null)" || return 1
+  while IFS= read -r wf; do
+    case "$wf" in *.yml|*.yaml) ;; *) continue ;; esac
+    text="$(git show "$sha:$wf" 2>/dev/null)" || return 1
+    rc=0; out="$(printf '%s\n' "$files" | "${LAND_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/gha-push-paths" <(printf '%s\n' "$text") 2>/dev/null)" || rc=$?
+    case "$rc" in
+      0) excluded="$excluded$(head -1 <<<"$out")"$'\n' ;;
+      1) started="$started$(head -1 <<<"$out")"$'\n' ;;
+      3) ;;
+      *) return 1 ;; # a workflow that cannot be read might be the gate, or owe a run
+    esac
+  done <<<"$wfs"
+  while IFS= read -r g; do
+    [ -n "$g" ] || continue
+    grep -qxF -- "$g" <<<"$excluded" || return 1
+    ! grep -qxF -- "$g" <<<"$started" || return 1
+  done <<<"$2"
+  ran="$(gh run list --branch main --commit "$sha" --limit 100 --json headSha,name -q ".[] | select(.headSha == \"$sha\") | .name" 2>/dev/null)" || return 1
+  while IFS= read -r g; do
+    [ -z "$g" ] || ! grep -qxF -- "$g" <<<"$ran" || return 1 # a gate run that does carry the commit is waited for
+  done <<<"$2"
+  MAIN_ALSO="$(sed '/^$/d' <<<"$started" | sort -u)"
+  return 0
+}
+# --- no_main_ci end ---
 DEPLOY_WF="${DEPLOY_WF:-deploy.yml}"
 # --- deploy_wait begin (tests/test-land-gate-wait.sh evals this block verbatim) ---
 if git cat-file -e "origin/main:.github/workflows/$DEPLOY_WF" 2>/dev/null && [ -z "$E2E_WF" ]; then
@@ -3752,7 +3792,20 @@ EXPECT="$DEPLOY_WF to run on #$PR's merge commit and finish green, so production
   git fetch -q origin main 2>/dev/null || true
   DTEXT="$(git show "origin/main:.github/workflows/$DEPLOY_WF" 2>/dev/null)"
   DGATES="$(deploy_gates <<<"$DTEXT")"
-  if [ -n "$DGATES" ] && ! deploy_fires_on_push <<<"$DTEXT"; then gate_wait "$DMSHA" "$DGATES"; GREEN="main is green"; fi
+  if [ -n "$DGATES" ] && ! deploy_fires_on_push <<<"$DTEXT"; then
+    if main_ci_not_expected "$DMSHA" "$DGATES"; then
+      printf '\n\033[33mNOTE [MAIN_CI_NOT_EXPECTED] no main CI expected for these paths: the push filters of %s exclude every file #%s changed, so %s has nothing to fire on and is not waited for.\033[0m\n' "$(paste -sd/ - <<<"$DGATES")" "$PR" "$DEPLOY_WF"
+      EXPECT="main's runs for #$PR's changed paths to finish green"
+      while IFS= read -r ALSO; do
+        [ -z "$ALSO" ] || DEPLOY_WF="its deploy" gate_wait "$DMSHA" "$ALSO" </dev/null
+      done <<<"$MAIN_ALSO"
+      if [ -n "$MAIN_ALSO" ]; then RAN="main's $(paste -sd/ - <<<"$MAIN_ALSO") run on ${DMSHA:0:7} is green"
+      else RAN="no workflow runs on main for these paths, so this commit has no main run"; fi
+      say "LANDED — #$PR is merged; no main CI expected for these paths from $(paste -sd/ - <<<"$DGATES") ($RAN). $DEPLOY_WF will not fire and land watched no deploy: gh run list --branch main"
+      exit 0
+    fi
+    gate_wait "$DMSHA" "$DGATES"; GREEN="main is green"
+  fi
   DCEIL="$(run_ceiling "$DEPLOY_WF")"
   DAPPEAR=$((SECONDS + ${LAND_DEPLOY_APPEAR_SECS:-300})); DSEEN=""
   while :; do

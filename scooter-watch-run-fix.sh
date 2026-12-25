@@ -26,8 +26,11 @@ REPORT_LOG="$STATE_DIR/report.log"
 # 27 Nov 2026 (tail-20261127T222243Z): ai-run's own default cap (3600 s) stopped the tail at 1 h, under
 # the 2 h watchdog it was designed for, with no report. The run gets the watchdog's budget less 5 min,
 # so ai-run stops it cleanly (rc 124) before the watchdog's hard kill.
+# NO DAILY RUN CAP ON THE TAIL (her words 25 Dec 2026: "i dont want that it should run as much as is needed"). The 4/day
+# cap of 14 Dec stopped the tail at 15:40 CT on Scooter's stuck /nye card. 1000 is ai-run's "no practical limit";
+# the paid-lanes-only rule and the per-run time cap still apply.
 TAIL_SECS="${SCOOTER_WATCH_FIX_CAP:-7200}"; TAIL_SECS=$(( TAIL_SECS > 600 ? TAIL_SECS - 300 : TAIL_SECS ))
-AI_RUN_TAIL=1 CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 AI_RUN_MAX_SECS="$TAIL_SECS" AI_RUN_MAX_RUNS="${SCOOTER_WATCH_MAX_RUNS:-4}" AI_RUN_ADD_DIRS="$STATE_DIR" AI_RUN_CALLER="scooter-watch-run-fix.sh" \
+AI_RUN_TAIL=1 CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 AI_RUN_MAX_SECS="$TAIL_SECS" AI_RUN_MAX_RUNS="${SCOOTER_WATCH_MAX_RUNS:-1000}" AI_RUN_ADD_DIRS="$STATE_DIR" AI_RUN_CALLER="scooter-watch-run-fix.sh" \
   "$AI_RUN" --role brain --cwd "$REPO" --network --out "$TAIL_LOG" -- "$(cat "$PROMPT_FILE")" \
   < /dev/null > /dev/null 2>&1 &
 echo $! > "$FIXLOCK/claude_pid"

@@ -11,6 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { guardContext } from "./guard.mjs";
+import { screenshot } from "./walk-watch.mjs";
 
 export const LIMITS = { clsFail: 0.1, clsWarn: 0.05, jumpPx: 24, heightPx: 8, pageHeightPx: 24, tapPx: 44, tapWarnPx: 33, stepFraction: 0.7, pauseMs: 250, lateMs: 1000, maxSteps: 60 };
 export const VIEWPORTS = {
@@ -163,7 +164,7 @@ export async function scrollRun({ browser, browserName, vpName, url, allowedHost
     await page.evaluate(() => document.fonts && document.fonts.ready).catch(() => {});
     await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
     await sleep(400);
-    const shot = async (name) => { steps++; await page.screenshot({ path: path.join(outDir, `${base}-${name}.png`) }).catch(() => {}); onStep && onStep(); };
+    const shot = async (name) => { steps++; await screenshot(page, { path: path.join(outDir, `${base}-${name}.png`) }).catch(() => {}); onStep && onStep(); };
     const clsReady = (await page.evaluate(PROBE)).cls.ok;
     const base0 = await page.evaluate(PROBE);
     const pinsSeen = new Map(), heights = new Map();
@@ -207,7 +208,8 @@ export async function scrollRun({ browser, browserName, vpName, url, allowedHost
       await stableY(page);
       let now = await page.evaluate(PROBE);
       const moved = async () => { const r = await page.evaluate(() => window.__reach); return Math.max(Math.abs((dir > 0 ? r.hi : r.lo) - before.y), Math.abs((await page.evaluate(() => scrollY)) - before.y)); };
-      const stalled = async () => Math.abs(want - before.y) > LIMITS.jumpPx && (await moved()) < Math.abs(want - before.y) * 0.5;
+      // over 1 px, not over jumpPx: a page only a few px taller than the screen still has a bottom the walk must reach
+      const stalled = async () => Math.abs(want - before.y) > 1 && (await moved()) < Math.abs(want - before.y) * 0.5;
       // a gesture can start late (a page that eases the scroll, a slow phone): wait once more and look again before calling it dead,
       // or the page scrolls twice (the gesture arrives after the backup) and the walk reports a jump nobody saw
       if (!wheelFallback && await stalled()) { await sleep(LIMITS.lateMs); await stableY(page); }

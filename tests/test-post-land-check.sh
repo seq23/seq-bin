@@ -104,6 +104,7 @@ export POST_LAND_LESSONS="$W/bin/lessons"; printf '#!/bin/bash\nexit 0\n' > "$W/
 reset; rm -f "$W/post-land-checks.md"
 check "a missing list is exit 2" [ "$(run)" = 2 ]
 check "…named, never a silent 'nothing due'" eval '"$PLC" </dev/null >"$W/out" 2>&1; grep -q "NAMED STOP \[DUE_FILE_UNREADABLE\]" "$W/out"'
+check "…and what was owed is unknown, never nothing" grep -qx "OWED unknown due checks judged" "$W/out"
 mkdir "$W/post-land-checks.md"
 check "a list that cannot be read (a folder in its place) is exit 2" [ "$(run)" = 2 ]
 rmdir "$W/post-land-checks.md"
@@ -113,6 +114,7 @@ check "a DUE line only in ~/HANDOFF.md is not read: exit 0, no model call" eval 
 reset; due_list "- something else"
 check "nothing due is exit 0" [ "$(run)" = 0 ]
 check "nothing due calls no model" [ ! -f "$W/store/ai-calls" ]
+check "nothing due says nothing was owed" eval '"$PLC" </dev/null >"$W/out" 2>&1; grep -qx "NOTHING OWED because no post-land check was due" "$W/out"'
 
 reset; due_list "$F1"; export VERDICT_1="Form proof (production): PASS — contact form TEST 200, stored"
 check "form PASS exits 0" [ "$(run)" = 0 ]
@@ -123,6 +125,10 @@ check "form FAIL is a result (exit 0)" [ "$(run)" = 0 ]
 check "form FAIL turns the line FAIL" grep -q '^- FORM-PROOF FAIL o/site#1 ' "$W/post-land-checks.md"
 check "form FAIL files an issue on that repo" grep -q 'issue create --repo o/site' "$W/store/issues"
 check "form FAIL raises a banner" grep -q 'BROKEN' "$W/store/banners"
+reset; due_list "$F1"; export VERDICT_1="Form proof (production): PASS — x"
+check "a judged check is counted: one OWED line, one judged" eval '"$PLC" </dev/null >"$W/out" 2>&1; [ "$(grep -c "^OWED " "$W/out")" -eq 1 ] && grep -qx "OWED 1 due checks judged" "$W/out" && grep -qx "OUTPUT 1 due checks judged" "$W/out"'
+reset; due_list "$F1"; unset VERDICT_1
+check "a check with no verdict is owed and not done" eval '"$PLC" </dev/null >"$W/out" 2>&1; [ "$(grep -c "^OWED " "$W/out")" -eq 1 ] && grep -qx "OWED 1 due checks judged" "$W/out" && grep -qx "OUTPUT 0 due checks judged" "$W/out"'
 
 reset; due_list "$F1"
 check "no verdict comment is exit 1" [ "$(run)" = 1 ]

@@ -49,6 +49,11 @@ mkdir -p "$STATE_DIR"
 
 RUN_LOG="$LOG_DIR/$(date -u +%Y%m%dT%H%M%SZ).log"
 ln -sf "$RUN_LOG" "$LOG_DIR/latest.log" 2>/dev/null || true
+# The daily check reads these lines from this run's own output (partner events owed a tail, and how many
+# got one). They go to the script's own stdout on fd 3: tee runs behind the script and could still be
+# writing after it has exited, when the record has already been read.
+exec 3>&1
+account() { printf '%s\n' "$@" >&3; }
 exec > >(tee -a "$RUN_LOG") 2>&1
 
 LOCK="$LOG_DIR/.lock"
@@ -58,6 +63,7 @@ if ! mkdir "$LOCK" 2>/dev/null; then
   HOLDER="$(cat "$LOCK/pid" 2>/dev/null)"
   if [ -n "$HOLDER" ] && kill -0 "$HOLDER" 2>/dev/null; then
     echo "[lock] a check is already running (pid $HOLDER); exiting"
+    account "NOTHING OWED because another check is already running"
     exit 0
   fi
   echo "[lock] STALE lock (pid ${HOLDER:-none} not running) — breaking it and continuing"
@@ -65,7 +71,9 @@ if ! mkdir "$LOCK" 2>/dev/null; then
   mkdir "$LOCK" || { echo "[lock] could not take the lock after breaking it"; exit 1; }
 fi
 echo $$ > "$LOCK/pid"
-trap 'rm -rf "$LOCK" 2>/dev/null' EXIT
+# A run that stops before it has counted (a missing address file, a failed inbox query) says unknown.
+SAID=""
+trap 'rm -rf "$LOCK" 2>/dev/null; [ -n "$SAID" ] || account "OWED unknown partner events handed to a tail"' EXIT
 
 START_FILE="$STATE_DIR/started_at"
 MAILBOX_SINCE_FILE="$STATE_DIR/mailbox_since"
@@ -152,6 +160,7 @@ finalize() {
   banner "Partner tail complete" "Window ended 15 Jan 2027 — report emailed; $LOG_DIR/FINAL_REPORT.md" "Glass"
   launchctl bootout "gui/$(id -u)" "$HOME_DIR/Library/LaunchAgents/com.seq.scooter-watch-digest.plist" 2>/dev/null
   launchctl bootout "gui/$(id -u)" "$HOME_DIR/Library/LaunchAgents/com.seq.scooter-watch.plist" 2>/dev/null
+  account "NOTHING OWED because the 90-day tail window has ended"; SAID=1
   exit 0
 }
 
@@ -324,9 +333,13 @@ FIX_CAP_SECONDS=7200   # 2h hard kill (watchdog) — a single event's diagnosis+
 if [ "$PENDING_COUNT" -gt 0 ] && [ -d "$FIXLOCK" ] && kill -0 "$(cat "$FIXLOCK/pid" 2>/dev/null)" 2>/dev/null; then
   RUNNING_SINCE="$(cat "$FIXLOCK/started_at" 2>/dev/null)"
   echo "[watch] $PENDING_COUNT email(s) waiting for a tail, but an agent is in flight (since $RUNNING_SINCE) — they stay queued for the next free tick"
+  account "OWED $PENDING_COUNT partner events handed to a tail" "OUTPUT 0 partner events handed to a tail" \
+    "WAITING until $(date -u -v+2H +%FT%TZ 2>/dev/null || date -u -d '+2 hours' +%FT%TZ) for the tail agent in flight to finish"; SAID=1
   [ "$NEW_OS" -gt 0 ] && banner "Partner emailed the OS ($NEW_OS new)" "A tail agent is already working a prior email — this one queues" "Ping"
 elif [ "$PENDING_COUNT" -gt 0 ] && [ -f "$CODEX_WAIT" ] && [ $(( $(date +%s) - $(stat -f %m "$CODEX_WAIT" 2>/dev/null || stat -c %Y "$CODEX_WAIT") )) -lt 3600 ]; then
   echo "[watch] $PENDING_COUNT email(s) queued, the tail is stopped: $(cat "$CODEX_WAIT"). Retried hourly."
+  account "OWED $PENDING_COUNT partner events handed to a tail" "OUTPUT 0 partner events handed to a tail" \
+    "WAITING until $(date -u -v+1H +%FT%TZ 2>/dev/null || date -u -d '+1 hour' +%FT%TZ) for the hourly retry of the stopped tail"; SAID=1
 elif [ "$PENDING_COUNT" -gt 0 ]; then
   rm -rf "$FIXLOCK"
   AI_RUN="${SCOOTER_WATCH_AI_RUN_BIN:-$HOME_DIR/bin/ai-run}"
@@ -454,19 +467,21 @@ PROMPT
   printf '%s\n' "$PENDING" | awk -F'\t' '{print $1}' > "$FIXLOCK/ids"   # un-tailed again if the run cannot start
 
   SCOOTER_WATCH_FIX_CAP="$FIX_CAP_SECONDS" nohup "$HOME_DIR/bin/scooter-watch-run-fix.sh" "$PROMPT_FILE" "$TAIL_LOG" "$FIXLOCK" "$AI_RUN" "$REPORT_FILE" "$SUBJECT_LINE" \
-    </dev/null >/dev/null 2>&1 &
+    </dev/null >/dev/null 2>&1 3>&- &
   AGENT_PID=$!
   echo "$AGENT_PID" > "$FIXLOCK/pid"
   disown "$AGENT_PID" 2>/dev/null
 
   nohup "$HOME_DIR/bin/scooter-watch-watchdog.sh" "$AGENT_PID" "$FIX_CAP_SECONDS" "$FIXLOCK" "$FIXLOG" "$TAIL_LOG" "$REPORT_FILE" "$SUBJECT_LINE" \
-    </dev/null >/dev/null 2>&1 &
+    </dev/null >/dev/null 2>&1 3>&- &
   disown "$!" 2>/dev/null
 
   echo "[watch] tail agent dispatched detached (pid $AGENT_PID); log: $TAIL_LOG"
+  account "OWED $PENDING_COUNT partner events handed to a tail" "OUTPUT $PENDING_COUNT partner events handed to a tail"; SAID=1
   banner "Partner emailed the OS ($PENDING_COUNT)" "Tail agent dispatched (up to 2h) — report by email when done" "Ping"
 else
   echo "[watch] nothing new to tail this tick (Scooter → os@ only)"
+  account "NOTHING OWED because no new partner email reached the OS"; SAID=1
   HB="$STATE_DIR/last-heartbeat"
   if [ ! -s "$HB" ] || [ $(( NOW_EPOCH - $(cat "$HB") )) -ge 14400 ]; then
     echo "$NOW_EPOCH" > "$HB"

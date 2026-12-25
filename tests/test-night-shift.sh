@@ -300,12 +300,14 @@ chmod +x "$W/bin/push" "$W/bin/push-fail"
 listed "$ALARM"; NIGHT_SHIFT_PUSH="$W/bin/push" python3 "$NS" report > "$W/rep.out" 2>&1; rc=$?
 check "a sent section exits 0" eq "$rc" 0
 check "and the job log says it was sent" has "$W/rep.out" "MORNING_SENT 1 line(s) for the morning email"
+check "the daily work check reads one morning report owed and one written" eval '[ "$(grep -c "^OWED " "$W/rep.out")" -eq 1 ] && has "$W/rep.out" "OWED 1 morning reports" && has "$W/rep.out" "OUTPUT 1 morning reports written"'
 check "the section is sent as a replace of night_shift" python3 -c "
 import json; d=json.load(open('$W/push.json')); assert d['mode']=='replace' and d['section']=='night_shift' and d['body']['lines']==['$ALARM']"
 NIGHT_SHIFT_PUSH="$W/bin/push-fail" python3 "$NS" report > "$W/rep.out" 2>&1; rc=$?
 check "a section that was not sent exits non-zero" eq "$rc" 1
 check "and never says it was sent" eq "$(grep -c MORNING_SENT "$W/rep.out")" 0
 check "and says why" has "$W/rep.out" "NAMED STOP [MORNING_NOT_SENT] the morning email will not carry this section: POST /morning/sections 500"
+check "a report that did not reach the morning email is owed and counts 0" eval '[ "$(grep -c "^OWED " "$W/rep.out")" -eq 1 ] && has "$W/rep.out" "OUTPUT 0 morning reports written"'
 
 # the real command (no scratch morning dir): vault:run in ~/GitHub/boss-os, and no passcode is a failure, not a quiet skip
 mkdir -p "$W/realhome/GitHub/boss-os" "$W/fakenpm"

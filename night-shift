@@ -550,6 +550,9 @@ def cmd_report(a):
     path, n, unsent = write_report(a.date or last_morning(t, c), c, t)
     print("PHASES scan: %s" % n["scan"])
     print("OUTPUT %d night-shift steps done with proof (%d runs reported) -> %s" % (n["done"], n["runs"], path))
+    # The daily work check reads the last OUTPUT: one morning report owed, none delivered when the email section did not go.
+    print("OWED 1 morning reports")
+    print("OUTPUT %d morning reports written and handed to the morning email" % (0 if unsent else 1))
     return 1 if unsent else 0
 
 

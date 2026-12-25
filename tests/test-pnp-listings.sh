@@ -124,6 +124,16 @@ echo "call" >> "$TEST_AI_CALLS"
 exit 0
 STUB
   chmod +x "$CASE_HOME/bin/ai-run"
+  # The real mac-window asks for the record; only the sender behind it is a stand-in. It keeps what it was
+  # asked and the piece of the log it would have read.
+  ln -s "$ROOT/mac-window" "$CASE_HOME/bin/mac-window"
+  cat > "$CASE_HOME/sender.js" <<'STUB'
+const fs = require("fs");
+const a = process.argv.slice(2);
+const at = (n) => a[a.indexOf("--" + n) + 1];
+fs.appendFileSync(process.env.HOME + "/record.args", `${at("label")} ${at("exit")}\n`);
+fs.writeFileSync(process.env.HOME + "/record.piece", fs.readFileSync(at("log")).subarray(Number(at("from"))));
+STUB
 }
 
 run_case() {
@@ -137,6 +147,8 @@ run_case() {
   TEST_NOTIFY_LOG="$CASE_NOTIFY" \
   TEST_AI_CALLS="$CASE_CALLS" \
   TEST_AI_REPLY_FILE="$CASE_HOME/reply.txt" \
+  XPC_SERVICE_NAME="${TEST_XPC-com.seq.boss-fb-renew}" \
+  MAC_RUN_SENDER="$CASE_HOME/sender.js" \
     bash "$JOB"
 }
 
@@ -341,6 +353,28 @@ check "16b. that line, filled in, is accepted (exit 0, recorded)" \
   bash -c 'test "$1" -eq 0 && test -s "$2"' _ "$contract_rc" "$CASE_STATE/results.log"
 check "16c. the old NO_RENEWAL_AVAILABLE contract is gone from the job description" \
   bash -c '! grep -q NO_RENEWAL_AVAILABLE "$1"' _ "$PROMPT_DOC"
+
+echo "=== 17. The run record: what this run owed and did, sent by the same sender as every other Mac job ==="
+# $1 = the exit the record must carry, then every OWED / OUTPUT / NOTHING OWED line the sender must read, in order
+recorded() {
+  local rc="$1"; shift
+  [ "$(cat "$CASE_HOME/record.args" 2>/dev/null)" = "com.seq.boss-fb-renew $rc" ] &&
+    [ "$(grep -E '^(OWED|OUTPUT|NOTHING OWED) ' "$CASE_HOME/record.piece")" = "$(printf '%s\n' "$@")" ]
+}
+setup_case record-idle ""
+rm "$CASE_STATE/retry"
+run_case 14 2026-12-12
+check "17a. a day with nothing due says so, exit 0" recorded 0 "NOTHING OWED because no weekly renewal, site change, retry or season turn is due"
+setup_case record-ok "$(printf '%s\n%s\n' 'OWED 9 things the model wrote' 'RESULT: active 9, hidden 0, renew offered 1, renewed 1, posted none, edited none, mismatches none, top Game Night (12), real photos 0')"
+run_case 14
+check "17b. a confirmed run owes 1 and did 1, and nothing the model wrote is read" recorded 0 "OWED 1 Marketplace listing checks" "OUTPUT 1 Marketplace listing checks confirmed"
+setup_case record-short "RESULT: active 9, hidden 0, renew offered 3, renewed 0, posted none, edited none, mismatches none, top Porch Decor (29), real photos 0"
+run_case 14 2026-12-11
+check "17c. a shortfall owes 1 and did 0, exit 1" recorded 1 "OWED 1 Marketplace listing checks" "OUTPUT 0 Marketplace listing checks confirmed"
+check "17d. the piece the sender reads names why" grep -q "NAMED STOP \[RENEWAL_SHORTFALL\]" "$CASE_HOME/record.piece"
+setup_case record-hand "RESULT: active 9, hidden 0, renew offered 1, renewed 1, posted none, edited none, mismatches none, top Game Night (12), real photos 0"
+TEST_XPC=0 run_case 14
+check "17e. a hand run sends no record" test -s "$CASE_STATE/results.log" -a ! -e "$CASE_HOME/record.args"
 
 echo "$asserts assertions, $failed failed"
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [NO_ASSERTIONS] the test examined nothing"; exit 3; }

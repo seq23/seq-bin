@@ -231,6 +231,19 @@ OUTCOME_READ_REPO=o/source rd --provenance "$source_repo" "$source_sha" "gh api 
 check "a committed reusable workflow caller is proof of its provider's output" eval '[ "$RC" = 0 ]'
 OUTCOME_READ_REPO=o/source rd --provenance "$source_repo" "$source_sha" "gh api repos/o/other/actions/runs"
 check "a repo with no committed integration is foreign" eval '[ "$RC" = 6 ] && [ "$OUT" = o/other ]'
+mkdir -p "$source_repo/docs"
+printf 'an old incident read https://foreign.example/about and o/other\n' > "$source_repo/docs/history.txt"
+printf 'see https://foreign.example/ and o/other\n' > "$source_repo/NOTES.MD"
+printf 'url = "https://own.example/"\n' > "$source_repo/wrangler.toml"
+git -C "$source_repo" add docs NOTES.MD wrangler.toml
+git -C "$source_repo" -c user.name=Tester -c user.email=tester@example.test commit -qm mentions
+mention_sha="$(git -C "$source_repo" rev-parse HEAD)"
+OUTCOME_READ_REPO=o/source rd --provenance "$source_repo" "$mention_sha" "curl -fsS https://foreign.example/about"
+check "a host mentioned only in documentation is foreign" eval '[ "$RC" = 6 ] && [ "$OUT" = foreign.example ]'
+OUTCOME_READ_REPO=o/source rd --provenance "$source_repo" "$mention_sha" "gh api repos/o/other/actions/runs"
+check "a repo mentioned only in documentation is foreign" eval '[ "$RC" = 6 ] && [ "$OUT" = o/other ]'
+OUTCOME_READ_REPO=o/source rd --provenance "$source_repo" "$mention_sha" "curl -fsS https://own.example/"
+check "a host named in committed configuration is owned" eval '[ "$RC" = 0 ]'
 mkdir "$source_repo/no-checkout"
 OUTCOME_READ_REPO=o/source rd --provenance "$source_repo/no-checkout" "$source_sha" "gh api repos/o/other/actions/runs"
 check "a directory inside another checkout cannot establish provenance" eval '[ "$RC" = 7 ]'

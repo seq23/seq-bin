@@ -118,6 +118,21 @@ holdlock; holder=$!; sleep 1; hook "$NONEEDS" >/dev/null
 check "night + a shift already running: no second one is spawned" test ! -s "$W/spawn.log"
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 
+# ---- a `doing` step: only a shift's own dead claim is put back, never one a live session holds
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j building "$APPROVED" '- [doing] s1 | waits: none | a session holds this' '- [doing] s2 | waits: none | a dead shift left this | by: night-shift'
+python3 "$NS" run --reason test > "$W/run.out" 2>&1
+check "a step a session holds is left alone" has "$W/tasks/j.md" "- [doing] s1 | waits: none | a session holds this"
+check "…and is named as held" has "$W/run.out" "HELD j s1"
+check "no night session is started on it" eq "$(count "$W/calls.log" '^j s1 ')" 0
+check "a dead shift's claim is put back and worked" has "$W/tasks/j.md" "- [done] s2 "
+reset; sheet j building "$APPROVED" "$S1" "$S2"
+NIGHT_SHIFT_CHILD=1 python3 "$NS" mark j s1 doing > /dev/null; python3 "$NS" mark j s2 doing > /dev/null
+check "a night session's doing mark is its shift's claim" has "$W/tasks/j.md" "- [doing] s1 | waits: none | write the first file | by: night-shift"
+check "a session's doing mark claims nothing for a shift" eq "$(grep -c '^- \[doing\] s2 .*by: night-shift' "$W/tasks/j.md")" 0
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j building "$APPROVED" "$S1"; echo fail > "$W/beh/j-s1"; echo '{"max_runs":1}' > "$W/cfg.json"
+python3 "$NS" run --reason test > "$W/run.out" 2>&1; NIGHT_SHIFT_NOW="2026-12-23T06:30:00" python3 "$NS" report > "$W/rep.out" 2>&1
+check "a night that finished nothing reports OUTPUT 0 steps, whatever it ran" has "$W/rep.out" "OUTPUT 0 night-shift steps done with proof (1 runs reported)"
+
 # ---- the supervisor: the live-proof shape (2 independent steps + 1 waiting on her)
 reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j building "$APPROVED" "$S1" "$S2" "$SHER"
 python3 "$NS" run --reason test --config-dir "$W/cfgdir-a" > "$W/run.out" 2>&1; rc=$?

@@ -31,4 +31,5 @@
 /pnp-listings-job.md
 /pnp-real-work.mjs
 /job-evidence.py
+/quiet-lib.sh
 /launchd/

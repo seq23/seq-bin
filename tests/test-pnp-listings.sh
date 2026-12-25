@@ -16,6 +16,7 @@
 #  12. Verified unavailability stops without a retry loop and alerts once that Friday
 #  13. A day with no triggers exits successfully and explains the skip
 #  12. (23 Dec 2026) the runner judges counted inventory: Renew never offered passes; renewed 0 of N offered, hidden listings or uncounted inventory fail
+#  15. A confirmed renewal records success with no D1 call; an untyped STOP: is typed by the reader
 #  16. The job description's RESULT line is the line the runner parses
 # RULE 0: zero assertions is not a pass.
 set -uo pipefail
@@ -219,6 +220,21 @@ check "9a. untyped browser STOP: still sends her the Chrome/Facebook alert" \
 check "9b. untyped browser STOP: logs that it was read by keywords" \
   grep -q "NOTE \[UNTYPED_STOP\].*read by keywords" "$CASE_LOG"
 
+echo "=== 9b. Untyped STOP: the reader types it; a sentence that only MENTIONS sign-in never reaches her as a browser stop ==="
+cat > "$STUBS/free-read" <<'STUB'
+#!/bin/bash
+said=$(cat)
+case "$said" in *"sign-in succeeded"*) echo "Class: OTHER" ;; *) echo "Class: BROWSER" ;; esac
+STUB
+chmod +x "$STUBS/free-read"
+setup_case mention "STOP: sign-in succeeded in Chrome but the inventory count could not be verified"
+POST_LAND_FREE_READ="$STUBS/free-read" run_case 14
+check "9c. classed OTHER: no browser alert and no retry loop" \
+  bash -c '! grep -q "please open Chrome" "$1" && ! grep -q "browser not reachable" "$2" && grep -q "classed it OTHER" "$2"' _ "$CASE_NOTIFY" "$CASE_LOG"
+setup_case needs-her "STOP: Facebook wants a code from her phone"
+POST_LAND_FREE_READ="$STUBS/free-read" run_case 14
+check "9d. classed BROWSER with none of the keywords: she is alerted" grep -q "please open Chrome and sign in to Facebook" "$CASE_NOTIFY"
+
 echo "=== 10. RESULT: run emails her nothing and leaves no retry file ==="
 setup_case ok "RESULT: active 9, hidden 0, renew offered 1, renewed 1, posted none, edited none, mismatches none, top Game Night (12), real photos 0"
 run_case 14
@@ -302,11 +318,17 @@ check "14a. a site-change or retry day with renewed 0 completes (exit 0, no INVE
   bash -c 'test "$1" -eq 0 && ! grep -q INVENTORY_UNVERIFIED "$2"' _ "$off_rc" "$CASE_LOG"
 check "14b. no renewal alert on an off-cycle day" test ! -s "$CASE_NOTIFY"
 
-echo "=== 15. A confirmed weekly renewal tells the site, so the 4 pm backup reminder is skipped ==="
+echo "=== 15. A confirmed weekly renewal records success and writes nothing to the retired site setting ==="
 setup_case mark "RESULT: active 9, hidden 0, renew offered 2, renewed 2, posted none, edited none, mismatches none, top Game Night (12), real photos 0"
-run_case 14 2026-12-11
-check "15. the renewal day writes marketplace_renew_sent (or names RENEW_MARK_NOT_SAVED when the write fails)" \
-  grep -q "RENEW_MARK_NOT_SAVED" "$CASE_LOG"
+cat > "$STUBS/node" <<'STUB'
+#!/bin/bash
+[ -z "${TEST_NODE_LOG:-}" ] || printf '%s\n' "$*" >> "$TEST_NODE_LOG"
+exit 1
+STUB
+TEST_NODE_LOG="$CASE_HOME/node.log" run_case 14 2026-12-11
+mark_rc=$?
+check "15. a confirmed renewal exits 0, is recorded, and makes no D1 call or warning" \
+  bash -c 'test "$1" -eq 0 && grep -q "renewed 2" "$2" && ! grep -qE "d1 execute|marketplace_renew_sent" "$3" && ! grep -q RENEW_MARK_NOT_SAVED "$4"' _ "$mark_rc" "$CASE_STATE/results.log" "$CASE_HOME/node.log" "$CASE_LOG"
 
 echo "=== 16. The line the job description tells the model to write is the line the runner accepts ==="
 doc_line=$(grep -E '^RESULT: ' "$PROMPT_DOC" | head -1 | sed -e 's/active <[^>]*>/active 9/' -e 's/<[^>]*count[^>]*>/0/g')

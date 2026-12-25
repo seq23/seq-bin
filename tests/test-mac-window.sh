@@ -351,11 +351,29 @@ printf 'com.seq.rec\t2099-01-01\ttest\n' > "$T/rec-paused"
 grep -q 'SKIPPED \[PAUSED\]' "$L" && [ "$(sent_lines)" = 0 ] && ok || no "a paused run was recorded, or was not paused: $(cat "$L")"
 
 # 10. A job whose plist names no StandardOutPath asks for its record itself: `record <label> <exit> <log> <from>`.
-: > "$SENT"; XPC_SERVICE_NAME=com.seq.rec "$MW" record com.seq.rec 3 "$L" 7; rc=$?
-[ "$rc" = 0 ] && [ "$(cat "$SENT")" = "--label com.seq.rec --exit 3 --log $L --from 7" ] && ok || no "record did not send the run it was asked for (rc $rc): $(cat "$SENT")"
-: > "$SENT"; XPC_SERVICE_NAME=0 "$MW" record com.seq.rec 0 "$L" 0; rc=$?
+# The real chain: launchd starts `mac-window run <label> -- job`, and the job's shell asks. On the Mac what that shell
+# starts is handed XPC_SERVICE_NAME=0, which the job below does itself so Linux shows it too. The stand-in for launchd
+# sets the name inside the wrapper's own process: a shell cannot hand it to a child on the Mac.
+cat > "$T/launchd.py" <<'EOF'
+import os, runpy, sys
+os.environ["XPC_SERVICE_NAME"] = sys.argv[1]
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+EOF
+cat > "$T/nolog.sh" <<EOF
+export XPC_SERVICE_NAME=0
+"$MW" record com.seq.nolog 3 "$L" 7
+EOF
+launchd_runs() {  # label: what launchd does for a job under that label
+  : > "$SENT"; MAC_WINDOW_NOW=23:00 /usr/bin/python3 "$T/launchd.py" "$1" "$MW" run ANY "$1" -- "${@:2}" >/dev/null
+}
+launchd_runs com.seq.nolog /bin/bash "$T/nolog.sh"; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$SENT")" = "--label com.seq.nolog --exit 3 --log $L --from 7" ] && ok || no "a launchd job did not get the record it asked for (rc $rc): $(cat "$SENT")"
+: > "$SENT"; MAC_WINDOW_NOW=23:00 XPC_SERVICE_NAME=0 "$MW" run ANY com.seq.nolog -- /bin/bash "$T/nolog.sh" >/dev/null; rc=$?
 [ "$rc" = 0 ] && [ "$(sent_lines)" = 0 ] && ok || no "a hand run asked for a record and one was sent (rc $rc)"
-: > "$SENT"; XPC_SERVICE_NAME=com.seq.rec MAC_WINDOW_RECORDING=1 "$MW" record com.seq.rec 0 "$L" 0; rc=$?
+launchd_runs com.seq.other /bin/bash "$T/nolog.sh"; rc=$?
+[ "$rc" = 0 ] && [ "$(sent_lines)" = 0 ] && ok || no "another job's run was recorded under this job's name (rc $rc): $(cat "$SENT")"
+launchd_runs com.seq.nolog env MAC_WINDOW_RECORDING=1 /bin/bash "$T/nolog.sh"; rc=$?
 [ "$rc" = 0 ] && [ "$(sent_lines)" = 0 ] && ok || no "record sent a second record inside a recorded run (rc $rc)"
 
 echo "test-mac-window: $pass passed, $fail failed"

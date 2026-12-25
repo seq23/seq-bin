@@ -35,8 +35,8 @@ holding it (the PBS fill's clone lane, peace-be-still #104, waits while it exist
 RUN RECORD. A run launchd started (its stdout is the plist's StandardOutPath) is recorded in Boss OS when it ends:
 its exit and the OWED / OUTPUT lines it added to that log. A hand run, a paused or waiting run and a run that only
 passed through record nothing. A job whose plist names no StandardOutPath writes its own log and asks for the same
-record itself: `mac-window record <label> <exit> <log> <from-byte>` (sent only for the run launchd started under
-that label, and never on top of a record mac-window is already making).
+record itself: `mac-window record <label> <exit> <log> <from-byte>` (sent only from inside the `mac-window run`
+that launchd started under that label, and never on top of a record mac-window is already making).
 
 HEAVY SLOTS. At most 2 heavy jobs at once on this 8 GB Mac (CLAUDE.md). A heavy run takes
 MAC_WINDOW_SLOTS slots (default 1; the PBS fill's two lanes take 2). A calendar job waits for a free
@@ -766,9 +766,8 @@ def main(a):
         wait = float(a[4]) if len(a) == 5 and a[3] == "--wait" else 0.0
         return take_step(a[1], int(a[2]), wait)
     if a[0] == "record" and len(a) == 5 and a[2].isdigit() and a[4].isdigit():
-        # launchd names the job it started in XPC_SERVICE_NAME: a hand run, or another job calling this
-        # script, records nothing.
-        if os.environ.get("XPC_SERVICE_NAME") == a[1] and not os.environ.get("MAC_WINDOW_RECORDING"):
+        # Only the job `run` below named: a hand run, or another job calling this script, records nothing.
+        if os.environ.get("MAC_WINDOW_LAUNCHD_JOB") == a[1] and not os.environ.get("MAC_WINDOW_RECORDING"):
             record_run(a[1], (a[3], int(a[4])), int(a[2]))
         return 0
     if a[0] == "catch-up":
@@ -779,6 +778,10 @@ def main(a):
         if not cmd:
             print("NAMED STOP [NO_COMMAND] mac-window run needs a command after --")
             return 2
+        # launchd names the job it started in XPC_SERVICE_NAME, but what a job's shell starts is handed "0" there
+        # (seen on the Mac, 25 Dec 2026), so this wrapper, the process launchd started, passes the name on.
+        if os.environ.get("XPC_SERVICE_NAME") == a[2]:
+            os.environ["MAC_WINDOW_LAUNCHD_JOB"] = a[2]
         return run(a[1], a[2], cmd, "--no-wait" in flags)
     print("NAMED STOP [BAD_USAGE] %s (classes: %s)" % (" ".join(a), ", ".join(CLASSES)))
     return 2

@@ -134,11 +134,22 @@ const at = (n) => a[a.indexOf("--" + n) + 1];
 fs.appendFileSync(process.env.HOME + "/record.args", `${at("label")} ${at("exit")}\n`);
 fs.writeFileSync(process.env.HOME + "/record.piece", fs.readFileSync(at("log")).subarray(Number(at("from"))));
 STUB
+  # What launchd does for a job under a label: the name is set inside the wrapper's own process.
+  cat > "$CASE_HOME/launchd.py" <<'STUB'
+import os, runpy, sys
+os.environ["XPC_SERVICE_NAME"] = sys.argv[1]
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+STUB
 }
 
+# Set TEST_LAUNCHD=1 to run the script the way its plist does, launchd -> mac-window run -> the script; unset, it
+# is a hand run.
 run_case() {
   local hour="${1:-14}"
   local run_date="${2:-2026-12-10}"
+  local as_launchd=()
+  [ -z "${TEST_LAUNCHD:-}" ] || as_launchd=(/usr/bin/python3 "$CASE_HOME/launchd.py" com.seq.boss-fb-renew "$ROOT/mac-window" run ANY com.seq.boss-fb-renew --)
   CASE_LOG="$CASE_HOME/Library/Logs/fb-renew/$run_date.log"
   HOME="$CASE_HOME" \
   PATH="$STUBS:$PATH" \
@@ -147,9 +158,11 @@ run_case() {
   TEST_NOTIFY_LOG="$CASE_NOTIFY" \
   TEST_AI_CALLS="$CASE_CALLS" \
   TEST_AI_REPLY_FILE="$CASE_HOME/reply.txt" \
-  XPC_SERVICE_NAME="${TEST_XPC-com.seq.boss-fb-renew}" \
+  XPC_SERVICE_NAME=0 \
+  MAC_WINDOW_NOW=23:00 \
+  PAUSED_JOBS_FILE="$CASE_HOME/no-paused" \
   MAC_RUN_SENDER="$CASE_HOME/sender.js" \
-    bash "$JOB"
+    ${as_launchd[@]+"${as_launchd[@]}"} bash "$JOB"
 }
 
 echo "=== 1–5. STOP [BROWSER]: immediate alert, real retry clock time, 3 retries (4 runs), 1 closing note, forbidden phrases absent ==="
@@ -361,6 +374,7 @@ recorded() {
   [ "$(cat "$CASE_HOME/record.args" 2>/dev/null)" = "com.seq.boss-fb-renew $rc" ] &&
     [ "$(grep -E '^(OWED|OUTPUT|NOTHING OWED) ' "$CASE_HOME/record.piece")" = "$(printf '%s\n' "$@")" ]
 }
+TEST_LAUNCHD=1
 setup_case record-idle ""
 rm "$CASE_STATE/retry"
 run_case 14 2026-12-12
@@ -372,8 +386,9 @@ setup_case record-short "RESULT: active 9, hidden 0, renew offered 3, renewed 0,
 run_case 14 2026-12-11
 check "17c. a shortfall owes 1 and did 0, exit 1" recorded 1 "OWED 1 Marketplace listing checks" "OUTPUT 0 Marketplace listing checks confirmed"
 check "17d. the piece the sender reads names why" grep -q "NAMED STOP \[RENEWAL_SHORTFALL\]" "$CASE_HOME/record.piece"
+TEST_LAUNCHD=""
 setup_case record-hand "RESULT: active 9, hidden 0, renew offered 1, renewed 1, posted none, edited none, mismatches none, top Game Night (12), real photos 0"
-TEST_XPC=0 run_case 14
+run_case 14
 check "17e. a hand run sends no record" test -s "$CASE_STATE/results.log" -a ! -e "$CASE_HOME/record.args"
 
 echo "$asserts assertions, $failed failed"

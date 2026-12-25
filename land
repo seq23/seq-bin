@@ -117,8 +117,14 @@ export GH_SHARE_UNTIL="${GH_SHARE_UNTIL:-$(( $(date +%s) + ${LAND_RATE_WAIT:-390
 if [ -z "${LAND_RUNNING_FROM_COPY:-}" ]; then
   _copy="$(mktemp -t land.XXXXXX)" || exit 1
   cat "$0" > "$_copy" && chmod +x "$_copy"
-  LAND_DIR="$(cd "$(dirname "$0")" && pwd)" LAND_RUNNING_FROM_COPY=1 exec bash "$_copy" "$@"
+  LAND_DIR="$(cd "$(dirname "$0")" && pwd)" LAND_RUNNING_FROM_COPY=1 LAND_COPY_PID=$$ exec bash "$_copy" "$@"
 fi
+# The copy is removed when this run ends: 4,560 of them were filling the Mac's disk on 25 Dec 2026. `exec` keeps the
+# process id, so only the run that made the copy removes it; a --batch child runs the parent's copy and leaves it.
+LAND_OWN_COPY=""; [ "${LAND_COPY_PID:-}" != "$$" ] || LAND_OWN_COPY="$0"
+unset LAND_COPY_PID
+drop_own_copy() { [ -z "$LAND_OWN_COPY" ] || rm -f "$LAND_OWN_COPY"; }
+trap drop_own_copy EXIT # land_exit's trap, below, takes over and calls it too
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"
   # Every LANDED line carries the reads it was landed on (her words 11 Dec 2026, item 9).
@@ -269,6 +275,7 @@ land_exit() { # $1 exit code. A land that ended green with no fresh reviewer's P
   local rc="$1"
   note_dues "$rc"; rc=$?
   rm -f "$GH_ERR_FILE" "$RATE_UNTIL_FILE"
+  if declare -F drop_own_copy >/dev/null; then drop_own_copy; fi
   # A TERM, HUP or Ctrl-C mid-deploy leaves no temp worktree or step file (deploy_cleanup, in deploy_at).
   if declare -F deploy_cleanup >/dev/null; then deploy_cleanup; fi
   exit "$rc"

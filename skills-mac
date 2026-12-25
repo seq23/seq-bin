@@ -89,12 +89,19 @@ function write(item, { archiveDir, ref }) {
   fs.writeFileSync(path.join(item.dest, STAMP), `boss-os ${ref}\n`);
 }
 
+// A temp folder that goes when this run ends, however it ends: 774 of them were left on the Mac by 25 Dec 2026.
+function tempDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
 // Boss OS main's skills, unpacked into a temp folder (never the working checkout, which may be on a branch).
 function bossSource(boss, fetch) {
   if (fetch) spawnSync("git", ["-C", boss, "fetch", "-q", "origin", "main"], { stdio: "inherit" });
   const ref = spawnSync("git", ["-C", boss, "rev-parse", "origin/main"], { encoding: "utf8" }).stdout.trim();
   if (!ref) return { stop: `NAMED STOP [NO_SOURCE]: cannot read origin/main in ${boss}` };
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skills-mac-"));
+  const tmp = tempDir("skills-mac-");
   const tar = spawnSync("git", ["-C", boss, "archive", "--format=tar", ref, ".claude/skills", "skills/methods.json"], { maxBuffer: 1 << 28 });
   if (tar.status !== 0) return { stop: `NAMED STOP [NO_SOURCE]: git archive failed in ${boss}` };
   spawnSync("tar", ["-x", "-C", tmp], { input: tar.stdout });
@@ -120,7 +127,7 @@ function run(mode, opts) {
 }
 
 function selfTest() {
-  const t = fs.mkdtempSync(path.join(os.tmpdir(), "skills-mac-test-"));
+  const t = tempDir("skills-mac-test-");
   const source = path.join(t, "src"), macDir = path.join(t, "mac"), privateDir = path.join(t, "private"), archiveDir = path.join(t, "archive");
   fs.mkdirSync(path.join(source, "a/cards"), { recursive: true });
   fs.writeFileSync(path.join(source, "a/SKILL.md"), "method\n");

@@ -122,6 +122,10 @@ jobs:
       - name: land's unknown-flag stop runs nothing else
         run: ./tests/test-land-unknown-flag.sh
 
+      # 25 Dec 2026: 4,560 copies of land were left in the Mac's temp folder.
+      - name: land removes the copy of itself it ran from
+        run: ./tests/test-land-temp-copy.sh
+
       - name: land --batch plans, gates, merges, reverts a red main and finds the culprit
         run: ./tests/test-land-batch.sh
 

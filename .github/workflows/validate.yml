@@ -271,6 +271,8 @@ jobs:
 
       - name: tz-watch keeps launchd on Central times when the Mac changes zone
         run: ./tests/test-tz-watch.sh
+      - name: A boss-os file the tests need comes from a second server when the first is down
+        run: ./tests/test-boss-file.sh
 
       # 27 Nov 2026, her "Try one site only": Search for Agents on one zone, and a money guard that
       # switches it off at 80% of the free AI Search allowance or after two days unable to read it.

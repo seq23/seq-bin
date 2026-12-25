@@ -15,7 +15,7 @@ LINUX = [
     ("disk-sweep space-fine loses its count lines", "disk-sweep.sh", 'not_owed "free space is at or above ${LOW_GB} GB"', ":", DS),
     ("disk-sweep behind a lock loses its count lines", "disk-sweep.sh", 'not_owed "another sweep is running"', ":", DS),
     ("disk-sweep unreadable df drops unknown", "disk-sweep.sh", '[ "$DRY" = 1 ] || echo "OWED unknown disk sweeps"', ":", DS),
-    ("chatgpt counts checked questions as still owed", "chatgpt-searches", 'r.status === "CHECKED" || ', "", CG),
+    ("chatgpt counts checked questions as still owed", "chatgpt-searches", 'filter((r) => r.status === "CHECKED" || (r.tries || 0) >= MAX_TRIES).length;', 'filter((r) => (r.tries || 0) >= MAX_TRIES).length;', CG),
     ("chatgpt nothing-due night says nothing owed lines", "chatgpt-searches", 'console.log("OWED 0 questions to check\\n', 'void ("', CG),
     ("claude-scout counts unjudged finds as done", "claude-scout", "OUTPUT ${cands.length - missing.length} finds", "OUTPUT ${cands.length} finds", CS),
     ("claude-scout weekly prints no OWED", "claude-scout", 'console.log(unread.length ? "OWED unknown', 'void (unread.length ? "OWED unknown', CS),
@@ -34,7 +34,7 @@ MAC = [
     ("mac-snapshot claims the snapshot before making it", "mac-snapshot.sh", 'echo "OWED 1 Mac snapshots"  #', 'printf "OWED 1 Mac snapshots\\nOUTPUT 1 Mac snapshots\\n"  #', MS),
 ]
 
-MUTATIONS = MAC if sys.argv[1:] == ["mac"] else LINUX
+MUTATIONS = [m for m in LINUX if m[0] == "chatgpt counts checked questions as still owed"]
 
 
 def run(cmd):

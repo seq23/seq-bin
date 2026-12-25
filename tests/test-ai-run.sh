@@ -876,10 +876,24 @@ echo "=== 17b. the morning reserve (18 Dec 2026): a scheduled job leaves the las
 UF_DIR="$(mktemp -d)"; UF="$UF_DIR/claude-rate-limits.json"   # outside $TMP: reset empties it
 printf '{"saved_at":%s,"rate_limits":{"seven_day":{"used_percentage":81,"resets_at":%s}}}' "$(date +%s)" "$(( $(date +%s) + 86400 ))" > "$UF"
 reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo limit > "$TMP/agy-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"
-out="$(run env AI_RUN_CLAUDE_USAGE_FILE="$UF" AI_RUN_CALLER=night-job "$AI" --role worker -- "fix")"; rc=$?
+out="$(run env -u CLAUDE_CODE_OAUTH_TOKEN AI_RUN_CLAUDE_USAGE_FILE="$UF" AI_RUN_CALLER=night-job "$AI" --role worker -- "fix")"; rc=$?
 check "plan at 81% of the week: a scheduled job skips Claude WITHOUT calling it, the next lane answers ($(order))" \
   [ "$rc|$(order)" = "0|codex agy:gemini-4-carbon-medium agy:claude-sonnet-5-5-high credit" ]
 check "…the skip names the reserve" grep -q 'reserve 25% kept for the agents' "$AI_RUN_LOG"
+# The token decides whose plan is counted (25 Dec 2026: her 90% skipped Claude on a run carrying West Peek's token).
+again() { reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo limit > "$TMP/agy-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"; }
+again; out="$(run env AI_RUN_CLAUDE_USAGE_FILE="$UF" AI_RUN_CALLER=night-job "$AI" --role worker -- "fix")"; rc=$?
+check "…a run carrying another account's token is not held by her reserve: Claude runs on that token ($(order))" \
+  eval 'grep -q " claude" <<<" $(order)" && [ "$(token_of 1)" = "$CALLSUM" ]'
+check "…and the reserve is not logged as the reason" eval '! grep -q "reserve 25% kept" "$AI_RUN_LOG"'
+again; out="$(run env CLAUDE_CODE_OAUTH_TOKEN="$TOKEN" AI_RUN_CLAUDE_USAGE_FILE="$UF" AI_RUN_CALLER=night-job "$AI" --role worker -- "fix")"; rc=$?
+check "…her OWN token in the environment keeps the reserve: Claude is not called ($(order))" \
+  eval '[ "$rc" -eq 0 ] && ! grep -q " claude\b" <<<" $(order)" && grep -q "reserve 25% kept" "$AI_RUN_LOG"'
+again; mv "$TMP/vault/token" "$TMP/vault/token.off"
+out="$(run env AI_RUN_CLAUDE_USAGE_FILE="$UF" AI_RUN_CALLER=night-job "$AI" --role worker -- "fix")"; rc=$?
+mv "$TMP/vault/token.off" "$TMP/vault/token"
+check "…her token unreadable, so whose the caller's is stays unknown: the reserve stays ($(order))" \
+  grep -q "reserve 25% kept" "$AI_RUN_LOG"
 reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo limit > "$TMP/agy-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"
 out="$(run env AI_RUN_CLAUDE_USAGE_FILE="$UF" AI_RUN_CALLER=simone.mjs "$AI" --role worker -- "fix")"; rc=$?
 check "…an agent (Simone) is never held back: Claude runs ($(order))" grep -q ' claude' <<<" $(order)"
@@ -1346,6 +1360,39 @@ check "a West Peek limit writes its own cooldown, not hers" eval '[ -f "$CD22/wp
 reset; echo limit > "$TMP/codex-mode"
 night_full WP_CLAUDE_CODE_OAUTH_TOKEN="$WPTOK" AI_RUN_NO_COOLDOWN=0 AI_RUN_COOLDOWN_DIR="$CD22" AI_RUN_NO_CREDIT=1 > "$TMP/so" 2> "$TMP/se"; rc=$?
 check "…the next run skips West Peek's seat and goes on to hers (rc=$rc)" eval '[ "$rc" -eq 0 ] && [ "$(claude_calls)" -eq 1 ] && [ "$(token_of 1)" = "$CALLSUM" ]'
+
+echo "=== 23. the partner tail: paid plans only, West Peek's Claude first, one named stop (her ruling 25 Dec 2026) ==="
+# "tail uses claude info@westpeek , then seq.taylor, then antigravity" + "codex can be last"; no free models.
+TOKSUM="$(printf '%s' "$TOKEN" | cksum | tr ' ' '-')"
+tail_print="$(run env AI_RUN_TAIL=1 "$AI" --role brain --print-chain)"
+check "the tail's order: West Peek's Claude, her Claude, Antigravity, Codex last, nothing else ($tail_print)" \
+  grep -qE '^kind [0-9]: wp-claude/[^ ]+ claude/[^ ]+( agy:[^ ]+)+ codex$' <<<"$tail_print"
+printf '%s' "$WPTOK" > "$TMP/vault/wptoken"
+# A tail run: the vault holds both sign-ins, and the caller's environment carries none.
+tailrun() { run env -u CLAUDE_CODE_OAUTH_TOKEN AI_RUN_TAIL=1 AI_RUN_CALLER=scooter-watch-run-fix.sh "$@" "$AI" --role brain --cwd "$REPO" -- "carry it" > "$TMP/so" 2> "$TMP/se"; }
+tfresh() { reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"; }
+tfresh; tailrun AI_RUN_CLAUDE_USAGE_FILE="$UF22"; rc=$?
+check "her plan at 90%: West Peek's Claude takes the tail, and only it (rc=$rc, called: $(called))" \
+  eval '[ "$rc" -eq 0 ] && [ "$(called)" = "claude" ] && [ "$(token_of 1)" = "$WPSUM" ]'
+check "…on the task itself, with no synthetic-data line" eval 'grep -q "carry it" "$TMP/claude-stdin" && ! grep -q "use only synthetic data" "$TMP/claude-stdin"'
+tfresh; echo weekly0 > "$TMP/claude-mode-$WPSUM"; tailrun; rc=$?
+check "West Peek's out: her Claude takes it, on her own sign-in (rc=$rc)" \
+  eval '[ "$rc" -eq 0 ] && [ "$(token_of 1) $(token_of 2)" = "$WPSUM $TOKSUM" ]'
+tfresh; echo weekly0 > "$TMP/claude-mode-$WPSUM"; tailrun AI_RUN_CLAUDE_USAGE_FILE="$UF22"; rc=$?
+check "…but her normal reserve holds her seat: Antigravity takes it next (rc=$rc, called: $(called))" \
+  eval '[ "$rc" -eq 0 ] && [ "$(claude_calls)" -eq 1 ] && grep -q "^claude agy:" <<<"$(called)" && ! grep -qw codex <<<"$(called)"'
+# A stale caller token never decides whose seat the tail uses.
+tfresh; tailrun CLAUDE_CODE_OAUTH_TOKEN="$CALLTOK" AI_RUN_CLAUDE_USAGE_FILE="$UF22"; rc=$?
+check "a token in the caller's environment is dropped: West Peek's is still first (rc=$rc)" [ "$rc|$(token_of 1)" = "0|$WPSUM" ]
+all_out() { tfresh; echo weekly0 > "$TMP/claude-mode-$WPSUM"; echo weekly0 > "$TMP/claude-mode-$TOKSUM"; echo limit > "$TMP/agy-mode"; echo limit > "$TMP/codex-mode"; }
+all_out; tailrun; rc=$?
+check "all four out: exit 75 NAMED STOP [TAIL_NO_PAID_LANE] (rc=$rc)" eval '[ "$rc" -eq 75 ] && grep -q "NAMED STOP \[TAIL_NO_PAID_LANE\]" "$TMP/so" "$TMP/se"'
+check "…Codex was tried last ($(called))" grep -qE '^claude claude( agy:[^ ]+)+ codex$' <<<"$(called)"
+stopline="$(cat "$TMP/so" "$TMP/se" | grep 'NAMED STOP \[TAIL_NO_PAID_LANE\]' | head -1)"
+check "…the stop names each lane's own reason" eval 'grep -q "wp-claude: " <<<"$stopline" && grep -q " | claude: " <<<"$stopline" && grep -q " | agy:" <<<"$stopline" && grep -q " | codex: " <<<"$stopline"'
+absent "…and no free lane or API credit was ever tried" grep -qE '^(credit|free|workers|nvidia)' "$TMP/order.log"
+rm -f "$TMP/vault/wptoken"; tfresh; tailrun; rc=$?
+check "West Peek's token missing from its vault: her Claude takes the tail (rc=$rc)" [ "$rc|$(claude_calls)|$(token_of 1)" = "0|1|$TOKSUM" ]
 
 echo
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [ZERO_ASSERTIONS] nothing was checked."; exit 3; }

@@ -23,9 +23,9 @@
 # nothing is tailed. This source's window starts at the first tick of this script (state/
 # mailbox_since), not 24 Sep, so the first digest does not re-list three weeks of old threads.
 #
-# TAIL AGENT: one bounded, headless CLAUDE worker per event (her words 6 Nov 2026: "A partner tail is a Claude Job") — `~/bin/ai-run --role worker` with the Claude worker override (AI_RUN_WORKER set to claude, by scooter-watch-run-fix.sh) (owner ruling
-# 6 Nov 2026 replaces the 3 Nov Codex-only rule). If the run still cannot start, the events go back on
-# the queue and dispatch retries hourly (scooter-watch-run-fix.sh,
+# TAIL AGENT: one bounded, headless agent per event (her words 6 Nov 2026: "A partner tail is a Claude Job"), started by
+# scooter-watch-run-fix.sh with AI_RUN_TAIL=1. Lane order (25 Dec 2026): West Peek's Claude, her Claude, Antigravity,
+# Codex; never a free model. If the run cannot start, the events go back on the queue and dispatch retries hourly (a
 # 2 h watchdog cap in scooter-watch-watchdog.sh). Scope = every work_card the email opened or
 # steered, whichever employee owns it (Porter, Percy, Walker, ...). A genuine partner-decision
 # wait is correct; friction (erroring, retrying without progress, re-asking for something already
@@ -314,7 +314,7 @@ PENDING="$(printf '%s\n' "$OS_ROWS" | awk -F'\t' -v tailed="$TAILED_FILE" 'BEGIN
 PENDING_COUNT="$(printf '%s' "$PENDING" | grep -c . || true)"
 
 FIXLOCK="$STATE_DIR/.fix-lock"
-CODEX_WAIT="$STATE_DIR/codex-wait"   # written by scooter-watch-run-fix.sh when the West Peek login hit its limit
+CODEX_WAIT="$STATE_DIR/codex-wait"   # written by scooter-watch-run-fix.sh when the tail stopped with work waiting
 FIX_CAP_SECONDS=7200   # 2h hard kill (watchdog) — a single event's diagnosis+fix; detached from this tick.
 
 # 28 Nov 2026: a lock whose wrapper died with no exit is never removed silently; its emails go back on the queue
@@ -326,7 +326,7 @@ if [ "$PENDING_COUNT" -gt 0 ] && [ -d "$FIXLOCK" ] && kill -0 "$(cat "$FIXLOCK/p
   echo "[watch] $PENDING_COUNT email(s) waiting for a tail, but an agent is in flight (since $RUNNING_SINCE) — they stay queued for the next free tick"
   [ "$NEW_OS" -gt 0 ] && banner "Partner emailed the OS ($NEW_OS new)" "A tail agent is already working a prior email — this one queues" "Ping"
 elif [ "$PENDING_COUNT" -gt 0 ] && [ -f "$CODEX_WAIT" ] && [ $(( $(date +%s) - $(stat -f %m "$CODEX_WAIT" 2>/dev/null || stat -c %Y "$CODEX_WAIT") )) -lt 3600 ]; then
-  echo "[watch] $PENDING_COUNT email(s) queued: the West Peek login is waiting: $(cat "$CODEX_WAIT"). Retried hourly."
+  echo "[watch] $PENDING_COUNT email(s) queued, the tail is stopped: $(cat "$CODEX_WAIT"). Retried hourly."
 elif [ "$PENDING_COUNT" -gt 0 ]; then
   rm -rf "$FIXLOCK"
   AI_RUN="${SCOOTER_WATCH_AI_RUN_BIN:-$HOME_DIR/bin/ai-run}"
@@ -451,7 +451,7 @@ PROMPT
   mkdir -p "$FIXLOCK"
   date -u +%Y-%m-%dT%H:%M:%SZ > "$FIXLOCK/started_at"
   printf '%s\n' "$PENDING" | awk -F'\t' '{print $1}' >> "$TAILED_FILE"
-  printf '%s\n' "$PENDING" | awk -F'\t' '{print $1}' > "$FIXLOCK/ids"   # un-tailed again if the login has to wait
+  printf '%s\n' "$PENDING" | awk -F'\t' '{print $1}' > "$FIXLOCK/ids"   # un-tailed again if the run cannot start
 
   SCOOTER_WATCH_FIX_CAP="$FIX_CAP_SECONDS" nohup "$HOME_DIR/bin/scooter-watch-run-fix.sh" "$PROMPT_FILE" "$TAIL_LOG" "$FIXLOCK" "$AI_RUN" "$REPORT_FILE" "$SUBJECT_LINE" \
     </dev/null >/dev/null 2>&1 &

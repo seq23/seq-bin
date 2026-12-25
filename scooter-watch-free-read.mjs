@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 /**
+ * RETIRED 25 Dec 2026, her ruling: no free model anywhere in the partner tail. Nothing calls this; it is kept, not
+ * deleted. What follows is how it worked.
+ *
  * When the West Peek Claude login cannot take a partner tail, a free model reads the partner's words with every name
  * masked and lists what was asked, so the report is never empty. It only reads: the fix itself waits for the login.
  * Her ruling, 14 Dec 2026: "only … the westpeek login … it can always use free models just mask names".

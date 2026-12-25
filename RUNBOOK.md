@@ -34,6 +34,12 @@ Where to read the SKIP lines: the nightly run (`com.seq.whats-broken-night`) log
 
 An unreadable or invalid map stops the run before probing or dispatching with `NAMED STOP [BUSINESS_MAP_UNREADABLE]`. Check that the Boss OS checkout can read the file from its `origin/main` ref before the next run.
 
+## Open Loops snapshot
+
+`./loop snapshot` reads the current Open Loops list from Boss OS and writes `~/.boss-os/open-loops-snapshot.html` by default. A session puts that page on the Claude artifact only when the owner asks.
+
+To check the live snapshot, run `./loop snapshot`, confirm it exits successfully and reports the file it wrote, then run `grep -n 'Snapshot taken' ~/.boss-os/open-loops-snapshot.html`. The timestamp must show today's date in Central time. Use the reported path if `OPEN_LOOPS_SNAPSHOT` overrides the default. A live check never fetches the Claude artifact URL: that page renders in the browser, so the raw HTML holds none of its text. The 20 Dec 2026 check for #379 did that and counted zero matches, so it could not verify the snapshot.
+
 ## Danielle may run
 
 Scripts a job may run on the model's request against preview or production, each recorded in the run log and the done email (script, env, exit, one line). Nothing else is run for the model. The repo root has no `package.json` (only `ship-ready-baseline/package.json`), so `npm run <name>` is not a door here.

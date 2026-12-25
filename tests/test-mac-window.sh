@@ -321,7 +321,7 @@ MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- sh -c 'echo "OWED 2 things"; e
 [ "$(sent_lines)" = 1 ] && ok || no "a wrapper inside a wrapper recorded $(sent_lines) runs"
 # two runs in one day are two records, each from where it began
 : > "$SENT"; printf 'x\n' > "$L"
-for n in 1 2; do MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- echo run >> "$L"; done
+for _ in 1 2; do MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- echo run >> "$L"; done
 [ "$(sent_lines)" = 2 ] && [ "$(awk '{print $NF}' "$SENT" | tr '\n' ' ')" = "2 6 " ] && ok || no "the second run did not start where it began: $(cat "$SENT")"
 # a sender that fails, hangs or is missing changes nothing about the job and says so, never as NAMED STOP
 : > "$L"; FAKE_EXIT=4 MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- true >> "$L"; rc=$?

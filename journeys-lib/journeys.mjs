@@ -14,7 +14,7 @@
 import { chromium, webkit } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
-import { checkAllowList, watchPage, screenshot, distinct, open as openFindings, line as walkLine } from "./walk-watch.mjs";
+import { checkAllowList, watchPage, distinct, open as openFindings, line as walkLine } from "./walk-watch.mjs";
 import { scrollRun, VIEWPORTS, LIMITS } from "./scroll-check.mjs";
 import { guardContext } from "./guard.mjs";
 
@@ -199,7 +199,7 @@ async function walk(browser, journey) {
       }
     } catch (e) {
       const shot = path.join(opt.out, `${slug(journey.id)}-step${i + 1}.png`);
-      await screenshot(page, { path: shot }).catch(() => {});
+      await page.screenshot({ path: shot }).catch(() => {});
       Object.assign(result, { status: "fail", failedStep: i + 1, step: `${kind} ${JSON.stringify(step[kind])}`, error: e instanceof StepFail ? e.message : `unexpected: ${e.message.split("\n")[0]}`, screenshot: shot });
       break;
     }

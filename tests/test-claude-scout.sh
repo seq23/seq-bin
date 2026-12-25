@@ -249,6 +249,7 @@ check "no card and no cursor for a find it did not judge" eq "$(ncards "$W/out-l
 FAKE_GH_FAIL=search/repositories scout onefail
 check "one unread source is exit 75" eq "$(rc onefail)" 75
 check "named SOURCES_UNREAD" has "$W/onefail.out" "NAMED STOP [SOURCES_UNREAD]"
+check "a week with a source unread says its owed count is unknown" has "$W/onefail.out" "OWED unknown finds to judge"
 check "the report says which source was not read" has "$W/out-onefail/$DAY.md" "GitHub search \"claude skills\": not read: gh api search/repositories: HTTP 502"
 check "the unread source keeps its cursor" hasnt "$W/state-onefail/cursors.json" "search:claude skills"
 check "the read sources still card" eq "$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).length)' "$W/out-onefail/$DAY.cards.json")" 4
@@ -282,6 +283,7 @@ check "batch 2 never completes (tried twice): its 20 finds are owed, the other 3
 check "named SCOUT_DID_NOT_COMPLETE with the owed count" has "$W/b2fail.out" "1 batch(es) of 3 had no CLAUDE-SCOUT-COMPLETE line"
 check "the report names each owed find with its reason" eq "$(grep -c ': the answer did not complete' "$W/out-b2fail/$DAY.md")" 20
 check "census: 30 judged, 20 not judged" has "$W/b2fail.out" "30 judged, 20 not judged"
+check "owed every find, output only the judged ones" eq "$(grep -E '^(OWED|OUTPUT [0-9]+ finds)' "$W/b2fail.out" | tr '\n' '|')" "OWED 50 finds to judge|OUTPUT 30 finds judged|"
 check "sources whose finds are owed keep their cursor" eq "$(grep -c 'search:claude skills' "$W/state-b2fail/cursors.json")" 0
 CFG="$W/config60.json" FAKE_AI=b2retry scout b2retry
 check "an unfinished batch that finishes on its one retry costs nothing: 50 cards, exit 0, 4 runs" eq "$(rc b2retry):$(calls b2retry):$(ncards "$W/out-b2retry/$DAY.cards.json")" "0:4:50"

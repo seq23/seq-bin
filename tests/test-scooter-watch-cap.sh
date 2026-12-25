@@ -25,7 +25,7 @@ run() { mkdir -p "$d/lock"; echo prompt > "$d/prompt"; echo "<m1@x>" > "$d/lock/
 echo "<m1@x>" > "$d/state/tailed-message-ids.txt"
 run 124
 grep -qx 'AI_RUN_MAX_SECS=6900' "$d/env.seen" || { echo "FAIL: ai-run cap is not the watchdog budget less 5 min: $(grep AI_RUN_MAX_SECS "$d/env.seen")"; fail=1; }
-grep -qx 'AI_RUN_MAX_RUNS=4' "$d/env.seen" || { echo "FAIL: daily cap AI_RUN_MAX_RUNS=4 missing"; fail=1; }
+grep -qx 'AI_RUN_MAX_RUNS=1000' "$d/env.seen" || { echo "FAIL: the tail must not be capped per day (her words 25 Dec 2026): $(grep AI_RUN_MAX_RUNS "$d/env.seen")"; fail=1; }
 grep -qx 'AI_RUN_TAIL=1' "$d/env.seen" || { echo "FAIL: AI_RUN_TAIL=1 missing (ai-run would not use the tail's lane order)"; fail=1; }
 grep -qE '^(AI_RUN_PLAN_FALLBACK|CLAUDE_CODE_OAUTH_TOKEN|WP_CLAUDE_CODE_OAUTH_TOKEN)=' "$d/env.seen" && { echo "FAIL: the wrapper hands the run a token or a fallback flag"; fail=1; }
 grep -q '^AI_RUN_WORKER' "$d/env.seen" && { echo "FAIL: AI_RUN_WORKER override must not be set by default"; fail=1; }

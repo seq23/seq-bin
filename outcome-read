@@ -599,6 +599,12 @@ def run_stage(stage, data, first, run, evidence=None, targets=None):
     raise Refuse(f"'{name}' is not an allowed text tool ({TOOLS})")
 
 
+# Prose that only MENTIONS a host or repo (history, an incident note) never shows this repo serves or feeds it. Only the
+# top README.md is read besides code and configuration.
+DOCS_ONLY = (":(exclude,icase,glob)**/*.md", ":(exclude,icase,glob)**/*.markdown", ":(exclude,icase,glob)**/*.rst",
+             ":(exclude,glob)docs/**")
+
+
 def committed_consumer(target):
     """A reusable workflow can be proven by a caller that pins it in committed YAML."""
     owner, name = target.split("/")
@@ -633,9 +639,12 @@ def provenance(targets, checkout, commit):
             continue
         try:
             result = subprocess.run(
-                git + ["grep", "-qIFi", "-e", target, commit, "--"],
+                git + ["grep", "-qIFi", "-e", target, commit, "--", ".", *DOCS_ONLY],
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
             )
+            if result.returncode == 1:   # the repo's own README is its declaration of what it is
+                result = subprocess.run(git + ["grep", "-qIFi", "-e", target, commit, "--", "README.md"],
+                                        stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
             if result.returncode == 1 and kind == "github" and REPO and committed_consumer(target):
                 continue
         except (OSError, subprocess.SubprocessError):

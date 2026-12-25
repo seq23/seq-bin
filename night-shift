@@ -12,6 +12,7 @@ THE PLAN lives in the job's task sheet ~/Work/tasks/<job>.md (the existing store
     Dir: /abs/path            where a step runs (the worktree)
     Approved: <iso time>      when she approved the plan (a plan older than plan_max_age_days is not worked)
     - [todo|doing|done|parked] <id> | waits: none|her|outside:<what> | <step text> | after: <id,id> | proof: <how it is proven> | why: <why parked>
+    A `doing` step a shift or its session claimed ends with `| by: night-shift`; only those are put back when a shift starts.
 A step is INDEPENDENT (night-shift may run it) when status is todo, waits is none and every `after:` step is done.
 A step that waits on her says in its text the page or click (it goes on the morning list).
 
@@ -61,6 +62,8 @@ SHEET_MAX_LINES = 40
 STEP_RE = re.compile(r"^- \[(todo|doing|done|parked)\] (\S+)(?: \| (.*))?$")
 NEEDS_RE = re.compile(r"^\W*🔴\W*NEEDS YOU\b", re.I)
 # What a night session may and may not use. dontAsk denies everything not allowed; the deny list wins over any allow in her settings.
+# BEST EFFORT, NOT A SAFETY BOUNDARY: Bash is allowed and its denials match command prefixes, so the same action reached through
+# another program or spelling is not stopped here. The prompt's NEVER list is an instruction to the model, not enforcement.
 ALLOWED = ("Read,Edit,Write,Glob,Grep,Bash,Task,TodoWrite,NotebookEdit,WebFetch,WebSearch")
 DENIED = [
     "mcp__claude-in-chrome", "mcp__claude_ai_Gmail", "mcp__claude_ai_Gmail_da442830",
@@ -179,7 +182,7 @@ def parse_step(line):
     m = STEP_RE.match(line.rstrip("\n"))
     if not m:
         return None
-    st = {"status": m.group(1), "id": m.group(2), "waits": "none", "text": "", "after": [], "proof": "", "why": ""}
+    st = {"status": m.group(1), "id": m.group(2), "waits": "none", "text": "", "after": [], "proof": "", "why": "", "by": ""}
     segs = (m.group(3) or "").split(" | ")
     for i, seg in enumerate(segs):
         if i == 0 and seg.startswith("waits:"):
@@ -190,6 +193,8 @@ def parse_step(line):
             st["proof"] = seg[6:].strip()
         elif seg.startswith("why:"):
             st["why"] = seg[4:].strip()
+        elif seg.startswith("by:"):
+            st["by"] = seg[3:].strip()
         elif not st["text"]:
             st["text"] = seg.strip()
     if not (st["waits"] == "none" or st["waits"] == "her" or st["waits"].startswith("outside:")):
@@ -205,6 +210,8 @@ def fmt_step(st):
         out += " | proof: " + clean(st["proof"], 240)
     if st["why"]:
         out += " | why: " + clean(st["why"], 240)
+    if st["status"] == "doing" and st.get("by"):
+        out += " | by: " + st["by"]
     return out
 
 
@@ -320,6 +327,7 @@ def atomic_write(path, text):
 def cmd_mark(a):
     def fn(st):
         st["status"] = a.status
+        st["by"] = "night-shift" if a.status == "doing" and os.environ.get("NIGHT_SHIFT_CHILD") else ""
         if a.status == "done":
             if not clean(a.proof):
                 raise SystemExit("night-shift: a step is done only with --proof (the command you ran and what it printed)")
@@ -541,7 +549,7 @@ def cmd_report(a):
     c, t = cfg(), now()
     path, n, unsent = write_report(a.date or last_morning(t, c), c, t)
     print("PHASES scan: %s" % n["scan"])
-    print("OUTPUT %d night-shift runs reported -> %s" % (n["runs"], path))
+    print("OUTPUT %d night-shift steps done with proof (%d runs reported) -> %s" % (n["done"], n["runs"], path))
     return 1 if unsent else 0
 
 
@@ -652,11 +660,15 @@ def cmd_run(a):
     attempts, streak, stop = {}, 0, None
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(143)))
     say("night-shift start reason=%s config_dir=%s until %s" % (a.reason, config_dir, end.isoformat(timespec="minutes")))
-    # A step left "doing" by a shift that died is put back (this shift holds the lock, so nobody is on it).
+    # A step left "doing" by a shift that died is put back (this shift holds the lock, so no other shift is alive). The lock says
+    # nothing about a live or daytime session, so a `doing` step no shift claimed is left to whoever marked it.
     for sh in sheets(c, a.job):
         for st in sh["steps"]:
             if st["status"] == "doing" and eligible(sh, start, c):
-                edit_step(sh["job"], st["id"], lambda s: s.update(status="todo"))
+                if st["by"] == "night-shift":
+                    edit_step(sh["job"], st["id"], lambda s: s.update(status="todo"))
+                else:
+                    say("HELD %s %s: marked doing outside a night shift; left alone" % (sh["job"], st["id"]))
     try:
         runs_before = len(led["runs"])
         while True:
@@ -674,7 +686,7 @@ def cmd_run(a):
             sh, st = todo[0]
             sid, key = st["id"], "%s/%s" % (sh["job"], st["id"])
             attempts[key] = attempts.get(key, 0) + 1
-            edit_step(sh["job"], sid, lambda s: s.update(status="doing"))
+            edit_step(sh["job"], sid, lambda s: s.update(status="doing", by="night-shift"))
             log = os.path.join(home_dir(), "logs", "%s-%s-%s-%d.log" % (day, sh["job"], sid, attempts[key]))
             say("RUN %s %s attempt %d: %s" % (sh["job"], sid, attempts[key], st["text"][:80]))
             secs = min(c["step_minutes"] * 60, max(60, (end - t).total_seconds()))

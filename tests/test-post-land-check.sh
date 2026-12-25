@@ -328,7 +328,7 @@ check "unknown merge provenance keeps NOT WORKING and logs why" eval '
   [ "$(provenance_case foreign.example 0000aaa)" = 0 ] &&
   grep -q "NOT WORKING" "$W/store/notices" &&
   grep -q "committed tree could not be read" "$W/log" &&
-  grep -q "OUTPUT post-land-check provenance: 1 checks read, 0 foreign, 1 unknown" "$W/log"'
+  grep -q "OUTPUT post-land-check provenance: 0 checks read, 0 foreign, 1 unknown" "$W/log"'
 
 reset; osheet; printf 'Report header\n1\n' > "$H/Work/tasks/logs/mixed.log"
 due_list "$(oline 'cat ~/Work/tasks/logs/mixed.log')"

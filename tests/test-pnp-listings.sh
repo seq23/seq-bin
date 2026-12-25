@@ -374,6 +374,14 @@ recorded() {
   [ "$(cat "$CASE_HOME/record.args" 2>/dev/null)" = "com.seq.boss-fb-renew $rc" ] &&
     [ "$(grep -E '^(OWED|OUTPUT|NOTHING OWED) ' "$CASE_HOME/record.piece")" = "$(printf '%s\n' "$@")" ]
 }
+# the node stub above refuses everything, the record sender too: only the sender runs for real
+REAL_NODE=$(command -v node)
+check "17. the runner has a node to run the sender with" test -x "$REAL_NODE"
+cat > "$STUBS/node" <<STUB
+#!/bin/bash
+[ "\$1" = "\$MAC_RUN_SENDER" ] && exec "$REAL_NODE" "\$@"
+exit 1
+STUB
 TEST_LAUNCHD=1
 setup_case record-idle ""
 rm "$CASE_STATE/retry"

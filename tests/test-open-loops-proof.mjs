@@ -1,8 +1,9 @@
 // open-loops-proof.mjs against a fake Boss OS (27 Nov 2026, "Landed, waiting on proof").
 // Proves: only open `proving` rows whose proof_pr is exactly the PR are touched (two rows on one PR both are; a PR
 // with no row is a no-op); PASS closes with the live check's words; FAIL returns the row to the main list dated
-// today, next step marked NOT WORKING; Open Loops unreachable, a failed read or a failed write is exit 75 and no row
-// is closed on unknown.
+// today, next step marked NOT WORKING, and stores check_result (25 Dec 2026), on a main-list row for the PR too, so
+// Open Loops shows it under "Not working"; Open Loops unreachable, a failed read or a failed write is exit 75 and no
+// row is closed on unknown.
 // --sync (28 Nov 2026): one `proving` row per PR with an OUTCOME-CHECK DUE line and no open row naming it; a DONE or
 // FAIL line never makes one; an undeclared outcome still does; a re-run makes nothing twice; Open Loops down is exit
 // 75 with no row claimed; a non-empty list read as nothing is a NAMED STOP (Rule 0).
@@ -27,10 +28,10 @@ const LOOPS = [
   row("olp_closed", { status: "closed" }),
 ];
 
-test("PASS closes every open row naming exactly that PR, main list included; FAIL returns only proving rows; none is a no-op", () => {
+test("PASS closes every open row naming exactly that PR, main list included; FAIL returns proving rows and marks a main-list one; none is a no-op", () => {
   assert.deepEqual(proofActions(LOOPS, PR, "PASS", "saw 3", "2026-11-28").map((a) => a.id), ["olp_a", "olp_b", "olp_main"]);
-  assert.deepEqual(proofActions(LOOPS, PR, "FAIL", "saw 0", "2026-11-28").map((a) => a.id), ["olp_a", "olp_b"]);
-  assert.deepEqual(proofActions(LOOPS, PR, "COULDNT", "unread", "2026-11-28").map((a) => a.id), ["olp_a", "olp_b"]);
+  assert.deepEqual(proofActions(LOOPS, PR, "FAIL", "saw 0", "2026-11-28").map((a) => a.id), ["olp_a", "olp_b", "olp_main"]);
+  assert.deepEqual(proofActions(LOOPS, PR, "COULDNT", "unread", "2026-11-28").map((a) => a.id), ["olp_a", "olp_b", "olp_main"]);
   assert.deepEqual(proofActions(LOOPS, "seq23/boss-os#1", "PASS", "saw 3", "2026-11-28"), []);
 });
 
@@ -38,12 +39,22 @@ test("PASS closes with the check's words; FAIL returns it dated today, marked NO
   const [pass] = proofActions([row("olp_a")], PR, "PASS", "saw 3 kept entries", "2026-11-28");
   assert.deepEqual(pass, { id: "olp_a", act: "close", body: { reason: "seq-bin #198 live check passed 2026-11-28: saw 3 kept entries" } });
   const [fail] = proofActions([row("olp_a")], PR, "FAIL", "saw 0, needed at least 1", "2026-11-28");
-  assert.deepEqual(fail, { id: "olp_a", act: "return", body: { section: "not_finished", next_date: "2026-11-28", next_step: "NOT WORKING (2026-11-28): saw 0, needed at least 1 — Check it kept the entry." } });
+  assert.deepEqual(fail, { id: "olp_a", act: "return", body: { section: "not_finished", check_result: "failed", next_date: "2026-11-28", next_step: "NOT WORKING (2026-11-28): saw 0, needed at least 1 — Check it kept the entry." } });
+});
+
+test("a row already on the main list gets the result only, and a failed row is never downgraded to couldn't check", () => {
+  const main = (over) => [row("olp_m", { section: "not_finished", ...over })];
+  assert.deepEqual(proofActions(main(), PR, "FAIL", "saw 0", "2026-11-28"), [{ id: "olp_m", act: "return", body: { check_result: "failed" } }]);
+  assert.deepEqual(proofActions(main(), PR, "COULDNT", "unread", "2026-11-28"), [{ id: "olp_m", act: "return", body: { check_result: "unknown" } }]);
+  assert.deepEqual(proofActions(main({ check_result: "unknown" }), PR, "FAIL", "saw 0", "2026-11-28")[0].body, { check_result: "failed" });
+  assert.deepEqual(proofActions(main({ check_result: "failed" }), PR, "COULDNT", "unread", "2026-11-28"), []);
+  assert.deepEqual(proofActions(main({ check_result: "failed" }), PR, "FAIL", "saw 0", "2026-11-28"), []);
+  assert.deepEqual(proofActions(main({ section: "parked" }), PR, "FAIL", "saw 0", "2026-11-28"), [], "a parked row is left alone");
 });
 
 test("COULDNT (a final COULDN'T CHECK, 4 Dec 2026) returns the row to the main list, worded COULDN'T CHECK, never NOT WORKING", () => {
   const [c] = proofActions([row("olp_a")], PR, "COULDNT", "the check could not read the live system", "2026-12-04");
-  assert.deepEqual(c, { id: "olp_a", act: "return", body: { section: "not_finished", next_date: "2026-12-04", next_step: "COULDN'T CHECK (2026-12-04): the check could not read the live system — Check it kept the entry." } });
+  assert.deepEqual(c, { id: "olp_a", act: "return", body: { section: "not_finished", check_result: "unknown", next_date: "2026-12-04", next_step: "COULDN'T CHECK (2026-12-04): the check could not read the live system — Check it kept the entry." } });
 });
 
 /** A fake Boss OS: `mode` = ok | list500 | write500. Records every write. */
@@ -81,11 +92,12 @@ test("PASS through the API: the PR's open rows closed with the reason (the main-
   assert.match(r.out, /OPEN_LOOPS CLOSED olp_a/);
 });
 
-test("FAIL through the API: both rows PUT back on the main list", async () => {
+test("FAIL through the API: both proving rows PUT back on the main list and the main-list row marked, each as failed", async () => {
   const f = await fake("ok");
   const r = await run(f.origin, "FAIL"); await f.close();
   assert.equal(r.status, 0, r.out);
-  assert.deepEqual(f.writes.map((w) => `${w.method} ${w.url} ${w.body.section}`), ["PUT /api/boss/open-loops/olp_a not_finished", "PUT /api/boss/open-loops/olp_b not_finished"]);
+  assert.deepEqual(f.writes.map((w) => `${w.method} ${w.url} ${w.body.section} ${w.body.check_result}`), ["PUT /api/boss/open-loops/olp_a not_finished failed", "PUT /api/boss/open-loops/olp_b not_finished failed", "PUT /api/boss/open-loops/olp_main undefined failed"]);
+  assert.match(r.out, /OPEN_LOOPS RETURNED olp_main/);
 });
 
 test("outage: unreachable, a failed list read or a failed write is exit 75, NAMED STOP, never a close on unknown", async () => {

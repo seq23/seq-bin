@@ -5,10 +5,12 @@
 //
 //   PASS → closed, reason "<repo> #<pr> live check passed <date>: <what it saw>"
 //   FAIL → back on the main list: section not_finished, next date today, next step prefixed
-//          "NOT WORKING (<date>): <what it saw> — "
+//          "NOT WORKING (<date>): <what it saw> — ", and check_result "failed", so Open Loops shows it under
+//          "Not working" (25 Dec 2026). A row for the PR already on the main list gets check_result only.
+//   COULDNT → the same, worded "COULDN'T CHECK", check_result "unknown"; it never overwrites a "failed".
 //
-// Matching is structure only: status open, proof_pr exactly the PR, and for FAIL/COULDNT section proving (a PASS
-// closes the PR's open rows in any section). A PR with no row is a no-op.
+// Matching is structure only: status open, proof_pr exactly the PR, and for FAIL/COULDNT section proving or
+// not_finished (a PASS closes the PR's open rows in any section). A PR with no row is a no-op.
 // Run from a boss-os checkout through the vault (BOSS_PASSCODE), as post-land-check does:
 //   npm run -s vault:run -- node ~/bin/open-loops-proof.mjs --pr seq23/seq-bin#198 --verdict PASS --seen "…" --today 2026-11-28
 // Prints one line per row (OPEN_LOOPS CLOSED|RETURNED <id>) or OPEN_LOOPS NONE <pr>.
@@ -43,15 +45,19 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 export function proofActions(loops, pr, verdict, seen, today) {
   // PASS closes every open row naming exactly this PR, in any section (6 Dec 2026: a row on the main list that
   // `loop add --pr` tied to the PR, such as her one sign-in, stood open for a day after its check passed, because only
-  // `proving` rows were ever closed). FAIL and COULDNT return only `proving` rows: a main-list row is already there.
-  const rows = (loops ?? []).filter((l) => l?.status === "open" && l.proof_pr === pr && (verdict === "PASS" || l.section === "proving"));
+  // `proving` rows were ever closed). FAIL and COULDNT return `proving` rows; a main-list row is already there, so it
+  // is only marked (25 Dec 2026: unmarked, a failed row read as one more check still to run).
+  const result = verdict === "COULDNT" ? "unknown" : "failed";
+  const marks = (l) => l.section === "not_finished" && l.check_result !== result && l.check_result !== "failed";
+  const rows = (loops ?? []).filter((l) => l?.status === "open" && l.proof_pr === pr && (verdict === "PASS" || l.section === "proving" || marks(l)));
   const [repo, n] = [pr.split("#")[0].split("/")[1], pr.split("#")[1]];
   const saw = String(seen ?? "").replace(/\s+/g, " ").trim();
   // COULDNT (4 Dec 2026): a COULDN'T CHECK verdict is final too, so its row goes back to the main list, worded as what it is.
   const word = verdict === "COULDNT" ? "COULDN'T CHECK" : "NOT WORKING";
   return rows.map((l) => verdict === "PASS"
     ? { id: l.id, act: "close", body: { reason: `${repo} #${n} live check passed ${today}: ${saw}`.slice(0, 400) } }
-    : { id: l.id, act: "return", body: { section: "not_finished", next_date: today, next_step: `${word} (${today}): ${saw} — ${l.next_step ?? ""}`.trim().slice(0, 400) } });
+    : { id: l.id, act: "return", body: l.section === "not_finished" ? { check_result: result }
+      : { section: "not_finished", check_result: result, next_date: today, next_step: `${word} (${today}): ${saw} — ${l.next_step ?? ""}`.trim().slice(0, 400) } });
 }
 
 // The repo's brain (a slug Boss OS accepts as `business`). Repo names are public; anything unlisted is Spry Labs.

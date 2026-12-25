@@ -2409,7 +2409,7 @@ outcome_proof() { # $1 PR  $2 OUTCOME_DUE (outcome_parse's "<by>\t<N>\t<outcome>
     [ -n "$r" ] || continue
     case "$(gh api "repos/$r" --jq .private 2>/dev/null </dev/null)" in
       false) ;;
-      true) body_warn OUTCOME_CHECK_PRIVATE_REPO "PR #$1's Outcome check reads $r, a private repo: the check is run with no login, so GitHub answers it 404 and the outcome can never be proven. Use a live page or endpoint instead, or a file the job writes under ~/Work/tasks."
+      true) body_warn OUTCOME_CHECK_PRIVATE_REPO "PR #$1's Outcome check reads $r, a private repo: the check is run with no login, so GitHub answers it 404 and the outcome can never be proven. Use a live page or endpoint instead, or a file the job writes under ~/Work/tasks/logs or ~/Library/Logs."
             return 0 ;;   # it cannot run at all: nothing more to judge
       *) body_note "outcome check: not judged whether $r is private (GitHub did not say); a private repo can never be proven, because the check is run with no login" ;;
     esac

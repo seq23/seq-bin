@@ -237,7 +237,7 @@ check "a stacked PR (base is not main): listed as STACKED_PR, exit 1" eval '[ "$
 
 echo "=== an Outcome that proves nothing live is WARNED, never stopped (check note 6f, 13 Dec 2026) ==="
 asks() { grep -c . "$F/proof-asks" 2>/dev/null || true; }
-proof_pr() { reset "${FULL/grep -c ok ~\/Work\/tasks\/x.log/$1}"; echo "$CODE" > "$F/files"; printf '%s' "$2" > "$F/proof"; }
+proof_pr() { reset "${FULL/grep -c ok ~\/Work\/tasks\/logs\/x.log/$1}"; echo "$CODE" > "$F/files"; printf '%s' "$2" > "$F/proof"; }
 proof_pr "grep -c alpha ~/Library/Logs/land-run.log" "Proof: WEAK - it only finds text in the code"; chk
 check "a check the reader calls weak: exit 0, one warning with the reader's why and what to check instead" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = OUTCOME_PROOF_WEAK ] && has "would not show the change running: it only finds text in the code. Point check: at what it produces" && has "do not stop it" && ! has "STOPPED:"'
 check "…the reader was given the promise and the command, not the whole PR" eval 'grep -qx "Outcome: alpha returns 2" "$F/proof-source" && grep -qx "Check: grep -c alpha ~/Library/Logs/land-run.log" "$F/proof-source" && ! grep -q "Mutation" "$F/proof-source"'
@@ -255,11 +255,13 @@ check "a reader that hangs is cut off: 'not judged'" eval 'clean && has "outcome
 reset "$DOCS"; chk
 check "Outcome: none has no check to judge: the reader is not asked" eval 'clean && [ "$(asks)" = 0 ] || [ ! -e "$F/proof-asks" ]'
 proof_pr "gh api repos/o/secret/contents/a.json" "Proof: LIVE - a file"; chk
-check "a check that reads a PRIVATE repo: exit 0, warned with what to use instead, and the reader is not asked" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = OUTCOME_CHECK_PRIVATE_REPO ] && has "reads o/secret, a private repo" && has "Use a live page or endpoint instead, or a file the job writes under ~/Work/tasks" && [ ! -e "$F/proof-asks" ]'
+check "a check that reads a PRIVATE repo: exit 0, warned with what to use instead, and the reader is not asked" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = OUTCOME_CHECK_PRIVATE_REPO ] && has "reads o/secret, a private repo" && has "Use a live page or endpoint instead, or a file the job writes under ~/Work/tasks/logs or ~/Library/Logs" && [ ! -e "$F/proof-asks" ]'
 proof_pr "curl -fsS https://raw.githubusercontent.com/o/secret/main/a.json" "Proof: LIVE - a file"; chk
 check "…its raw file address too" eval '[ "$(wcodes)" = OUTCOME_CHECK_PRIVATE_REPO ]'
-proof_pr "grep -c alpha src/app.js" "Proof: LIVE - a file"; chk
+proof_pr "grep -c alpha data/run-report.jsonl" "Proof: LIVE - a file"; chk
 check "a public repo (the PR's own, read by a relative path): no private warning" eval 'clean && [ -z "$(wcodes)" ] && ! has "is private"'
+proof_pr "grep -c alpha src/app.js" "Proof: LIVE - a file"; chk
+check "a check that reads a source file: warned that it is not live proof, and the reader is not asked" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = OUTCOME_CHECK_NOT_READ_ONLY ] && has "a source file in a repo is not live proof" && [ ! -e "$F/proof-asks" ]'
 proof_pr "curl -fsS https://raw.githubusercontent.com/o/dark/main/a.json" "Proof: LIVE - a file"; chk
 check "GitHub not saying whether a repo is private: 'not judged', never a warning and never called public" eval '[ "$RC" -eq 0 ] && [ -z "$(wcodes)" ] && has "not judged whether o/dark is private"'
 

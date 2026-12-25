@@ -103,6 +103,7 @@ cp "$W/base.json" "$W/night/tokens-baseline-2026-11-28.json"; : > "$W/night/toke
 out="$(TOKEN_REPORT_MAC_WINDOW="$W/mw/in" TOKEN_REPORT_BASELINE="$W/night/tokens-baseline-2026-11-28.json" node "$TR" --nightly --root "$W/projects" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && grep -q '^OUTPUT token-report 2 jobs' <<<"$out" && grep -q '^VERDICT: NOT CHECKED' "$W/night/tokens-compare.txt" \
   && ok "nightly writes the day and a compare verdict (too few runs here: NOT CHECKED, never WORKING)" || bad "nightly run (rc $rc: $out)"
+[ "$(grep -E '^(OWED|OUTPUT 1 )' <<<"$out" | tr '\n' '|')" = "OWED 1 nightly token reports|OUTPUT 1 nightly token reports|" ] && ok "nightly says owed 1, done 1" || bad "nightly count lines: $(grep -E '^(OWED|OUTPUT)' <<<"$out")"
 [ ! -e "$W/night/tokens-2026-09-01.json" ] && [ -e "$W/night/tokens-baseline-2026-11-28.json" ] && ok "a daily file past 60 days goes; the baseline stays" || bad "prune"
 out="$(TOKEN_REPORT_MAC_WINDOW="$W/mw/in" TOKEN_REPORT_BASELINE="$W/none.json" node "$TR" --nightly --root "$W/projects" 2>&1)"
 grep -q 'compare: NAMED STOP \[BASELINE_UNREAD\]' <<<"$out" && ok "nightly with no baseline says so by name" || bad "nightly no baseline"

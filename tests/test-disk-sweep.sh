@@ -9,6 +9,7 @@ S="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/disk-sweep.sh"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 G=(git -c user.name=test -c user.email=test@example.invalid -c init.defaultBranch=main -c commit.gpgsign=false)
 fail=0; bad(){ echo "FAIL: $1"; fail=1; }
+counts() { grep -E '^(OWED|NOTHING OWED|OUTPUT [0-9])' "$T/out" | tr '\n' '|'; }
 old(){ touch -t 202601010000 "$1"; }
 
 copy() { # name [bundle id]: one code-sign clone, shaped as Chrome leaves it
@@ -45,6 +46,7 @@ run() { DISK_SWEEP_TEMP="$T/w/temp" DISK_SWEEP_CLONES="$T/w/X/clones" DISK_SWEEP
 
 # Dry run: nothing removed, but it names what it would remove.
 setup; DISK_SWEEP_LOW_GB=0 run --dry-run
+[ -z "$(counts)" ] || bad "a dry run printed count lines: $(counts)"
 [ "$(cat "$T/rc")" = 0 ] || bad "dry run exit $(cat "$T/rc"): $(tail -3 "$T/out")"
 [ -d "$T/w/X/clones/code_sign_clone.a" ] && [ -d "$T/w/temp/repair-fixture-old" ] && [ -d "$T/w/gh/.wt-merged" ] || bad "dry run removed something"
 grep -q "would remove (Chrome clone" "$T/out" || bad "dry run did not name the old clone"
@@ -67,6 +69,7 @@ for b in dirty unpushed unmerged; do
 done
 [ ! -s "$T/w/sent" ] || bad "an alert was sent while space was fine"
 tail -1 "$T/out" | grep -q '^OUTPUT freed .* GB, free .* GB (clones 2, fixtures 1, worktrees 1 removed; 3 left alone)$' || bad "census wrong: $(tail -1 "$T/out")"
+[ "$(counts)" = "OWED 1 disk sweeps|OUTPUT 1 disk sweeps run|" ] || bad "a full sweep's count lines are wrong: $(counts)"
 
 # Only what is clearly a Chrome copy with no sign-in in it goes.
 setup
@@ -118,6 +121,7 @@ setup; DISK_SWEEP_LOW_GB=0 run --if-low
 [ "$(cat "$T/rc")" = 0 ] && tail -1 "$T/out" | grep -q '^OUTPUT freed 0.0 GB, free .* GB (low-space check: .*nothing done)$' || bad "--if-low with space fine: $(cat "$T/rc") $(tail -1 "$T/out")"
 [ -d "$T/w/X/clones/code_sign_clone.a" ] && [ -d "$T/w/temp/repair-fixture-old" ] && alive merged || bad "--if-low removed something while space was fine"
 [ ! -e "$T/w/gh-calls" ] && [ ! -s "$T/w/sent" ] || bad "--if-low with space fine called gh or sent an alert"
+[ "$(counts)" = "OWED 0 disk sweeps|NOTHING OWED because free space is at or above 0 GB|OUTPUT 0 disk sweeps run|" ] || bad "--if-low with space fine: count lines $(counts)"
 # --if-low with space low: the full sweep runs.
 setup; DISK_SWEEP_LOW_GB=999999 run --if-low
 [ "$(cat "$T/rc")" = 0 ] && [ ! -d "$T/w/X/clones/code_sign_clone.a" ] && [ ! -d "$T/w/temp/repair-fixture-old" ] && ! alive merged || bad "--if-low with space low did not sweep"
@@ -127,10 +131,12 @@ tail -1 "$T/out" | grep -q '^OUTPUT .*(low-space check: under 999999 GB)$' || ba
 setup; DISK_SWEEP_LOW_GB=999999 run; grep -q 'low-space check' "$T/out" && bad "a daily sweep was reported as the low-space check"
 setup; mkdir "$T/w/state/lock"; DISK_SWEEP_LOW_GB=999999 run --if-low
 tail -1 "$T/out" | grep -q '^OUTPUT .*another sweep is running.*(low-space check: under 999999 GB)$' || bad "--if-low behind a lock does not say it was the low-space check: $(tail -1 "$T/out")"
+[ "$(counts)" = "OWED 0 disk sweeps|NOTHING OWED because another sweep is running|OUTPUT 0 disk sweeps run|" ] || bad "a sweep behind a lock: count lines $(counts)"
 # df unreadable is unknown: NAMED STOP exit 2, nothing swept (never read as low, never as fine).
 for m in --if-low ""; do
   setup; DF_OVERRIDE="$T/no-such-volume" DISK_SWEEP_LOW_GB=999999 run $m
   [ "$(cat "$T/rc")" = 2 ] && grep -q "NAMED STOP \[DF_UNREADABLE\]" "$T/out" && [ -d "$T/w/X/clones/code_sign_clone.a" ] && alive merged || bad "df unreadable ($m) was not an untouched NAMED STOP exit 2 (rc $(cat "$T/rc"))"
+  [ "$(counts)" = "OWED unknown disk sweeps|" ] || bad "df unreadable ($m): count lines $(counts)"
 done
 # An unknown flag is refused (a typo never turns into a full sweep).
 setup; run --iflow; [ "$(cat "$T/rc")" = 2 ] && grep -q "NAMED STOP \[BAD_ARG\]" "$T/out" && alive merged || bad "unknown flag was not refused"
@@ -212,6 +218,7 @@ grep -q "removed (Chrome clone): " "$T/out" || bad "a removed clone still claims
 # No temp folder: named stop, never a green run.
 DISK_SWEEP_DF_PATH="$T" DISK_SWEEP_TEMP="$T/nope" bash "$S" >"$T/out" 2>&1; rc=$?
 [ "$rc" = 2 ] && grep -q "NAMED STOP \[NO_TEMP_DIR\]" "$T/out" || bad "missing temp dir was not NAMED STOP exit 2 (rc $rc)"
+[ "$(counts)" = "OWED 1 disk sweeps|" ] || bad "a stopped sweep must show owed and not done: $(counts)"
 
 [ "$fail" = 0 ] && echo "PASS: disk-sweep.sh behaviour (dry run, clones, fixtures, worktrees, alert once, refused alert)"
 exit "$fail"

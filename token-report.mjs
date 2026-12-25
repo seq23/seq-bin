@@ -281,6 +281,7 @@ async function nightly(a) {
     if (w.rc === 1) { console.log(w.text || "OUTSIDE_WINDOW token-report ANY"); console.log("OUTPUT token-report 0 jobs (outside the Mac's window; it waits)"); return 0; }
     if (w.rc !== 0) { console.log(`NAMED STOP [MAC_WINDOW_UNREAD] mac-window check exited ${w.rc}: ${clean(w.text, 160)}`); console.log("OUTPUT token-report 0 jobs"); return 3; }
   }
+  console.log("OWED 1 nightly token reports"); // the daily check reads this and the OUTPUT 1 line at the end
   mkdirSync(MEASURE, { recursive: true });
   const rep = await report({ root: a.root, days: 1, minRows: a.minRows, boss: a.boss });
   if (rep.stop) { console.log(`NAMED STOP [${rep.stop}] ${rep.why}`); console.log("OUTPUT token-report 0 jobs"); return rep.code; }
@@ -301,6 +302,7 @@ async function nightly(a) {
   const cutoff = Date.now() - 60 * 86_400_000;
   for (const f of readdirSync(MEASURE)) if (/^tokens-(week-)?\d{4}-\d{2}-\d{2}\.json$/.test(f)) { const p = join(MEASURE, f); try { if (statSync(p).mtimeMs < cutoff) unlinkSync(p); } catch {} }
   console.log(`JSON: ${out}`);
+  console.log("OUTPUT 1 nightly token reports");
   console.log(`OUTPUT token-report ${rep.jobs} jobs ${rep.totalTokens} tokens`);
   return 0;
 }

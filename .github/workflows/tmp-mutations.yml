@@ -1,0 +1,21 @@
+name: tmp-mutations
+on:
+  push:
+    branches: ["tmp/**"]
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure zsh is present
+        run: command -v zsh >/dev/null || { sudo apt-get update && sudo apt-get install -y zsh; }
+      - name: each undone counting line turns its test red
+        run: python3 tmp-mutations.py
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: each undone counting line turns its test red
+        run: python3 tmp-mutations.py mac

@@ -32,6 +32,10 @@ before 07:00, kept while any runs, cleared when one finishes at or after 06:14 (
 with none left running, and swept if still there at 06:55 or later, or older than 3 hours, with nobody
 holding it (the PBS fill's clone lane, peace-be-still #104, waits while it exists).
 
+RUN RECORD. A run launchd started (its stdout is the plist's StandardOutPath) is recorded in Boss OS when it ends:
+its exit and the OWED / OUTPUT lines it added to that log. A hand run, a paused or waiting run and a run that only
+passed through record nothing.
+
 HEAVY SLOTS. At most 2 heavy jobs at once on this 8 GB Mac (CLAUDE.md). A heavy run takes
 MAC_WINDOW_SLOTS slots (default 1; the PBS fill's two lanes take 2). A calendar job waits for a free
 slot until 06:30, then becomes pending for the next night; an interval tick (--no-wait) just says
@@ -56,9 +60,11 @@ MAC_WINDOW_STOP_WHEN (a file: the stop also waits until it exists, so a test sto
 import datetime as dt
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 CENTRAL = "America/Chicago"
@@ -356,6 +362,79 @@ def run_morning(label, cmd, m):
     return rc
 
 
+# ─── run record ─────────────────────────────────────────────────────────────
+# Each launchd run tells Boss OS what it owed and did (scripts/ops/mac-run-record.mjs in boss-os, which reads the
+# OWED and OUTPUT lines this run added to its own log). Nothing here changes the job's result: a record that could
+# not be sent leaves the job reading "did not report", never "owed nothing".
+SENDER = "~/.boss-os/runtime/scripts/ops/mac-run-record.mjs"
+SEND_TIMEOUT = 60
+
+
+def record_start(label):
+    """(log, byte) this launchd run begins at, or None: a hand run, a run inside a recorded one, or no log."""
+    if os.environ.get("MAC_WINDOW_RECORDING"):
+        return None
+    try:
+        log = (plist_json(label) or {}).get("StandardOutPath")
+        if not log or not os.path.samestat(os.fstat(1), os.stat(log)):
+            return None
+        sys.stdout.flush()
+        began = (log, os.fstat(1).st_size)
+    except (OSError, ValueError):
+        return None
+    os.environ["MAC_WINDOW_RECORDING"] = "1"
+    return began
+
+
+def record_run(label, began, rc, wait_until=None):
+    """Send one run's record, bounded in time. The sender reads the log and says why when it could not send."""
+    if not began:
+        return
+    log, at = began
+    try:
+        sys.stdout.flush()
+        sender = os.environ.get("MAC_RUN_SENDER") or os.path.expanduser(SENDER)
+        node = shutil.which("node") or "/opt/homebrew/bin/node"
+        cmd = [node, sender, "--label", label, "--exit", str(rc if rc >= 0 else 128 - rc), "--log", log, "--from", str(at)]
+        if wait_until:
+            cmd += ["--wait-until", str(wait_until), "--wait-for", "the night window"]
+        env = dict(os.environ, PATH=os.path.dirname(node) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"))
+        # A file, not a pipe, and its own session: a sender that hangs is killed with everything it started.
+        with tempfile.TemporaryFile("w+") as out:
+            sending = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+            try:
+                code = sending.wait(timeout=float(os.environ.get("MAC_RUN_SEND_TIMEOUT", SEND_TIMEOUT)))
+            except subprocess.TimeoutExpired:
+                os.killpg(sending.pid, signal.SIGKILL)
+                sending.wait()
+                code = None
+            out.seek(0)
+            # Never "NAMED STOP" in the job's own log: red-jobs would read it as the reason the job stopped.
+            for line in out.read().splitlines()[-5:]:
+                say(line.replace("NAMED STOP", "NOT_SENT"))
+        if code != 0:
+            say("RUN_NOT_RECORDED %s: %s; the job's own result stands"
+                % (label, "the sender did not finish in time" if code is None else "the sender exited %d" % code))
+    except (OSError, ValueError) as err:
+        say("RUN_NOT_RECORDED %s: %s; the job's own result stands" % (label, err))
+
+
+def run_child(cmd):
+    """What execvp did, but the wrapper stays to record the run: stop signals go on to the job."""
+    child = subprocess.Popen(cmd, close_fds=False)
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda s, _frame: child.send_signal(s))
+    return child.wait()
+
+
+def next_night():
+    t = now_central()
+    at = t.replace(hour=22, minute=0, second=0, microsecond=0)
+    if at <= t:
+        at += dt.timedelta(days=1)
+    return int(at.timestamp() * 1000)
+
+
 # ─── run ────────────────────────────────────────────────────────────────────
 NEVER_PAUSE = ("com.seq.post-land-check", "com.seq.resume-paused")
 
@@ -428,11 +507,21 @@ def run(cls, label, cmd, no_wait):
             time.sleep(poll)
     if clear_pending(label):
         say("PENDING_CLEARED %s: this run is the one it was owed" % label)
+    began = record_start(label)
+    stopped = []
     if cls == "MORNING" and m < REST[0]:
-        return run_morning(label, cmd, m)
-    if cls != "HEAVY":
-        os.execvp(cmd[0], cmd)
-    return run_until_stop(label, cmd)
+        rc = run_morning(label, cmd, m)
+    elif cls != "HEAVY":
+        if not began:
+            os.execvp(cmd[0], cmd)
+        rc = run_child(cmd)
+    else:
+        rc = run_until_stop(label, cmd, stopped)
+    record_run(label, began, rc, next_night() if stopped else None)
+    if rc < 0 and cls != "HEAVY" and began:   # the job died by a signal: so do we, as launchd saw before
+        signal.signal(-rc, signal.SIG_DFL)
+        os.kill(os.getpid(), -rc)
+    return rc
 
 
 def others_in_group():
@@ -449,7 +538,7 @@ def kill_group_but_me(sig):
             pass
 
 
-def run_until_stop(label, cmd):
+def run_until_stop(label, cmd, stopped=None):
     """A heavy run, TERMed at 06:55 so it checkpoints before the 07:00 power-off."""
     stop_in = os.environ.get("MAC_WINDOW_STOP_IN")
     if stop_in is None:
@@ -491,6 +580,8 @@ def run_until_stop(label, cmd):
                         % (label, len(left), child.returncode))
                     return 75
                 say("OUTPUT %s stopped cleanly at the window end (exit %s); it resumes next night" % (label, child.returncode))
+                if stopped is not None:
+                    stopped.append(True)
                 return 0
             time.sleep(min(5.0, max(0.05, stop_at - time.time())))
         return child.returncode

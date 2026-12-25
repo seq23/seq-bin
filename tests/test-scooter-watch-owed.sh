@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2016,SC2034  # the single-quoted checks are read by eval later, RC inside them included
 # The partner tail's lines for the daily work check, from the WHOLE script (scooter-watch.sh) in a scratch HOME:
 # one OWED or NOTHING OWED line per run, and unknown (never 0 or done) when it could not count.
 # No mail, no vault, no model, no launchd: node, sleep, stat, date and launchctl are stubs.

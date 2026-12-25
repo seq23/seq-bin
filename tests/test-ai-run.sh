@@ -1366,7 +1366,7 @@ echo "=== 23. the partner tail: paid plans only, West Peek's Claude first, one n
 TOKSUM="$(printf '%s' "$TOKEN" | cksum | tr ' ' '-')"
 tail_print="$(run env AI_RUN_TAIL=1 "$AI" --role brain --print-chain)"
 check "the tail's order: West Peek's Claude, her Claude, Antigravity, Codex last, nothing else ($tail_print)" \
-  grep -qE '^kind [0-9]: wp-claude/[^ ]+ claude/[^ ]+( agy:[^ ]+)+ codex$' <<<"$tail_print"
+  grep -qE '^kind [0-9]: wp-claude claude( agy:[^ ]+)+ codex$' <<<"$tail_print"
 printf '%s' "$WPTOK" > "$TMP/vault/wptoken"
 # A tail run: the vault holds both sign-ins, and the caller's environment carries none.
 tailrun() { run env -u CLAUDE_CODE_OAUTH_TOKEN AI_RUN_TAIL=1 AI_RUN_CALLER=scooter-watch-run-fix.sh "$@" "$AI" --role brain --cwd "$REPO" -- "carry it" > "$TMP/so" 2> "$TMP/se"; }

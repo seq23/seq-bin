@@ -15,7 +15,7 @@ chmod +x "$d/bin/mktemp"
 fails=0
 gone() { # $1 case: the run made a copy, and none is left
   grep -q '/land\.XXXXXX' "$d/made" 2>/dev/null || { echo "FAIL: $1: no copy was made, so this proves nothing"; fails=1; }
-  ls "$d/t" | grep -q '^land' && { echo "FAIL: $1 left: $(ls "$d/t" | tr '\n' ' ')"; fails=1; }
+  for f in "$d"/t/land*; do [ ! -e "$f" ] || { echo "FAIL: $1 left ${f##*/}"; fails=1; }; done
   : > "$d/made"; mv "$d/t" "$d/t.$RANDOM$RANDOM"; mkdir "$d/t"; }
 (cd "$d/repo" && PATH="$d/bin:$PATH" bash "$LAND" 1 --bogus-flag >/dev/null 2>&1); gone "a stop on an unknown flag"
 (cd "$d/none" && PATH="$d/bin:$PATH" bash "$LAND" 1 >/dev/null 2>&1); gone "a stop outside a repo"

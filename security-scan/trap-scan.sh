@@ -60,7 +60,9 @@ SECRET_RE='(sk_live_[A-Za-z0-9]{10,}|rk_live_[A-Za-z0-9]{10,}|sk-ant-[A-Za-z0-9_
 # History skips AIza: browser keys for Maps or Firebase are public by design; T2 still reports one in code today.
 HIST_RE='(sk_live_[A-Za-z0-9]{10,}|rk_live_[A-Za-z0-9]{10,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----|whsec_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|(^|[^A-Za-z0-9])re_[A-Za-z0-9]{6,12}_[A-Za-z]{0,8}[0-9][A-Za-z0-9]{14,})'
 # lines that name a key only as a test fixture, a planted trap or a pattern
-NOISE='planted|fixture|example\.invalid|[Pp]attern *= */|match\(/|new RegExp'
+# The last part is a lock file's checksum line and nothing else on it: base64 can spell a key's first letters by chance
+# (25 Dec 2026: a Cloudflare package's sha512 read as a Google key in two repos).
+NOISE='planted|fixture|example\.invalid|[Pp]attern *= */|match\(/|new RegExp|:[[:space:]]*"integrity": "sha(256|384|512)-[A-Za-z0-9+/]{43,86}={0,2}",?$'
 # the NAME of the shape a line matched, never its value
 shape() {
   case "$1" in

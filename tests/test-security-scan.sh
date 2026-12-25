@@ -48,6 +48,8 @@ export async function onRequestGet({ env }) {
   return new Response(JSON.stringify(await env.DB.prepare("select * from users").all()));
 }
 EOF
+GOOG="AI""za$(printf 'G%.0s' $(seq 1 35))"
+printf '      "resolved": "https://x.invalid/a.tgz?key=%s",\n' "$GOOG" >"$T/root/fx-bad/package-lock.json"
 printf 'const old = "%s";\n' "$RK" >"$T/root/fx-bad/old.js"
 commit fx-bad "add old key"
 git -C "$T/root/fx-bad" rm -q old.js; commit fx-bad "remove old key"
@@ -68,6 +70,7 @@ export async function onRequestGet({ request, env }) {
 }
 EOF
 printf 'export function helper() { return 1 }\n' >"$T/root/fx-good/index.js"
+printf '      "integrity": "sha512-%s%s==",\n' "$(printf 'E%.0s' $(seq 1 47))" "$GOOG" >"$T/root/fx-good/package-lock.json"
 commit fx-good "good"
 
 mk fx-wall
@@ -91,6 +94,8 @@ bash "$TS" --detail --root "$T/root" --allowlist "$T/empty.tsv" --no-fetch --min
 code $rc 1 "trap-scan on the planted fixture exits 1"
 has "$T/o1" '^T1 fx-bad next\.config\.js:1 ' "T1 caught: source maps on"
 has "$T/o1" '^T2 fx-bad src/config\.js:1 .*sk_live_' "T2 caught: a live Stripe key shape in tracked code"
+has "$T/o1" '^T2 fx-bad package-lock\.json:1 .*AIza' "T2 caught: a real key shape in a lock file, outside a checksum"
+hasnt "$T/o1" 'fx-good package-lock\.json' "a checksum line that spells a key's first letters is not a key"
 has "$T/o1" '^T2b fx-bad old\.js:[0-9a-f]+ .*rk_live_' "T2b caught: a key added in history and deleted from main"
 has "$T/o1" '^T3 fx-bad \.env:1 .*SECRET_TOKEN' "T3 caught: a tracked .env with a private name"
 has "$T/o1" '^T4 fx-bad functions/api/ask\.js:[0-9]+ ' "T4 caught: a paid endpoint with no rate limit"

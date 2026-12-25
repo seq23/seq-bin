@@ -10,7 +10,8 @@ compressed memory in a minute, beside two tsc runs, two vitest runs and an npm i
 Its turn: one heavy command across every session. It uses mac-window's slot records, so launchd heavy
 jobs count too, and a heavy command holds both slots. A scheduled job that has held its slot for over
 10 minutes (night jobs run for hours) no longer holds the line: one command may then run beside it,
-never beside two. It also waits while free memory is under 25%. Under 2 GB of free disk it waits up to 5
+never beside two. A job's single heavy step (mac-window take) lets one command run beside it at once, and a
+job holding no slot blocks nothing. It also waits while free memory is under 25%. Under 2 GB of free disk it waits up to 5
 minutes (HEAVY_DISK_WAIT_SECS), then starts with a warning; under 1 GB it never starts. Waiters go in the
 order they arrived; a dead holder is stepped over (a reused process number is told apart by start time).
 
@@ -266,6 +267,8 @@ def holders():
     for name in names:
         rec = read(os.path.join(d, name))
         if rec and alive(rec):
+            if rec.get("slots") == 0:          # a job that only waits: it holds nothing and nothing runs under it
+                continue
             if not rec.get("since"):            # mac-window's records carry no time of their own
                 with contextlib.suppress(OSError):
                     rec["since"] = os.path.getmtime(os.path.join(d, name))
@@ -460,7 +463,7 @@ def take_turn(argv, queue):
                         jobs = [(n, r) for n, r in sorted(held.items()) if not n.startswith(MINE)]
                         used = sum(int(r.get("slots") or 1) for _, r in jobs)
                         # Night jobs hold a slot for hours. Waiting that out would stall every session.
-                        young = [(n, r) for n, r in jobs if time.time() - (r.get("since") or time.time()) < num("HEAVY_JOB_SECS", JOB_SECS)]
+                        young = [(n, r) for n, r in jobs if not r.get("beside") and time.time() - (r.get("since") or time.time()) < num("HEAVY_JOB_SECS", JOB_SECS)]
                         blocking = ours or young or (jobs if used >= SLOTS else [])
                         if blocking:
                             name, rec = blocking[0]

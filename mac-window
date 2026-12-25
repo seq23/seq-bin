@@ -38,8 +38,14 @@ slot until 06:30, then becomes pending for the next night; an interval tick (--n
 HEAVY_SLOTS_BUSY and lets its next tick try. The same label already running passes straight through
 (its own lock decides).
 
+A JOB THAT ONLY WAITS HOLDS NO SLOT (BY_STEP). The post-land check spends its night waiting on models and
+CI, so `run` gives it a record with 0 slots and each heavy step takes one (`take`) and frees it (`give`).
+The step's record names the process that took it, so a crash frees it like any other.
+
   mac-window check <CLASS> [HH:MM]                 exit 0 inside, 1 outside (pure; tests)
   mac-window run <CLASS> <label> [--no-wait] -- <command...>
+  mac-window take <label> <pid> [--wait SECS]   one slot for one heavy step of process <pid> (75: none came free)
+  mac-window give <label> <pid>                 free it again
   mac-window catch-up [--dry-run]
   mac-window --self-test
 
@@ -71,6 +77,9 @@ ROUND_THE_CLOCK = ("com.seq.scooter-watch", "ventures.westpeek.os.local-jobs")
 # checks and sweep should happen overnight"; 12 Dec the Mac restarted at 22:57 and the night was lost). Both pick up where
 # they stopped. Any other heavy job keeps its own rule.
 RESUME_AFTER_CUT = ("com.seq.whats-broken-night", "com.seq.post-land-check")
+# These mostly wait: no slot of their own, one per heavy step (`take`). Their record still stops a double start,
+# still ends them at 06:55 and still marks a cut-off night.
+BY_STEP = ("com.seq.post-land-check",)
 MORNING_LAST_START = 6 * 60 + 14   # the last morning slot (the catch-up's 06:14)
 YOUTUBE = ("com.howweknow.", "com.seq.shorts-arm", "com.seq.boss-comment-watch", "com.seq.oneshot.hwk-money")
 
@@ -188,8 +197,10 @@ def held_slots(skip_label=None):
             continue
         if name == skip_label:
             continue
-        total += int(rec.get("slots", 1))
-        holders.append(name)
+        slots = int(rec.get("slots", 1))
+        total += slots
+        if slots:
+            holders.append(name)
     return total, holders
 
 
@@ -211,6 +222,52 @@ def own_slot_alive(label):
         return alive(rec.get("pid", 0), rec.get("start"))
     except (OSError, ValueError):
         return False
+
+
+def take_step(label, pid, wait):
+    """One slot for one heavy step of process `pid`, waiting up to `wait` seconds. `beside` tells heavy that one
+    command may run next to it at once. 0 taken, 75 none came free, 64 the process is not there."""
+    until = time.time() + wait
+    poll = float(os.environ.get("MAC_WINDOW_WAIT_POLL", "60"))
+    path = os.path.join(state_dir("heavy"), label)
+    waiting = False
+    while True:
+        begun = started(pid)
+        if not begun or not alive(pid, begun):
+            say("NAMED STOP [HEAVY_STEP_NO_CALLER] %s: process %d is not running; no slot taken" % (label, pid))
+            return 64
+        with locked("heavy"):
+            used, holders = held_slots(skip_label=label)
+            try:
+                other = json.load(open(path))
+            except (OSError, ValueError):
+                other = {}
+            busy = other.get("pid") != pid and own_slot_alive(label)
+            if not busy and used + 1 <= MAX_HEAVY:
+                with open(path, "w") as f:
+                    json.dump({"pid": pid, "start": begun, "slots": 1, "beside": True}, f)
+                return 0
+        held_by = ", ".join(holders + ([label] if busy else []))
+        if time.time() >= until:
+            say("NAMED STOP [HEAVY_STEP_NO_SLOT] %s: no heavy slot came free (held by %s); the step did not start"
+                % (label, held_by))
+            return 75
+        if not waiting:
+            waiting = True
+            say("HEAVY_WAITING %s: slots held by %s; it starts when one frees" % (label, held_by))
+        time.sleep(min(poll, max(0.05, until - time.time())))
+
+
+def give_step(label, pid):
+    """Free the slot `pid` took. A record another process holds is left alone."""
+    path = os.path.join(state_dir("heavy"), label)
+    with locked("heavy"):
+        try:
+            if json.load(open(path)).get("pid") == pid:
+                os.remove(path)
+        except (OSError, ValueError):
+            pass
+    return 0
 
 
 # ─── pending ────────────────────────────────────────────────────────────────
@@ -343,10 +400,12 @@ def run(cls, label, cmd, no_wait):
             % (label, cls, t.hour, t.minute, "pending" if first else "already pending", opens(cls, m)))
         return 0
     if cls == "HEAVY":
-        want = int(os.environ.get("MAC_WINDOW_SLOTS", "1"))
+        want = 0 if label in BY_STEP else int(os.environ.get("MAC_WINDOW_SLOTS", "1"))
         if own_slot_alive(label):
             say("HEAVY_SAME_JOB %s already holds its slot; passing through (its own lock decides)" % label)
             return subprocess.call(cmd)
+        if not want:
+            say("HEAVY_NO_SLOT %s: it only waits; each heavy step takes its own slot" % label)
         poll = float(os.environ.get("MAC_WINDOW_WAIT_POLL", "60"))
         waiting = False
         while True:
@@ -608,6 +667,11 @@ def main(a):
         ok = inside(a[1], m)
         print("INSIDE" if ok else "OUTSIDE_WINDOW %s opens %s" % (a[1], opens(a[1], m)))
         return 0 if ok else 1
+    if a[0] in ("take", "give") and len(a) >= 3 and a[2].isdigit():
+        if a[0] == "give":
+            return give_step(a[1], int(a[2]))
+        wait = float(a[4]) if len(a) == 5 and a[3] == "--wait" else 0.0
+        return take_step(a[1], int(a[2]), wait)
     if a[0] == "catch-up":
         return catch_up("--dry-run" in a)
     if a[0] == "run" and len(a) >= 5 and a[1] in CLASSES and "--" in a:

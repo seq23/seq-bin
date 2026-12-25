@@ -5,7 +5,7 @@ WHY (her words, 13 Dec 2026): "the checks and sweep should happen overnight and 
 wrote a note for every problem (~/Work/tasks/engfix-*.md, livefix-*.md) and nothing ever started a repair: 116 sat open.
 
   night-repair run [--check-rc N]   started by post-land-check as it ends (no schedule of its own, and inside that job's
-                                    heavy slot: asking for a second one starved the repair all night on 12 Dec 2026)
+                                    run; the post-land job holds no heavy slot; the line takes one with mac-window take while a worker runs)
   night-repair run --dry-run        what it would take, in order; starts nothing, writes nothing
   night-repair morning              the lines `whats-broken list` prints first at 06:25
   night-repair enqueue-partner FILE enqueue a code-only West Peek partner-tail handoff
@@ -94,6 +94,11 @@ HALT = threading.Event()   # the run is over or cut off: no worker starts after 
 SHARED = threading.RLock()   # tries.json and the record, shared by the jobs
 OPEN_STATES = ("cut", "unsent", "checks")   # a job that is not finished with its repo
 T0 = time.monotonic()
+STEP = "com.seq.night-repair-step"   # the heavy slot the line holds while any worker runs; checks and CI waits hold none
+SLOT_LABEL = STEP     # a partner-now run holds its own, so it is never queued behind the night's line
+SLOT_BY = None        # tonight's finish time: a worker waits for a slot only while it would still be done by then
+SLOT_LOCK = threading.Lock()
+SLOT_USERS = 0        # workers in flight under the one slot
 LANE_DOWN = (69, 75, 76, 78)   # ai-run: no lane could work (its NAMED STOP line says why)
 SETTLED = ("ready", "clear", "cannot", "red", "held", "closed", "landed")
 
@@ -431,6 +436,50 @@ def who_did(lane_file, partner=False):
     return "lane=%s seat=not recorded" % (engine or "unknown")
 
 
+def take_slot(seconds):
+    """One heavy slot for the whole line while any worker runs -> "" or why none was given. The workers in flight share
+    it, so the line stays as wide as it is set and holds nothing while it only waits on checks."""
+    global SLOT_USERS
+    with SLOT_LOCK:
+        if not SLOT_USERS:
+            wait = max(0, (SLOT_BY - now()).total_seconds() - seconds) if SLOT_BY else seconds
+            with CHILD_LOCK:
+                if HALT.is_set():
+                    raise Stop(75, "CUT", "the night was cut off")
+                try:   # in CHILDREN: a cut ends a wait that could run for hours
+                    asked = subprocess.Popen([MAC_WINDOW, "take", SLOT_LABEL, str(os.getpid()), "--wait", str(int(wait))],
+                                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                             text=True, start_new_session=True)
+                except OSError as e:
+                    return "NAMED STOP [HEAVY_STEP_UNREAD] mac-window: %s; the worker did not start" % type(e).__name__
+                CHILDREN.add(asked)
+            try:
+                out = asked.communicate(timeout=wait + 60)[0]
+            except subprocess.TimeoutExpired:
+                end_child(asked, signal.SIGKILL)
+                out = asked.communicate()[0]
+            with CHILD_LOCK:
+                CHILDREN.discard(asked)
+            if HALT.is_set():
+                call([MAC_WINDOW, "give", SLOT_LABEL, str(os.getpid())])
+                raise Stop(75, "CUT", "the night was cut off")
+            if asked.returncode != 0:
+                stops = [x[x.index("NAMED STOP ["):] for x in out.splitlines() if "NAMED STOP [" in x]   # say() puts the time first
+                return clean(stops[-1], 240) if stops else (
+                    "NAMED STOP [HEAVY_STEP_UNREAD] mac-window take exited %d; the worker did not start" % asked.returncode)
+        SLOT_USERS += 1
+    return ""
+
+
+def give_slot():
+    """The last worker out frees the slot."""
+    global SLOT_USERS
+    with SLOT_LOCK:
+        SLOT_USERS -= 1
+        if not SLOT_USERS:
+            call([MAC_WINDOW, "give", SLOT_LABEL, str(os.getpid())])
+
+
 def run_worker(wt, box, prompt, seconds, common, partner=False):
     """-> (rc, why the lane is down or "", timed out). One worker, in a process group of its own so the cap ends all of it."""
     log = os.path.join(box, "worker.log")
@@ -452,27 +501,33 @@ def run_worker(wt, box, prompt, seconds, common, partner=False):
         settings.update(CLAUDE_CODE_OAUTH_TOKEN=token.stdout.strip(), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="1",
                         AI_RUN_PLAN_FALLBACK="1", AI_RUN_CALLER="night-repair-partner")
         lane = ["--role", "brain"]
-    with CHILD_LOCK:
-        if HALT.is_set():
-            raise Stop(75, "CUT", "the night was cut off")
-        child = subprocess.Popen([AI_RUN, *lane, "--cwd", wt, "--network", "--out", log, "--", prompt],
-                                 env=settings, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
-        CHILDREN.add(child)
-    late = False
+    why = take_slot(seconds)
+    if why:
+        return 75, why, False
     try:
-        child.wait(timeout=max(1, seconds))
-    except subprocess.TimeoutExpired:
-        late = True
-        end_child(child)
+        with CHILD_LOCK:
+            if HALT.is_set():
+                raise Stop(75, "CUT", "the night was cut off")
+            child = subprocess.Popen([AI_RUN, *lane, "--cwd", wt, "--network", "--out", log, "--", prompt],
+                                     env=settings, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     start_new_session=True)
+            CHILDREN.add(child)
+        late = False
         try:
-            child.wait(timeout=20)
+            child.wait(timeout=max(1, seconds))
         except subprocess.TimeoutExpired:
-            pass
-    end_child(child, signal.SIGKILL)   # anything the worker left behind
-    rc, why = child.wait(), ""
-    with CHILD_LOCK:
-        CHILDREN.discard(child)
+            late = True
+            end_child(child)
+            try:
+                child.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                pass
+        end_child(child, signal.SIGKILL)   # anything the worker left behind
+        rc, why = child.wait(), ""
+        with CHILD_LOCK:
+            CHILDREN.discard(child)
+    finally:
+        give_slot()
     if rc in LANE_DOWN:
         with open(log, errors="replace") as f:
             stops = [x for x in f if x.startswith("NAMED STOP [")]
@@ -1313,6 +1368,8 @@ def run(args, partner_only=False):
               % (len(mine), sum(len(g) for g in groups.values()), len(groups)))
         return 0
 
+    global SLOT_BY, SLOT_LABEL
+    SLOT_BY, SLOT_LABEL = finish, STEP + "-partner" if partner_only else STEP
     line = Line(partner_only, tries, rec, put, last_start, finish)
     line.jobs, line.settles, line.mine = list(groups.values()), list(open_prs.values()), {n["slug"] for n in mine}
 

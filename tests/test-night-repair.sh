@@ -34,8 +34,18 @@ workers() { check "$1 worker run(s), saw $(grep -c . "$FAKE/worker-log" 2>/dev/n
 remote() { git -C "$D/remote-$1.git" for-each-ref --format='%(refname:short)' refs/heads; }
 
 mkdir -p "$W/bin"
+export REAL_MAC_WINDOW="$B/mac-window"
 cat > "$W/bin/mac-window" <<'EOF'
-#!/bin/sh
+#!/bin/bash
+# take/give go to the real mac-window on this case's own slot folder. "slots-full": two other jobs hold both, so the
+# wait asked for is logged and then not sat out. "take-broken": mac-window itself fails.
+case "$1" in take|give)
+  F="$(cat "$(dirname "$0")/../fake-path")"; echo "$*" >> "$F/mw-log"
+  [ -e "$F/take-broken" ] && exit 1
+  export MAC_WINDOW_STATE="$F/mw-state"
+  [ -e "$F/slots-full" ] && [ "$1" = take ] && exec "$REAL_MAC_WINDOW" take "$2" "$3" --wait 0
+  exec "$REAL_MAC_WINDOW" "$@" ;;
+esac
 exit 0
 EOF
 cat > "$W/bin/gh" <<'EOF'
@@ -62,6 +72,7 @@ while [ $# -gt 0 ]; do case "$1" in --role) role="$2"; shift ;; --overnight-buil
 case "$(pwd -P)/" in "$(cd "$F/../repos" && pwd -P)"/*) ;; *) echo "$PWD" >> "$(dirname "$0")/../escapes"; exit 70 ;; esac
 slug="$(basename "$PWD")"; slug="${slug#.wt-}"; box="${AI_RUN_ADD_DIRS:-}"
 echo "$slug" >> "$F/worker-log"; printf '%s' "$prompt" > "$F/prompt-$slug"
+ls "$F/mw-state/heavy" > "$F/slot-$slug" 2>/dev/null   # the heavy slots held while this worker runs
 echo "$slug role=$role overnight=$night token=${CLAUDE_CODE_OAUTH_TOKEN:-none} hers=${GH_TOKEN:-}${GITHUB_TOKEN:-} fence=$([ "${AI_RUN_CLAUDE_BIN:-}" = "$box/claude" ] && echo 1) box=$box cwd=$PWD" >> "$F/env-log"
 echo "$slug vaulthome=${AI_RUN_VAULT_HOME:-} wprepo=${AI_RUN_WP_VAULT_REPO:-}" >> "$F/vault-log"
 grep -o '(deny file-read.*' "$box/claude" >> "$F/fence-read" 2>/dev/null
@@ -422,6 +433,29 @@ fresh; westpeek; echo 'engine=claude exit=0 seat=caller-token' > "$FAKE/lane"
 p="$(partner src/mail/reply.ts 'The reply never leaves the outbox.')"
 night 0; state "$p" ready; morning
 lane_line west-peek-os "done by West Peek's Claude (lane=claude seat=westpeek)"
+
+# 31. A heavy slot: one for the whole line, held only while a worker runs.
+STEP=com.seq.night-repair-step
+one() { fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; }
+slots() { grep -c "^$1 " "$FAKE/mw-log"; }
+one; night 0; workers 1
+check "the worker runs holding the step slot" "grep -qx $STEP $FAKE/slot-livefix-shop-1"
+check "and it is given back when the worker ends" "[ ! -e $FAKE/mw-state/heavy/$STEP ] && grep -q '^give $STEP ' $FAKE/mw-log"
+check "it waits for a slot only while the worker would still end by 06:30" "grep -qE -- '^take $STEP [0-9]+ --wait (22800|22799|227[0-9][0-9])\$' $FAKE/mw-log"
+
+one; mkdir -p "$FAKE/mw-state/heavy"; for j in a b; do echo "{\"pid\": $$, \"slots\": 1}" > "$FAKE/mw-state/heavy/com.seq.$j"; done; touch "$FAKE/slots-full"
+night; check "no slot free: no worker ran" "[ ! -s $FAKE/worker-log ]"; has "no slot free: it says why" "$D/out" "HEAVY_STEP_NO_SLOT"
+one; touch "$FAKE/take-broken"; night; check "a slot not asked for: no worker ran" "[ ! -s $FAKE/worker-log ]"; has "a slot that could not be asked for: it says why" "$D/out" "HEAVY_STEP_UNREAD"
+
+fresh; for r in a b c; do repo $r; note livefix-$r-1 $r 1 "12 Dec" "The $r site is down in a way of its own."; done
+echo 3 > "$FAKE/barrier"; night 0; workers 3
+check "three ran together" "[ ! -s $FAKE/alone ]"
+check "under one slot: taken once, given once" '[ "$(slots take)" -eq 1 ] && [ "$(slots give)" -eq 1 ]'
+check "and each worker saw it held" "[ \$(grep -lx $STEP $FAKE/slot-livefix-* | wc -l) -eq 3 ]"
+
+fresh; westpeek; p="$(partner src/mail/reply.ts 'The reply never leaves the outbox.')"
+NIGHT_REPAIR_NOW=2026-12-13T12:00 python3 "$NR" partner-now >"$D/out" 2>&1
+check "partner-now holds a slot under its own name" "grep -qx $STEP-partner $FAKE/slot-$p && grep -q '^give $STEP-partner ' $FAKE/mw-log"
 
 D="$W/end"; mkdir -p "$D"
 check "no fake worker ran outside its case's checkouts" "[ ! -s $W/escapes ]"

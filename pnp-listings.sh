@@ -93,21 +93,28 @@ is_browser_stop() {
   esac
 }
 # The model only COUNTS; this decides (13 Dec 2026 review: a weekly "renewed 0" must never pass unexamined, and
-# 23 Dec 2026 diagnosis: Facebook offers no Renew on these listings, so the old "renewed 1 or more" rule failed
-# every Friday for something that does not exist, while the real harm, listings Facebook hides, was uncounted).
+# 23 Dec 2026 diagnosis: a week with no Renew on offer is normal, so the old "renewed 1 or more" rule failed
+# every Friday, while the real harm, listings Facebook hides, was uncounted). 25 Dec 2026: Renew sits under Seller
+# dashboard > "To renew", not in each listing's own menu.
 # Line: RESULT: active A, hidden H, renew offered E, renewed R, ...  Prints OK or a typed STOP line.
 #   renewed 0 of E>0 offered -> RENEWAL_SHORTFALL; hidden>0 after her repair -> LISTINGS_HIDDEN;
 #   no counts, fewer than the floor, or counts that do not add up -> INVENTORY_UNVERIFIED (never a pass).
+# Porch break, 16 Dec to the end of February (porch-and-party brain): the porch listing's Renew is left unused on
+# purpose. The line says how many in "left for porch break K"; K counts only inside those dates and only up to the
+# porch listings we have (one), so every other listing left unrenewed is still a shortfall.
 judge_result() {
   local line="$1" min="${LISTINGS_MIN_ACTIVE:-6}"   # 6 rental bundles are always up (job description rule 2)
-  if ! [[ "$line" =~ ^RESULT:\ active\ ([0-9]+),\ hidden\ ([0-9]+),\ renew\ offered\ ([0-9]+),\ renewed\ ([0-9]+), ]]; then
+  if ! [[ "$line" =~ ^RESULT:\ active\ ([0-9]+),\ hidden\ ([0-9]+),\ renew\ offered\ ([0-9]+),\ renewed\ ([0-9]+),(\ left\ for\ porch\ break\ ([0-9]+),)? ]]; then
     echo "STOP [INVENTORY_UNVERIFIED]: the result has no active, hidden, renew offered and renewed counts, so nothing proves every listing was checked ($line)"; return
   fi
   local a=$((10#${BASH_REMATCH[1]})) h=$((10#${BASH_REMATCH[2]})) e=$((10#${BASH_REMATCH[3]})) r=$((10#${BASH_REMATCH[4]}))
-  if [ "$a" -lt "$min" ] || [ "$h" -gt "$a" ] || [ "$r" -gt "$e" ] || [ "$e" -gt "$a" ]; then
-    echo "STOP [INVENTORY_UNVERIFIED]: counts do not add up or are below the $min listings that are always up (active $a, hidden $h, renew offered $e, renewed $r)"; return
+  local left=$((10#${BASH_REMATCH[6]:-0})) porch=0   # porch = how many may be left on purpose today
+  case "$today" in *-12-1[6-9]|*-12-[23]?|*-01-??|*-02-??) porch=1;; esac
+  if [ "$a" -lt "$min" ] || [ "$h" -gt "$a" ] || [ $((r + left)) -gt "$e" ] || [ "$e" -gt "$a" ]; then
+    echo "STOP [INVENTORY_UNVERIFIED]: counts do not add up or are below the $min listings that are always up (active $a, hidden $h, renew offered $e, renewed $r, left for porch break $left)"; return
   fi
-  if [ "$r" -lt "$e" ]; then echo "STOP [RENEWAL_SHORTFALL]: renewed $r of $e listings that offered Renew ($line)"; return; fi
+  [ "$left" -lt "$porch" ] && porch=$left
+  if [ $((r + porch)) -lt "$e" ]; then echo "STOP [RENEWAL_SHORTFALL]: renewed $r of $e listings that offered Renew, $porch left for the porch break ($line)"; return; fi
   if [ "$h" -gt 0 ]; then echo "STOP [LISTINGS_HIDDEN]: $h of $a listings are still hidden or flagged by Facebook after the repair ($line)"; return; fi
   echo OK
 }

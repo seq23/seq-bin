@@ -708,7 +708,7 @@ list() {
   if mkdir -p "$STATE"; then
     { cut -f2 "$dir/prs.tsv"; cut -d$'\x1f' -f1 <<<"$live"; } | grep -E '^[^ ]+#[0-9]+$' >> "$STATE/notified-$(ct %Y-%m-%d)"
   else say "the notice record $STATE could not be written: the day watch may banner these PRs again today"; fi
-  echo "OUTPUT whats-broken list: $nrepos repos read, $nred red mains, $(grep -c . "$dir/prs.tsv") stuck PRs, $nwait waiting for the hand read, live forms broken: ${FORMS_N:-NOT READ}, $unk couldn't check"
+  echo "OUTPUT whats-broken list: $nrepos repos read, $nred red mains, $(grep -c . "$dir/prs.tsv") stuck PRs, $nwait waiting for the hand read, $unk couldn't check, live forms broken: ${FORMS_N:-NOT READ}"
   [ "$hrc" -eq 0 ] || exit 4
   # The reason is said, last: without it the morning email quoted an old night's stop from further up this log (21 Dec 2026).
   [ "$BACKLOG_RC" -eq 0 ] || say "NAMED STOP [BACKLOG_NOT_COUNTED] ${BACKLOG#*NEEDS YOU: }"

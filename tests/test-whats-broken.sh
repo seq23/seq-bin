@@ -159,7 +159,7 @@ echo "=== the 06:25 list from that night ==="
 echo OPEN > "$F/state-seq23_dailystory-184"; echo MERGED > "$F/state-seq23_boss-os-700"; echo OPEN > "$F/state-seq23_boss-os-701"; echo MERGED > "$F/state-seq23_dailystory-185"
 jq 'map(select(.url | test("boss-os/pull/700$|dailystory/pull/185$") | not))' "$F/list" > "$F/l" && mv "$F/l" "$F/list"   # an open-PR search never returns a merged one
 : > "$F/gh-log"; list
-check "exit 0 and a census line" eval '[ "$LRC" -eq 0 ] && lhas "OUTPUT whats-broken list: 6 repos read, 4 red mains, 5 stuck PRs, 1 waiting for the hand read, live forms broken: 0, 0 couldn'"'"'t check"'
+check "exit 0 and a census line" eval '[ "$LRC" -eq 0 ] && lhas "OUTPUT whats-broken list: 6 repos read, 4 red mains, 5 stuck PRs, 1 waiting for the hand read, 0 couldn'"'"'t check, live forms broken: 0"'
 check "the four red mains, with their workflows" eval 'lhas "**aplayer-mode broken on main**: \`CI\`" && lhas "**approvalprep broken on main**" && lhas "**authority-backlink-network broken on main**" && lhas "**creator-studios broken on main**: \`CI\`, \`Lint\`"'
 check "a run GitHub had no machine for is said as not tested, never as broken" eval 'lhas "dailystory not broken, not tested**: \`App preview\` did not run: GitHub had no machine" && ! lhas "dailystory broken on main"'
 check "a green main is not listed" eval '! lhas "boss-os broken on main" && ! lhas "dailystory broken on main"'
@@ -441,7 +441,7 @@ greenfleet; : > "$F/banners"
 formissues wkys "Live form broken: /client email sign-in" 2026-12-20 quiet-site "Live form not proven: /contact" 2026-12-21
 list
 check "a broken form is named with site, form, date and link" eval '[ "$LRC" -eq 0 ] && lhas "**Live form broken on wkys**: /client email sign-in — open since 2026-12-20 (https://github.com/seq23/wkys/issues/7)"'
-check "a form that was only not proven is not called broken" eval '! lhas "quiet-site" && lhas "live forms broken: 1,"'
+check "a form that was only not proven is not called broken" eval '! lhas "quiet-site" && lhas "live forms broken: 1"'
 check "…and every main green is no longer none or all green" eval '! lhas "none:" && ! grep -q "all green:" "$F/banners" && grep -q "1 live form broken" "$F/banners" && grep -q "Live form broken on wkys: /client email sign-in" "$F/banners"'
 check "…it is in the HANDOFF block too" grep -q "Live form broken on wkys" "$WHATS_BROKEN_HANDOFF"
 check "…read from the titles of the open alerts this account filed" grep -q "search issues --owner seq23 --state open --match title --author @me" "$F/gh-log"

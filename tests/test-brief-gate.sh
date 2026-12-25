@@ -205,6 +205,12 @@ usr(){ node -e 'console.log(JSON.stringify({type:"user",message:{content:process
 tp "$T/turns.jsonl" || { echo "FAIL lines shown the turn before her go are refused"; fail=1; }
 { cat "$T/turns.jsonl"; usr 'and another thing'; asst 'launching'; } > "$T/old.jsonl"
 tp "$T/old.jsonl"; [ $? = 2 ] || { echo "FAIL lines shown two turns back pass"; fail=1; }
+# Back to back (PR 357): her "ok ho" then "*go" with no reply between are one turn, so the lines shown before them count;
+# a split message two turns on still closes the window.
+{ usr 'plan it'; asst "$fivetxt"; usr 'ok ho'; usr '*go'; asst 'launching'; } > "$T/b2b.jsonl"
+tp "$T/b2b.jsonl" || { echo "FAIL two of her messages back to back hid the lines shown just before them"; fail=1; }
+{ cat "$T/turns.jsonl"; usr 'and'; usr 'another'; asst 'launching'; } > "$T/b2bold.jsonl"
+tp "$T/b2bold.jsonl"; [ $? = 2 ] || { echo "FAIL lines shown two turns back pass when her last message was split"; fail=1; }
 # A tool result is not her message: the window does not close on it.
 { usr 'plan it'; asst "$fivetxt"; usr 'go'; node -e 'console.log(JSON.stringify({type:"user",message:{content:[{type:"tool_result",content:"ok"}]}}))'; asst 'launching'; } > "$T/tool.jsonl"
 tp "$T/tool.jsonl" || { echo "FAIL a tool result closed the chat window"; fail=1; }

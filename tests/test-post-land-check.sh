@@ -219,12 +219,12 @@ echo x >> "$PLC_STORE/ai-calls"; echo "Claude usage limit reached" >&2; exit 1
 AI
 chmod +x "$W/bin/ai-run-down"
 # The checks read files under a fake home, through the REAL outcome-read (outcome-read's own suite covers the web reads).
-H="$W/home"; mkdir -p "$H/Work/tasks" "$H/.config/gh"
-printf 'acted 1\nacted 2\nacted 3\nacted 4\n' > "$H/Work/tasks/acted.log"; printf 'one row\n' > "$H/Work/tasks/one.log"; : > "$H/Work/tasks/empty.log"
+H="$W/home"; mkdir -p "$H/Work/tasks/logs" "$H/.config/gh"
+printf 'acted 1\nacted 2\nacted 3\nacted 4\n' > "$H/Work/tasks/logs/acted.log"; printf 'one row\n' > "$H/Work/tasks/logs/one.log"; : > "$H/Work/tasks/logs/empty.log"
 printf 'oauth_token: gho_FAKE\n' > "$H/.config/gh/hosts.yml"
 oline() { printf -- '- OUTCOME-CHECK DUE o/app#5 aaa111 — task:job5 by:%s expect:%s — outcome: Noelle acts on her decisions — check: %s' "${3:-2026-11-25}" "${2:->=3}" "$1"; }
 osheet() { export POST_LAND_TASKS; POST_LAND_TASKS="$(mktemp -d "$W/tasks.XXXXXX")"; printf '%s\n## Not built (PR #5, from land)\nNothing cut.\n## End Not built\nGoal: g\n' "${1:-STATUS: LANDED-UNCHECKED o/app#5 aaa111 2026-11-24 — landed, not yet proven: outcome check due 2026-11-25}" > "$POST_LAND_TASKS/job5.md"; }
-FOUR='grep -c acted ~/Work/tasks/acted.log'
+FOUR='grep -c acted ~/Work/tasks/logs/acted.log'
 CJ="$W/store/repos_o_app_issues_5_comments.json"
 comments() { jq length "$CJ" 2>/dev/null || echo 0; }
 first() { jq -r ".[-1].body" "$CJ" | head -1; }
@@ -274,12 +274,12 @@ reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (liv
 check "a refused repair handoff leaves the check DUE and the fix sheet open" eval '[ "$(POST_LAND_REPAIR=/usr/bin/false orun)" = 1 ] && [ -f "$POST_LAND_TASKS/livefix-app-5.md" ] && grep -q "^- OUTCOME-CHECK DUE" "$W/post-land-checks.md"'
 check "the next run retries handoff using the same reported evidence" eval '[ "$(orun)" = 0 ] && [ "$(comments)" = 1 ] && grep -q "^- OUTCOME-CHECK FAIL" "$W/post-land-checks.md"'
 
-reset; osheet; due_list "$(oline 'grep -c one ~/Work/tasks/one.log')"; export VERDICT_5="Outcome check (live): PASS — fine"
+reset; osheet; due_list "$(oline 'grep -c one ~/Work/tasks/logs/one.log')"; export VERDICT_5="Outcome check (live): PASS — fine"
 check "below the floor (1 < 3): FAIL by code, exit 0" [ "$(orun)" = 0 ]
 check "…no model ran, so no model PASS could count" [ "$(calls)" = 0 ]
 check "…code posted the FAIL comment itself, naming the count" eval '[ "$(first)" = "Outcome check (live): FAIL — saw 1, needed at least 3" ]'
 check "…the line is FAIL and the Notices line says NOT WORKING" eval 'grep -q "^- OUTCOME-CHECK FAIL o/app#5 " "$W/post-land-checks.md" && grep -q "NOT WORKING — expected at least 3; saw 1, needed at least 3" "$W/store/notices"'
-reset; osheet; due_list "$(oline 'grep -c nomatch ~/Work/tasks/acted.log')"; export VERDICT_5="Outcome check (live): PASS — fine"
+reset; osheet; due_list "$(oline 'grep -c nomatch ~/Work/tasks/logs/acted.log')"; export VERDICT_5="Outcome check (live): PASS — fine"
 check "grep -c finding nothing (the Noelle case: 0 acted on) is NOT WORKING by code, never 'could not check'" eval '[ "$(orun)" = 0 ] && grep -q "^- OUTCOME-CHECK FAIL " "$W/post-land-checks.md" && grep -q "NOT WORKING — expected at least 3; saw 0, needed at least 3" "$W/store/notices" && [ "$(calls)" = 0 ]'
 
 # Keep the real provenance path and parser. Supply a fixed scalar at the external read boundary.
@@ -322,8 +322,8 @@ check "unknown merge provenance keeps NOT WORKING and logs why" eval '
   grep -q "committed tree could not be read" "$W/log" &&
   grep -q "OUTPUT post-land-check provenance: 1 checks read, 0 foreign, 1 unknown" "$W/log"'
 
-reset; osheet; printf 'Report header\n1\n' > "$H/Work/tasks/mixed.log"
-due_list "$(oline 'cat ~/Work/tasks/mixed.log')"
+reset; osheet; printf 'Report header\n1\n' > "$H/Work/tasks/logs/mixed.log"
+due_list "$(oline 'cat ~/Work/tasks/logs/mixed.log')"
 check "a number on the last report line is not a measured shortfall: a final COULDN'T CHECK, never NOT WORKING" eval '[ "$(orun)" = 1 ] && grep -q "^- OUTCOME-CHECK COULDNT " "$W/post-land-checks.md" && grep -q "without an explicit count" "$W/store/notices" && ! grep -q "NOT WORKING" "$W/store/notices"'
 
 reset; osheet
@@ -346,7 +346,7 @@ READER
 chmod +x "$W/repo-reader"; due_list "$(oline "$FOUR")"; POST_LAND_OUTCOME_READ="$W/repo-reader" orun >/dev/null
 check "the check is run with the PR's own repo named (a relative path in it is that repo's file)" eval '[ "$(cat "$W/store/reader-repo")" = o/app ]'
 
-for o in "no reader:READER_GONE" "missing file:grep -c acted ~/Work/tasks/gone.log" "empty output:cat ~/Work/tasks/empty.log"; do
+for o in "no reader:READER_GONE" "missing file:grep -c acted ~/Work/tasks/logs/gone.log" "empty output:cat ~/Work/tasks/logs/empty.log"; do
   c="${o#*:}"; reset; osheet; due_list "$(oline "$c")"; export VERDICT_5="Outcome check (live): PASS — fine"
   if [ "$c" = READER_GONE ]; then due_list "$(oline "$FOUR")"; export POST_LAND_OUTCOME_READ="$W/nonexistent"; fi
   check "outage (${o%%:*}): exit 1, never PASS" [ "$(orun)" = 1 ]
@@ -360,7 +360,7 @@ check "replay of a COULDNT night: the line is closed, so a second run checks not
 export POST_LAND_TODAY=2026-11-27
 check "…nor the next night: exactly ONE verdict for the PR, ever" eval '[ "$(orun)" = 0 ] && [ "$(comments)" = 1 ] && [ "$(notices)" = 1 ] && ! grep -q "not-checked:2026-11-27" "$W/store/notices"'
 echo "=== overdue (4 Dec 2026): a line past its by-day with no verdict gets ONE final run and closes; silence is impossible ==="
-reset; osheet; due_list "$(oline 'grep -c acted ~/Work/tasks/gone.log' '>=3' 2026-11-25)"
+reset; osheet; due_list "$(oline 'grep -c acted ~/Work/tasks/logs/gone.log' '>=3' 2026-11-25)"
 check "2 days overdue, the check cannot read: exit 1, a final COULDN'T CHECK, the line closed" eval '[ "$(orun)" = 1 ] && grep -q "^- OUTCOME-CHECK COULDNT o/app#5 " "$W/post-land-checks.md" && grep -q "^outcome:o/app#5:not-checked:2026-11-27	app #5 Noelle acts on her decisions: NOT CHECKED — COULDN.T CHECK — the check could not read the live system; look: " "$W/store/notices"'
 check "…and a banner says it was late" grep -q "^COULDN'T CHECK, 2 days late: app #5" "$W/store/banners"
 check "…the verdict log has exactly one line for it" eval '[ "$(grep -c " o/app#5 COULDN.T CHECK — the check could not read the live system — " "$W/post-land-verdicts.log")" = 1 ]'
@@ -387,7 +387,7 @@ unset GH_COMMENT_FAIL
 echo "=== before the by-day (4 Dec 2026): a scheduled job's first real run proves it early; anything else waits, silently ==="
 reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): PASS — saw 4" POST_LAND_TODAY=2026-11-24
 check "before its by-day, the output already shows it working: PASS posted early, DONE, exit 0" eval '[ "$(orun)" = 0 ] && grep -q "^- OUTCOME-CHECK DONE o/app#5 " "$W/post-land-checks.md" && [ "$(notices)" = 1 ] && [ "$(comments)" = 1 ]'
-reset; osheet; due_list "$(oline 'grep -c one ~/Work/tasks/one.log')"; export VERDICT_5="Outcome check (live): PASS — fine"
+reset; osheet; due_list "$(oline 'grep -c one ~/Work/tasks/logs/one.log')"; export VERDICT_5="Outcome check (live): PASS — fine"
 check "before its by-day, below the floor (the job has not run yet): nothing posted, the line stays DUE, exit 0" eval '[ "$(orun)" = 0 ] && grep -q "^- OUTCOME-CHECK DUE o/app#5 " "$W/post-land-checks.md" && [ "$(notices)" = 0 ] && [ "$(comments)" = 0 ] && grep -q "waits for its by-day 2026-11-25, nothing posted" "$W/out"'
 reset; osheet; due_list "$(oline "$FOUR")"
 check "before its by-day, the GitHub run is still pending: nothing posted, DUE, exit 0" eval '[ "$(POST_LAND_OUTCOME_READ="$W/inconclusive-reader" orun)" = 0 ] && grep -q "^- OUTCOME-CHECK DUE " "$W/post-land-checks.md" && [ "$(notices)" = 0 ]'
@@ -396,14 +396,14 @@ export POST_LAND_TODAY=2026-11-25
 
 echo "=== her bypass (expect:infer): the no-tools model WRITES a check; code runs it with the same reader ==="
 reset; osheet; due_list "$(oline infer infer)"; export INFER_5="Outcome: decisions acted on
-Check: grep -c acted ~/Work/tasks/acted.log
+Check: grep -c acted ~/Work/tasks/logs/acted.log
 Expect: >= 2" VERDICT_5="Outcome check (live): PASS — saw 4 decisions acted on"
 check "infer: the model writes a check, code runs it, the judge passes it: DONE, exit 0" eval '[ "$(orun)" = 0 ] && grep -q "^- OUTCOME-CHECK DONE " "$W/post-land-checks.md" && [ "$(calls)" = 2 ]'
 check "…the writer saw the PR's diff and the allowed tools" eval 'grep -q "THE DIFF LINE" "$W/store/ai-prompt-1" && grep -q "No shell runs it" "$W/store/ai-prompt-1"'
 check "…writing the prompt runs no stray shell command" eval '! grep -q "command not found" "$W/out"'
-check "…the comment names the check code ran" eval 'jq -r ".[-1].body" "$CJ" | grep -qF "Ran: \`grep -c acted ~/Work/tasks/acted.log\`"'
+check "…the comment names the check code ran" eval 'jq -r ".[-1].body" "$CJ" | grep -qF "Ran: \`grep -c acted ~/Work/tasks/logs/acted.log\`"'
 reset; osheet; due_list "$(oline infer infer)"; export INFER_5="Outcome: decisions acted on
-Check: grep -c acted ~/Work/tasks/acted.log
+Check: grep -c acted ~/Work/tasks/logs/acted.log
 Expect: >= 9" VERDICT_5="Outcome check (live): PASS — fine"
 check "infer: the model's own floor holds (4 < 9): FAIL by code, the judge never runs" eval '[ "$(orun)" = 0 ] && grep -q "^- OUTCOME-CHECK FAIL " "$W/post-land-checks.md" && [ "$(calls)" = 1 ]'
 reset; osheet; due_list "$(oline infer infer)"; export INFER_5="Check: none — the rows are in a D1 table behind a sign-in" VERDICT_5="Outcome check (live): PASS — fine"
@@ -415,7 +415,7 @@ reset; osheet; due_list "$(oline infer infer)"; export INFER_5="Expect: >= 1"
 check "infer: no Check line: NOT CHECKED" eval '[ "$(orun)" = 1 ] && grep -q "COULDN.T CHECK — the checker gave no check" "$W/store/notices"'
 
 echo "=== a check that cannot run gets ONE replacement, run by the same reader (backlog, 24 Dec 2026) ==="
-BAD='grep -c acted ~/Work/tasks/acted.log; true'
+BAD='grep -c acted ~/Work/tasks/logs/acted.log; true'
 reset; osheet; due_list "$(oline "$BAD")"; export INFER_5="Check: $FOUR" VERDICT_5="Outcome check (live): PASS — saw 4"
 check "a refused declared check: the model writes one that can run, it is run and judged: DONE, exit 0" eval '[ "$(orun)" = 0 ] && grep -q "^- OUTCOME-CHECK DONE " "$W/post-land-checks.md" && [ "$(calls)" = 2 ]'
 check "…the comment says what ran and why the declared one could not" eval 'jq -r ".[-1].body" "$CJ" | grep -qF "Ran: \`$FOUR\` (the check \`$BAD\` could not run: not run: "'
@@ -445,7 +445,7 @@ reset; osheet; due_list "$(oline "$SITE")"; export INFER_5="Check: curl -fsS htt
 check "…a replacement that reads the same site is used" eval '[ "$(POST_LAND_OUTCOME_READ="$W/live-reader" orun)" = 0 ] && grep -q "^- OUTCOME-CHECK DONE " "$W/post-land-checks.md"'
 reset; osheet; due_list "$(oline "$SITE")"; export INFER_5="Check: gh api repos/o/app/contents/x --jq .content | grep -c https://site.example" VERDICT_5="Outcome check (live): PASS — fine"
 check "…naming the site in a repo read is not reading the site" eval '[ "$(POST_LAND_OUTCOME_READ="$W/live-reader" orun)" = 1 ] && ! jq -r ".[-1].body" "$CJ" | grep -q "^Ran: "'
-reset; osheet; due_list "$(oline 'grep -c acted ~/Work/tasks/gone.log')"; export INFER_5="Check: grep -c acted src/send.js" VERDICT_5="Outcome check (live): PASS — fine"
+reset; osheet; due_list "$(oline 'grep -c acted ~/Work/tasks/logs/gone.log')"; export INFER_5="Check: grep -c acted src/send.js" VERDICT_5="Outcome check (live): PASS — fine"
 check "a job's missing log is never replaced by the code that would write it" eval '[ "$(POST_LAND_OUTCOME_READ="$W/code-reader" orun)" = 1 ] && grep -q "^- OUTCOME-CHECK COULDNT " "$W/post-land-checks.md" && ! jq -r ".[-1].body" "$CJ" | grep -q "^Ran: "'
 RUNS='gh run list --repo o/app --limit 5 | grep -c success'
 reset; osheet; due_list "$(oline "$RUNS")"; export INFER_5="Check: none — no allowed tool can see it" VERDICT_5="Outcome check (live): PASS — fine"
@@ -462,8 +462,8 @@ check "…and three days late it is said: COULDN'T CHECK with the limit, never s
 
 echo "=== no shell and no logins: a check is never handed to a shell, and her login files cannot be read ==="
 probe="$W/probe-$$"
-for o in "curl -d:curl -s -d x=1 https://e.x/api" "&& touch:grep -c acted ~/Work/tasks/acted.log && touch $probe" \
-         "\$(touch):grep -c \$(touch $probe) ~/Work/tasks/acted.log" "; touch:grep -c acted ~/Work/tasks/acted.log; touch $probe" \
+for o in "curl -d:curl -s -d x=1 https://e.x/api" "&& touch:grep -c acted ~/Work/tasks/logs/acted.log && touch $probe" \
+         "\$(touch):grep -c \$(touch $probe) ~/Work/tasks/logs/acted.log" "; touch:grep -c acted ~/Work/tasks/logs/acted.log; touch $probe" \
          "gh pr comment:gh pr comment 5 --body hi" "D1 query:npx wrangler d1 execute db --remote --command 'SELECT 1'" \
          "her gh login:cat ~/.config/gh/hosts.yml" "a script:node -e 1"; do
   reset; osheet; due_list "$(oline "${o#*:}")"; export VERDICT_5="Outcome check (live): PASS — saw 4"
@@ -508,7 +508,7 @@ echo "=== Open Loops 'Landed, waiting on proof' (27 Nov 2026): PASS closes, FAIL
 reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): PASS — saw 4 of 4 decisions acted on"
 check "PASS: the rows waiting on o/app#5 are handed PASS, what it saw and the day" eval '[ "$(orun)" = 0 ] && grep -qx "o/app#5|PASS|saw 4 of 4 decisions acted on|2026-11-25" "$W/store/loops"'
 check "…and the log names the row it closed" grep -q "open-loops: OPEN_LOOPS CLOSED olp_test" "$W/log"
-reset; osheet; due_list "$(oline 'grep -c one ~/Work/tasks/one.log')"
+reset; osheet; due_list "$(oline 'grep -c one ~/Work/tasks/logs/one.log')"
 check "FAIL (code, below the floor): the rows are handed FAIL with what it saw" eval '[ "$(orun)" = 0 ] && grep -qx "o/app#5|FAIL|saw 1, needed at least 3|2026-11-25" "$W/store/loops"'
 reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): COULDNT-CHECK — the output does not say which day"
 check "COULDNT-CHECK (final): the rows go back to the main list as COULDNT, with its words" eval '[ "$(orun)" = 1 ] && grep -qx "o/app#5|COULDNT|the output does not say which day|2026-11-25" "$W/store/loops"'
@@ -558,7 +558,7 @@ reset; osheet; due_list "$(oline "$FOUR" '>=3' 2026-11-25)"; export VERDICT_5="O
 check "same-day, the first read already works: PASS with no retry (one read)" eval '[ "$(FLAKY_FAILS=0 POST_LAND_OUTCOME_READ="$W/flaky-reader" orun --same-day o/app#5)" = 0 ] && [ "$(reads)" = 1 ]'
 printf '#!/bin/bash\nprintf "%%s\\n" "$1" >> "$PLC_STORE/repairs"\n' > "$W/bin/repair"; chmod +x "$W/bin/repair"
 printf '#!/bin/bash\necho 0\n' > "$W/zero-reader"; chmod +x "$W/zero-reader"
-reset; osheet; due_list "$(oline "grep -c nomatch ~/Work/tasks/acted.log" '>=3' 2026-11-25)"
+reset; osheet; due_list "$(oline "grep -c nomatch ~/Work/tasks/logs/acted.log" '>=3' 2026-11-25)"
 check "same-day, a count of zero stays DUE, exit 0" eval '[ "$(POST_LAND_REPAIR="$W/bin/repair" POST_LAND_OUTCOME_READ="$W/zero-reader" orun --same-day o/app#5)" = 0 ] && grep -q "^- OUTCOME-CHECK DUE o/app#5 " "$W/post-land-checks.md"'
 check "…there is no comment, notice, or recorded verdict" eval '[ "$(comments)" = 0 ] && [ "$(notices)" = 0 ] && [ ! -s "$W/post-land-verdicts.log" ]'
 check "…there is no fix sheet or repair handoff" eval '[ ! -e "$POST_LAND_TASKS/livefix-app-5.md" ] && [ ! -e "$W/store/repairs" ]'

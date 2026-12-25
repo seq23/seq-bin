@@ -140,7 +140,7 @@ case "$a" in
       | if [ -f "$FAKE_DIR/no-url" ]; then cat; else jq -c '.url //= "https://github.com/o/r/pull/7"'; fi \
       | if [ -f "$FAKE_DIR/no-class" ]; then cat; else jq -c '.body = ((.body // "") + "\n\nReview class: none — a fixture change in no risk class")'; fi \
       | if [ -f "$FAKE_DIR/no-forms" ]; then cat; else jq -c '.body = ((.body // "") + "\nForms: none — a fixture change touching no form")'; fi \
-      | if [ -f "$FAKE_DIR/no-outcome" ]; then cat; else jq -c 'if ((.body // "") | test("(^|\n)Outcome:")) then . else .body = ((.body // "") + "\n" + ((.files // []) | if length > 0 and all(.[]; .path | test("(^|/)(tests?|__tests__|e2e|fixtures)/|\\.(test|spec)\\.")) then "Outcome: none — test-only: a fixture change to tests alone" elif length > 0 and all(.[]; .path | test("(^|/)(tests?|__tests__|e2e|fixtures)/|\\.(test|spec)\\.|(^|/)(README|CHANGELOG)[^/]*$|(^|/)docs/")) then "Outcome: none — docs-only: a fixture change to docs alone" else "Outcome: the fixture answers — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day" end)) end'; fi \
+      | if [ -f "$FAKE_DIR/no-outcome" ]; then cat; else jq -c 'if ((.body // "") | test("(^|\n)Outcome:")) then . else .body = ((.body // "") + "\n" + ((.files // []) | if length > 0 and all(.[]; .path | test("(^|/)(tests?|__tests__|e2e|fixtures)/|\\.(test|spec)\\.")) then "Outcome: none — test-only: a fixture change to tests alone" elif length > 0 and all(.[]; .path | test("(^|/)(tests?|__tests__|e2e|fixtures)/|\\.(test|spec)\\.|(^|/)(README|CHANGELOG)[^/]*$|(^|/)docs/")) then "Outcome: none — docs-only: a fixture change to docs alone" else "Outcome: the fixture answers — check: grep -c ok ~/Work/tasks/logs/x.log — expect: >= 1 — by: same day" end)) end'; fi \
       | if [ -f "$FAKE_DIR/no-notbuilt" ]; then cat; else jq -c '.body = ((.body // "") + "\n\n## Not built\nNothing cut.")'; fi \
       | if [ -f "$FAKE_DIR/no-selfreview" ]; then cat; else jq -c '.body = ((.body // "") + "\n\n## Self-review\n- the fixture answers: `bash tests/x.sh` → 1 passed")'; fi; exit 0 ;;
   "pr view "*headRefOid*) answer head "$HEADSHA" ;;
@@ -1336,7 +1336,7 @@ check "…a merged PR with no Outcome is never refused: rc 0, a check the checke
 rm -f "$FAKE/no-outcome"
 # SAME DAY (4 Dec 2026): an Outcome due the day it lands is checked right after the deploy, from land's exit trap.
 handoff_fixture; fixture approvalprep; rm -f "$W/plc-default-calls"
-echo '{"files":[{"path":"src/page.ts"}],"labels":[],"body":"Outcome: the page answers 200 — check: grep -c ok ~/Work/tasks/x.log — expect: >= 1 — by: same day\n\n## Not built\nNothing cut.'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
+echo '{"files":[{"path":"src/page.ts"}],"labels":[],"body":"Outcome: the page answers 200 — check: grep -c ok ~/Work/tasks/logs/x.log — expect: >= 1 — by: same day\n\n## Not built\nNothing cut.'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep
 check "same day: the line is due today, and land starts post-land-check --same-day for it once the land ended green" eval '[ "$RC" -eq 0 ] && due_list | grep -qF -- "- OUTCOME-CHECK DUE seq23/approvalprep#7 $MERGESHA — task:noelle-levers by:2026-11-24 expect:>=1 — outcome: the page answers 200" && plc_wait "$W/plc-default-calls" "^--same-day seq23/approvalprep#7$" && has "same-day outcome check started"'
 rm -f "$W/plc-default-calls"; run_land approvalprep

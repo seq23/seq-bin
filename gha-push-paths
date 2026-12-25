@@ -1,0 +1,75 @@
+#!/usr/bin/env ruby
+# gha-push-paths <workflow.yml>  (changed files on stdin, one per line)
+# Would a push to main carrying exactly these files start this workflow? Read from the workflow's own
+# `on.push` filters (GitHub "Workflow syntax", filter pattern cheat sheet, read 24 Dec 2026).
+# First output line: the workflow's name. Exit: 0 no, its path filters exclude every file | 1 yes |
+# 2 cannot tell (a caller must treat this as "a run is expected") | 3 it never runs on a push to main.
+require "yaml"
+
+# the pattern characters this reads are *, ** and simple [..] classes; anything else is "cannot tell"
+def glob(pattern)
+  raise "unsupported pattern #{pattern}" if pattern =~ /[?+{}\\]/ || pattern.gsub(/\[[A-Za-z0-9_.-]+\]/, "") =~ /[\[\]]/
+  re = pattern.scan(/\*\*\/|\*\*|\*|\[[^\]]*\]|./m).map do |t|
+    case t
+    when "**/" then "(?:.*/)?"
+    when "**" then ".*"
+    when "*" then "[^/]*"
+    when /\A\[/ then t
+    else Regexp.escape(t)
+    end
+  end
+  Regexp.new("\\A#{re.join}\\z")
+end
+
+# GitHub's ordering rule: the last pattern that matches decides, a leading ! takes the match away
+def selected?(patterns, value)
+  patterns.inject(false) do |hit, p|
+    no = p.start_with?("!")
+    glob(no ? p[1..-1] : p).match?(value) ? !no : hit
+  end
+end
+
+def list(v)
+  Array(v).map(&:to_s)
+end
+
+def load_yaml(text)
+  YAML.safe_load(text, permitted_classes: [Date, Time], aliases: true)
+rescue ArgumentError
+  YAML.safe_load(text, [Date, Time], [], true)
+end
+
+begin
+  require "date"
+  doc = load_yaml(File.read(ARGV.fetch(0)))
+  puts(doc["name"] || ARGV[0])
+  on = doc.key?("on") ? doc["on"] : doc[true] # YAML 1.1 reads a bare `on:` key as the boolean true
+  raise "no triggers" if on.nil?
+  exit 3 unless (on.is_a?(Hash) ? on.key?("push") : list(on).include?("push"))
+  push = (on.is_a?(Hash) && on["push"]) || {}
+  # an empty filter list is not a filter GitHub documents, so it promises nothing either way
+  empty = %w[branches branches-ignore paths paths-ignore].find { |k| push[k] && list(push[k]).empty? }
+  raise "empty #{empty} list" if empty
+  if push["branches"]
+    exit 3 unless selected?(list(push["branches"]), "main")
+  elsif push["branches-ignore"]
+    exit 3 if list(push["branches-ignore"]).any? { |p| glob(p).match?("main") }
+  elsif push["tags"] || push["tags-ignore"]
+    exit 3
+  end
+  only = push["paths"] && list(push["paths"])
+  skip = push["paths-ignore"] && list(push["paths-ignore"])
+  exit 1 unless only || skip
+  raise "both paths and paths-ignore" if only && skip
+  raise "negation in paths-ignore" if skip && skip.any? { |p| p.start_with?("!") }
+  files = $stdin.read.split("\n").reject(&:empty?)
+  # past 300 files GitHub's own filter reads only part of the diff, so nothing here can be promised
+  raise "no files, or more than GitHub's filter reads" if files.empty? || files.size > 300
+  runs = only ? files.any? { |f| selected?(only, f) } : files.any? { |f| skip.none? { |p| glob(p).match?(f) } }
+  exit(runs ? 1 : 0)
+rescue SystemExit
+  raise
+rescue StandardError => e
+  warn "gha-push-paths: #{e.message}"
+  exit 2
+end

@@ -23,6 +23,9 @@ export const ALIASES = [{
   old: 'spryexecutiveos.com', now: 'billionairehighperformancecoach.com',
   why: 'one site, one deployment; the old address is being retired into the new one and still holds 50 canonical pages reached from the header menu (24 Dec 2026)',
 }];
+// Owner's decision of 25 Dec 2026 ("TAKE THIS OFF"): the three library publications link to our sites with normal
+// links. Only links FROM these addresses are excused; every other site of ours still carries nofollow.
+export const FOLLOWED_FROM = new Set(['founderoperatorlibrary.com', 'memphisvendorlibrary.com', 'professionalresourcelibrary.com']);
 const SKIP_EXT = /\.(png|jpe?g|gif|webp|avif|svg|ico|css|js|mjs|json|xml|txt|pdf|zip|gz|mp4|mp3|woff2?|ttf|webmanifest|csv|ics|xlsx?|docx?)$/i;
 
 export const registered = (host) => bareHost(String(host)).replace(/\.$/, '').split('.').slice(-2).join('.');
@@ -86,7 +89,7 @@ export function ownLinks(html, pageUrl, own, aliases = ALIASES) {
     const there = registered(u.hostname);
     if (!own.has(there) || there === here || aliased(here, there, aliases)) continue;
     const rel = el.attribs.rel || '';
-    cross.push({ page: pageUrl, target: u.href, rel, followed: !tokens(rel).includes('nofollow') });
+    cross.push({ page: pageUrl, target: u.href, rel, followed: !FOLLOWED_FROM.has(here) && !tokens(rel).includes('nofollow') });
   }
   return { cross, all };
 }

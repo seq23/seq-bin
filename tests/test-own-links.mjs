@@ -119,3 +119,13 @@ test('live: a parked repo is named and not read; an unread registry is never a p
   assert.equal(lost.code, 2);
   assert.match(lost.out, /NAMED STOP \[OWN_LIST_UNREAD\]/);
 });
+
+test('the three publications may link to our sites normally; a link back to them, or from any other site, may not', () => {
+  const own = new Set([...OWN, 'founderoperatorlibrary.com', 'memphisvendorlibrary.com', 'professionalresourcelibrary.com']);
+  const followed = (from, to) => ownLinks(`<a href="https://${to}/">x</a>`, `https://${from}/`, own).cross.map((c) => c.followed);
+  for (const p of ['founderoperatorlibrary.com', 'memphisvendorlibrary.com', 'professionalresourcelibrary.com']) {
+    assert.deepEqual(followed(p, 'one.com'), [false]);
+    assert.deepEqual(followed('one.com', p), [true]);
+  }
+  assert.deepEqual(followed('one.com', 'two.com'), [true]);
+});

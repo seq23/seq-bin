@@ -126,6 +126,13 @@ reset; due_list "$F1"
 check "no verdict comment is exit 1" [ "$(run)" = 1 ]
 check "no verdict leaves the line DUE" grep -q '^- FORM-PROOF DUE o/site#1 ' "$W/post-land-checks.md"
 
+# The site that takes the check mark: its form proof is told to mark the submission with this run's id; no other is.
+SC="- FORM-PROOF DUE seq23/westpeek-live#7 0123456789abcdef — forms: request"
+reset; due_list "$SC"; export VERDICT_7="Form proof (production): PASS — request TEST stored"; run >/dev/null
+check "westpeek.live's form proof marks its own submission with a run id the site accepts" eval 'grep -qE "siteCheck=plc-7-0123456-[0-9]{14}$" "$W/store/ai-prompt" && grep -q "checks hidden" "$W/store/ai-prompt" && grep -q "Never put it in the URL" "$W/store/ai-prompt"'
+reset; due_list "$F1"; export VERDICT_1="Form proof (production): PASS — x"; run >/dev/null
+check "…another site's form proof is asked for no mark" eval 'grep -q "clearly marked TEST" "$W/store/ai-prompt" && ! grep -q "siteCheck" "$W/store/ai-prompt"'
+unset VERDICT_7
 reset; due_list "$F1"; export VERDICT_1="Form proof (production): PASS — x" COMMENT_USER=someone-else
 check "another account's comment never counts" [ "$(run)" = 1 ]
 reset; due_list "$F1"; export VERDICT_1="Form proof (production): PASS — x" COMMENT_AT="2020-01-01T00:00:00Z"

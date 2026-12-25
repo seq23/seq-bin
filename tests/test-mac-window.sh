@@ -291,5 +291,64 @@ touch "$T/release-busy-b" "$T/release-plc" "$T/release-step"; wait $b $plc
 mkdir -p "$rec"; echo '{"pid": 999999, "start": "gone", "slots": 0}' > "$rec/com.seq.post-land-check"; : > "$T/lctl.log"
 MAC_WINDOW_NOW=23:40 "$MW" catch-up >/dev/null; grep -q 'kickstart.*com.seq.post-land-check' "$T/lctl.log" && ok || no "a cut-off no-slot night was not started again"
 
+# 9. RUN RECORD: a run launchd started (stdout is the plist's StandardOutPath) is sent to the sender once;
+# the job's own result never changes. The sender here is a stand-in that writes down what it was asked.
+cat > "$T/sender.js" <<'EOF'
+require("fs").appendFileSync(process.env.SENT, process.argv.slice(2).join(" ") + "\n");
+if (process.env.FAKE_HANG) setInterval(() => {}, 1000);
+else if (process.env.FAKE_EXIT) { console.log("NAMED STOP [FAKE] from the stand-in"); process.exitCode = Number(process.env.FAKE_EXIT); }
+EOF
+export MAC_RUN_SENDER="$T/sender.js" SENT="$T/sent"
+rplist() {  # label: a job whose log is $T/<label>.log
+  cat > "$T/agents/$1.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>$1</string><key>ProgramArguments</key><array><string>/usr/bin/true</string></array>
+<key>StandardOutPath</key><string>$T/$1.log</string></dict></plist>
+EOF
+}
+sent_lines() { if [ -e "$SENT" ]; then wc -l < "$SENT" | tr -d ' '; else echo 0; fi; }
+rplist com.seq.rec; L="$T/com.seq.rec.log"
+printf 'old line\n' > "$L"; : > "$SENT"
+MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- sh -c 'echo "OWED 2 things"; exit 0' >> "$L"; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$SENT")" = "--label com.seq.rec --exit 0 --log $L --from 9" ] && ok || no "a run was not recorded as it ran (rc $rc): $(cat "$SENT")"
+: > "$SENT"; MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- sh -c 'exit 3' >> "$L"; rc=$?
+[ "$rc" = 3 ] && grep -q -- '--exit 3 ' "$SENT" && ok || no "a failed run was not recorded as failed (rc $rc): $(cat "$SENT")"
+: > "$SENT"; MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- sh -c 'kill -TERM $$' >> "$L"; rc=$?
+[ "$rc" = 143 ] && grep -q -- '--exit 143 ' "$SENT" && ok || no "a job killed by a signal was not recorded as killed (rc $rc): $(cat "$SENT")"
+# a hand run (its output is not the job's log) records nothing; a run inside a recorded run records nothing
+: > "$SENT"; MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- true >/dev/null; [ "$(sent_lines)" = 0 ] && ok || no "a hand run was recorded"
+: > "$SENT"; MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- "$MW" run ANY com.seq.rec -- true >> "$L"
+[ "$(sent_lines)" = 1 ] && ok || no "a wrapper inside a wrapper recorded $(sent_lines) runs"
+# two runs in one day are two records, each from where it began
+: > "$SENT"; printf 'x\n' > "$L"
+for n in 1 2; do MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- echo run >> "$L"; done
+[ "$(sent_lines)" = 2 ] && [ "$(awk '{print $NF}' "$SENT" | tr '\n' ' ')" = "2 6 " ] && ok || no "the second run did not start where it began: $(cat "$SENT")"
+# a sender that fails, hangs or is missing changes nothing about the job and says so, never as NAMED STOP
+: > "$L"; FAKE_EXIT=4 MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- true >> "$L"; rc=$?
+[ "$rc" = 0 ] && grep -q 'RUN_NOT_RECORDED com.seq.rec: the sender exited 4' "$L" && ok || no "a failed send was not said (rc $rc): $(cat "$L")"
+if grep -q 'NAMED STOP' "$L"; then no "the sender's stop reads as the job's own stop"; else ok; fi
+: > "$L"; FAKE_EXIT=4 MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- sh -c 'exit 3' >> "$L"; rc=$?
+[ "$rc" = 3 ] && ok || no "a failed send changed the job's exit to $rc"
+: > "$L"; before=$SECONDS; FAKE_HANG=1 MAC_RUN_SEND_TIMEOUT=1 MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- true >> "$L"; rc=$?
+[ "$rc" = 0 ] && [ $((SECONDS - before)) -lt 20 ] && grep -q 'did not finish in time' "$L" && ok || no "a hung sender held the job (rc $rc, $((SECONDS - before)) s)"
+if pgrep -f "$T/sender.js" >/dev/null; then no "the hung sender was left running"; else ok; fi
+: > "$L"; MAC_RUN_SENDER="$T/no-such-sender.js" MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- true >> "$L"; rc=$?
+[ "$rc" = 0 ] && grep -q 'RUN_NOT_RECORDED' "$L" && ok || no "a missing sender was silent (rc $rc)"
+# a stop sent to the wrapper reaches the job, and the run is recorded with how the job ended
+: > "$L"; : > "$SENT"
+MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- sh -c "trap 'exit 7' TERM; touch '$T/rec-ready'; while :; do sleep 0.1; done" >> "$L" & rp=$!
+until_true test -e "$T/rec-ready" || no "the signal job never started"
+kill -TERM $rp; wait $rp; rc=$?
+[ "$rc" = 7 ] && grep -q -- '--exit 7 ' "$SENT" && ok || no "a stop did not reach the job through the wrapper (rc $rc): $(cat "$SENT")"
+# a run stopped at the window end says when it goes on
+rplist com.seq.rec-heavy; : > "$SENT"
+MAC_WINDOW_NOW=06:30 MAC_WINDOW_STOP_IN=0 MAC_WINDOW_STOP_WHEN="$T/heavy-ready" "$MW" run HEAVY com.seq.rec-heavy -- sh -c "trap 'exit 0' TERM; touch '$T/heavy-ready'; while :; do sleep 0.1; done" >> "$T/com.seq.rec-heavy.log"
+grep -qE -- '--wait-until [0-9]{13} --wait-for the night window' "$SENT" && ok || no "a stopped run did not say when it goes on: $(cat "$SENT")"
+# nothing ran: nothing is recorded (outside its window, or paused)
+: > "$SENT"; MAC_WINDOW_NOW=08:00 "$MW" run LIGHT com.seq.rec -- true >> "$L"; [ "$(sent_lines)" = 0 ] && ok || no "a run outside its window was recorded"
+printf 'com.seq.rec\t2099-01-01\ttest\n' > "$T/rec-paused"
+: > "$SENT"; : > "$L"; PAUSED_JOBS_FILE="$T/rec-paused" MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- true >> "$L"
+grep -q 'SKIPPED \[PAUSED\]' "$L" && [ "$(sent_lines)" = 0 ] && ok || no "a paused run was recorded, or was not paused: $(cat "$L")"
+
 echo "test-mac-window: $pass passed, $fail failed"
-[ "$fail" = 0 ] && [ "$pass" -ge 88 ]
+[ "$fail" = 0 ] && [ "$pass" -ge 105 ]

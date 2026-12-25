@@ -20,19 +20,24 @@ MAILLOG="$STATE_DIR/mail-log.tsv"
 FIXLOG="$STATE_DIR/fix-log.md"
 SENT_FILE="$STATE_DIR/digest-last-sent"
 mkdir -p "$STATE_DIR"
-exec >> "$LOG_DIR/digest.log" 2>&1
+# fd 3 keeps launchd's own stdout: the daily check reads the OWED and OUTPUT lines there.
+exec 3>&1 >> "$LOG_DIR/digest.log" 2>&1
+tell() { printf '%s\n' "$@" >&3; }
 
 WEEK="$(date -u +%G-W%V)"
 if [ "${1:-}" != "--force" ] && [ "$(cat "$SENT_FILE" 2>/dev/null)" = "$WEEK" ]; then
   echo "[digest] $(date -u +%Y-%m-%dT%H:%M:%SZ) already sent for $WEEK — no-op (retry slot)"
+  tell "OWED 0 weekly partner digests" "NOTHING OWED because this week's digest already went" "OUTPUT 0 weekly partner digests sent"
   exit 0
 fi
 
 EXPIRES_EPOCH="$(date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "2027-01-16T06:00:00Z" +%s 2>/dev/null || date -u -d "2027-01-16T06:00:00Z" +%s)"
 if [ "$(date -u +%s)" -ge "$EXPIRES_EPOCH" ]; then
   echo "[digest] window ended 15 Jan 2027 — the watch's finalize sends the final report; nothing to do"
+  tell "OWED 0 weekly partner digests" "NOTHING OWED because the watch window has ended" "OUTPUT 0 weekly partner digests sent"
   exit 0
 fi
+tell "OWED 1 weekly partner digests"
 
 OUT="$STATE_DIR/digest-$(date -u +%Y%m%dT%H%M%SZ).txt"
 python3 - "$MAILLOG" "$FIXLOG" "$OUT" <<'PY'
@@ -86,9 +91,11 @@ PY
 SUBJ="Partner tail digest: $N_INTO into the OS, $N_AROUND went around Porter, $N_FIXED fixed"
 if RES="$(cd "$REPO" && node scripts/vault/vault.mjs run -- node "$HOME_DIR/bin/scooter-watch-report.mjs" "$OUT" "$SUBJ" 2>&1)"; then
   echo "$WEEK" > "$SENT_FILE"
+  tell "OUTPUT 1 weekly partner digests sent"
   echo "[digest] $(date -u +%Y-%m-%dT%H:%M:%SZ) $RES"
 else
   echo "[digest] $(date -u +%Y-%m-%dT%H:%M:%SZ) FAILED: $RES"
+  tell "OUTPUT 0 weekly partner digests sent"
   /usr/bin/osascript -e "display notification \"Weekly digest email failed — see $LOG_DIR/digest.log\" with title \"Partner tail\" subtitle \"needs a look\" sound name \"Basso\"" >/dev/null 2>&1
   exit 1
 fi

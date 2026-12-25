@@ -121,6 +121,13 @@ while IFS='|' read -r name cmd; do
   fi
 done < <(installers)
 
+# The daily check reads these lines from the launchd log (boss-os supervision/owed.mjs).
+echo "OWED $todo installers to move to the Mac's zone"
+[ "$todo" -gt 0 ] || echo "NOTHING OWED because every installer already matches the Mac's zone"
+echo "OUTPUT $done_n installers moved to the Mac's zone"
+if [ -n "$deferred" ] && [ -z "$failed" ]; then
+  echo "WAITING until $(date -u -v+65M +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -d '+65 minutes' +%Y-%m-%dT%H:%MZ) for the next hourly try"
+fi
 [ -n "$deferred" ] || rm -f "$STATE/pending-since"
 # RELOADS DEFERRED BY launchd-reload (21 Nov 2026): a job whose new file was written while it was paused
 # (disabled), running or held for the PBS fill is reloaded here, hourly, once it is enabled, idle and not

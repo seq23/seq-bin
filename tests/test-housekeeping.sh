@@ -49,6 +49,9 @@ cleared(){ row "$1" | grep -q '"cleared":true'; }
 # Run 1: dirty old checkout, clean checkout, agent worktree, held-back folder, failed backup.
 out=$(bash "$S" 2>&1); rc=$?
 [ $rc -eq 0 ] || bad "run 1 exit $rc: $out"
+# The lines the daily check reads: every row it had to post, and how many Boss OS took.
+owed=$(sed -n 's/^OWED \([0-9]*\) Open Loops rows.*/\1/p' <<<"$out")
+[ -n "$owed" ] && [ "$owed" -gt 0 ] && grep -q "^OUTPUT $owed Open Loops rows updated" <<<"$out" || bad "a clean run was not OWED n, OUTPUT n: $out"
 opened UNSAVED_GITHUB_DIRTY || bad "old unsaved edits opened no row"
 row UNSAVED_GITHUB_DIRTY | grep -q 'Unsaved edits in ~/GitHub/dirty (2 files, oldest 2019-12-31\|Unsaved edits in ~/GitHub/dirty (2 files, oldest 2020-01-01' || bad "row title lacks path, count or oldest date: $(row UNSAVED_GITHUB_DIRTY)"
 row UNSAVED_GITHUB_DIRTY | grep -q '"owner":"claude".*"business":"personal".*"next_date":"2026-11-03"' || bad "row owner/business/next_date wrong"
@@ -113,6 +116,7 @@ cleared RCLONE_OWN_CLIENT || bad "every remote on its own client did not clear t
 touch "$T/down"; out=$(bash "$S" 2>&1); rc=$?; rm "$T/down"
 [ $rc -ne 0 ] || bad "failed post exited 0"
 grep -q 'NAMED STOP \[OPEN_LOOPS_POST_FAILED\]' <<<"$out" || bad "failed post gave no named stop"
+grep -q '^OWED [1-9][0-9]* Open Loops rows' <<<"$out" && grep -q '^OUTPUT 0 Open Loops rows updated' <<<"$out" || bad "posts that all failed were not OUTPUT 0: $out"
 out=$(BOSS_OPEN_LOOPS_TOKEN='' bash "$S" 2>&1); rc=$?
 [ $rc -ne 0 ] || bad "missing token exited 0"
 grep -q 'NAMED STOP \[OPEN_LOOPS_TOKEN_MISSING\]' <<<"$out" || bad "missing token gave no named stop"

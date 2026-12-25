@@ -127,6 +127,10 @@ check "a theme the model calls SAME-AS an adopted one is never built" grep -q "s
 fixture "$THEMES"; echo '{broken' > "$L/adopted.json"; rc="$(la)"
 check "an unreadable ledger opens nothing (it could open a PR twice): exit 3, named" \
   eval '[ "$rc" = 3 ] && grep -q "LEDGER_UNREADABLE" "$R" && [ ! -f "$S/gh-calls" ]'
+check "an unreadable ledger is owed unknown, never 0" eval '[ "$(grep "^OWED " "$W/out")" = "OWED unknown adopt-prs" ]'
+fixture "$THEMES"
+python3 -c 'import json,sys;print(json.dumps({"themes":[{"name":"all used","slug":"all-used","groups":["2026-%s#%d"%(d,n) for d in ("11-27","11-28","11-29","11-30","12-01","12-02","12-03","12-04") for n in (1,2,3)]}]}))' > "$L/adopted.json"; rc="$(la)"
+check "every group already used owes 0 and says why" eval '[ "$rc" = 0 ] && [ "$(grep -E "^(OWED|NOTHING OWED)" "$W/out" | tr "\n" "|")" = "OWED 0 adopt-prs|NOTHING OWED because every lesson group is already used by an adopted theme|" ]'
 
 echo "=== refused changes ==="
 for mode in claude nocheck empty down; do

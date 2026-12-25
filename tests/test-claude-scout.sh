@@ -194,6 +194,7 @@ mv "$W/fx/search.keep" "$W/fx/search.json"
 mkpage "$W/first.cards.json" "$W/page5.html" true
 KEEP=1 STATE_OF=ok OUT_OF=ok SAVED="$W/page5.html" NOW=2026-12-21T04:00:00Z scout pub
 check "317: once all are on the page none is listed" eq "$(rc pub):$(ncards "$N"):$(grep -c '^OUTPUT 0 cards: ' "$W/pub.out")" "0:none:1"
+check "a week with no new find owes 0 and says why" eq "$(grep -E '^(OWED|NOTHING OWED)' "$W/pub.out" | tr '\n' '|')" "OWED 0 finds to judge|NOTHING OWED because no source had a new find|"
 # A page that only mentions the repo a release card comes from has not published that release card.
 sed 's#README"#see https://github.com/anthropics/claude-code"#' "$W/saved.html" > "$W/mention.html"
 SAVED="$W/mention.html" scout mention

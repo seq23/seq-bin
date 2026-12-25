@@ -223,6 +223,7 @@ rc=$(FAKE_CSQ=ok NOW="$MON" run carry)
 [ "$rc" = 0 ] || bad "carry: exit $rc ($(tail -3 "$D/run.txt"))"
 grep -q "pr create -R seq23/kmp-test --head chatgpt-seeds/keepmyproof-2026-W48" "$D/gh.txt" || bad "carry: no PR for last week's gaps ($(cat "$D/gh.txt" 2>/dev/null | tail -3))"
 grep -q "^chrome" "$D/calls.txt" && bad "carry: a chat was opened to carry seeds over"
+[ "$(grep -E '^(OWED|NOTHING OWED)' "$D/run.txt" | tr '\n' '|')" = "OWED 0 questions to check|NOTHING OWED because every site due by tonight was checked this week|" ] || bad "carry: a night with nothing due must owe 0 and say why"
 grep -q "| KeepMyProof | 2/5 |.*pull/7" "$D/out/rollup-2026-W48.md" || bad "carry: last week's rollup row does not show the PR"
 FAKE_CSQ=ok NOW="$TUE" run carry >/dev/null
 [ "$(prs carry)" = 1 ] || bad "carry: $(prs carry) PRs after a second night, want 1"

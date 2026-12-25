@@ -8,6 +8,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
+          set +e
           npm ci --prefix site-sweep-lib --no-audit --no-fund
           F=site-sweep-lib/own-links.mjs; cp $F /tmp/b; t(){ node --test tests/test-own-links.mjs >/tmp/l 2>&1; r=$?; echo "$1 rc $r"; grep -E "^(not ok|✖)" /tmp/l | head -3; return 0; }
           t clean

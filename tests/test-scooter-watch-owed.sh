@@ -27,7 +27,9 @@ rows() { # ids -> the OS inbound table holding those partner emails
 # Each run writes its own file: the script's tee can still be writing after it exits (slow CI runners), and a
 # late write from the run before must never land in this run's record (red main 25 Dec 2026, run 51854194103).
 N=0; OUT="$W/out.0"
-run() { N=$((N+1)); OUT="$W/out.$N"; (cd "$W" && env HOME="$H" PATH="$BIN:$PATH" "$ROOT/scooter-watch.sh") > "$OUT" 2>&1; RC=$?; }
+# Opened for append: the script's account lines (fd 3) and its tee share this file, and on Linux a late tee
+# write at its own offset overwrote the account line (run 51855617200); append puts every write at the end.
+run() { N=$((N+1)); OUT="$W/out.$N"; : > "$OUT"; (cd "$W" && env HOME="$H" PATH="$BIN:$PATH" "$ROOT/scooter-watch.sh") >> "$OUT" 2>&1; RC=$?; }
 owes() { [ "$(grep -cE '^(OWED|NOTHING OWED) ' "$OUT")" -eq 1 ] && grep -qx "$1" "$OUT"; }
 out() { grep -qx "$1" "$OUT"; }
 waits() { grep -qE '^WAITING until [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z for '"$1"'$' "$OUT"; }

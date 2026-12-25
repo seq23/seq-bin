@@ -19,6 +19,7 @@ let posts = 0, broken = false, hits = [];
 const routes = {
   "/": () => page("Home", `<h1>Cards for every moment</h1><a href="/card-designs">Card designs</a> <a href="/es">Español</a>`),
   "/shop": () => page("Shop", `<h1>Shop</h1><p>Prices</p>`),
+  "/pays-on-load": () => page("Pays", `<h1>Pays on load</h1><a href="/shop">Shop</a><script>fetch("https://api.stripe.com/v1/checkout/sessions", { method: "POST", body: "x" }).catch(() => {})</script>`),
   "/card-designs": () => page("Designs", `<h1>Pick a design</h1>${grid(true)}`),
   "/card-designs-bad": () => page("Designs", `<h1>Pick a design</h1>${grid(false)}`),
   "/start": (u) => page("Start", `<h1>Starting with design ${u.searchParams.get("design") ?? "none"}</h1>
@@ -158,6 +159,12 @@ test("dead ends: a page with no way forward is flagged (b); a details filter wit
   assert.doesNotMatch(r.out, /\(b\) no way forward \/shop/);
   const filteredOnly = await run([J("f", [{ go: "/filtered" }])], { extra: ["--dead-ends", "--strict"] });
   assert.doesNotMatch(filteredOnly.out, /\(c\).*FAIL|FAIL \(c\)/);
+});
+
+test("dead ends: a crawled page that writes to a payment host is refused and named, as a warning only", async () => {
+  const r = await run([J("p", [{ go: "/pays-on-load" }, { see: "Pays on load" }])], { extra: ["--dead-ends", "--strict"] });
+  assert.match(r.out, /WARN \(p\) payment call refused \/pays-on-load: the page called api\.stripe\.com by itself/);
+  assert.doesNotMatch(r.out, /FAIL \(p\)/);
 });
 
 test("dead ends: a crawl that reaches no page fails instead of passing", async () => {

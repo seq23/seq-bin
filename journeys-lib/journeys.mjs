@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { checkAllowList, watchPage, distinct, open as openFindings, line as walkLine } from "./walk-watch.mjs";
 import { scrollRun, VIEWPORTS, LIMITS } from "./scroll-check.mjs";
+import { guardContext } from "./guard.mjs";
 
 const STOP = (code, msg, rc) => { console.log(`NAMED STOP [${code}] ${msg}`); process.exit(rc); };
 
@@ -96,7 +97,6 @@ for (const name of Object.keys(opt.bases)) if (!(name in spec.sites)) STOP("USAG
 for (const [n, u] of Object.entries(baseOf)) { try { new URL(u); } catch { bad(`site "${n}": "${u}" is not a url`); } }
 const hostOf = (u) => new URL(u).host;
 const allowedHosts = new Set(Object.values(baseOf).map(hostOf));
-const PAYMENT_HOSTS = /(^|\.)(stripe\.com|paypal\.com|squareup\.com|braintreegateway\.com|checkout\.com|gumroad\.com)$/i;
 
 // ---- helpers -----------------------------------------------------------------------------------
 const norm = (s) => String(s).normalize("NFC").replace(/\s+/g, " ").trim().toLocaleLowerCase();
@@ -178,13 +178,7 @@ async function walk(browser, journey) {
   const desktop = journey.viewport === "desktop";
   const context = await browser.newContext({ viewport: desktop ? { width: 1280, height: 800 } : { width: 390, height: 844 }, isMobile: !desktop, hasTouch: !desktop, ignoreHTTPSErrors: false });
   const ctx = { base, leftSite: null, navStatus: 0, visited: [], endUrl: null, step: "load", aborted: new Set() };
-  await context.route("**/*", (route) => {
-    const req = route.request();
-    let u; try { u = new URL(req.url()); } catch { return route.continue(); }
-    if (req.method() !== "GET" && req.method() !== "HEAD" && PAYMENT_HOSTS.test(u.hostname)) { ctx.aborted.add(req.url()); return route.abort(); } // belt and braces: never a payment call
-    if (req.isNavigationRequest() && !allowedHosts.has(u.host) && u.protocol.startsWith("http")) { ctx.leftSite = u.host; ctx.aborted.add(req.url()); return route.abort(); } // stop at Stripe or any other host: no page of it is loaded or pressed
-    return route.continue();
-  });
+  await guardContext(context, { allowedHosts, ctx, onBlocked: (b) => { if (b.kind === "offsite") ctx.leftSite = b.url.host; } }); // stop at Stripe or any other host: no page of it is loaded or pressed
   const page = await context.newPage();
   const watch = watchPage(page, { allowedHosts, ctx, sink: walkSink, allow: allowErrors });
   page.on("response", (r) => { try { if (r.request().isNavigationRequest() && r.request().frame() === page.mainFrame()) ctx.navStatus = r.status(); } catch {} });
@@ -277,10 +271,11 @@ async function crawl(browser, journeyVisits, ends) {
   const pathOf = (u) => new URL(u).pathname.replace(/\/+$/, "") || "/";
   const isBuy = (p) => buyPaths.some((b) => p === b.replace(/\/+$/, "") || p.startsWith(b.replace(/\/+$/, "") + "/"));
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-  await context.route("**/*", (route) => { const r = route.request(); try { if (r.isNavigationRequest() && !allowedHosts.has(new URL(r.url()).host)) return route.abort(); } catch {} return route.continue(); });
+  const paid = []; // payment hosts a crawled page called on its own, refused by the walker's one guard and named below
+  await guardContext(context, { allowedHosts, ctx: { aborted: new Set() }, onBlocked: (b) => { if (b.kind === "payment") paid.push(b.url.host); } });
   const findings = [], unreachable = []; let crawled = 0;
   for (const url of list) {
-    const page = await context.newPage();
+    const page = await context.newPage(), before = paid.length;
     try {
       const resp = await page.goto(url, { waitUntil: "load", timeout: opt.stepSecs * 1000 });
       if (!resp || resp.status() >= 400) { unreachable.push(`${pathOf(url)} (${resp ? resp.status() : "no answer"})`); continue; }
@@ -294,7 +289,10 @@ async function crawl(browser, journeyVisits, ends) {
       if (!toTarget && !f.action && !isBuy(p) && !endPaths.has(p) && !targets.has(p)) findings.push({ kind: "b", page: p, text: "no link or button toward a buy path or a journey's next page" });
       for (const s of f.filters) findings.push({ kind: "c", page: p, text: `the filter "${s}" is a details/summary holding text only, with no checkbox, select or link to choose with` });
     } catch (e) { unreachable.push(`${pathOf(url)} (${/Timeout/.test(e.message) ? "timed out" : "unreachable"})`); }
-    finally { await page.close().catch(() => {}); }
+    finally {
+      await page.close().catch(() => {});
+      if (paid.length > before) findings.push({ kind: "p", page: pathOf(url), text: `the page called ${[...new Set(paid.slice(before))].join(", ")} by itself; the walker refused it` });
+    }
   }
   await context.close();
   return { findings, unreachable, crawled, listed: list.length, over };
@@ -316,7 +314,7 @@ async function scrollPhase(launched, visitedUrls) {
     for (const pg of list) for (const vpName of Object.keys(VIEWPORTS)) {
       let r;
       try {
-        r = await scrollRun({ browser: b, browserName: bname, vpName, url: pg.url, outDir: filmDir, onStep: () => { steps++; }, onPage: (page, ctx) => { ctx.step = `scroll check, ${vpName}, ${bname}`; return watchPage(page, { allowedHosts, ctx, sink: walkSink, allow: allowErrors }); } });
+        r = await scrollRun({ browser: b, browserName: bname, vpName, url: pg.url, allowedHosts, outDir: filmDir, onStep: () => { steps++; }, onPage: (page, ctx) => { ctx.step = `scroll check, ${vpName}, ${bname}`; return watchPage(page, { allowedHosts, ctx, sink: walkSink, allow: allowErrors }); } });
       } catch (e) { r = { findings: [{ level: "fail", kind: "crash", message: `the scroll check itself broke: ${e.message.split("\n")[0]}` }], notes: [] }; }
       runs++;
       for (const f of r.findings) findings.push({ ...f, page: pg.path, vp: vpName, browser: bname });
@@ -352,8 +350,8 @@ try {
   const strictFails = dead ? dead.findings.filter((f) => f.kind === "a" || f.kind === "b") : [];
   if (dead) {
     lines.push(`dead ends: ${dead.crawled} pages crawled${dead.over > 0 ? ` (cap ${opt.cap}, ${dead.over} not crawled)` : ""}, ${dead.findings.length} finding(s)${opt.strict ? " (strict: a and b fail)" : " (warnings; --strict fails a and b)"}`);
-    const label = { a: "(a) card not a link", b: "(b) no way forward", c: "(c) filter with nothing to choose" };
-    for (const f of dead.findings) lines.push(`  ${opt.strict && f.kind !== "c" ? "FAIL" : "WARN"} ${label[f.kind]} ${f.page}: ${f.text}`);
+    const label = { a: "(a) card not a link", b: "(b) no way forward", c: "(c) filter with nothing to choose", p: "(p) payment call refused" };
+    for (const f of dead.findings) lines.push(`  ${opt.strict && (f.kind === "a" || f.kind === "b") ? "FAIL" : "WARN"} ${label[f.kind]} ${f.page}: ${f.text}`);
     for (const u of dead.unreachable) lines.push(`  WARN page did not load: ${u}`);
   }
   // WALK_ERROR: console errors, uncaught errors, failed requests, same-site 4xx/5xx, broken images (journey steps and scroll runs)

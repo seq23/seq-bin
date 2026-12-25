@@ -28,6 +28,8 @@ Install once: `npm ci --prefix ~/bin/journeys-lib && npx --prefix ~/bin/journeys
 ## Safety (it can never spend money or send mail)
 - A `tap` whose text is pay, send, buy, order, purchase, donate, subscribe (and Spanish pagar, enviar, comprar) is refused before the walk (`JOURNEY_UNSAFE`, exit 2); use `stop_before`. At run time a button whose text, aria-label or title says so is refused too.
 - Non-GET requests to payment hosts are aborted; a navigation to a host that is not one of the journey's sites ends the journey there ("left the site ... stopped there"), so a redirect to Stripe is a stop, not a pass for later steps.
+- The walk and the scroll check use one guard (`guard.mjs`). In the scroll check a refused call is a warning that names it ("the walker refused POST host/path during the scroll check"), and an embed from another site still loads, so the page is measured as a visitor sees it.
+- Honest limit: a background write to another site that is not a payment host (an analytics beacon) is not refused, in the walk or the scroll check.
 - Honest limit: a server-side redirect to another host may load one page before the tool sees it.
 
 ## Exit codes and named stops
@@ -59,6 +61,7 @@ Crawls "/" of each site, every page a journey visited, and sitemap.xml (cap 200 
 - (a) a grid of 4+ siblings with big images where half are not inside a link or button (the card-designs miss). Opt out one block with `data-journeys-ignore`.
 - (b) a page with no link toward a buy path or a journey's next page and no enabled button. Pages that are buy paths, journey targets or a journey's last page are exempt. Lenient: any enabled button counts.
 - (c) a details/summary that looks like a filter but has no form control inside. Warning only: this one is a name guess.
+- (p) a crawled page wrote to a payment host by itself. The walker refuses it (the same guard as the walk) and names it. Warning only.
 
 ## In CI
 Reusable workflow `.github/workflows/journeys.yml` (header of that file has the caller). Starter files: `templates/new-site/`.

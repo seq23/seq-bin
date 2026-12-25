@@ -10,6 +10,7 @@
 // position, height and covering checks, and the report says so.
 import fs from "node:fs";
 import path from "node:path";
+import { guardContext } from "./guard.mjs";
 
 export const LIMITS = { clsFail: 0.1, clsWarn: 0.05, jumpPx: 24, heightPx: 8, pageHeightPx: 24, tapPx: 44, tapWarnPx: 33, stepFraction: 0.7, pauseMs: 250, lateMs: 1000, maxSteps: 60 };
 export const VIEWPORTS = {
@@ -131,7 +132,7 @@ async function stableY(page, maxMs = 1500) {
 
 // One run. `browserName` is "chromium" or "webkit"; `browser` is launched by the caller. `watch` is called with each new page
 // so the WALK_ERROR check listens during the scroll too. Returns { findings, notes, cls, steps, video }.
-export async function scrollRun({ browser, browserName, vpName, url, outDir, onPage, onStep }) {
+export async function scrollRun({ browser, browserName, vpName, url, allowedHosts, outDir, onPage, onStep }) {
   const vp = VIEWPORTS[vpName];
   const slug = pageSlug(url), base = `${slug}-${vpName}-${browserName}`;
   fs.mkdirSync(outDir, { recursive: true });
@@ -149,6 +150,12 @@ export async function scrollRun({ browser, browserName, vpName, url, outDir, onP
     page = await context.newPage();
     video = page.video();
     const ctx = { step: "scroll check", aborted: new Set() };
+    // the same guard as the journey walk: scrolling a page never pays and never leaves or posts off the site
+    const named = new Set();
+    await guardContext(context, { allowedHosts: allowedHosts ?? new Set([new URL(url).host]), ctx, measuring: true, onBlocked: (b) => {
+      const what = `${b.method} ${b.url.host}${b.url.pathname}`; // no query string: it can carry a token
+      if (!named.has(what)) { named.add(what); warn("blocked", `the walker refused ${what} during the scroll check (${b.kind === "payment" ? "a walk never calls a payment host to write" : "a walk never opens or posts to another site"})`); }
+    } });
     const w = onPage ? onPage(page, ctx) : null;
     const resp = await page.goto(url, { waitUntil: "load", timeout: 20000 }).catch((e) => { fail("load", `couldn't open ${url}: ${e.message.split("\n")[0]}`); return null; });
     if (!resp) return { findings, notes, cls: null, steps: 0 };

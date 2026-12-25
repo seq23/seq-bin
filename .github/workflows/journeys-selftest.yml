@@ -30,5 +30,7 @@ jobs:
           npx --prefix journeys-lib playwright install --with-deps chromium webkit
       - name: Self-test (scroll and walk-error fixtures)
         run: node --test --test-concurrency=1 journeys-lib/test/selftest.test.mjs
+      - name: Self-test (the scroll check keeps the walk's guard)
+        run: node --test --test-concurrency=1 journeys-lib/test/guard.test.mjs
       - name: Self-test (the existing journey walker, scroll off)
         run: node --test tests/test-journeys.mjs

@@ -38,6 +38,13 @@ case "$1 $2" in
       ratelimit) echo "HTTP 403: API rate limit exceeded for user ID 1." >&2; exit 1 ;;
     esac
     cat "$F/list" 2>/dev/null || echo '[]' ;;
+  "search issues")
+    case "$(cat "$F/issues-mode" 2>/dev/null)" in
+      down) echo "error connecting to api.github.com: dial tcp: i/o timeout" >&2; exit 1 ;;
+      empty) exit 0 ;;
+      notalist) echo '{"message":"Bad credentials"}'; exit 0 ;;
+    esac
+    cat "$F/issues" 2>/dev/null || echo '[]' ;;
   "pr view")
     if [[ "$3" == https://* && "$*" == *isDraft* ]]; then   # whats-broken night, a grid line: state, draft, author, labels
       k="$(sed -E 's#https://github.com/##; s#/pull/#-#; s#/#_#' <<<"$3")"
@@ -152,13 +159,13 @@ echo "=== the 06:25 list from that night ==="
 echo OPEN > "$F/state-seq23_dailystory-184"; echo MERGED > "$F/state-seq23_boss-os-700"; echo OPEN > "$F/state-seq23_boss-os-701"; echo MERGED > "$F/state-seq23_dailystory-185"
 jq 'map(select(.url | test("boss-os/pull/700$|dailystory/pull/185$") | not))' "$F/list" > "$F/l" && mv "$F/l" "$F/list"   # an open-PR search never returns a merged one
 : > "$F/gh-log"; list
-check "exit 0 and a census line" eval '[ "$LRC" -eq 0 ] && lhas "OUTPUT whats-broken list: 6 repos read, 4 red mains, 5 stuck PRs, 1 waiting for the hand read, 0 couldn'"'"'t check"'
+check "exit 0 and a census line" eval '[ "$LRC" -eq 0 ] && lhas "OUTPUT whats-broken list: 6 repos read, 4 red mains, 5 stuck PRs, 1 waiting for the hand read, 0 couldn'"'"'t check, live forms broken: 0"'
 check "the four red mains, with their workflows" eval 'lhas "**aplayer-mode broken on main**: \`CI\`" && lhas "**approvalprep broken on main**" && lhas "**authority-backlink-network broken on main**" && lhas "**creator-studios broken on main**: \`CI\`, \`Lint\`"'
 check "a run GitHub had no machine for is said as not tested, never as broken" eval 'lhas "dailystory not broken, not tested**: \`App preview\` did not run: GitHub had no machine" && ! lhas "dailystory broken on main"'
 check "a green main is not listed" eval '! lhas "boss-os broken on main" && ! lhas "dailystory broken on main"'
 check "what the night did with each PR, read back from GitHub" eval 'lhas "seq23/dailystory#184 waiting for the hand read**" && lhas "seq23/boss-os#700 landed** since the night pass" && lhas "seq23/boss-os#701 still open after the workers" && lhas "seq23/dailystory#185 landed** since the night pass"'
-# 4 read-backs, one open-PR search, and view+checks for the two open PRs the night did not record as waiting
-check "…the read-backs and one live look at the open PRs, never a fresh probe of every repo" eval '[ "$(grep -c . "$F/gh-log")" -eq 9 ] && [ "$(grep -c "search prs" "$F/gh-log")" -eq 1 ] && ! grep -q "run list\|view 184 " "$F/gh-log"'
+# 4 read-backs, one open-PR search, one live-form issue search, and view+checks for the two open PRs the night did not record as waiting
+check "…the read-backs and one live look at the open PRs, never a fresh probe of every repo" eval '[ "$(grep -c . "$F/gh-log")" -eq 10 ] && [ "$(grep -c "search prs" "$F/gh-log")" -eq 1 ] && ! grep -q "run list\|view 184 " "$F/gh-log"'
 check "the block is in HANDOFF Today under Jobs, the rest kept; one banner" eval 'grep -A2 "JOBS:END" "$WHATS_BROKEN_HANDOFF" | grep -c "WHATS-BROKEN:START" >/dev/null && grep -q "notes kept" "$WHATS_BROKEN_HANDOFF" && [ "$(grep -c . "$F/banners")" -eq 1 ] && grep -q "4 red mains, 1 waiting for the hand read" "$F/banners"'
 list
 check "a second list replaces the block, never stacks it" eval '[ "$(grep -c "WHATS-BROKEN:START" "$WHATS_BROKEN_HANDOFF")" -eq 1 ]'
@@ -418,6 +425,32 @@ check "a live read cut off part-way is couldn't check, never its half list" eval
 
 reset; pr seq23/dailystory 201 seq23 5 pass; list
 check "no night at all: still NOT READ, exit 3, and the waiting PR is still named" eval '[ "$LRC" -eq 3 ] && lhas "NOT READ" && lhas "dailystory#201 waiting for the hand read**" && grep -q "dailystory#201 waiting" "$WHATS_BROKEN_HANDOFF"'
+
+echo "=== live forms seen broken after a release are named every morning until proven working (25 Dec 2026) ==="
+formissues() { # repo title date ...
+  local out='[]'
+  while [ "$#" -ge 3 ]; do
+    out="$(jq -c --arg r "$1" --arg t "$2" --arg d "$3" '. + [{repository: {name: $r}, number: 7, title: $t, url: "https://github.com/seq23/\($r)/issues/7", createdAt: "\($d)T12:31:00Z"}]' <<<"$out")"; shift 3
+  done
+  printf '%s\n' "$out" > "$F/issues"
+}
+greenfleet() { reset; printf 'GREEN\tboss-os\tci\tsig\t\n' > "$F/probe"; night; }
+greenfleet; list
+check "nothing broken anywhere: says none and all green" eval '[ "$LRC" -eq 0 ] && lhas "none: " && grep -q "all green:" "$F/banners" && ! lhas "Live form"'
+greenfleet; : > "$F/banners"
+formissues wkys "Live form broken: /client email sign-in" 2026-12-20 quiet-site "Live form not proven: /contact" 2026-12-21
+list
+check "a broken form is named with site, form, date and link" eval '[ "$LRC" -eq 0 ] && lhas "**Live form broken on wkys**: /client email sign-in — open since 2026-12-20 (https://github.com/seq23/wkys/issues/7)"'
+check "a form that was only not proven is not called broken" eval '! lhas "quiet-site" && lhas "live forms broken: 1"'
+check "…and every main green is no longer none or all green" eval '! lhas "none:" && ! grep -q "all green:" "$F/banners" && grep -q "1 live form broken" "$F/banners" && grep -q "Live form broken on wkys: /client email sign-in" "$F/banners"'
+check "…it is in the HANDOFF block too" grep -q "Live form broken on wkys" "$WHATS_BROKEN_HANDOFF"
+check "…read from the titles of the open alerts this account filed" grep -q "search issues --owner seq23 --state open --match title --author @me" "$F/gh-log"
+for m in down empty notalist; do
+  greenfleet; : > "$F/banners"; echo "$m" > "$F/issues-mode"; list
+  check "live forms $m: couldn't check, exit 2, never none or all green" eval '[ "$LRC" -eq 2 ] && lhas "Live forms: couldn'"'"'t check" && lhas "live forms broken: NOT READ" && ! lhas "none:" && ! grep -q "all green:" "$F/banners" && grep -q "live forms not read" "$F/banners"'
+done
+reset; formissues wkys "Live form broken: /client email sign-in" 2026-12-20; list
+check "no night at all: the broken form is still named" eval '[ "$LRC" -eq 3 ] && lhas "Live form broken on wkys" && grep -q "1 live form broken" "$F/banners" && grep -q "Live form broken on wkys" "$WHATS_BROKEN_HANDOFF"'
 
 echo
 echo "whats-broken: $pass passed, $failn failed"

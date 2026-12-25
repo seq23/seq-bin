@@ -211,6 +211,99 @@ verdict_comment() { # $1 owner/repo#pr  $2 marker  $3 ISO start time (optional) 
     | grep -E '^(PASS|FAIL)	' | tail -1 | grep . || return 1
 }
 
+# Live form alerts (25 Dec 2026: a really broken form sat unread for five days among dozens of "failed" issues that
+# only meant "could not prove it"). The checker carries its own outcome code: PASS, BROKEN (seen failing) or
+# NOT PROVEN (could not tell). One open issue per form, found again by the marker in its body; whats-broken lists the
+# broken ones by title.
+open_form_alerts() { # $1 owner/repo -> JSON [{number,title,id}]; rc 1 = GitHub did not answer (never an empty list)
+  local out
+  # --author @me: the repos are public, so a stranger's issue with the same marker must never absorb a real alert.
+  out="$(gh issue list --repo "$1" --author @me --state open --limit 500 --json number,title,body 2>/dev/null </dev/null)" && [ -n "$out" ] || return 1
+  jq -c 'if type != "array" then error("not a list") else
+    [.[] | select(.title | test("^(Live form broken: |Live form not proven: |Live form check failed after #|Live form not proven after #)"))
+     | {number, title, id: (((.body // "") | capture("<!-- live-form: (?<id>.*?) -->").id) // "")}] end' <<<"$out" 2>/dev/null
+}
+
+# stdout: "<overall><TAB><url>", then "<form><TAB><code><TAB><note>" per form; rc 1 = no verdict. FAIL reads as BROKEN.
+form_verdict() { # $1 owner/repo#pr  $2 ISO start time
+  local repo="${1%#*}" pr="${1##*#}" me
+  me="$(gh api user --jq .login 2>/dev/null)" || return 1
+  gh api --paginate "repos/$repo/issues/$pr/comments" 2>/dev/null \
+    | jq -rs --arg me "$me" --arg since "$2" --arg pr "$pr" '
+      def code: ascii_upcase | gsub("-"; " ") | if . == "FAIL" then "BROKEN" else . end;
+      def rank: {"PASS": 1, "NOT PROVEN": 2, "BROKEN": 3}[.];
+      def clean: gsub("\r"; "") | gsub("^[#*> -]+"; "") | gsub("\\*\\*|`"; "");
+      def verdictline: "^Form proof \\(production\\)[ :]*(?<c>PASS|FAIL|BROKEN|NOT[ -]PROVEN)\\b[ :—–-]*(?<n>.*)$";
+      add // [] | map(select(.user.login == $me and ($since == "" or .created_at >= $since)))
+      | map({url: .html_url, l: ((.body // "") | split("\n") | map(clean))})
+      | map(select((.l[0] // "") | test(verdictline; "i")))
+      | last // empty
+      | . as $v | ($v.l[0] | capture(verdictline; "i")) as $h
+      | ([$v.l[] | capture("^Form (?!proof \\()(?<id>[^:]{1,90}?) *: *(?<c>PASS|FAIL|BROKEN|NOT[ -]PROVEN)\\b[ :—–-]*(?<n>.*)$"; "i")
+           | {id: (.id | gsub("^(GET|POST|PUT|PATCH) +"; "") | gsub("[<>*\"]|--"; "") | sub("(?<x>[^ ])[/ ]+$"; .x)), c: (.c | code), n}]
+         | group_by(.id) | map(max_by(.c | rank))) as $forms
+      | ($h.c | code) as $first
+      | ([$first] + [$forms[].c] | max_by(rank)) as $worst
+      # A first line worse than every form line (or no form lines at all) is never dropped.
+      | (if $first != "PASS" and ([$forms[] | select((.c | rank) >= ($first | rank))] | length) == 0
+         then $forms + [{id: ("unnamed form, PR #" + $pr), c: $first, n: $h.n}] else $forms end) as $all
+      | ($worst + "\t" + $v.url), ($all[] | .id + "\t" + .c + "\t" + (.n | gsub("\t"; " ") | .[0:300]))' \
+    | grep . || return 1
+}
+
+close_form_alerts() { # $1 key  $2 proof url  $3 form  $4 open alerts JSON (read just now: nothing unread is closed)
+  local n repo="${1%#*}"
+  for n in $(jq -r --arg id "$3" '.[] | select(.id == $id) | .number' <<<"$4"); do
+    if gh issue close "$n" --repo "$repo" --reason completed --comment "A later check of this form passed, after PR #${1##*#}: $2" </dev/null >/dev/null 2>&1
+    then say "  closed $repo#$n: $3 passed"
+    else say "  ($repo#$n could not be closed; it stays open)"; fi
+  done
+}
+
+raise_form_alert() { # $1 key  $2 url  $3 form  $4 BROKEN|NOT PROVEN  $5 note  $6 open alerts JSON ("" = not read)
+  local repo="${1%#*}" pr="${1##*#}" title found n old what made
+  ALERT_N=""   # the issue that now carries this form's alert, for the same-day Notices line
+  case "$4" in BROKEN) title="Live form broken: $3" ;; *) title="Live form not proven: $3" ;; esac
+  found="$(jq -r --arg id "$3" '[.[] | select(.id == $id)] | sort_by([(.title | startswith("Live form broken: ") | not), .number])
+    | first // empty | "\(.number)\t\(.title)"' <<<"${6:-[]}")"
+  n="${found%%$'\t'*}"; old="${found#*$'\t'}"
+  if [ -n "$n" ]; then
+    # One alert per form. A could-not-prove never changes an open alert: a broken one stays broken.
+    [ "$4" = BROKEN ] || { say "  $3: already open as $repo#$n"; return 0; }
+    case "$old" in
+      "Live form broken: "*) ;;
+      *) gh issue edit "$n" --repo "$repo" --title "$title" </dev/null >/dev/null 2>&1 || return 1 ;;
+    esac
+    gh issue comment "$n" --repo "$repo" --body "Broken after PR #$pr: $5
+
+Proof: $2" </dev/null >/dev/null 2>&1 || return 1
+    ALERT_N="$n"; say "  $3: added to $repo#$n"; return 0
+  fi
+  case "$4" in
+    BROKEN) what="What broke: $5
+
+A real person filling this form may hit it now. Fix it today (her rule, 23 Nov 2026: forms are never left broken by a fix)." ;;
+    *) what="Not a known break. The check could not prove this form after PR #$pr: $5" ;;
+  esac
+  made="$(gh issue create --repo "$repo" --title "$title" --body "$what
+
+Proof: $2
+
+This closes by itself when a later land's check of this form passes.
+
+<!-- live-form: $3 -->" </dev/null 2>/dev/null)" || return 1
+  ALERT_N="${made##*/}"; [[ "$ALERT_N" =~ ^[0-9]+$ ]] || ALERT_N=""
+  say "  $3: filed '$title' on $repo"
+}
+
+form_alert_note() { # $1 key: the form names already alerting, so the checker reuses them
+  local alerts ids
+  alerts="$(open_form_alerts "${1%#*}")" || return 0
+  ids="$(jq -r '[.[].id | select(. != "")] | unique | join(" ; ")' <<<"$alerts")"
+  [ -n "$ids" ] || return 0
+  printf 'Forms with an open alert on this repo: %s\nUse exactly that name for the same form. If time allows after the forms this PR touches, test those too: a PASS closes the alert.\n' "$ids"
+}
+
 ENG_PROMPT_HEAD='You are a FRESH, independent reviewer (~/.claude/agents/reviewer.md). You did not build any of these PRs.
 They landed today with no reviewer reading them (her bypass, or a Fast PR on green CI). This is the ONE batched same-day
 engineering check her Fast PRs ruling promises (23 Nov 2026). Load the ship-ready skill, engineering.md: automatic fails 1-6.
@@ -280,10 +373,15 @@ form this PR touches works on PRODUCTION now.
    the stored row or the delivered email where you can read it), then mark that row test if the system has a way to.
 $(site_check_note "$1" "$2")
 3. Post ONE comment on the PR (gh pr comment ${1##*#} --repo ${1%#*} --body-file <file>) whose FIRST line is exactly
-     Form proof (production): PASS — <each form, the TEST submission, the proof it was received>
-   or
-     Form proof (production): FAIL — <what broke, one line>
-   followed by the evidence (status codes, request or row ids, never a secret or a person's details).
+     Form proof (production): PASS|BROKEN|NOT PROVEN — <one line>
+   then one line for EVERY form you looked at, exactly
+     Form <name>: PASS|BROKEN|NOT PROVEN — <the TEST submission and proof it arrived, what broke, or why it could not be proven>
+   <name> is the path the form posts to (e.g. /api/contact), or the page path when it posts elsewhere.
+   BROKEN only when you saw it fail: a real person filling this form would not get through, or what they send is lost.
+   NOT PROVEN when you could not tell (no safe test route, a store or mailbox you cannot read, a timeout, a daily cap).
+   That is not a break: never call it BROKEN. The first line is the worst of the form lines.
+   Then the evidence (status codes, request or row ids, never a secret or a person's details).
+$(form_alert_note "$1")
 Never change code, push, merge or deploy. Every repo is public: no owner emails or secrets in the comment.
 EOF
 }
@@ -372,7 +470,7 @@ if [ -z "$NOW_KEY$SAME_KEY" ] && [ -z "$DRY" ]; then
   fi
 fi
 
-fails=0; unproved=0; ran=0
+fails=0; unproved=0; ran=0; unfiled=0
 # 0. RETIRED 18 Dec 2026 (her words: "i dont want these things lingering on open loops at all"): the nightly run no
 # longer gives each DUE outcome check a "Landed, not yet proven" Open Loops row. The dated check lives on the task
 # sheet and in this list (open-loops-scope). open-loops-proof.mjs --sync is kept, unused (retire-never-kill); the
@@ -391,17 +489,39 @@ while IFS=$'\t' read -r kind key sha rest; do
   say "form proof: $key ($rest)"
   run_ai "$key" "$(form_prompt "$key" "$sha" "$rest")"
   [ -n "$DRY" ] && continue
-  if v="$(verdict_comment "$key" "Form proof (production)" "$start")"; then
-    verdict="${v%%	*}"; url="${v#*	}"
-    if [ "$verdict" = PASS ]; then mark FORM-PROOF "$key" DONE "$url"; say "  PASS $url"
-    else
-      mark FORM-PROOF "$key" FAIL "$url"; fails=$((fails + 1)); say "  FAIL $url"
-      notify "A live form FAILED its test after ${key}: $url"
-      gh issue create --repo "${key%#*}" --title "Live form check failed after #${key##*#}" \
-        --body "The production form check that runs after every form change failed: $url
-
-A real person filling this form may hit it now. Fix it today (her rule, 23 Nov 2026: forms are never left broken by a fix)." </dev/null >/dev/null 2>&1 \
-        || say "  (the GitHub issue could not be filed; the banner and the FAIL line stand)"
+  if v="$(form_verdict "$key" "$start")"; then
+    first="${v%%$'\n'*}"; verdict="${first%%$'\t'*}"; url="${first#*$'\t'}"
+    alerts="$(open_form_alerts "${key%#*}")" || { alerts=""; say "  open alerts on ${key%#*} NOT READ: nothing is closed, and a new alert may repeat an open one"; }
+    lost=0; broke=""
+    while IFS=$'\t' read -r form code note; do
+      [ -n "$form" ] || continue
+      # The repos are public and Notices refuses a line naming an address: none is carried on.
+      note="$(sed -E 's/[[:alnum:]._%+-]+@[[:alnum:]_-]+(\.[[:alnum:]_-]+)+/(address)/g' <<<"$note")"
+      if [ "$code" = PASS ]; then [ -z "$alerts" ] || close_form_alerts "$key" "$url" "$form" "$alerts"
+      else
+        raise_form_alert "$key" "$url" "$form" "$code" "$note" "$alerts" || { lost=1; say "  (the GitHub issue for $form could not be filed)"; }
+        if [ "$code" = BROKEN ]; then
+          broke="${broke:+$broke; }$form: $note"
+          # Told the same day, on her Notices line. Keyed on the alert issue's number (issues and PRs share one
+          # numbering), so it never takes the place of this PR's own outcome line.
+          [ -z "$ALERT_N" ] || notice "outcome:${key%#*}#$ALERT_N:not-working" \
+            "${key%#*} #$ALERT_N live form broken: NOT WORKING — $form, seen after PR #${key##*#}; look: https://github.com/${key%#*}/issues/$ALERT_N" || true
+        fi
+      fi
+    done < <(tail -n +2 <<<"$v")
+    if [ "$verdict" = BROKEN ]; then
+      fails=$((fails + 1)); say "  BROKEN $url"
+      notify "A live form is BROKEN after ${key}: $url"
+      fix_sheet "$key" "$url" live "Broken live form. $broke"   # night-repair works it the same day
+    elif [ "$verdict" = "NOT PROVEN" ]; then
+      say "  NOT PROVEN $url"; notify "A form could not be proven after $key (not a known break): $url"
+    fi
+    if [ "$lost" -eq 1 ]; then
+      # An alert nobody can see is no alert: the line stays DUE and the next run files it.
+      unfiled=$((unfiled + 1)); notify "A form alert for $key could not be filed; the line stays DUE"
+    elif [ "$verdict" = PASS ]; then mark FORM-PROOF "$key" DONE "$url"; say "  PASS $url"
+    elif [ "$verdict" = BROKEN ]; then mark FORM-PROOF "$key" FAIL "$url"
+    else mark FORM-PROOF "$key" COULDNT "$url"
     fi
   else
     unproved=$((unproved + 1)); say "  NO VERDICT: no 'Form proof (production):' comment on $key after the run; the line stays DUE"
@@ -969,6 +1089,10 @@ fi
 if [ "$unproved" -gt 0 ]; then
   notify "Post-land check: $unproved line(s) got no verdict and stay DUE"
   STOP_LINE="NAMED STOP [NO_VERDICT] $unproved landed change(s) could not be judged, so none of them is called working or broken"
+  exit 1
+fi
+if [ "$unfiled" -gt 0 ]; then
+  STOP_LINE="NAMED STOP [ALERT_NOT_FILED] $unfiled form result(s) have no GitHub issue because GitHub did not take it; their lines stay DUE"
   exit 1
 fi
 exit "$SYNC_BAD"

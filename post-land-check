@@ -147,7 +147,7 @@ notify() {
 }
 
 [ -n "$PAUSED_UNTIL" ] && say "post-land-check: PAUSED by the owner until $PAUSED_UNTIL ($SKIP_FILE): no form proof or engineering check runs on her Claude usage (those lines stay DUE); outcome checks still run and post their verdicts"
-[ -f "$DUE_FILE" ] && [ -r "$DUE_FILE" ] || { provenance_census; say "NAMED STOP [DUE_FILE_UNREADABLE] $DUE_FILE is missing or cannot be read: no DUE line could be checked"; notify "Post-land check could not read its list, $DUE_FILE"; exit 2; }
+[ -f "$DUE_FILE" ] && [ -r "$DUE_FILE" ] || { provenance_census; echo "OWED unknown due checks judged"; say "NAMED STOP [DUE_FILE_UNREADABLE] $DUE_FILE is missing or cannot be read: no DUE line could be checked"; notify "Post-land check could not read its list, $DUE_FILE"; exit 2; }
 
 # An engineering FAIL's fix sheet. One per PR: an existing open or done sheet is never overwritten. Line 1
 # never names <owner/repo>#<n>: land-after reads that as the sheet's own PR and would refuse the FIX PR's land.
@@ -459,7 +459,15 @@ lessons_on_exit() {
   notice "outcome:seq23/seq-bin#${LESSONS_PR:-237}:not-checked:$day" "seq-bin #${LESSONS_PR:-237} nightly lessons pass for $day: NOT CHECKED — it did not finish (exit $rc), so that day's failures and her corrections have no drafted check lines yet; the 05:00 lessons-adopt run tries the day again; look: ~/Work/tasks/lessons/$day.md" || true
 }
 ENG_EVIDENCE=""
-trap 'CHECK_RC=$?; [ -z "$ENG_EVIDENCE" ] || rm -rf -- "$ENG_EVIDENCE"; provenance_census; for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; lessons_on_exit; start_night_repair "$CHECK_RC"; [ -z "${STOP_LINE:-}" ] || say "$STOP_LINE"' EXIT   # said last again: the morning list reads the end of this log for the reason
+# What this run owed and did, on stdout (its launchd log), for the daily work check. A run that ended before the
+# last tally does not know what it owed.
+owed_report() {
+  if [ -z "${TALLIED:-}" ]; then echo "OWED unknown due checks judged"; return 0; fi
+  if [ "$ran" -eq 0 ]; then echo "NOTHING OWED because no post-land check was due"; return 0; fi
+  local did=$((ran - unproved)); [ "$did" -ge 0 ] || did=0
+  echo "OWED $ran due checks judged"; echo "OUTPUT $did due checks judged"
+}
+trap 'CHECK_RC=$?; [ -z "$ENG_EVIDENCE" ] || rm -rf -- "$ENG_EVIDENCE"; provenance_census; owed_report; for d in "${HELD[@]:-}"; do [ -n "$d" ] && rmdir "$d" 2>/dev/null; done; lessons_on_exit; start_night_repair "$CHECK_RC"; [ -z "${STOP_LINE:-}" ] || say "$STOP_LINE"' EXIT   # said last again: the morning list reads the end of this log for the reason
 
 # The fixes earlier FAILs still owe, before any new check (and on nights with nothing due).
 if [ -z "$NOW_KEY$SAME_KEY" ] && [ -z "$DRY" ]; then
@@ -470,7 +478,7 @@ if [ -z "$NOW_KEY$SAME_KEY" ] && [ -z "$DRY" ]; then
   fi
 fi
 
-fails=0; unproved=0; ran=0; unfiled=0
+fails=0; unproved=0; ran=0; unfiled=0; TALLIED=""
 # 0. RETIRED 18 Dec 2026 (her words: "i dont want these things lingering on open loops at all"): the nightly run no
 # longer gives each DUE outcome check a "Landed, not yet proven" Open Loops row. The dated check lives on the task
 # sheet and in this list (open-loops-scope). open-loops-proof.mjs --sync is kept, unused (retire-never-kill); the
@@ -479,7 +487,7 @@ SYNC_BAD=0
 LINES="$(due_lines)"
 [ -n "$NOW_KEY" ] && LINES="$(awk -F'\t' -v k="$NOW_KEY" '$1 == "FORM-PROOF" && $2 == k' <<<"$LINES")"
 [ -n "$SAME_KEY$OUTCOMES_ONLY$PAUSED_UNTIL" ] && LINES=""   # outcome checks only (same-day, a backfill, or her pause)
-if [ -z "$LINES" ] && [ -z "$SAME_KEY" ] && { [ -n "$NOW_KEY" ] || ! grep -q '^- OUTCOME-CHECK DUE ' "$DUE_FILE"; }; then say "nothing due${NOW_KEY:+ for $NOW_KEY} in $DUE_FILE"; exit "$SYNC_BAD"; fi
+if [ -z "$LINES" ] && [ -z "$SAME_KEY" ] && { [ -n "$NOW_KEY" ] || ! grep -q '^- OUTCOME-CHECK DUE ' "$DUE_FILE"; }; then say "nothing due${NOW_KEY:+ for $NOW_KEY} in $DUE_FILE"; TALLIED=1; exit "$SYNC_BAD"; fi
 
 # 1. Each form on its own, first: a broken live form is the urgent one.
 while IFS=$'\t' read -r kind key sha rest; do
@@ -1054,7 +1062,7 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
   rm -f "$vf"
 done <<<"$OUTL"
 [ "$owaiting" -eq 0 ] || say "outcome: $owaiting line(s) stay DUE for a later run"
-ran=$((ran + oruns)); fails=$((fails + ofails)); unproved=$((unproved + ounproved))
+ran=$((ran + oruns)); fails=$((fails + ofails)); unproved=$((unproved + ounproved)); TALLIED=1
 
 [ "$ran" -gt 0 ] || { say "nothing due${NOW_KEY:+ for $NOW_KEY}"; exit "$SYNC_BAD"; }
 # Auto-archive excess closed (DONE/FAIL/COULDNT) rows so post-land-checks.md stays lean forever (all DUE rows stay untouched).

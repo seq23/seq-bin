@@ -211,6 +211,15 @@ first_fail_line() { # repo job-link sha n -> the first failing test line from th
   printf '%s' "$line"
 }
 
+owed_prs() { # open unread -> what the pass owed and did, for the daily work check; the census line stays last
+  if [ "$1" -eq 0 ]; then
+    if [ "$2" -eq 0 ]; then echo "NOTHING OWED because no pull request is open"; else echo "OWED unknown open pull requests checked"; fi
+    return 0
+  fi
+  local did=$(($1 - $2)); [ "$did" -ge 0 ] || did=0
+  echo "OWED $1 open pull requests checked"; echo "OUTPUT $did open pull requests checked"
+}
+
 scan() { # day | night <dir> | late <skip-url file>  (DRY set by the caller; night and late run it in a subshell)
   MODE="$1"; NDIR="${2:-}"
   local label=day
@@ -231,6 +240,7 @@ scan() { # day | night <dir> | late <skip-url file>  (DRY set by the caller; nig
     printf '### Stuck PRs (whats-broken day %s CT)\n- **couldn'"'"'t check** — the open PRs could not be listed (%s); nothing is known about any PR until the next try in 30 min.\n' "$STAMP" "$why" \
       | day_block || say "the HANDOFF block could not be written either"
     notified outage || { banner "Stuck PRs" "couldn't check" "whats-broken day could not list the open PRs: $why"; [ -n "$DRY" ] || [ "$MODE" = night ] || echo outage >> "$STATE/notified-$DAY"; }
+    echo "OWED unknown open pull requests checked"
     echo "OUTPUT whats-broken $label: couldn't check (PR list unreadable)"
     exit 3
   fi
@@ -319,6 +329,7 @@ scan() { # day | night <dir> | late <skip-url file>  (DRY set by the caller; nig
 
   # --- night: the records are the output; HANDOFF and the banner are the 06:25 list's -----------------------
   if [ "$MODE" = night ]; then
+    owed_prs "$OPEN" "$UNK"
     echo "OUTPUT whats-broken scan: $OPEN open checked, $STUCK stuck, $WAIT waiting for the hand read, $(grep -c . "$NDIR/inbox.tsv") handed to the night fix pass, $UNK couldn't check (night)"
     [ "$UNK" -eq 0 ] || exit 2
     exit 0
@@ -346,6 +357,7 @@ scan() { # day | night <dir> | late <skip-url file>  (DRY set by the caller; nig
   fi
 
   [ "$hrc" -eq 0 ] || say "NAMED STOP [HANDOFF_NOT_WRITTEN] the Stuck PRs block could not be written to $HANDOFF"
+  owed_prs "$OPEN" "$UNK"
   echo "OUTPUT whats-broken day: $OPEN open checked, $STUCK stuck, $WAIT waiting for the hand read, $UNK couldn't check${DRY:+ (dry run: nothing written)}"
   [ "$hrc" -eq 0 ] || exit 4
   [ "$UNK" -eq 0 ] || exit 2
@@ -365,7 +377,7 @@ day() {
     local wout wrc; wout="$("$MW" check LIGHT 2>&1)"; wrc=$?
     case $wrc in
       0) : ;;
-      1) say "${wout:-OUTSIDE_WINDOW LIGHT} — nothing read, nothing started"; echo "OUTPUT whats-broken day: outside the window, nothing read"; exit 0 ;;
+      1) say "${wout:-OUTSIDE_WINDOW LIGHT} — nothing read, nothing started"; echo "NOTHING OWED because it is outside the day window"; echo "OUTPUT whats-broken day: outside the window, nothing read"; exit 0 ;;
       *) say "NAMED STOP [MAC_WINDOW_UNREAD] mac-window check exited $wrc (${wout:0:200}); nothing read"; exit 3 ;;
     esac
   fi
@@ -387,7 +399,7 @@ night() {
     local wout wrc; wout="$("$MW" check HEAVY 2>&1)"; wrc=$?
     case $wrc in
       0) : ;;
-      1) say "${wout:-OUTSIDE_WINDOW HEAVY} — the night pass starts only 22:00-06:30 CT; nothing read"; echo "OUTPUT whats-broken night: outside the window, nothing read"; exit 0 ;;
+      1) say "${wout:-OUTSIDE_WINDOW HEAVY} — the night pass starts only 22:00-06:30 CT; nothing read"; echo "NOTHING OWED because it is outside the night window"; echo "OUTPUT whats-broken night: outside the window, nothing read"; exit 0 ;;
       *) say "NAMED STOP [MAC_WINDOW_UNREAD] mac-window check exited $wrc; nothing read"; exit 3 ;;
     esac
   fi
@@ -401,6 +413,7 @@ night() {
   printf '%s\n' "$out" > "$dir/scan.log"
   local census; census="$(grep -m1 '^OUTPUT whats-broken scan' <<<"$out")"
   { echo "scan_rc=$prc"; echo "scan=${census:-none}"; } >> "$dir/night.tmp"
+  grep -E '^(OWED |OUTPUT [0-9]|NOTHING OWED )' <<<"$out" || echo "OWED unknown open pull requests checked"
   if [ "$prc" -eq 3 ] || [ -z "$census" ] || grep -q "couldn't check (PR list unreadable)" <<<"$census"; then
     local why; why="$(grep -m1 'NAMED STOP' <<<"$out" | sed 's/^whats-broken: //' | cut -c1-240)"
     { echo "status=NOT-READ"; echo "why=${why:-the scan exited $prc with no census}"; echo "finished=$(date +%s)"; } >> "$dir/night.tmp"
@@ -580,6 +593,7 @@ not_read() { # why -> the NOT READ block everywhere it is read, exit 3 (the repa
   local fb; fb="$(forms_banner)"
   "$NOTIFY" --banner "What's broken" "${BACKLOG_BANNER:+$BACKLOG_BANNER; }${fb:+$fb; }NOT READ" "$1" >/dev/null 2>&1 || say "the banner could not be shown"
   say "NAMED STOP [NIGHT_NOT_READ] $1"
+  echo "OWED 1 What's broken lists written"; echo "OUTPUT 0 What's broken lists written"
   echo "OUTPUT whats-broken list: NOT READ ($1)"
   exit 3
 }
@@ -708,6 +722,7 @@ list() {
   if mkdir -p "$STATE"; then
     { cut -f2 "$dir/prs.tsv"; cut -d$'\x1f' -f1 <<<"$live"; } | grep -E '^[^ ]+#[0-9]+$' >> "$STATE/notified-$(ct %Y-%m-%d)"
   else say "the notice record $STATE could not be written: the day watch may banner these PRs again today"; fi
+  echo "OWED 1 What's broken lists written"; echo "OUTPUT $([ "$hrc" -eq 0 ] && echo 1 || echo 0) What's broken lists written"
   echo "OUTPUT whats-broken list: $nrepos repos read, $nred red mains, $(grep -c . "$dir/prs.tsv") stuck PRs, $nwait waiting for the hand read, $unk couldn't check, live forms broken: ${FORMS_N:-NOT READ}"
   [ "$hrc" -eq 0 ] || exit 4
   # The reason is said, last: without it the morning email quoted an old night's stop from further up this log (21 Dec 2026).

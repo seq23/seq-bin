@@ -120,6 +120,7 @@ for m in down ratelimit junk; do
   check "list $m: exit 3, NAMED STOP [PR_LIST_FAILED]" eval '[ "$RC" -eq 3 ] && has "NAMED STOP [PR_LIST_FAILED]"'
   check "…HANDOFF says couldn't check, never none stuck" eval 'block | grep -c "couldn.t check" >/dev/null && ! block | grep -c "none stuck" >/dev/null'
   check "…the OUTPUT line says couldn't check" has "OUTPUT whats-broken day: couldn't check"
+  check "…one OWED line: unknown, never 0 or done" eval '[ "$(grep -c "^OWED " "$W/out")" -eq 1 ] && has "OWED unknown open pull requests checked"'
   [ "$m" = ratelimit ] && check "rate limit: the reason names it" eval 'block | grep -c "rate limit" >/dev/null'
 done
 run
@@ -132,6 +133,7 @@ check "rc 0, land --check read its description, and no land was started" eval '[
 check "…HANDOFF line says it waits for the hand read, in ONE block right under the Jobs list" eval 'waits seq23/dailystory#184 "40 min" && ! hf "land started" && [ "$(grep -c "STUCK-PRS:START" "$WHATS_BROKEN_HANDOFF")" -eq 1 ] && grep -A2 "JOBS:END" "$WHATS_BROKEN_HANDOFF" | grep -c "STUCK-PRS:START" >/dev/null'
 check "…one banner naming it" eval '[ "$(wc -l < "$F/banners")" -eq 1 ] && grep -q "dailystory#184" "$F/banners"'
 check "…the census line" has "OUTPUT whats-broken day: 1 open checked, 1 stuck, 1 waiting for the hand read, 0 couldn't check"
+check "…one OWED line and what was read" eval '[ "$(grep -c "^OWED " "$W/out")" -eq 1 ] && has "OWED 1 open pull requests checked" && has "OUTPUT 1 open pull requests checked"'
 cp "$WHATS_BROKEN_HANDOFF" "$W/h1"
 run
 check "the same head and description: land --check is not asked twice, and it is still listed" eval '[ "$(checked seq23/dailystory 184)" -eq 1 ] && waits seq23/dailystory#184 "40 min"'
@@ -204,6 +206,7 @@ check "a PR whose checks cannot be read: exit 2, its own couldn't check line" ev
 check "…the rest still judged (the readable one waits for the hand read)" waits seq23/ok#1 "40 min"
 check "land --check could not verify (exit 75): couldn't check, never 'waiting'" eval 'hf "couldn'"'"'t check** seq23/unv#3 — green, but land --check could not read it (STOPPED: could not verify" && ! waits seq23/unv#3 "40 min"'
 check "…and the census counts them" has "2 couldn't check"
+check "…three owed, only the judged one counted" eval 'has "OWED 3 open pull requests checked" && has "OUTPUT 1 open pull requests checked"'
 echo ok > "$F/la-seq23_unv-3"; run
 check "…and it is asked again next time, not remembered as unknown" eval 'waits seq23/unv#3 "40 min"'
 reset; pr seq23/ok 1 seq23 false 45 pass 40; rm -f "$F/view-seq23_ok-1"
@@ -218,6 +221,7 @@ for t in 07:00 08:00 09:59 22:00; do
   reset; pr seq23/dailystory 184 seq23 false 45 pass 40; cp "$WHATS_BROKEN_HANDOFF" "$W/h0"
   MAC_WINDOW_NOW=$t run
   check "$t: exit 0, OUTSIDE_WINDOW, no gh call, no land, HANDOFF untouched, no banner" eval '[ "$RC" -eq 0 ] && has "OUTSIDE_WINDOW" && [ ! -s "$F/gh-log" ] && [ ! -s "$F/land-log" ] && cmp -s "$W/h0" "$WHATS_BROKEN_HANDOFF" && [ ! -s "$F/banners" ]'
+  check "$t: nothing was owed" has "NOTHING OWED because it is outside the day window"
 done
 reset; WHATS_BROKEN_MAC_WINDOW=/nonexistent run
 check "a window that cannot be read: NAMED STOP, exit 3, nothing read" eval '[ "$RC" -eq 3 ] && has "MAC_WINDOW_UNREAD" && [ ! -s "$F/gh-log" ]'

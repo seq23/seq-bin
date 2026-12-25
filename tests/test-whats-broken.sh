@@ -142,6 +142,7 @@ gridpr() { printf '%s\037%s\037%s\037%s\n' "$2" "$3" "$4" "$5" > "$F/grid-${1//\
 gridpr seq23/dailystory-90 OPEN false seq23 ""
 night
 check "exit 0, the census line names what waits and what the workers got" eval '[ "$RC" -eq 0 ] && has "OUTPUT whats-broken night: 5 open checked" && has "2 waiting for the hand read" && has "3 to the workers"'
+check "the daily work check reads exactly one OWED line, and what was read" eval '[ "$(grep -c "^OWED " "$W/out")" -eq 1 ] && has "OWED 5 open pull requests checked" && has "OUTPUT 5 open pull requests checked"'
 check "the green, complete PR: waiting for the hand read" row waiting "seq23/dailystory#184"
 check "no land was started for any PR, by land or by land-after" [ ! -e "$F/started" ]
 check "the review-class PR: waiting too, saying the read clears it, never handed" eval 'row waiting "seq23/boss-os#700" && grep -q "boss-os#700.*land asks for REVIEW_PASS_MISSING: that read clears it" "$W/logs/night/2026-12-08/prs.tsv" && ! grep -q "/pull/700" "$F/sweep-inbox"'
@@ -169,6 +170,9 @@ check "…the read-backs and one live look at the open PRs, never a fresh probe 
 check "the block is in HANDOFF Today under Jobs, the rest kept; one banner" eval 'grep -A2 "JOBS:END" "$WHATS_BROKEN_HANDOFF" | grep -c "WHATS-BROKEN:START" >/dev/null && grep -q "notes kept" "$WHATS_BROKEN_HANDOFF" && [ "$(grep -c . "$F/banners")" -eq 1 ] && grep -q "4 red mains, 1 waiting for the hand read" "$F/banners"'
 list
 check "a second list replaces the block, never stacks it" eval '[ "$(grep -c "WHATS-BROKEN:START" "$WHATS_BROKEN_HANDOFF")" -eq 1 ]'
+check "…and the daily work check reads one list written" eval '[ "$(grep -c "^OWED " "$W/lout")" -eq 1 ] && lhas "OWED 1 What" && lhas "OUTPUT 1 What"'
+mkdir -p "$W/handoff-is-a-folder"; WHATS_BROKEN_HANDOFF="$W/handoff-is-a-folder" list
+check "a list that did not reach HANDOFF is owed and counts 0, exit 4" eval '[ "$LRC" -eq 4 ] && lhas "OWED 1 What" && lhas "OUTPUT 0 What"'
 rm -f "$F/state-seq23_boss-os-701"; list
 check "a PR GitHub won't answer for: couldn't check, exit 2, never landed or green" eval '[ "$LRC" -eq 2 ] && lhas "couldn'"'"'t check** seq23/boss-os#701"'
 
@@ -190,6 +194,7 @@ check "the sweep's list is not there: couldn't check, exit 2, never 'nothing wai
 echo "=== the list never says green when it read nothing ==="
 reset; list
 check "no night record: NOT READ, exit 3, never none or green" eval '[ "$LRC" -eq 3 ] && lhas "NOT READ" && ! lhas "none:" && grep -q "NOT READ" "$WHATS_BROKEN_HANDOFF"'
+check "…a NOT READ list owes one list and counts none" eval 'lhas "OWED 1 What" && lhas "OUTPUT 0 What"'
 reset; fleet; night; AT=$((NIGHT + 40 * 3600)) list
 check "a night record 40 h old: NOT READ, exit 3" eval '[ "$LRC" -eq 3 ] && lhas "it did not run last night"'
 # seq-bin 286: the 12 Dec night started, the Mac restarted at 22:57, only night.tmp was left; the list said "did not run last night"
@@ -225,6 +230,7 @@ echo "=== outage: GitHub down or rate limited mid-run ==="
 for m in down ratelimit; do
   reset; fleet; echo "$m" > "$F/list-mode"; night
   check "list $m: night NOT READ, exit 3, no sweep, nothing started" eval '[ "$RC" -eq 3 ] && has "NOT READ" && [ ! -e "$F/sweep-env" ] && [ ! -e "$F/started" ]'
+  check "…one OWED line: unknown, never 0 or done" eval '[ "$(grep -c "^OWED " "$W/out")" -eq 1 ] && has "OWED unknown open pull requests checked"'
   check "…and the scan wrote no day-time HANDOFF block or banner at night" eval '! grep -qs "STUCK-PRS" "$WHATS_BROKEN_HANDOFF" && [ ! -s "$F/banners" ]'
   list
   check "…and the 06:25 list says NOT READ, exit 3, never all green" eval '[ "$LRC" -eq 3 ] && lhas "NOT READ" && lhas "could not read GitHub" && ! lhas "all green:" && ! lhas "none:"'
@@ -260,6 +266,7 @@ check "Saturday starts a sweep" eval '[ "$RC" -eq 0 ] && [ -e "$F/sweep-env" ]'
 echo "=== the window and the dry run ==="
 reset; fleet; CLOCK=07:30 night
 check "07:30 CT: outside the window, nothing read, no sweep" eval '[ "$RC" -eq 0 ] && has "OUTSIDE_WINDOW" && [ ! -s "$F/gh-log" ] && [ ! -e "$F/sweep-env" ]'
+check "…and says nothing was owed, never a silent run" has "NOTHING OWED because it is outside the night window"
 reset; fleet; CLOCK=08:00 night --dry-run
 check "dry run (even at 08:00): what waits, what would be handed, nothing started or written, no sweep" eval '[ "$RC" -eq 0 ] && has "waiting    seq23/dailystory#184" && has "dry run, 2 waiting for the hand read, 2 to the workers" && [ ! -e "$F/started" ] && [ ! -e "$F/sweep-env" ] && [ ! -e "$W/logs" ]'
 

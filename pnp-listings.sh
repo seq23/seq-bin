@@ -17,7 +17,17 @@ n=$(( ( $(date -u -j -f '%F %T' "$today 00:00:00" +%s) - $(date -u -j -f '%F %T'
 renew_day=0; { [ $n -gt 0 ] && [ $((n % 7)) -eq 0 ]; } && renew_day=1
 mkdir -p "$STATE" "$(dirname "$LOG")"
 site_docs="$(mktemp -d)" || site_docs=""
-trap '[ -z "$site_docs" ] || rm -rf -- "$site_docs"' EXIT
+# The daily check reads what this run owed and did. This job's plist names no StandardOutPath, so the lines go at
+# the end of the run's own log and mac-window sends them (the same sender as every other Mac job). The piece starts
+# at `from`, after anything the model wrote, so only the runner's lines are read.
+owed="OWED unknown Marketplace listing checks"; produced=""; from=""
+account() {
+  local rc=$1
+  [ -n "$from" ] || from=$(( $(wc -c < "$LOG" 2>/dev/null || echo 0) ))
+  printf '%s\n' "$owed" ${produced:+"$produced"} | tee -a "$LOG"
+  ~/bin/mac-window record com.seq.boss-fb-renew "$rc" "$LOG" "$from" >> "$LOG" 2>&1
+}
+trap 'rc=$?; [ -z "$site_docs" ] || rm -rf -- "$site_docs"; account $rc' EXIT
 read_ok=1; pages=""
 for u in rentals services; do
   page=$(curl -fsS --retry 3 --retry-delay 20 --retry-all-errors --max-time 60 "https://porchandparty901.com/$u/") || read_ok=0
@@ -30,7 +40,7 @@ if [ $read_ok = 1 ]; then [ "$sig" != "$(cat $STATE/site.sig 2>/dev/null)" ] && 
 else echo "$today NOTE [SITE_NOT_READ] the site pages could not be read after 3 tries; not counted as a change, read again on the next run" >> "$LOG"; fi
 retry=0; [ -f $STATE/retry ] && retry=1
 season_day=0; case "$today" in *-12-16|*-03-01) season_day=1;; esac   # porch break starts and ends that day, not at the next weekly check
-[ "${FORCE:-0}" = 1 ] || [ $renew_day = 1 ] || [ $changed = 1 ] || [ $retry = 1 ] || [ $season_day = 1 ] || { echo "$today nothing due: no weekly renewal check, detected site change or pending retry" | tee -a "$LOG"; exit 0; }
+[ "${FORCE:-0}" = 1 ] || [ $renew_day = 1 ] || [ $changed = 1 ] || [ $retry = 1 ] || [ $season_day = 1 ] || { owed="NOTHING OWED because no weekly renewal, site change, retry or season turn is due"; echo "$today nothing due: no weekly renewal check, detected site change or pending retry" | tee -a "$LOG"; exit 0; }
 # Real work first (owner, 1 Nov 2026: "the listings should show more of OUR REAL WORK"): bring the
 # newest real job photos and clips onto this Mac before the model runs (~/bin/pnp-real-work.mjs,
 # read-only, through the vault). A source that cannot be read is a NAMED STOP in the log and the
@@ -168,6 +178,7 @@ if [[ "$last" == RESULT:* ]]; then
   # A judged-OK result completes the inventory/site audit.
   [ "$read_ok" = 1 ] && printf '%s\n' "$sig" > "$STATE/site.sig"
   rm -f "$STATE/retry"
+  owed="OWED 1 Marketplace listing checks"; produced="OUTPUT 1 Marketplace listing checks confirmed"
 fi
 if [[ "$last" == RESULT:* ]]; then
   echo "$today $last" >> "$STATE/results.log"
@@ -186,6 +197,8 @@ esac
 reason="${last:-no result}"
 [ "$stop_code" = LISTINGS_NOT_DONE ] || reason="${last#*: }"
 stop_line="$today NAMED STOP [$stop_code] $reason"
+owed="OWED 1 Marketplace listing checks"; produced="OUTPUT 0 Marketplace listing checks confirmed"
+from=$(( $(wc -c < "$LOG" 2>/dev/null || echo 0) ))   # the stop line is in the piece: the record says why
 printf '%s\n' "$stop_line" | tee -a "$LOG"
 [ "${FORCE:-0}" = 1 ] && exit 1
 judged=0; case "$stop_code" in RENEWAL_SHORTFALL|LISTINGS_HIDDEN|INVENTORY_UNVERIFIED) judged=1 ;; esac

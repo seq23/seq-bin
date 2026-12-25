@@ -468,6 +468,9 @@ jobs:
       - name: A partner tail that could not fix something emails red
         run: ./tests/test-scooter-watch-red.sh
 
+      - name: The partner tail says what it owed and did, or unknown
+        run: ./tests/test-scooter-watch-owed.sh
+
 
   # 22 Nov 2026 (her ask: land faster, same quality): the lane is parallel jobs, so the merge gate
   # finishes inside her 5-minute rule. Same steps, none removed (each runs in exactly one job).

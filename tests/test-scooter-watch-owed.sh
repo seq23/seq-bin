@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="$(mktemp -d)"; HOLDER=""
 trap '[ -z "$HOLDER" ] || kill "$HOLDER" 2>/dev/null; rm -rf "$W"' EXIT
 passes=0 fails=0
-check() { local label="$1"; shift; if "$@"; then passes=$((passes+1)); else echo "  FAIL $label"; fails=$((fails+1)); sed 's/^/      /' "$W/out"; fi; }
+check() { local label="$1"; shift; if "$@"; then passes=$((passes+1)); else echo "  FAIL $label"; fails=$((fails+1)); sed 's/^/      /' "$OUT"; fi; }
 
 BIN="$W/stubs"; H="$W/home"; STATE="$H/Library/Logs/scooter-watch/state"
 mkdir -p "$BIN" "$H/bin" "$H/GitHub/west-peek-os" "$H/.config/seq-bin"
@@ -24,10 +24,13 @@ address() { printf 'OWNER_ADDR=owner@example.com\nPARTNER_ADDR=partner@example.c
 rows() { # ids -> the OS inbound table holding those partner emails
   python3 -c 'import json,sys; print(json.dumps([{"success": True, "results": [{"id": i, "date": "2026-12-01T10:00:00Z", "from": "partner@example.com", "subject": "TEST ask " + i, "work_card_id": ""} for i in sys.argv[1:]]}]))' "$@" > "$W/d1.json"
 }
-run() { (cd "$W" && env HOME="$H" PATH="$BIN:$PATH" "$ROOT/scooter-watch.sh") > "$W/out" 2>&1; RC=$?; }
-owes() { [ "$(grep -cE '^(OWED|NOTHING OWED) ' "$W/out")" -eq 1 ] && grep -qx "$1" "$W/out"; }
-out() { grep -qx "$1" "$W/out"; }
-waits() { grep -qE '^WAITING until [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z for '"$1"'$' "$W/out"; }
+# Each run writes its own file: the script's tee can still be writing after it exits (slow CI runners), and a
+# late write from the run before must never land in this run's record (red main 25 Dec 2026, run 51854194103).
+N=0; OUT="$W/out.0"
+run() { N=$((N+1)); OUT="$W/out.$N"; (cd "$W" && env HOME="$H" PATH="$BIN:$PATH" "$ROOT/scooter-watch.sh") > "$OUT" 2>&1; RC=$?; }
+owes() { [ "$(grep -cE '^(OWED|NOTHING OWED) ' "$OUT")" -eq 1 ] && grep -qx "$1" "$OUT"; }
+out() { grep -qx "$1" "$OUT"; }
+waits() { grep -qE '^WAITING until [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z for '"$1"'$' "$OUT"; }
 E="partner events handed to a tail"
 
 address; rows m1 m2; run
@@ -55,7 +58,7 @@ kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; HOLDER=""; rm -rf "$H/Li
 
 printf '[{"success":false}]' > "$W/d1.json"; run
 check "a failed inbox query: exit 1 and owed is unknown" eval '[ "$RC" -eq 1 ] && owes "OWED unknown $E"'
-check "…never an OUTPUT count" eval '! grep -q "^OUTPUT " "$W/out"'
+check "…never an OUTPUT count" eval '! grep -q "^OUTPUT " "$OUT"'
 
 rm -f "$H/.config/seq-bin/addresses.env"; rows m1; run
 check "no address file: owed is unknown, never nothing" eval '[ "$RC" -eq 1 ] && owes "OWED unknown $E"'

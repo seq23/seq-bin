@@ -307,6 +307,25 @@ check "control: a first templates/ folder in a repo with no screen IS a launch a
 reset "$DOCS"; echo '[{"path": "templates/new-site/journeys.json"}, {"path": "templates/new-site/intake.md"}, {"path": "templates/new-site/phase2.md"}]' > "$F/files"; chk barerepo
 check "files under templates/new-site/ are no screen and no launch: no reviewer is asked for" eval '! has "REVIEW_REQUIRED" && ! has "REVIEW_PASS_MISSING" && ! has "LAUNCH_PASS_MISSING"'
 
+echo "=== every Not built item says why it was left out (24 Dec 2026: Miles phases 5 and 6 sat open) ==="
+export LAND_TASKS="$W/sheets" LAND_LEFTOVERS_CACHE="$W/leftovers-cache"; mkdir -p "$W/sheets"; echo "STATUS: building x x 2026-12-24" > "$W/sheets/the-job.md"
+nb() { rm -rf "$LAND_LEFTOVERS_CACHE"; reset "${DOCS/Nothing cut./$1}"; [ -z "${2-}" ] || printf '%s\n' "$2" > "$F/proof"; chk; }
+nb $'- the dark theme. owner: she ruled it out\n- the store screenshot. person: a real device is needed, no free way round it\n- phase 2. next: the-job p2'
+check "items marked owner, person and next (on a sheet that exists): quiet, and the reader is never asked" eval 'clean && [ -z "$(wcodes)" ] && [ ! -e "$F/proof-asks" ]'
+nb "Nothing cut."
+check "'Nothing cut.' stays quiet" eval 'clean && [ -z "$(wcodes)" ]'
+nb "Nothing cut except the second booth round." "1: NONE"
+check "'Nothing cut except …' is read for its meaning, never taken as nothing cut" eval '[ "$(wcodes)" = "NOT_BUILT_REASON_MISSING" ] && has "the second booth round"'
+nb "- the second booth round" "1: NONE"
+check "an item with no reason: WARNED by name, exit 0, never a stop" eval '[ "$RC" -eq 0 ] && [ "$(wcodes)" = "NOT_BUILT_REASON_MISSING" ] && has "the second booth round" && has "(no reason)" && ! has "STOPPED:"'
+nb "- the second booth round, she said leave it" "1: OWNER - -"
+check "an owner-refused item in her own words, read by the free reader: quiet" eval 'clean && [ -z "$(wcodes)" ] && [ -e "$F/proof-asks" ]'
+nb "- phase 2. next: nosheet p2"
+check "'next' on a sheet that does not exist is a miss" eval '[ "$(wcodes)" = "NOT_BUILT_REASON_MISSING" ] && has "nosheet, which does not exist"'
+nb "- the second booth round"
+check "reader down: 'couldn't check', no warning, no stop, exit 0" eval '[ "$RC" -eq 0 ] && [ -z "$(wcodes)" ] && has "not-built reasons: couldn'"'"'t check 1 item" && ! has "STOPPED:"'
+unset LAND_TASKS LAND_LEFTOVERS_CACHE
+
 echo
 echo "test-land-check: $pass passed, $failn failed"
 [ "$failn" -eq 0 ]

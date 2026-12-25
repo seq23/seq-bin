@@ -163,6 +163,20 @@ block = "## Not built (PR #%s, from land)\n%s\n## End Not built\n" % (os.environ
 sys.stdout.write("\n".join(head) + "\n" + block + rest)
 ' "$f" > "$tmp"; then mv -f "$tmp" "$f"; else rm -f "$tmp"; return 1; fi
 }
+# A JOB IS NEVER FINISHED WHILE A STEP IS OPEN (her yes 24 Dec 2026), and a "next" item under Not built becomes a step.
+# job-steps is the one function; it failing is "couldn't check": OPEN, never PASS.
+add_next_steps() { # $1 slug  $2 pr  $3 land's Not built text
+  [ -n "$3" ] && [ -f "$TASKS/$1.md" ] || return 0
+  printf '%s\n' "$3" | "$HERE/job-steps" add "$TASKS/$1.md" "$REPO#$2" --tasks "$TASKS" 2>&1 | redact
+}
+finish_line() { # $1 slug  $2 the PASS line -> stdout the line to write; rc 0 it is finished, else open or unchecked
+  local out rc
+  out="$("$HERE/job-steps" line "$TASKS/$1.md" "$2" --tasks "$TASKS" 2>/dev/null)"; rc=$?
+  case "$rc" in
+    0|3) [ -n "$out" ] && { printf '%s\n' "$out"; return "$rc"; } ;;
+  esac
+  printf 'STATUS: OPEN %s — 1 open: couldn'\''t check the open steps (job-steps gave no answer); would be PASS\n' "${2#STATUS: PASS }"; return 3
+}
 add_note() { printf -- '- %s land-after: %s\n' "$(now)" "$2" >> "$TASKS/$1.md"; }
 move_done() { # $1 slug -> done/<slug>.md (an older done copy of the same slug is kept, the new one is dated)
   local dest="$DONE/$1.md"
@@ -413,7 +427,7 @@ worker() {
   if [ -n "$due" ]; then
     local when="post-land-check 23:15"; [ "$due" = "$(TZ=America/Chicago date +%F)" ] && when="same-day check started at land, verdict within 15 minutes"
     set_status "$SLUG" "STATUS: LANDED-UNCHECKED $REPO#$PR $MERGE_SHA $(now) — landed, not yet proven: outcome check due $due ($when)"
-    add_not_built "$SLUG" "$PR" "$nb"; echo "$used" >> "$SHEET"
+    add_not_built "$SLUG" "$PR" "$nb"; echo "$used" >> "$SHEET"; add_next_steps "$SLUG" "$PR" "$nb"
     # Its "Landed, not yet proven" row on Open Loops, now rather than at 23:15 (her words 28 Nov 2026). The land
     # stands whatever this does: a failed sync is said here and tonight's post-land-check sync makes the row.
     local sync_out src loopnote
@@ -427,8 +441,14 @@ worker() {
     echo "OUTPUT land-after $REPO#$PR LANDED-UNCHECKED $MERGE_SHA — outcome check due $due; $loopnote; sheet $SHEET"
     exit 0
   fi
-  set_status "$SLUG" "STATUS: PASS $REPO#$PR $MERGE_SHA $(now)"
-  add_not_built "$SLUG" "$PR" "$nb"; echo "$used" >> "$SHEET"
+  add_not_built "$SLUG" "$PR" "$nb"; add_next_steps "$SLUG" "$PR" "$nb"
+  local line frc
+  line="$(finish_line "$SLUG" "STATUS: PASS $REPO#$PR $MERGE_SHA $(now)")"; frc=$?
+  set_status "$SLUG" "$line"; echo "$used" >> "$SHEET"
+  if [ "$frc" -ne 0 ]; then
+    echo "OUTPUT land-after $REPO#$PR LANDED $MERGE_SHA, job still OPEN — ${line#STATUS: OPEN * — }; sheet $SHEET"
+    exit 0
+  fi
   dest="$(move_done "$SLUG")" || dest="$SHEET (could not be moved to done/)"
   echo "OUTPUT land-after $REPO#$PR PASS $MERGE_SHA — sheet $dest"
   exit 0

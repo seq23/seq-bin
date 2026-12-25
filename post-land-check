@@ -552,8 +552,19 @@ sheet_set() { # $1 slug  $2 key  $3 status line  $4 to-done(1|"") — only a she
   local f="$TASKS/$1.md" tmp
   [ -n "$1" ] && [ "$1" != - ] && [ -f "$f" ] || { say "  (task sheet $1 not open: line 1 not changed)"; return 0; }
   head -1 "$f" | grep -qF " $2 " || { say "  (task sheet $1 names another PR on line 1: not changed)"; return 0; }
-  tmp="$(mktemp "$TASKS/.$1.XXXXXX")" && { printf '%s\n' "$3"; tail -n +2 "$f"; } > "$tmp" && mv -f "$tmp" "$f"
-  if [ -n "${4:-}" ]; then mkdir -p "$TASKS/done"; local d="$TASKS/done/$1.md"; [ -e "$d" ] && d="$TASKS/done/$1.$(date '+%Y%m%d-%H%M%S').md"; mv "$f" "$d"; fi
+  # Never DONE over an open step (her yes 24 Dec 2026): job-steps gives the line; rc 3 OPEN, anything else unchecked.
+  local line="$3" done="${4:-}" rc
+  case "$3" in "STATUS: DONE "*)
+    line="$("$HERE/job-steps" line "$f" "$3" --tasks "$TASKS" 2>>"$LOG")"; rc=$?
+    case "$rc" in
+      0) ;;
+      3) done=""; say "  (task sheet $1 stays open: ${line#STATUS: OPEN * — })" ;;
+      *) line=""; done="" ;;
+    esac
+    [ -n "$line" ] || { line="STATUS: OPEN $2 — 1 open: couldn't check the open steps (job-steps gave no answer); would be ${3#STATUS: }"; done=""; } ;;
+  esac
+  tmp="$(mktemp "$TASKS/.$1.XXXXXX")" && { printf '%s\n' "$line"; tail -n +2 "$f"; } > "$tmp" && mv -f "$tmp" "$f"
+  if [ -n "$done" ]; then mkdir -p "$TASKS/done"; local d="$TASKS/done/$1.md"; [ -e "$d" ] && d="$TASKS/done/$1.$(date '+%Y%m%d-%H%M%S').md"; mv "$f" "$d"; fi
 }
 LOOPS_CMD="${POST_LAND_LOOPS:-}"
 proof_rows() { # $1 key  $2 PASS|FAIL  $3 seen -> rc 0 rows updated (or none waiting) | 1 Open Loops not reached: rows unchanged

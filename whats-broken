@@ -48,6 +48,8 @@
 #       on the hand read, however new (a land that would ask REVIEW_PASS_MISSING or REVIEW_REQUIRED included), so a
 #       PR that turned green after the night pass is never missing until the 10:00 day watch. Writes the "What's broken" block in HANDOFF Today, one banner, and stdout, and puts
 #       every PR it names on today's notice record, so the day watch does not banner it again today.
+#       It also names every open "Live form broken:" issue post-land-check filed (25 Dec 2026), read live, until a
+#       later check of that form passes and closes it; unreadable is "couldn't check" (exit 2), never "all green".
 #       No night record, a stale one (30+ h), or one that read nothing: "NOT READ", exit 3, never "all green".
 #   whats-broken --self-test         tests/test-whats-broken.sh, then tests/test-whats-broken-day.sh
 #
@@ -167,7 +169,7 @@ description_of() { # repo n sha key
 # Read-only GitHub: the only gh calls the scan makes. Anything else is refused, never run.
 ghr() {
   case "${1:-} ${2:-}" in
-    "search prs"|"pr view"|"pr checks"|"run view") gh "$@" ;;
+    "search prs"|"search issues"|"pr view"|"pr checks"|"run view") gh "$@" ;;
     *) echo "whats-broken refused a non-read gh call: gh $*" >&2; return 99 ;;
   esac
 }
@@ -552,14 +554,31 @@ live_waiting() { # <skip-url file> -> "key<US>line" per green PR waiting on the 
   fi
   sed '$d' <<<"$out"
 }
+# Live forms seen broken after a release (25 Dec 2026: one sat unread for five days). post-land-check files one
+# "Live form broken: <form>" issue per form and closes it when a later check of that form passes; the list reads them
+# live each morning, so a broken form is named until it is proven working. A failed read is "couldn't check", never none.
+forms_broken() { # -> FORMS (the lines; "" when none), FORMS_N (how many; "" = not read)
+  local out
+  FORMS_N=""
+  if out="$(ghr search issues --owner "$OWNER" --state open --match title --author @me --limit 100 --json repository,number,title,url,createdAt -- "Live form broken" 2>/dev/null </dev/null)" && [ -n "$out" ] \
+     && FORMS="$(jq -r 'if type != "array" then error("not a list") else [.[] | select(.title | startswith("Live form broken: "))] end
+          | sort_by(.createdAt)[] | "- **Live form broken on \(.repository.name)**: \(.title | ltrimstr("Live form broken: ")) — open since \(.createdAt[0:10]) (\(.url))"' <<<"$out" 2>/dev/null)"; then
+    FORMS_N="$(grep -c . <<<"$FORMS")"
+  else FORMS="- **Live forms: couldn't check** — GitHub did not answer, so whether any live form is broken is unknown"; fi
+}
+forms_banner() { # the banner's part: "" when read and none
+  case "$FORMS_N" in "") printf 'live forms not read' ;; 0) ;; 1) printf '1 live form broken' ;; *) printf '%s live forms broken' "$FORMS_N" ;; esac
+}
 not_read() { # why -> the NOT READ block everywhere it is read, exit 3 (the repairs have their own record: still named first)
   local stamp why; stamp="$(ct %H:%M)"; why="$1$(unfinished_night)"; set -- "$why"
   local live key line; live="$(live_waiting /dev/null)"
   { printf '### What'"'"'s broken (06:25 list, %s CT)\n' "$stamp"; [ -z "$BACKLOG" ] || printf '%s\n' "$BACKLOG"
+    [ -z "$FORMS" ] || printf '%s\n' "$FORMS"
     printf '%s\n- **NOT READ** — %s. Nothing is known about mains or stuck PRs; this is not "all green".\n' "$REPAIRS" "$1"
     while IFS=$'\x1f' read -r key line; do [ -z "$line" ] || printf '%s\n' "$line"; done <<<"$live"; } > "$LIST_OUT"
   cat "$LIST_OUT"; write_block "$WB_S" "$WB_E" < "$LIST_OUT" || say "the HANDOFF block could not be written either"
-  "$NOTIFY" --banner "What's broken" "${BACKLOG_BANNER:+$BACKLOG_BANNER; }NOT READ" "$1" >/dev/null 2>&1 || say "the banner could not be shown"
+  local fb; fb="$(forms_banner)"
+  "$NOTIFY" --banner "What's broken" "${BACKLOG_BANNER:+$BACKLOG_BANNER; }${fb:+$fb; }NOT READ" "$1" >/dev/null 2>&1 || say "the banner could not be shown"
   say "NAMED STOP [NIGHT_NOT_READ] $1"
   echo "OUTPUT whats-broken list: NOT READ ($1)"
   exit 3
@@ -572,6 +591,7 @@ list() {
   REPAIRS="$("$REPAIR" morning 2>>"$LOGS/night-repair.err")"; REPAIRS_RC=$?
   [ -n "$REPAIRS" ] || { REPAIRS="- **Night repairs: NOT READ.** Their record could not be read (exit $REPAIRS_RC)."; REPAIRS_RC=3; }
   backlog_alarm
+  forms_broken
   local dir="$LOGS/last-night"
   [ -f "$dir/night.txt" ] || not_read "no night pass has finished (no $dir/night.txt)"
   local nt="$dir/night.txt" status fin day
@@ -585,6 +605,7 @@ list() {
   [ "$day" = "$today" ] || [ "$day" = "$yday" ] || not_read "the last night pass is from the $day night, not last night ($yday); it did not run last night"
   [ "$status" = NOT-READ ] && not_read "last night's pass could not read GitHub: $(kv "$nt" why)"
   local L=() unk=0 nred=0 nrepos=0 probe work
+  [ -n "$FORMS_N" ] || unk=$((unk + 1))
   # Red mains: the sweep's last probe of the night (one line per lane: STATE repo workflow signature detail).
   work="$(kv "$nt" sweep_work)"
   probe="$(ls -1 "$work"/probe-*.tsv 2>/dev/null | sort -V | tail -1)"
@@ -662,8 +683,11 @@ list() {
   {
     printf '### What'"'"'s broken (06:25 list from the %s 22:00 CT night pass, %s)\n' "$day" "$status"
     [ -z "$BACKLOG" ] || printf '%s\n' "$BACKLOG"
+    [ -z "$FORMS" ] || printf '%s\n' "$FORMS"
     printf '%s\n' "$REPAIRS"
-    if [ "${#L[@]}" -eq 0 ]; then printf -- '- none: %s repos read, every main green, no PR stuck\n' "$nrepos"
+    if [ "${#L[@]}" -eq 0 ]; then
+      # "none:" only when the live forms were read too and none is broken.
+      printf -- '- %s%s repos read, every main green, no PR stuck\n' "$([ "$FORMS_N" = 0 ] && echo 'none: ' || echo 'mains: ')" "$nrepos"
     else printf '%s\n' "${L[@]}"; fi
     printf -- '- _Night: %s. Sweep: %s. Records: %s_\n' "$(kv "$nt" scan | sed 's/^OUTPUT whats-broken scan: //')" "${sweep:-none}" "$dir"
   } > "$LIST_OUT"
@@ -673,18 +697,22 @@ list() {
   [ "$sweep_skipped" -eq 0 ] || banner="CI repair skipped, $nwait waiting for the hand read"
   banner="$(grep -oE '[0-9]+ fixed overnight, [0-9]+ waiting' <<<"$REPAIRS" | head -1 || true); $banner"
   banner="${banner#; }"; banner="${BACKLOG_BANNER:+$BACKLOG_BANNER; }$banner"
+  local fb first=("${L[@]:0:3}"); fb="$(forms_banner)"
+  [ -z "$fb" ] || banner="$fb; $banner"
+  # The broken forms lead the banner's text, ahead of red mains and waiting PRs.
+  [ -z "$FORMS" ] || first=("$(head -3 <<<"$FORMS")" "${L[@]:0:2}")
   "$NOTIFY" --banner "What's broken" "$banner" \
-    "$( [ "${#L[@]}" -eq 0 ] && echo "all green: $nrepos repos read" || printf '%s; ' "${L[@]:0:3}" | sed -E 's/\*\*//g; s/ \(https[^)]*\)//g' | cut -c1-200)" >/dev/null 2>&1 \
+    "$( [ "${#L[@]}" -eq 0 ] && [ -z "$FORMS" ] && echo "all green: $nrepos repos read" || printf '%s; ' "${first[@]}" | tr '\n' ' ' | sed -E 's/\*\*//g; s/ \(https[^)]*\)//g' | cut -c1-200)" >/dev/null 2>&1 \
     || say "the banner could not be shown"
   # The shared record: every PR this list named is today's notice, so the day watch does not banner it again today.
   if mkdir -p "$STATE"; then
     { cut -f2 "$dir/prs.tsv"; cut -d$'\x1f' -f1 <<<"$live"; } | grep -E '^[^ ]+#[0-9]+$' >> "$STATE/notified-$(ct %Y-%m-%d)"
   else say "the notice record $STATE could not be written: the day watch may banner these PRs again today"; fi
-  echo "OUTPUT whats-broken list: $nrepos repos read, $nred red mains, $(grep -c . "$dir/prs.tsv") stuck PRs, $nwait waiting for the hand read, $unk couldn't check"
+  echo "OUTPUT whats-broken list: $nrepos repos read, $nred red mains, $(grep -c . "$dir/prs.tsv") stuck PRs, $nwait waiting for the hand read, live forms broken: ${FORMS_N:-NOT READ}, $unk couldn't check"
   [ "$hrc" -eq 0 ] || exit 4
   # The reason is said, last: without it the morning email quoted an old night's stop from further up this log (21 Dec 2026).
   [ "$BACKLOG_RC" -eq 0 ] || say "NAMED STOP [BACKLOG_NOT_COUNTED] ${BACKLOG#*NEEDS YOU: }"
-  [ "$unk" -eq 0 ] && [ "$REPAIRS_RC" -eq 0 ] || { say "NAMED STOP [LIST_PARTIAL] the list is written, but last night's check or repairs did not get through everything; the rest go again tonight"; exit 2; }
+  [ "$unk" -eq 0 ] && [ "$REPAIRS_RC" -eq 0 ] || { say "NAMED STOP [LIST_PARTIAL] the list is written, but last night's check, its repairs or the live form alerts were not all read; the rest are read again next run"; exit 2; }
   exit "$BACKLOG_RC"
 }
 
@@ -693,6 +721,6 @@ case "${1:-}" in
   night) shift; night "$@" ;;
   list) list ;;
   --self-test) "$HERE/tests/test-whats-broken.sh" && exec "$HERE/tests/test-whats-broken-day.sh" ;;
-  -h|--help) sed -n '2,66p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help) sed -n '2,70p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) say "usage: whats-broken day [--dry-run] | night [--dry-run] | list | --self-test"; exit 3 ;;
 esac

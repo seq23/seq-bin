@@ -16,7 +16,9 @@ S="$PLC_STORE"
 case "$1 $2" in
   "api user") echo "${FAKE_ME:-me}";;
   "api --paginate") f="$S/$(echo "$3" | tr '/' '_').json"; [ -f "$f" ] && cat "$f" || echo '[]';;
-  "issue create") echo "$*" >> "$S/issues";;
+  "issue create") [ -z "${ISSUE_CREATE_DOWN:-}" ] || exit 1; echo "$*" >> "$S/issues"; echo "https://github.com/o/site/issues/101";;
+  "issue list") [ -z "${ISSUE_LIST_DOWN:-}" ] || exit 1; echo "$*" >> "$S/listed"; cat "$S/open_issues.json" 2>/dev/null || echo '[]';;
+  "issue close"|"issue edit"|"issue comment") echo "$*" >> "$S/$2d";;
   "pr view") printf 'A title\n\nPR body text\n';;
   "pr diff") [ "$3" != "${NO_DIFF_PR:-}" ] || exit 1; printf 'THE DIFF LINE\n';;
   "pr comment") [ -z "${GH_COMMENT_FAIL:-}" ] || exit 1   # pr comment <n> --repo <r> --body-file <f>: appended to that PR's comments, as this account
@@ -120,7 +122,7 @@ reset; due_list "$F1"; export VERDICT_1="**Form proof (production): FAIL — 500
 check "form FAIL is a result (exit 0)" [ "$(run)" = 0 ]
 check "form FAIL turns the line FAIL" grep -q '^- FORM-PROOF FAIL o/site#1 ' "$W/post-land-checks.md"
 check "form FAIL files an issue on that repo" grep -q 'issue create --repo o/site' "$W/store/issues"
-check "form FAIL raises a banner" grep -q 'FAILED' "$W/store/banners"
+check "form FAIL raises a banner" grep -q 'BROKEN' "$W/store/banners"
 
 reset; due_list "$F1"
 check "no verdict comment is exit 1" [ "$(run)" = 1 ]
@@ -641,6 +643,96 @@ reset; rm -f "$PLC_STORE/ai-env" "$PLC_STORE/ai-calls"
 due_list "$(for i in 31 32 33 34 35 36 37; do echo "- ENG-CHECK DUE o/app#$i 0a0b$i — landed under her bypass 14 Dec 2026 01:00 CT; a fresh reviewer checks"; done)"
 check "0-verdict chunk stops immediately without running chunk 2" eval '[ "$(run)" -ne 0 ] && [ "$(wc -l < "$PLC_STORE/ai-calls" | tr -d " ")" = "1" ]'
 check "remaining PRs after a 0-verdict stop stay DUE" eval '[ "$(grep -c "^- ENG-CHECK DUE o/app#3[1-7] " "$W/post-land-checks.md")" = "7" ]'
+
+# Live form alerts (25 Dec 2026: a really broken form sat unread among "failed" issues that only meant "not proven").
+open_alerts() { printf '%s' "$1" > "$W/store/open_issues.json"; }
+alert() { printf '{"number":%s,"title":"%s","body":"text\\n<!-- live-form: %s -->"}' "$1" "$2" "$3"; }
+did() { cat "$W/store/$1" 2>/dev/null; }
+line() { grep -q "^- FORM-PROOF $1 o/site#1 " "$W/post-land-checks.md"; }
+V="Form proof (production):"
+export POST_LAND_NOTICE="$W/bin/notice"   # unset above: the same stand-in for outcome-notice.mjs
+export POST_LAND_TASKS="$W/tasks"         # unset above too: without it a fix sheet lands in the real ~/Work/tasks
+
+reset; due_list "$F1"; export VERDICT_1="$V BROKEN — contact returns 500
+Form /api/contact: BROKEN — 500 on the TEST POST
+Form /api/join: PASS — row 12"
+check "a broken form is a result (exit 0)" [ "$(run)" = 0 ]
+check "…its line is FAIL" line FAIL
+check "…one issue titled for that form, never for the passing one" eval '[ "$(did issues | grep -c "issue create")" = 1 ] && did issues | grep -q -- "--title Live form broken: /api/contact --body"'
+check "…the issue carries the form marker and what broke" eval 'did issues | grep -q "<!-- live-form: /api/contact -->" && did issues | grep -q "What broke: 500 on the TEST POST"'
+check "…she is told the same day, keyed on the alert issue (never the PR)" eval 'grep -q "^outcome:o/site#101:not-working"$'"'"'\t'"'"'".*live form broken: NOT WORKING — /api/contact.*issues/101" "$W/store/notices" && [ "$(grep -c . "$W/store/notices")" = 1 ]'
+check "…only her own issues are read as alerts" grep -q -- '--author @me' "$W/store/listed"
+check "…and a live fix sheet night-repair picks up" eval 'grep -q "^STATUS: TODO" "$W/tasks/livefix-site-1.md" && grep -q "^Kind: live" "$W/tasks/livefix-site-1.md"'
+
+reset; due_list "$F1"; export VERDICT_1="$V NOT PROVEN — no safe test route
+Form /api/contact: NOT PROVEN — no safe test route"
+check "a form that could not be proven is a result (exit 0)" [ "$(run)" = 0 ]
+check "…its line is COULDNT, not FAIL" line COULDNT
+check "…its issue says not proven, never broken or failed" eval 'did issues | grep -q -- "--title Live form not proven: /api/contact --body" && ! did issues | grep -qiE "failed|form broken"'
+check "…the banner says it is not a known break" grep -q 'not a known break' "$W/store/banners"
+check "…and no repair is started for it" [ ! -f "$W/tasks/livefix-site-1.md" ]
+check "…and no broken-form Notices line" [ ! -f "$W/store/notices" ]
+
+reset; due_list "$F1"; export VERDICT_1="$V BROKEN — sent to a.person@example.com and failed
+Form /api/contact: BROKEN — sent to a.person@example.com and failed"
+check "an address in the checker's note reaches no public issue, fix sheet or Notices line" eval '[ "$(run)" = 0 ] && did issues | grep -q "(address)" && ! grep -rq "a.person@example.com" "$W/store/issues" "$W/store/notices" "$W/tasks"'
+
+reset; due_list "$F1"; export VERDICT_1="$V **NOT-PROVEN** — daily cap"
+check "a verdict with no form lines still raises one alert, naming the PR" eval '[ "$(run)" = 0 ] && line COULDNT && did issues | grep -q "Live form not proven: unnamed form, PR #1"'
+
+reset; due_list "$F1"; export VERDICT_1="$V PASS — ok
+- **Form POST /api/contact/:** PASS — TEST row 5"
+open_alerts "[$(alert 7 'Live form broken: /api/contact' /api/contact),$(alert 8 'Live form not proven: /api/contact' /api/contact),$(alert 9 'Live form broken: /api/join' /api/join),{\"number\":10,\"title\":\"Live form check failed after #3\",\"body\":\"no marker\"},$(alert 11 'Some other issue' /api/contact)]"
+check "a later pass of the same form closes its alerts" eval '[ "$(run)" = 0 ] && did closed | grep -q "issue close 7 " && did closed | grep -q "issue close 8 "'
+check "…with the proof in the comment, and no other issue" eval 'did closed | grep -q "pull/1#c" && [ "$(did closed | grep -c "issue close")" = 2 ]'
+check "…and the line is DONE" line DONE
+
+reset; due_list "$F1"; export VERDICT_1="$V PASS — ok
+Form /api/contact: PASS — TEST row 5"
+open_alerts "[$(alert 7 'Live form broken: /api/contact' /api/contact)]"
+check "open alerts that cannot be read close nothing" eval '[ "$(ISSUE_LIST_DOWN=1 run)" = 0 ] && [ ! -f "$W/store/closed" ] && line DONE'
+
+reset; due_list "$F1"; export VERDICT_1="$V NOT PROVEN — timed out
+Form /api/contact: NOT PROVEN — timed out"
+open_alerts "[$(alert 7 'Live form broken: /api/contact' /api/contact)]"
+check "not proven never closes, renames or repeats a broken alert" eval '[ "$(run)" = 0 ] && [ ! -f "$W/store/issues" ] && [ ! -f "$W/store/closed" ] && [ ! -f "$W/store/editd" ] && [ ! -f "$W/store/commentd" ]'
+
+reset; due_list "$F1"; export VERDICT_1="$V BROKEN — 500
+Form /api/contact: BROKEN — 500"
+open_alerts "[$(alert 8 'Live form not proven: /api/contact' /api/contact)]"
+check "a break renames the not-proven alert instead of opening a second" eval '[ "$(run)" = 0 ] && did editd | grep -q "issue edit 8 .*--title Live form broken: /api/contact" && did commentd | grep -q "issue comment 8 " && [ ! -f "$W/store/issues" ]'
+reset; due_list "$F1"; export VERDICT_1="$V BROKEN — 500
+Form /api/contact: BROKEN — 500"
+open_alerts "[$(alert 7 'Live form broken: /api/contact' /api/contact)]"
+check "a second break on the same form adds to the one alert" eval '[ "$(run)" = 0 ] && did commentd | grep -q "issue comment 7 " && [ ! -f "$W/store/issues" ] && [ ! -f "$W/store/editd" ] && grep -q "^outcome:o/site#7:not-working" "$W/store/notices"'
+reset; due_list "$F1"; export VERDICT_1="$V BROKEN — 500
+Form /api/contact: BROKEN — 500"
+check "a Notices line that cannot be written is named, and the alert stands" eval 'NOTICE_FAIL=1 "$PLC" </dev/null >"$W/out" 2>&1 && line FAIL && did issues | grep -q "Live form broken: /api/contact" && grep -q "NOTICE_UNWRITTEN" "$W/out"'
+
+reset; due_list "$F1"; export VERDICT_1="$V BROKEN — 500
+Form /api/contact: BROKEN — 500"
+check "open alerts that cannot be read never swallow a break" eval '[ "$(ISSUE_LIST_DOWN=1 run)" = 0 ] && did issues | grep -q "Live form broken: /api/contact"'
+
+reset; due_list "$F1"; export VERDICT_1="$V BROKEN — 500
+Form /api/contact: BROKEN — 500"
+check "an issue GitHub did not take is exit 1" [ "$(ISSUE_CREATE_DOWN=1 run)" = 1 ]
+check "…the line stays DUE for the next run" line DUE
+check "…the fix sheet is still written" [ -f "$W/tasks/livefix-site-1.md" ]
+check "…and the run says why" eval '"$PLC" </dev/null >"$W/out" 2>&1 <<<""; reset; due_list "$F1"; export VERDICT_1="Form proof (production): BROKEN — 500"; ISSUE_CREATE_DOWN=1 "$PLC" </dev/null >"$W/out" 2>&1; grep -q "NAMED STOP \[ALERT_NOT_FILED\]" "$W/out"'
+
+reset; due_list "$F1"; export VERDICT_1="$V BROKEN — the join page is dead
+Form /api/contact: PASS — row 1"
+check "a first line worse than every form line is never dropped" eval '[ "$(run)" = 0 ] && line FAIL && did issues | grep -q "Live form broken: unnamed form, PR #1"'
+reset; due_list "$F1"; export VERDICT_1="$V PASS — mostly
+Form /api/contact: PASS — row 1
+Form /api/join: BROKEN — 500"
+check "a form line worse than the first line wins" eval '[ "$(run)" = 0 ] && line FAIL && did issues | grep -q "Live form broken: /api/join"'
+
+reset; due_list "$F1"; export VERDICT_1="$V PASS — ok"
+open_alerts "[$(alert 7 'Live form broken: /api/contact' /api/contact)]"; run >/dev/null
+check "the checker is told the three codes and the names already alerting" eval 'grep -q "PASS|BROKEN|NOT PROVEN" "$W/store/ai-prompt" && grep -q "open alert on this repo: /api/contact$" "$W/store/ai-prompt"'
+
+unset POST_LAND_NOTICE
 
 echo "post-land-check: $passes ok, $fails failed"
 [ "$fails" -eq 0 ]

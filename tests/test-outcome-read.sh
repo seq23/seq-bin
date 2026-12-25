@@ -296,6 +296,10 @@ for c in "gh api repos/o/r/commits/main/check-runs" "gh api 'repos/o/r/commits?p
   rd --explain "$c"; check "still a live reading: $c" [ "$RC" -eq 0 ]
 done
 OUTCOME_READ_REPO=seq23/boss-os rd --explain "grep -c x docs/WORKING_RULES.md"; check "her published rules page stays readable from a boss-os PR" [ "$RC" -eq 0 ]
+# --explain reads nothing and is what `land --check` asks, so it must refuse the same things on its own.
+for c in "gh api repos/o/r/pulls/5/files --jq length" "gh api repos/o/r/contents/disk-sweep.sh" "curl -s https://claude.ai/artifact/abc"; do
+  rd --explain "$c"; check "--explain refuses it too, before anything is read: $c" eval '[ "$RC" -eq 3 ] && grep -q "^not run: " <<<"$OUT"'
+done
 merge_and_answers() { # the network is faked: what outcome-read does with GitHub's answers, and with a redirect
   python3 - "$R" <<'PY'
 import contextlib, importlib.machinery, importlib.util, io, json, sys

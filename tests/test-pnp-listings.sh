@@ -330,10 +330,35 @@ mark_rc=$?
 check "15. a confirmed renewal exits 0, is recorded, and makes no D1 call or warning" \
   bash -c 'test "$1" -eq 0 && grep -q "renewed 2" "$2" && ! grep -qE "d1 execute|marketplace_renew_sent" "$3" && ! grep -q RENEW_MARK_NOT_SAVED "$4"' _ "$mark_rc" "$CASE_STATE/results.log" "$CASE_HOME/node.log" "$CASE_LOG"
 
+echo "=== 18. Porch break: the porch listing's Renew left unused is on purpose, inside the break only and only that one ==="
+porch_case() {   # <name> <date> <renewed> <left> ; sets porch_rc
+  setup_case "porch-$1" "RESULT: active 9, hidden 0, renew offered 9, renewed $3, left for porch break $4, posted none, edited none, mismatches none, top Porch Decor (23), real photos 0"
+  run_case 14 "$2"
+  porch_rc=$?
+}
+porch_passes() { test "$porch_rc" -eq 0 && test -s "$CASE_STATE/results.log" && ! test -e "$CASE_STATE/retry"; }
+porch_stops() { test "$porch_rc" -ne 0 && grep -q "NAMED STOP \[$1\]" "$CASE_LOG" && test ! -e "$CASE_STATE/results.log" && test -e "$CASE_STATE/retry"; }
+for day in 2026-12-16 2026-12-25 2027-01-01 2027-02-28 2028-02-29 2027-12-31; do
+  porch_case "in-$day" "$day" 8 1
+  check "18a. $day, in the break: 8 renewed and the porch listing left is OK" porch_passes
+done
+for day in 2026-12-15 2027-03-01 2027-03-05 2027-11-19; do
+  porch_case "out-$day" "$day" 8 1
+  check "18b. $day, outside the break: the same line is a shortfall" porch_stops RENEWAL_SHORTFALL
+done
+porch_case two 2026-12-25 7 2
+check "18c. 2 of 9 left in the break is a shortfall: only the one porch listing may be left" porch_stops RENEWAL_SHORTFALL
+porch_case short 2026-12-25 7 1
+check "18d. 1 porch listing left and 1 more not renewed is a shortfall" porch_stops RENEWAL_SHORTFALL
+porch_case unsaid 2026-12-25 8 0
+check "18e. in the break, a listing not renewed and not counted as left is a shortfall" porch_stops RENEWAL_SHORTFALL
+porch_case sum 2026-12-25 9 1
+check "18f. renewed plus left over the number offered does not add up" porch_stops INVENTORY_UNVERIFIED
+
 echo "=== 16. The line the job description tells the model to write is the line the runner accepts ==="
 doc_line=$(grep -E '^RESULT: ' "$PROMPT_DOC" | head -1 | sed -e 's/active <[^>]*>/active 9/' -e 's/<[^>]*count[^>]*>/0/g')
-check "16a. the job description has one RESULT contract line with active, hidden, renew offered, renewed" \
-  bash -c 'printf "%s" "$1" | grep -q "^RESULT: active 9, hidden 0, renew offered 0, renewed 0, "' _ "$doc_line"
+check "16a. the job description has one RESULT contract line with active, hidden, renew offered, renewed, left for porch break" \
+  bash -c 'printf "%s" "$1" | grep -q "^RESULT: active 9, hidden 0, renew offered 0, renewed 0, left for porch break 0, "' _ "$doc_line"
 setup_case contract "$doc_line"
 run_case 14 2026-12-11
 contract_rc=$?

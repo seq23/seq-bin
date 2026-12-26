@@ -38,10 +38,22 @@ for (let i = 0; i < args.length; i++) {
   else if (a === "--no-scroll") opt.scroll = false;
   else if (a === "--browsers") opt.browsers = String(next()).split(",").map((x) => x.trim()).filter(Boolean);
   else if (a === "--scroll-cap") opt.scrollCap = Number(next());
-  else if (a === "-h" || a === "--help") { console.log("journeys [--file journeys.json] [--base <site>=<url>]... [--only <id>]... [--must-only] [--dead-ends [--strict]] [--no-scroll] [--browsers chromium,webkit] [--scroll-cap n] [--out dir] [--step-timeout s] [--journey-timeout s] [--cap n]"); process.exit(0); }
+  // Split a walk between CI jobs: every part must be run by one of them, and the report names the part it walked.
+  else if (a === "--viewports") opt.viewports = String(next()).split(",").map((x) => x.trim()).filter(Boolean);
+  else if (a === "--shard") opt.shard = String(next());
+  else if (a === "-h" || a === "--help") { console.log("journeys [--file journeys.json] [--base <site>=<url>]... [--only <id>]... [--must-only] [--dead-ends [--strict] [--shard i/n]] [--no-scroll] [--browsers chromium,webkit] [--viewports phone,tablet,desktop,small] [--scroll-cap n] [--out dir] [--step-timeout s] [--journey-timeout s] [--cap n]"); process.exit(0); }
   else STOP("USAGE", `unknown option ${a}`, 2);
 }
 for (const [k, v] of [["step-timeout", opt.stepSecs], ["journey-timeout", opt.journeySecs], ["cap", opt.cap], ["scroll-cap", opt.scrollCap]]) if (!(v > 0)) STOP("USAGE", `--${k} must be a number above 0`, 2);
+const viewports = opt.viewports ?? Object.keys(VIEWPORTS);
+if (!viewports.length || viewports.some((v) => !Object.hasOwn(VIEWPORTS, v))) STOP("USAGE", `--viewports takes ${Object.keys(VIEWPORTS).join(", ")}, comma separated`, 2);
+let shard = null;
+if (opt.shard !== undefined) {
+  const m = /^(\d+)\/(\d+)$/.exec(opt.shard);
+  shard = m && { i: Number(m[1]), n: Number(m[2]) };
+  if (!shard || shard.i < 1 || shard.i > shard.n) STOP("USAGE", `--shard takes i/n with 1 <= i <= n, not "${opt.shard}"`, 2);
+  if (!opt.deadEnds) STOP("USAGE", "--shard splits the dead-end check; it needs --dead-ends", 2);
+}
 
 // ---- the file ---------------------------------------------------------------------------------
 // What a pay or send button says. A SAFETY stop, not a reading of meaning: it only ever refuses to press.
@@ -265,7 +277,8 @@ async function crawl(browser, journeyVisits, ends) {
   for (const name of Object.keys(baseOf)) add(baseOf[name] + "/");
   journeyVisits.forEach(add);
   for (const name of Object.keys(baseOf)) (await sitemapUrls(name)).forEach(add);
-  const list = urls.slice(0, opt.cap), over = urls.length - list.length;
+  const capped = urls.slice(0, opt.cap), over = urls.length - capped.length;
+  const list = shard ? capped.filter((_, k) => k % shard.n === shard.i - 1) : capped; // every nth page, so the parts together are the whole list
   const targets = new Set([...buyPaths, ...spec.journeys.flatMap((j) => j.steps.filter((s) => s.go).map((s) => (s.go.startsWith("/") ? s.go : "/" + s.go).split(/[?#]/)[0]))].map((p) => p.replace(/\/+$/, "") || "/"));
   const endPaths = new Set(ends.map((u) => new URL(u).pathname.replace(/\/+$/, "") || "/"));
   const pathOf = (u) => new URL(u).pathname.replace(/\/+$/, "") || "/";
@@ -311,7 +324,7 @@ async function scrollPhase(launched, visitedUrls) {
   const over = Math.max(0, pages.length - opt.scrollCap), list = pages.slice(0, opt.scrollCap);
   const findings = [], notes = new Set(); let runs = 0, steps = 0;
   await Promise.all(Object.entries(launched).map(async ([bname, b]) => {
-    for (const pg of list) for (const vpName of Object.keys(VIEWPORTS)) {
+    for (const pg of list) for (const vpName of viewports) {
       let r;
       try {
         r = await scrollRun({ browser: b, browserName: bname, vpName, url: pg.url, allowedHosts, outDir: filmDir, onStep: () => { steps++; }, onPage: (page, ctx) => { ctx.step = `scroll check, ${vpName}, ${bname}`; return watchPage(page, { allowedHosts, ctx, sink: walkSink, allow: allowErrors }); } });
@@ -349,7 +362,7 @@ try {
   for (const r of results) lines.push(r.status === "pass" ? `  PASS ${r.id}${r.must ? " (must)" : ""}: ends ${r.end}` : `  FAIL ${r.id}${r.must ? " (must)" : ""} step ${r.failedStep} ${r.step}: ${r.error} [shot ${r.screenshot}]`);
   const strictFails = dead ? dead.findings.filter((f) => f.kind === "a" || f.kind === "b") : [];
   if (dead) {
-    lines.push(`dead ends: ${dead.crawled} pages crawled${dead.over > 0 ? ` (cap ${opt.cap}, ${dead.over} not crawled)` : ""}, ${dead.findings.length} finding(s)${opt.strict ? " (strict: a and b fail)" : " (warnings; --strict fails a and b)"}`);
+    lines.push(`dead ends: ${dead.crawled} pages crawled${shard ? ` (shard ${shard.i}/${shard.n})` : ""}${dead.over > 0 ? ` (cap ${opt.cap}, ${dead.over} not crawled)` : ""}, ${dead.findings.length} finding(s)${opt.strict ? " (strict: a and b fail)" : " (warnings; --strict fails a and b)"}`);
     const label = { a: "(a) card not a link", b: "(b) no way forward", c: "(c) filter with nothing to choose", p: "(p) payment call refused" };
     for (const f of dead.findings) lines.push(`  ${opt.strict && (f.kind === "a" || f.kind === "b") ? "FAIL" : "WARN"} ${label[f.kind]} ${f.page}: ${f.text}`);
     for (const u of dead.unreachable) lines.push(`  WARN page did not load: ${u}`);
@@ -366,7 +379,7 @@ try {
     for (const f of scroll.findings) { const k = `${f.level}|${f.page}|${f.kind}|${f.message}`; const e = uniq.get(k) || { ...f, where: [] }; e.where.push(`${f.vp} ${f.browser}`); uniq.set(k, e); }
     const all = [...uniq.values()];
     scrollFails = all.filter((f) => f.level === "fail");
-    lines.push(`scroll: ${scroll.pages.length} page(s) x ${Object.keys(VIEWPORTS).length} viewports x ${Object.keys(launched).join("+")} = ${scroll.runs} runs, ${scroll.steps} filmstrip frames in ${scroll.filmDir}, ${scrollFails.length} fail, ${all.length - scrollFails.length} warn`);
+    lines.push(`scroll: ${scroll.pages.length} page(s) x ${viewports.length} viewports${opt.viewports ? ` (${viewports.join(", ")} only)` : ""} x ${Object.keys(launched).join("+")} = ${scroll.runs} runs, ${scroll.steps} filmstrip frames in ${scroll.filmDir}, ${scrollFails.length} fail, ${all.length - scrollFails.length} warn`);
     if (scroll.over > 0) lines.push(`  WARN ${scroll.over} page(s) not scrolled (cap ${opt.scrollCap}; raise --scroll-cap)`);
     for (const s of scroll.skipped) lines.push(`  SKIP ${s.page}: ${s.reason}`);
     for (const n of scroll.notes) lines.push(`  NOTE ${n}`);

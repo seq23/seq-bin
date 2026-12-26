@@ -10,24 +10,25 @@
 //     A pre-build expert panel is not a PR review: a reviewer brief starting "PANEL REVIEW:" that names no PR runs (11 Dec 2026).
 //     The old reviewer-brief checks (POVs, RECHECK OF, review rounds, proven Self-review claims) did not come back; land
 //     itself still refuses a live change whose `## Self-review` is missing (gate_self_review).
-//  2. A builder brief needs only four things (her yes to the redo plan, 4 Dec 2026, plus EXPERT POV and CUSTOMER POV, her asks that day): ASKED FOR: "<her words>", a
-//     SCOPE: (or Build:) list, and its REVIEW CLASS line (`REVIEW CLASS: none — <why>` or one of land's classes — <why>;
-//     the words are land's ONE list, REVIEW_CLASSES, read from the land beside this file), which the builder copies into
-//     the PR body as `Review class: ...` (the class says what the coordinator's hand review checks). Plus ASK-FIRST
-//     (askFirst below): a new agent, seat, persona name or business, or a build after a "discuss" or a diagnosis, needs
-//     HER YES: "<her words>" naming it. build-phases runs the same.
-//  3. DOCS (task 30, her go 12 Dec 2026): a builder brief names the current docs it read for each library the build codes
-//     against (a URL, a file path or `<cli> --help`), or says `DOCS: n/a — <why, 4+ words>` (pov-gates.mjs docsProblem).
-//  4. VIEWS (her plan, 15 Dec 2026): `VIEWS: <kind of job> — <card>, <card>` names the views the task needs. The required
-//     POV checks still run whatever it says; the views are saved per kind of job (pov-gates.mjs saveViews) once every
-//     check passes, and a later brief of that kind may add a view, never drop one (viewsProblem).
+//  2. A builder launch is REFUSED only on safety (her yes 26 Dec 2026 to the gate step of the config audit, after 140 of
+//     466 launches were refused 22-26 Dec): no ASKED FOR: "<her words>"; no REVIEW CLASS line (`REVIEW CLASS: none — <why>`
+//     or one of land's classes — <why>; the words are land's ONE list, REVIEW_CLASSES, read from the land beside this
+//     file; the builder copies it into the PR body as `Review class: ...`); a paused or parked business with no HER GO
+//     (parkedProblem); ASK-FIRST (askFirst below: a new agent, seat, persona name or business, or a build after a
+//     "discuss" or a diagnosis, needs HER YES: "<her words>" naming it; build-phases runs the same); and, above, an agent
+//     type without the 200K cap. All the safety stops are named in one refusal (her words 16 Dec 2026).
+//  3. PAPERWORK only WARNS, in one BRIEF_THIN line, and the launch goes on: SCOPE, EXPERT POV, CUSTOMER POV, ENTAILS,
+//     DOCS (task 30), BUYER BAR, CARD, VIEWS, WILL PAY + SAMPLE and PANEL (pov-gates.mjs, quality-gates.mjs). A check
+//     that crashes says it could not be checked in that same line, and never skips a safety stop.
+//  4. VIEWS (her plan, 15 Dec 2026): the views are saved per kind of job (pov-gates.mjs saveViews) on a launch whose
+//     VIEWS line is sound; a later brief of that kind that drops one is warned.
 // No limit on how many agents run (her words 22 Nov 2026: "i dont want to cap the agents. i just want to make them work efficiently").
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { buyerBarProblem, BUYER_BAR_FIX, MUST_FIND_FIX, dropWorktreeNames } from './quality-gates.mjs';
+import { buyerBarProblem, dropWorktreeNames } from './quality-gates.mjs';
 import { askModel, PRIVATE as PRIVATE_TEXT } from './pov-gates.mjs';
-import { povProblem, POV_FIX, customerPovProblem, CPOV_FIX, entailsProblem, ENTAILS_FIX, cardProblem, willPayProblems, WILL_PAY_FIX, willPayVague, chatText, chatProblem, CHAT_FIX, panelProblem, PANEL_FIX, docsProblem, DOCS_FIX, viewsProblem, VIEWS_FIX, saveViews } from './pov-gates.mjs';
+import { povProblem, customerPovProblem, entailsProblem, ENTAILS_FIX, cardProblem, willPayProblems, willPayVague, chatText, chatProblem, CHAT_FIX, panelProblem, PANEL_FIX, docsProblem, viewsProblem, saveViews } from './pov-gates.mjs';
 export { povProblem, customerPovProblem, entailsProblem };
 // Reviewer agents run again from this moment (midnight 2 Jan 2027 Central = 06:00 UTC). The env override is for tests.
 export const REVIEWERS_FROM = process.env.REVIEWERS_FROM || '2027-01-02T06:00:00Z';
@@ -179,53 +180,57 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
   }
   const p=(i.prompt||'').toUpperCase();
   if(t==='builder'){
+    // SAFETY: these two lines refuse.
     const need=[];
-    // LIGHTER (her yes to the redo plan, 4 Dec 2026, item 9: "a brief needs only your words and the scope"): her words,
-    // the scope, the review class and (her later ask the same day) EXPERT POV. The reviewer-POV sections, NOT ASKED FOR
-    // and HER YES are the agent-brief skill's advice, no longer launch stops (35 launches were refused for them on 4 Dec).
     if(!/ASKED FOR:\s*["“][^"”]{8,}["”]/.test(p))need.push('ASKED FOR: "<her own words, verbatim, in quotes>" (what she asked for, never my summary)');
-    if(!/(^|\n|\s)(SCOPE|BUILD)\s*:\s*\S/.test(p))need.push('SCOPE: <what this builds, item by item> (a "Build:" list counts)');
     // The class words are land's ONE list (REVIEW_CLASSES in the land beside this file). Unreadable: any one word passes,
     // since the line itself is what the builder needs, and land still reads an unknown word as a class.
     let classes=null;
     try{const m=readFileSync(new URL('./land',import.meta.url),'utf8').match(/^REVIEW_CLASSES="([a-z|-]+)"$/m);if(m)classes=m[1].toUpperCase().split('|');}catch{}
     const cls=(p.match(/REVIEW CLASS:\s*([A-Z-]+)\s*(?:—|–|--|-|:)\s*\S/)||[])[1];
     if(!cls||(cls!=='NONE'&&classes&&!classes.includes(cls)))need.push(`REVIEW CLASS: none|${(classes||['<class>']).join('|').toLowerCase()} — <why> (the builder copies it into the PR body as Review class: ...; pr-body-template.md carries the form)`);
-    const pov=povProblem(i.prompt||'');if(pov)need.push(pov+'. '+POV_FIX);
-    const cpov=customerPovProblem(i.prompt||'');if(cpov)need.push(cpov+'. '+CPOV_FIX);
-    const ent=entailsProblem(i.prompt||'');if(ent)need.push(ent+'. '+ENTAILS_FIX);
-    // DOCS (task 30, her go 12 Dec 2026): the current docs read for each library the build codes against, or n/a with why.
-    const docs=docsProblem(i.prompt||'');if(docs)need.push(docs+'. '+DOCS_FIX);
-    // BUYER BAR (her yes 6 Dec 2026: a buyer's read from the beginning, after 5 of 5 readers said WKYS was not worth $1,500).
-    const bb=buyerBarProblem(i.prompt||'');if(bb)need.push(bb+'. '+(/^MUST FIND/.test(bb)?MUST_FIND_FIX:BUYER_BAR_FIX));
-    // CARD (item 7, 11 Dec 2026): the expert-pov card the work is judged by, and it must exist.
-    const card=cardProblem(i.prompt||'');if(card)need.push(card);
-    // VIEWS (her plan, 15 Dec 2026): the views this kind of job needs, saved per kind; it adds to the checks above, never replaces one.
-    const views=viewsProblem(i.prompt||'');if(views)need.push(views+'. '+VIEWS_FIX);
-    // WILL PAY + SAMPLE (item 8): a sold product (BUYER BAR with a $ price) carries the buyer's own reason to pay.
-    const wp=willPayProblems(i.prompt||'');if(wp.length)need.push(wp.join('; ')+'. '+WILL_PAY_FIX);
     // ONE TRY (her words 16 Dec 2026: "launching a builder should not take this many triees", "whatver rules u ned to
     // reverse --do it"): every stop is gathered and named in ONE refusal, never one stop per launch attempt.
     const stops=[];
-    if(need.length)stops.push('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'. That is all a brief must carry (her words, scope, review class, expert POV, customer POV, entails, docs, card, views); the agent-brief skill has the rest as advice.');
-    // PANEL (her words 11 Dec 2026): a brief for something NEW names an independent panel's file, and the file is read.
-    const panel=panelProblem(i.prompt||'');if(panel)stops.push(`${panel.stop}: ${panel.why}. ${PANEL_FIX}`);
+    if(need.length)stops.push('BRIEF_INCOMPLETE: builder brief is missing: '+need.join(', ')+'.');
     // A crash inside the parked check is a decision too (a stop saying it could not be checked), never an uncaught throw that exits 1 and lets the launch through unread.
     let parked;try{parked=parkedProblem(i.prompt||'')}catch(e){parked=`PARKED unknown: the parked-business check crashed (${String(e&&e.message||e).slice(0,80)}), so whether this brief builds for a paused or parked business is unknown`}
     if(parked)stops.push(parked);
     const ask=askFirst(i.prompt||'');
     if(ask.length)stops.push(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business, and any build that follows a "discuss" or a diagnosis, is HER call (CLAUDE.md ask-first list, her yes to the redo plan 4 Dec 2026, after the 5 seats nobody asked for). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation (a negation the gate misread), reword it.`);
-    if(stops.length){console.error(stops.length>1?`${stops.length} things to fix, all listed at once:\n- `+stops.join('\n- '):stops[0]);process.exit(2);}
-    const warn=[];
+    // PAPERWORK: every gap goes in ONE warning line. A crash in one check is named there and the others still run.
+    const thin=[];
+    const look=(name,fn)=>{try{for(const x of [].concat(fn()||[]))if(x)thin.push(String(x).replace(/\s+/g,' ').trim());}catch(e){thin.push(`${name} could not be checked (${String(e&&e.message||e).slice(0,60)})`);}};
+    look('SCOPE',()=>/(^|\n|\s)(SCOPE|BUILD)\s*:\s*\S/.test(p)?null:'no SCOPE: line');
+    look('EXPERT POV',()=>povProblem(i.prompt||''));
+    look('CUSTOMER POV',()=>customerPovProblem(i.prompt||''));
+    look('ENTAILS',()=>{const e=entailsProblem(i.prompt||'');return e?`${e}. ${ENTAILS_FIX}`:null;});
+    look('DOCS',()=>docsProblem(i.prompt||''));
+    // BUYER BAR (her yes 6 Dec 2026: a buyer's read from the beginning, after 5 of 5 readers said WKYS was not worth $1,500).
+    look('BUYER BAR',()=>buyerBarProblem(i.prompt||''));
+    // CARD (item 7, 11 Dec 2026): the expert-pov card the work is judged by, and it must exist.
+    look('CARD',()=>cardProblem(i.prompt||''));
+    // VIEWS (her plan, 15 Dec 2026): the views this kind of job needs.
+    let viewsOk=false;look('VIEWS',()=>{const v=viewsProblem(i.prompt||'');viewsOk=!v;return v;});
+    // WILL PAY + SAMPLE (item 8): a sold product (BUYER BAR with a $ price) carries the buyer's own reason to pay.
+    look('WILL PAY',()=>willPayProblems(i.prompt||''));
+    // PANEL (her words 11 Dec 2026): a brief for something NEW names an independent panel's file, and the file is read.
+    look('PANEL',()=>{const x=panelProblem(i.prompt||'');return x?`${x.stop}: ${x.why}. ${PANEL_FIX}`:null;});
+    const thinLine=thin.length?`BRIEF_THIN (warning, the launch goes on): ${thin.join('; ')}. The agent-brief skill has each line's form.`:'';
+    if(stops.length){
+      const msg=stops.length>1?`${stops.length} things to fix, all listed at once:\n- `+stops.join('\n- '):stops[0];
+      console.error(thinLine?`${msg}\nAlso, not a stop: ${thinLine.replace(', the launch goes on','')}`:msg);process.exit(2);}
+    const warn=thinLine?[thinLine]:[];
     // SHOWN IN CHAT FIRST (item 6) is a WARNING since 16 Dec 2026 (her words above): it was the stop that came last and
     // cost a whole extra launch; the launch goes on and the warning shows in chat.
     const chat=chatProblem(i.prompt||'',j.transcript_path?chatText(j.transcript_path):null);
     if(chat)warn.push(`FIVE_LINES_NOT_SHOWN (warning, the launch goes on): ${chat}. ${CHAT_FIX}`);
     // A WILL PAY a cheap read finds vague is a warning only (item 8): the launch goes on, the warning shows in chat.
     const vague=willPayVague(i.prompt||'');if(vague)warn.push(`WILL_PAY_WEAK (warning, the launch goes on): ${vague}`);
-    // Every check passed: the views are saved under this kind of job, so its next run gets the same ones.
-    const unsaved=saveViews(i.prompt||'');if(unsaved)warn.push(`VIEWS_NOT_SAVED (warning, the launch goes on): ${unsaved}`);
-    if(warn.length)process.stdout.write(JSON.stringify({systemMessage:warn.join(' ')}));
+    // A sound VIEWS line is saved under this kind of job, so its next run gets the same ones. A bad one is never saved.
+    const unsaved=viewsOk?saveViews(i.prompt||''):null;if(unsaved)warn.push(`VIEWS_NOT_SAVED (warning, the launch goes on): ${unsaved}`);
+    // Both ways out: systemMessage shows her the line, additionalContext hands it to the model that wrote the brief.
+    if(warn.length){const note=warn.join(' ');process.stdout.write(JSON.stringify({systemMessage:note,hookSpecificOutput:{hookEventName:'PreToolUse',additionalContext:note}}));}
   }
   process.exit(0);
 });

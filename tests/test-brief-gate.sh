@@ -26,7 +26,14 @@ rev(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","pr
 # POV cases at the end run raw (pov).
 POV='ENTAILS: the map entry; its test; the morning email line. EXPERT POV: Senior payments engineer who reviews refund flows. CUSTOMER POV: none — gate fixtures that no buyer sees. LAWYER POV: payments lawyer for consumer refund terms. '
 addpov(){ printf '%s' "$1" | sed "s/\"prompt\":\"/\"prompt\":\"$POV/"; }
-run(){ addpov "$2" | withchat | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
+# said: the whole gate answer for brief JSON $1, as text (the warning is systemMessage on stdout); exit is the gate's own.
+said(){ local o st; o="$(echo "$1" | withchat | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs 2>/dev/null)"; st=$?
+  [ -z "$o" ] || node -e 'process.stdout.write(JSON.parse(process.argv[1]).systemMessage||"")' "$o"; return $st; }
+# run <exit> <json> <label>: a launch that passes (0) must also carry no paperwork warning.
+run(){ local out got; out="$(said "$(addpov "$2")")"; got=$?; if [ "$got" != "$1" ] || { [ "$1" = 0 ] && grep -q BRIEF_THIN <<<"$out"; }; then echo "FAIL want $1 got $got: $3 $out"; fail=1; fi; }
+# thin <json> <named> <label>: a paperwork gap (her go 26 Dec 2026): the launch goes on and the one warning line names it.
+thinraw(){ local out got; out="$(said "$1")"; got=$?; if [ "$got" != 0 ] || ! grep -q "BRIEF_THIN.*$2" <<<"$out"; then echo "FAIL want a warning naming '$2', got exit $got: $3 ($out)"; fail=1; fi; }
+thin(){ thinraw "$(addpov "$1")" "$2" "$3"; }
 full='THE REVIEW YOU WILL FACE HOW IT BREAKS SELF-PROOF HER WORDS ASKED FOR: “build noelle as she said” NOT ASKED FOR: none EXPERT POV: senior app-store marketer vs top 5 HER YES: “yes go” CLAUDE BECAUSE: needs the browser REVIEW CLASS: none — log wording only'
 run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"some-uncapped-type","prompt":"x"}}' "an agent type with no 200K cap refused"
 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"helper","prompt":"x"}}' "helper (200K cap) passes"
@@ -40,8 +47,12 @@ run 2 "$(b x)" "builder brief missing everything refused"
 min='ASKED FOR: “yes to all plan changes” SCOPE: 1. the business map REVIEW CLASS: none — internal tooling'
 run 0 "$(b "$min")" "a brief with only ASKED FOR + SCOPE + REVIEW CLASS passes"
 run 0 "$(b "${min/SCOPE:/Build:}")" "a Build: list counts as the scope"
-run 2 "$(b "${min/SCOPE: 1. the business map /}")" "no scope refused"
+thin "$(b "${min/SCOPE: 1. the business map /}")" "no SCOPE" "no scope warned"
 run 2 "$(b "${min/ASKED FOR: “yes to all plan changes” /}")" "no ASKED FOR in her words refused"
+# The warning reaches the model that wrote the brief (additionalContext), not only her chat, and says what line to add.
+out="$(addpov "$(b "${min/SCOPE: 1. the business map /}")" | withchat | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs 2>/dev/null)"
+printf '%s' "$out" | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")),c=j.hookSpecificOutput||{};process.exit(c.hookEventName==="PreToolUse"&&c.additionalContext===j.systemMessage&&/BRIEF_THIN.*no SCOPE/.test(c.additionalContext)&&!("permissionDecision" in c)?0:1)' || { echo "FAIL the warning does not reach the model, or decides the permission: $out"; fail=1; }
+thinraw "$(b "$min")" "Add one line, ENTAILS:" "the ENTAILS warning says what line to add"
 run 2 "$(b "${min/ASKED FOR: “yes to all plan changes”/ASKED FOR: my summary of it}")" "an ASKED FOR that is not quoted (my summary) refused"
 nocls="${min/REVIEW CLASS: none — internal tooling/}"
 run 2 "$(b "$nocls")" "builder brief with no REVIEW CLASS line refused"
@@ -119,52 +130,52 @@ REVIEWERS_FROM=2000-01-01T00:00:00Z run 2 '{"tool_name":"Agent","tool_input":{"s
 REVIEWERS_FROM='' node -e 'import("./brief-gate.mjs").then(m=>process.exit(m.REVIEWERS_FROM==="2027-01-02T06:00:00Z"&&!m.reviewersBack(Date.parse("2027-01-02T05:59:00Z"))&&m.reviewersBack(Date.parse("2027-01-02T06:00:00Z"))?0:1))' </dev/null || { echo "FAIL the default return day is not midnight 2 Jan 2027 Central"; fail=1; }
 run 0 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"helper\",\"prompt\":\"x\"},\"transcript_path\":\"$T/s.jsonl\"}" "no limit on how many agents run"
 # EXPERT POV, builder briefs (her ask 4 Dec 2026): run raw, so the POV in each case is the only one.
-pov(){ echo "$2" | withchat | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs >/dev/null 2>&1; got=$?; [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $3"; fail=1; }; }
+pov(){ local out got; out="$(said "$2")"; got=$?; if [ "$got" != "$1" ] || { [ "$1" = 0 ] && grep -q BRIEF_THIN <<<"$out"; }; then echo "FAIL want $1 got $got: $3 $out"; fail=1; fi; }
 CP='ENTAILS: the map entry; its test; the morning email line. CUSTOMER POV: none — gate fixtures that no buyer sees\nLAWYER POV: tech and IP lawyer for agent tooling'
 pb(){ b "$min $1 $CP"; }
-pov 2 "$(b "$min")" "a builder brief with no EXPERT POV refused"
-pov 2 "$(pb 'EXPERT POV: expert')" "a one-word POV refused"
-pov 2 "$(pb 'EXPERT POV: iOS payments engineer')" "a POV under 4 words refused (role and field named)"
-pov 2 "$(pb 'EXPERT POV: someone who knows picture books and their young buyers')" "a POV naming no role refused"
-pov 2 "$(pb 'EXPERT POV: A senior expert with many years of experience')" "a generic POV (no field) refused"
+thinraw "$(b "$min")" "EXPERT POV" "a builder brief with no EXPERT POV warned"
+thinraw "$(pb 'EXPERT POV: expert')" "EXPERT POV" "a one-word POV warned"
+thinraw "$(pb 'EXPERT POV: iOS payments engineer')" "EXPERT POV" "a POV under 4 words warned (role and field named)"
+thinraw "$(pb 'EXPERT POV: someone who knows picture books and their young buyers')" "EXPERT POV" "a POV naming no role warned"
+thinraw "$(pb 'EXPERT POV: A senior expert with many years of experience')" "EXPERT POV" "a generic POV (no field) warned"
 pov 0 "$(pb 'EXPERT POV: Senior AI agent-operations lead who writes system prompts')" "a real builder POV passes"
 pov 0 "$(pb 'expert pov: veteran family-law attorney in Tennessee courts')" "a real POV in lower case passes"
 pov 0 "$(pb 'EXPERT POV: senior app-store marketer vs top 5 HER YES: “yes go”')" "the POV ends at the next label (HER YES:)"
-pov 2 "$(pb 'EXPERT POV: senior marketer HER YES: “yes go to the store with five apps”')" "a short POV is not padded by the label after it"
+thinraw "$(pb 'EXPERT POV: senior marketer HER YES: “yes go to the store with five apps”')" "EXPERT POV" "a short POV is not padded by the label after it"
 pov 0 "$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"builder","prompt":"%s\\nEXPERT POV: Senior iOS engineer who has shipped 50 App Store releases\\n%s\\nHOW IT BREAKS: x"}}' "$min" "$CP")" "a multi-line brief with the POV on its own line passes"
 # ENTAILS (her ask 5 Dec 2026: "smart enough to know what that entials"): builder briefs list 2+ parts of the whole ask.
 NE='EXPERT POV: Senior UX researcher for consumer apps CUSTOMER POV: none — gate fixtures that no buyer sees'
-pov 2 "$(b "$min $NE")" "a builder brief with no ENTAILS refused"
-pov 2 "$(b "$min $NE ENTAILS: a browser")" "an ENTAILS of one part refused"
+thinraw "$(b "$min $NE")" "ENTAILS" "a builder brief with no ENTAILS warned"
+thinraw "$(b "$min $NE ENTAILS: a browser")" "ENTAILS" "an ENTAILS of one part warned"
 pov 0 "$(b "$min $NE ENTAILS: a real browser; signed-in posting on her accounts")" "an ENTAILS of two parts passes"
 # CUSTOMER POV, builder briefs (her yes 4 Dec 2026: "YES: add the customer POV"): each case carries a good EXPERT POV,
 # so the customer line is the only reason it passes or fails.
 EP='ENTAILS: the map entry; its test; the morning email line. EXPERT POV: Senior UX researcher for consumer apps'
 cb(){ b "$min $EP $1"; }
-pov 2 "$(cb '')" "a builder brief with no CUSTOMER POV refused"
-pov 2 "$(cb 'CUSTOMER POV: the user')" "a generic customer (the user) refused"
-pov 2 "$(cb 'CUSTOMER POV: customers')" "a generic customer (customers) refused"
-pov 2 "$(cb 'CUSTOMER POV: the typical end user of our app')" "a generic customer of 4+ words refused"
-pov 2 "$(cb 'CUSTOMER POV: none')" "none with no reason refused"
-pov 2 "$(cb 'CUSTOMER POV: the user HER YES: “yes go to the store with five apps”')" "a generic customer is not padded by the label after it"
+thinraw "$(cb '')" "CUSTOMER POV" "a builder brief with no CUSTOMER POV warned"
+thinraw "$(cb 'CUSTOMER POV: the user')" "CUSTOMER POV" "a generic customer (the user) warned"
+thinraw "$(cb 'CUSTOMER POV: customers')" "CUSTOMER POV" "a generic customer (customers) warned"
+thinraw "$(cb 'CUSTOMER POV: the typical end user of our app')" "CUSTOMER POV" "a generic customer of 4+ words warned"
+thinraw "$(cb 'CUSTOMER POV: none')" "CUSTOMER POV" "none with no reason warned"
+thinraw "$(cb 'CUSTOMER POV: the user HER YES: “yes go to the store with five apps”')" "CUSTOMER POV" "a generic customer is not padded by the label after it"
 pov 0 "$(cb 'CUSTOMER POV: a bride 6 months out, on her phone at 11pm, comparing free checklists')" "a real buyer in a real moment passes"
 pov 0 "$(cb 'CUSTOMER POV: a luthier pricing a guitar repair online')" "any noun is a customer (luthier) passes"
 pov 0 "$(cb 'CUSTOMER POV: none — code only, no customer sees it')" "none with a 4+ word reason passes"
 pov 0 "$(cb 'fill the CUSTOMER POV: in. CUSTOMER POV: none — local tooling and skills only')" "the label named in prose does not shadow the real line"
-pov 2 "$(cb 'every brief carries a `CUSTOMER POV:` line, in one of two forms')" "the label in backticks is a mention, never the line"
-pov 2 "$(cb 'CUSTOMER POV: a nervous bride')" "a customer under 4 words refused (person named, no moment)"
+thinraw "$(cb 'every brief carries a `CUSTOMER POV:` line, in one of two forms')" "CUSTOMER POV" "the label in backticks is a mention, never the line"
+thinraw "$(cb 'CUSTOMER POV: a nervous bride')" "CUSTOMER POV" "a customer under 4 words warned (person named, no moment)"
 pov 0 "$(b "$min EXPERT POV: Senior iOS engineer who ships App Store releases CUSTOMER POV: none — gate fixtures that no buyer sees ENTAILS: the map entry; its test")" "a builder brief with no LAWYER POV still passes (builder briefs unchanged)"
 # BUYER BAR (her yes 6 Dec 2026): a builder brief naming a sold product carries the buyer's bar, or n/a with a reason.
 E='EXPERT POV: Senior iOS engineer who ships App Store releases CUSTOMER POV: an ops director who paid, reading the PDF ENTAILS: the page; its test'
-pov 2 "$(b "$min fix the WKYS footer $E")" "a brief naming a sold product (WKYS) with no BUYER BAR is refused"
-pov 2 "$(b "$min fix the WKYS footer $E BUYER BAR: good enough")" "a vague BUYER BAR is refused"
+thinraw "$(b "$min fix the WKYS footer $E")" "BUYER BAR" "a brief naming a sold product (WKYS) with no BUYER BAR is warned"
+thinraw "$(b "$min fix the WKYS footer $E BUYER BAR: good enough")" "BUYER BAR" "a vague BUYER BAR is warned"
 pov 0 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first WILL PAY: the ops director gets procedures written for her own team, which ChatGPT cannot know SAMPLE: make first")" "a full BUYER BAR with WILL PAY and SAMPLE passes"
 # WILL PAY + SAMPLE (item 8, her words 11 Dec 2026: "buyeer customer will pay for it"): a sold product at a $ price.
-pov 2 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first")" "a sold product with no WILL PAY or SAMPLE is refused"
-pov 2 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first SAMPLE: make first")" "a sold product with no WILL PAY is refused"
-pov 2 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first WILL PAY: worth it SAMPLE: make first")" "a WILL PAY of 2 words is refused"
-pov 2 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first WILL PAY: the ops director gets procedures for her own team")" "a sold product with no SAMPLE is refused"
-pov 2 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first WILL PAY: the ops director gets procedures for her own team SAMPLE: $T/no-such-sample.pdf")" "a SAMPLE path that does not exist is refused"
+thinraw "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first")" "WILL PAY" "a sold product with no WILL PAY or SAMPLE is warned"
+thinraw "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first SAMPLE: make first")" "WILL PAY" "a sold product with no WILL PAY is warned"
+thinraw "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first WILL PAY: worth it SAMPLE: make first")" "WILL PAY" "a WILL PAY of 2 words is warned"
+thinraw "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first WILL PAY: the ops director gets procedures for her own team")" "SAMPLE" "a sold product with no SAMPLE is warned"
+thinraw "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first WILL PAY: the ops director gets procedures for her own team SAMPLE: $T/no-such-sample.pdf")" "SAMPLE" "a SAMPLE path that does not exist is warned"
 : > "$T/sample.pdf"
 pov 0 "$(b "$min fix the WKYS footer $E BUYER BAR: \$1,500 — an ops director who just paid — a consultant audit and a Gartner brief — make first WILL PAY: the ops director gets procedures for her own team SAMPLE: $T/sample.pdf")" "a SAMPLE path that exists passes"
 # The vague WILL PAY read is a warning only: a model answering "vague" still lets the launch through, and says so.
@@ -179,12 +190,12 @@ pov 0 "$(b "$min fix the boss-os map $E")" "a brief naming no sold product is no
 # CARD (item 7): the brief names an expert-pov card that exists; the refusal lists the valid names.
 good="$min ENTAILS: the map entry; its test. EXPERT POV: Senior SRE who runs batch jobs CUSTOMER POV: none — gate fixtures that no buyer sees"
 # shellcheck disable=SC2069  # stderr only: the refusal text, stdout dropped
-cg(){ b "$good $1" | NOCARD=1 withchat | node brief-gate.mjs 2>&1 >/dev/null; }
-cg 'CARD: sre-jobs' >/dev/null || { echo "FAIL a CARD that exists is refused"; fail=1; }
-cg 'CARD: sre-jobs, backend' >/dev/null || { echo "FAIL two CARDs that exist are refused"; fail=1; }
-msg="$(cg 'CARD: engineering')"; [ $? = 2 ] && grep -q 'valid cards: backend, sre-jobs' <<<"$msg" || { echo "FAIL a CARD that does not exist is not refused with the valid names ($msg)"; fail=1; }
-cg '' >/dev/null; [ $? = 2 ] || { echo "FAIL a brief with no CARD passes"; fail=1; }
-msg="$(b "$good CARD: sre-jobs" | NOCARD=1 withchat | QG_CARDS_DIR="$T/no-cards" node brief-gate.mjs 2>&1 >/dev/null)"; [ $? = 2 ] && grep -q 'CARD unknown' <<<"$msg" || { echo "FAIL an unreadable cards folder passes"; fail=1; }
+cg(){ NOCARD=1 said "$(b "$good $1")"; }
+msg="$(cg 'CARD: sre-jobs')" && ! grep -q 'CARD' <<<"$msg" || { echo "FAIL a CARD that exists is warned or refused ($msg)"; fail=1; }
+msg="$(cg 'CARD: sre-jobs, backend')" && ! grep -q 'CARD' <<<"$msg" || { echo "FAIL two CARDs that exist are warned or refused ($msg)"; fail=1; }
+msg="$(cg 'CARD: engineering')"; [ $? = 0 ] && grep -q 'BRIEF_THIN.*valid cards: backend, sre-jobs' <<<"$msg" || { echo "FAIL a CARD that does not exist is not warned with the valid names ($msg)"; fail=1; }
+msg="$(cg '')"; [ $? = 0 ] && grep -q 'BRIEF_THIN.*CARD' <<<"$msg" || { echo "FAIL a brief with no CARD is not warned ($msg)"; fail=1; }
+msg="$(QG_CARDS_DIR="$T/no-cards" cg 'CARD: sre-jobs')"; [ $? = 0 ] && grep -q 'BRIEF_THIN.*CARD unknown' <<<"$msg" || { echo "FAIL an unreadable cards folder is silent ($msg)"; fail=1; }
 # SHOWN IN CHAT FIRST (item 6), a WARNING since 16 Dec 2026 (her words: "launching a builder should not take this many triees"):
 # the lines are still checked by meaning and the warning names what is missing, but the launch goes on (exit 0).
 five="$good CARD: sre-jobs"
@@ -215,7 +226,7 @@ tp "$T/b2bold.jsonl"; [ $? = 2 ] || { echo "FAIL lines shown two turns back pass
 { usr 'plan it'; asst "$fivetxt"; usr 'go'; node -e 'console.log(JSON.stringify({type:"user",message:{content:[{type:"tool_result",content:"ok"}]}}))'; asst 'launching'; } > "$T/tool.jsonl"
 tp "$T/tool.jsonl" || { echo "FAIL a tool result closed the chat window"; fail=1; }
 # ONE TRY (her words 16 Dec 2026): a brief with several problems names them all in one refusal.
-msg="$(b 'NEW: yes — a brand new intake screen. Build: add a seat called Juniper.' | withchat | node brief-gate.mjs 2>&1 >/dev/null)"; [ $? = 2 ] && grep -q 'all listed at once' <<<"$msg" && grep -q 'BRIEF_INCOMPLETE' <<<"$msg" && grep -q 'PANEL_MISSING' <<<"$msg" || { echo "FAIL several stops are not named in one refusal ($msg)"; fail=1; }
+msg="$(b 'NEW: yes — a brand new intake screen. Build: a new seat called Juniper.' | withchat | node brief-gate.mjs 2>&1 >/dev/null)"; [ $? = 2 ] && grep -q 'all listed at once' <<<"$msg" && grep -q 'BRIEF_INCOMPLETE' <<<"$msg" && grep -q 'ASK_FIRST' <<<"$msg" && grep -q 'Also, not a stop: BRIEF_THIN.*PANEL_MISSING' <<<"$msg" || { echo "FAIL the stops and the paperwork gaps are not named in one refusal ($msg)"; fail=1; }
 # PARKED STAYS PARKED (her words 11 Dec 2026): a brief that builds for a paused business is refused; her quoted go passes;
 # a paused name only in the context lines (not ASKED FOR, SCOPE or ENTAILS) passes.
 run 2 "$(b "${min/SCOPE: 1. the business map/SCOPE: 1. how-we-know repo Shorts}")" "a brief whose SCOPE names a paused business is refused"
@@ -285,57 +296,57 @@ Scan pasted text for secrets. Personal counsel, last: cap liability at fees paid
 MD
 pnew="$min ENTAILS: the intake; its test. BUYER BAR: n/a — fixture that no buyer ever sees. NEW: yes — the Panel Fixture Plan intake screen"
 # shellcheck disable=SC2069  # stderr only: the refusal text, stdout dropped
-pg(){ addpov "$(b "$1")" | withchat | QG_MAP="${PMAP:-$T/pmap.json}" node brief-gate.mjs 2>&1 >/dev/null; }
-msg="$(pg "$pnew")"; [ $? = 2 ] && grep -q 'PANEL_MISSING: this brief builds something new' <<<"$msg" && grep -q 'PANEL REVIEW:' <<<"$msg" && grep -q 'NEW: no' <<<"$msg" || { echo "FAIL a NEW brief with no panel file is not refused with PANEL_MISSING and the fix ($msg)"; fail=1; }
-msg="$(pg "$pnew PANEL: $T/gone.md")"; [ $? = 2 ] && grep -q 'PANEL_MISSING: the panel file .*gone.md does not exist' <<<"$msg" || { echo "FAIL a PANEL file that does not exist is not refused ($msg)"; fail=1; }
-msg="$(pg "$pnew PANEL: panel.md")"; [ $? = 2 ] && grep -q 'not an absolute path' <<<"$msg" || { echo "FAIL a relative PANEL path is not refused ($msg)"; fail=1; }
-pg "$pnew PANEL: $T/panel.md" >/dev/null || { echo "FAIL a complete panel file is refused ($(pg "$pnew PANEL: $T/panel.md"))"; fail=1; }
-pg "${pnew/NEW: yes — the Panel Fixture Plan intake screen/NEW: no — repair the broken link on the intake}" >/dev/null || { echo "FAIL a repair (NEW: no) with no panel is refused"; fail=1; }
-msg="$(pg "${pnew/NEW: yes — the Panel Fixture Plan intake screen/REVIEW CLASS: launch — first public page}")"; [ $? = 2 ] && grep -q 'PANEL_MISSING.*REVIEW CLASS: launch' <<<"$msg" || { echo "FAIL a launch-class brief with no panel passes ($msg)"; fail=1; }
+pg(){ QG_MAP="${PMAP:-$T/pmap.json}" said "$(addpov "$(b "$1")")"; }
+msg="$(pg "$pnew")"; [ $? = 0 ] && grep -q 'PANEL_MISSING: this brief builds something new.*its brief starting "PANEL REVIEW:"' <<<"$msg" || { echo "FAIL a NEW brief with no panel file is not refused with PANEL_MISSING and the fix ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/gone.md")"; [ $? = 0 ] && grep -q 'PANEL_MISSING: the panel file .*gone.md does not exist' <<<"$msg" || { echo "FAIL a PANEL file that does not exist is not refused ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: panel.md")"; [ $? = 0 ] && grep -q 'not an absolute path' <<<"$msg" || { echo "FAIL a relative PANEL path is not refused ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/panel.md")" && ! grep -q PANEL_ <<<"$msg" || { echo "FAIL a complete panel file is refused ($msg)"; fail=1; }
+msg="$(pg "${pnew/NEW: yes — the Panel Fixture Plan intake screen/NEW: no — repair the broken link on the intake}")" && ! grep -q PANEL_ <<<"$msg" || { echo "FAIL a repair (NEW: no) with no panel is refused ($msg)"; fail=1; }
+msg="$(pg "${pnew/NEW: yes — the Panel Fixture Plan intake screen/REVIEW CLASS: launch — first public page}")"; [ $? = 0 ] && grep -q 'PANEL_MISSING.*REVIEW CLASS: launch' <<<"$msg" || { echo "FAIL a launch-class brief with no panel passes ($msg)"; fail=1; }
 # Incomplete: no competitor link, no personal counsel, no operator section, an empty designer section, the H1 title the
 # only "expert", "technology leader" standing in for "AI leader".
 sed -e 's#https://www.typeform.com/templates/#their site#' -e 's/Personal counsel, last: cap/Cap/' -e 's/^## Operator$/## Notes/' -e 's/^One question per screen on a phone.$//' -e 's/^## Domain expert$/## Background/' -e 's/^### AI leader$/### Technology leader/' "$T/panel.md" > "$T/thin.md"
-msg="$(pg "$pnew PANEL: $T/thin.md")"; [ $? = 2 ] || { echo "FAIL an incomplete panel file passes"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/thin.md")"; [ $? = 0 ] || { echo "FAIL an incomplete panel file passes"; fail=1; }
 why="${msg%%. Launch a panel agent first*}"  # the reason only: the fix text names every heading
 for want in 'PANEL_INCOMPLETE' '"domain expert" section' '"designer/UX" section' '"operator" section' 'real link' 'personal counsel' 'buyer type(s) AI leader in the buyers section'; do
-  grep -qF "$want" <<<"$why" || { echo "FAIL the incomplete-panel refusal does not name: $want ($msg)"; fail=1; }
+  grep -qF "$want" <<<"$why" || { echo "FAIL the incomplete-panel warning does not name: $want ($msg)"; fail=1; }
 done
 gone="${msg#*buyer type(s) }"; gone="${gone%% in the buyers section*}"; [ "$gone" = "AI leader" ] || { echo "FAIL a buyer type the file names (solo, Combined + business) is called missing ($msg)"; fail=1; }
 # Hostile reviews per buyer type and per target industry (the owner, 11 Dec 2026: "hostile reviews from each of these 11 +
 # how ever many industries we are going after"): each is an entry of its own; industries from the map, else the brain.
 sed '/^### Law firms$/,/^A law-firm COO/d' "$T/panel.md" > "$T/noind.md"
-msg="$(pg "$pnew PANEL: $T/noind.md")"; [ $? = 2 ] && grep -qF 'missing: law firms' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a panel missing a target industry's review is not refused naming it ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/noind.md")"; [ $? = 0 ] && grep -qF 'missing: law firms' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a panel missing a target industry's review is not refused naming it ($msg)"; fail=1; }
 grep -qF 'dental practices,' <<<"${msg##*missing: law firms}" && ! grep -qF 'missing: dental' <<<"$msg" || { echo "FAIL an industry the panel reviews (dental) is called missing ($msg)"; fail=1; }
-msg="$(PMAP="$T/pmap-noind.json" pg "$pnew PANEL: $T/panel.md")"; [ $? = 2 ] && grep -qF 'none listed. Add them to the business map' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a sold product with no industry list anywhere is not refused, saying to add it ($msg)"; fail=1; }
+msg="$(PMAP="$T/pmap-noind.json" pg "$pnew PANEL: $T/panel.md")"; [ $? = 0 ] && grep -qF 'none listed. Add them to the business map' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a sold product with no industry list anywhere is not refused, saying to add it ($msg)"; fail=1; }
 printf '# pf brain\n- **Target industries:** dental practices, law firms\n' > "$T/brains/pfb.md"
-PMAP="$T/pmap-noind.json" pg "$pnew PANEL: $T/panel.md" >/dev/null || { echo "FAIL the brain's Target industries line is not read when the map has none ($(PMAP="$T/pmap-noind.json" pg "$pnew PANEL: $T/panel.md"))"; fail=1; }
+msg="$(PMAP="$T/pmap-noind.json" pg "$pnew PANEL: $T/panel.md")" && ! grep -q PANEL_ <<<"$msg" || { echo "FAIL the brain's Target industries line is not read when the map has none ($msg)"; fail=1; }
 printf '# pf brain\n- **Target industries:** dental practices, law firms, clinics\n' > "$T/brains/pfb.md"
-msg="$(PMAP="$T/pmap-noind.json" pg "$pnew PANEL: $T/panel.md")"; [ $? = 2 ] && grep -qF 'missing: clinics' <<<"$msg" || { echo "FAIL an industry from the brain list is not required ($msg)"; fail=1; }
+msg="$(PMAP="$T/pmap-noind.json" pg "$pnew PANEL: $T/panel.md")"; [ $? = 0 ] && grep -qF 'missing: clinics' <<<"$msg" || { echo "FAIL an industry from the brain list is not required ($msg)"; fail=1; }
 rm "$T/brains/pfb.md"
 # A buyer type named only in passing (not an entry of its own) is no review of it.
 sed -e 's/^### Solo$/### Owners/' -e 's/^Wants it done in ten minutes.$/Unlike a solo buyer, wants a team view./' "$T/panel.md" > "$T/passing.md"
-msg="$(pg "$pnew PANEL: $T/passing.md")"; [ $? = 2 ] && grep -qF 'buyer type(s) solo in the buyers' <<<"$msg" || { echo "FAIL a buyer type named only in passing counts as its review ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/passing.md")"; [ $? = 0 ] && grep -qF 'buyer type(s) solo in the buyers' <<<"$msg" || { echo "FAIL a buyer type named only in passing counts as its review ($msg)"; fail=1; }
 # The live-system section (11 Dec 2026): missing, or with no path read, or no rulings read, is refused, named.
 sed '/^## Checked against the live system$/,/^## Domain expert$/{/^## Domain expert$/!d;}' "$T/panel.md" > "$T/nolive.md"
-msg="$(pg "$pnew PANEL: $T/nolive.md")"; [ $? = 2 ] && grep -qF '"checked against the live system" section' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a panel with no live-system section is not refused naming it ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/nolive.md")"; [ $? = 0 ] && grep -qF '"checked against the live system" section' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a panel with no live-system section is not refused naming it ($msg)"; fail=1; }
 sed -e 's#^- code: supabase/intake-retention.sql already#- code: the intake table already#' -e 's#~/Brains/spry.md#the spry brain#' "$T/panel.md" > "$T/nopath.md"
-msg="$(pg "$pnew PANEL: $T/nopath.md")"; [ $? = 2 ] && grep -qF 'a path or link the panel read' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a live-system section naming no path is not refused ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/nopath.md")"; [ $? = 0 ] && grep -qF 'a path or link the panel read' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a live-system section naming no path is not refused ($msg)"; fail=1; }
 sed -e 's#^- rulings: ~/Brains/spry.md Settled decisions (no change proposed)#- also read: ~/Work/notes.md#' "$T/panel.md" > "$T/norule.md"
-msg="$(pg "$pnew PANEL: $T/norule.md")"; [ $? = 2 ] && grep -qF 'the rulings read' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a live-system section naming no rulings is not refused ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/norule.md")"; [ $? = 0 ] && grep -qF 'the rulings read' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a live-system section naming no rulings is not refused ($msg)"; fail=1; }
 # GROWTH seat (her words 19 Dec 2026: "we have to be crafty and play in bounds"): a SOLD product's panel also needs a
 # "Growth marketer" section with content; work nobody buys does not. The legal seat alone had set a "promo code" page's layout.
 psold="${pnew/BUYER BAR: n\/a — fixture that no buyer ever sees./BUYER BAR: \$900 — an ops director who just paid — a consultant audit — make first WILL PAY: the ops director gets procedures written for her own team, which ChatGPT cannot know SAMPLE: make first MUST FIND: solo: ten minutes, done. AI leader: the vendor list. combined business and personal: business first, then personal.}"
 { cat "$T/panel.md"; printf '## Growth marketer\nOne reason to switch: setup in 10 minutes instead of 3 days. It goes in the H1. The reference ad leads with that number.\n'; } > "$T/growth.md"
-msg="$(pg "$psold PANEL: $T/panel.md")"; [ $? = 2 ] && grep -qF 'PANEL_INCOMPLETE' <<<"$msg" && grep -qF '"growth marketer" section with content' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a sold product's panel with no growth marketer section is not refused naming it ($msg)"; fail=1; }
+msg="$(pg "$psold PANEL: $T/panel.md")"; [ $? = 0 ] && grep -qF 'PANEL_INCOMPLETE' <<<"$msg" && grep -qF '"growth marketer" section with content' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a sold product's panel with no growth marketer section is not refused naming it ($msg)"; fail=1; }
 { cat "$T/panel.md"; printf '## Growth marketer\n\n'; } > "$T/growth-empty.md"
-msg="$(pg "$psold PANEL: $T/growth-empty.md")"; [ $? = 2 ] && grep -qF '"growth marketer" section' <<<"$msg" || { echo "FAIL an EMPTY growth marketer heading counts ($msg)"; fail=1; }
+msg="$(pg "$psold PANEL: $T/growth-empty.md")"; [ $? = 0 ] && grep -qF '"growth marketer" section' <<<"$msg" || { echo "FAIL an EMPTY growth marketer heading counts ($msg)"; fail=1; }
 sed 's/^## Domain expert$/## Domain expert (a growth marketer)/' "$T/panel.md" > "$T/growth-pass.md"
-msg="$(pg "$psold PANEL: $T/growth-pass.md")"; [ $? = 2 ] && grep -qF '"growth marketer" section' <<<"$msg" || { echo "FAIL a growth marketer named only inside another heading counts ($msg)"; fail=1; }
-pg "$psold PANEL: $T/growth.md" >/dev/null || { echo "FAIL a sold product's panel WITH a growth section is refused ($(pg "$psold PANEL: $T/growth.md"))"; fail=1; }
-pg "$pnew PANEL: $T/panel.md" >/dev/null || { echo "FAIL a non-sold brief (BUYER BAR n/a) is asked for a growth marketer section ($(pg "$pnew PANEL: $T/panel.md"))"; fail=1; }
+msg="$(pg "$psold PANEL: $T/growth-pass.md")"; [ $? = 0 ] && grep -qF '"growth marketer" section' <<<"$msg" || { echo "FAIL a growth marketer named only inside another heading counts ($msg)"; fail=1; }
+msg="$(pg "$psold PANEL: $T/growth.md")" && ! grep -q PANEL_ <<<"$msg" || { echo "FAIL a sold product's panel WITH a growth section is refused ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/panel.md")" && ! grep -q PANEL_ <<<"$msg" || { echo "FAIL a non-sold brief (BUYER BAR n/a) is asked for a growth marketer section ($msg)"; fail=1; }
 # PANEL: alone (no NEW:) is still read.
-msg="$(pg "$min ENTAILS: the intake; its test. BUYER BAR: n/a — fixture that no buyer ever sees. PANEL: $T/thin.md")"; [ $? = 2 ] && grep -q PANEL_INCOMPLETE <<<"$msg" || { echo "FAIL a PANEL: file with no NEW: line is not read ($msg)"; fail=1; }
-pg "${pnew/NEW: yes — the Panel Fixture Plan intake screen/REVIEW CLASS: launch — first public page} PANEL: $T/panel.md" >/dev/null || { echo "FAIL a launch-class brief with a complete panel is refused"; fail=1; }
+msg="$(pg "$min ENTAILS: the intake; its test. BUYER BAR: n/a — fixture that no buyer ever sees. PANEL: $T/thin.md")"; [ $? = 0 ] && grep -q PANEL_INCOMPLETE <<<"$msg" || { echo "FAIL a PANEL: file with no NEW: line is not read ($msg)"; fail=1; }
+msg="$(pg "${pnew/NEW: yes — the Panel Fixture Plan intake screen/REVIEW CLASS: launch — first public page} PANEL: $T/panel.md")" && ! grep -q PANEL_ <<<"$msg" || { echo "FAIL a launch-class brief with a complete panel is refused ($msg)"; fail=1; }
 # The map unread: the hook stops earlier (BUYER BAR unknown); the panel check alone also refuses (never a pass on nothing read).
 QG_MAP="$T/no-map.json" node -e 'import("./pov-gates.mjs").then(m=>{const r=m.panelProblem(process.argv[1]);process.exit(r&&/buyer types \(unknown/.test(r.why)?0:1)})' "NEW: yes PANEL: $T/panel.md" </dev/null || { echo "FAIL an unreadable map passes the panel's buyer check"; fail=1; }
 # Scheduled and ai-run'd runs (seq-bin #310: every ai-run lane loads this gate) never meet PANEL on routine work: a job's
@@ -355,47 +366,57 @@ ag reviewer 'review seq23/boss-os#540'; [ $? = 2 ] || { echo "FAIL a PR reviewer
 ag reviewer 'judge this design, PANEL REVIEW: later'; [ $? = 2 ] || { echo "FAIL a reviewer brief not starting PANEL REVIEW: passes"; fail=1; }
 # DOCS (task 30, her go 12 Dec 2026): every builder brief names the current docs it read (a URL or a file path), or says
 # n/a with a 4+ word reason. These cases run without the fixture's DOCS line (NODOCS).
-NODOCS=1 run 2 "$(b "$min")" "a builder brief with no DOCS line is refused"
+NODOCS=1 thin "$(b "$min")" "DOCS" "a builder brief with no DOCS line is warned"
 NODOCS=1 run 0 "$(b "$min DOCS: https://docs.github.com/en/rest/search/search (repo search)")" "DOCS with a docs URL passes"
 NODOCS=1 run 0 "$(b "$min DOCS: ~/GitHub/boss-os/node_modules/hono/README.md")" "DOCS with a file path passes"
 NODOCS=1 run 0 "$(b "$min DOCS: claude --help (the --tools flag)")" "DOCS naming a CLI's own help passes"
 NODOCS=1 run 0 "$(b "$min DOCS: n/a — shell wording only, no library calls")" "DOCS n/a with a 4+ word reason passes"
-NODOCS=1 run 2 "$(b "$min DOCS: n/a")" "DOCS n/a with no reason is refused"
-NODOCS=1 run 2 "$(b "$min DOCS: the Stripe docs from memory")" "DOCS naming no doc a reader can open is refused"
+NODOCS=1 thin "$(b "$min DOCS: n/a")" "DOCS" "DOCS n/a with no reason is warned"
+NODOCS=1 thin "$(b "$min DOCS: the Stripe docs from memory")" "DOCS" "DOCS naming no doc a reader can open is warned"
 NODOCS=1 run 0 "$(b "DOCS: https://hono.dev/docs/api/routing $min")" "DOCS ends at the next label, then the brief passes"
-dm="$(NODOCS=1 rmsg "$(b "$min")")"; case "$dm" in *"DOCS:"*"URL"*) ;; *) echo "FAIL the DOCS refusal does not say the fix ($dm)"; fail=1;; esac
+dm="$(NODOCS=1 said "$(addpov "$(b "$min")")")"; case "$dm" in *"no DOCS: line"*"agent-brief skill has each line's form"*) ;; *) echo "FAIL the DOCS warning does not name the line and where its form is ($dm)"; fail=1;; esac
 NODOCS=1 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"helper","prompt":"look up a thing"}}' "a helper brief needs no DOCS line"
 # VIEWS (her plan, 15 Dec 2026): the views a task needs, saved per kind of job; the required POV checks still run.
 vf="$T/views-case.json"; rm -f "$vf"
 vr(){ QG_VIEWS_FILE="$vf" NOVIEWS=1 run "$@"; }
+vthin(){ QG_VIEWS_FILE="$vf" NOVIEWS=1 thin "$@"; }
 # shellcheck disable=SC2069  # stderr only: the refusal text, stdout dropped
-vmsg(){ b "$good CARD: sre-jobs $1" | NOVIEWS=1 NOCARD=1 withchat | QG_VIEWS_FILE="$vf" node brief-gate.mjs 2>&1 >/dev/null; }
-vr 2 "$(b "$min")" "a builder brief with no VIEWS line is refused"
-vm="$(vmsg '')"; case "$vm" in *"VIEWS: <kind of job>"*"valid views: backend, sre-jobs"*) ;; *) echo "FAIL the VIEWS refusal does not say the fix and the valid views ($vm)"; fail=1;; esac
-vr 2 "$(b "$min VIEWS: sre-jobs")" "VIEWS with no kind of job is refused"
-vr 2 "$(b "$min VIEWS: batch jobs — engineering")" "a VIEWS naming a view with no card is refused"
-[ ! -e "$vf" ] || { echo "FAIL a refused brief saved views"; fail=1; }
+vmsg(){ NOVIEWS=1 NOCARD=1 QG_VIEWS_FILE="$vf" said "$(b "$good CARD: sre-jobs $1")"; }
+vthin "$(b "$min")" "VIEWS" "a builder brief with no VIEWS line is warned"
+vm="$(vmsg '')"; case "$vm" in *"VIEWS: <kind of job>"*"valid views: backend, sre-jobs"*) ;; *) echo "FAIL the VIEWS warning does not say the fix and the valid views ($vm)"; fail=1;; esac
+vthin "$(b "$min VIEWS: sre-jobs")" "VIEWS" "VIEWS with no kind of job is warned"
+vthin "$(b "$min VIEWS: batch jobs — engineering")" "VIEWS" "a VIEWS naming a view with no card is warned"
+[ ! -e "$vf" ] || { echo "FAIL a warned VIEWS line saved views"; fail=1; }
 vr 0 "$(b "$min VIEWS: batch jobs — sre-jobs, backend")" "VIEWS naming a kind and two cards that exist passes"
 [ "$(node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))["batch-jobs"]))' "$vf")" = '["backend","sre-jobs"]' ] || { echo "FAIL the passing brief's views were not saved under its kind ($(cat "$vf" 2>&1))"; fail=1; }
-vr 2 "$(b "$min VIEWS: batch jobs — sre-jobs")" "a later brief of the same kind that drops a saved view is refused"
+vthin "$(b "$min VIEWS: batch jobs — sre-jobs")" "VIEWS" "a later brief of the same kind that drops a saved view is warned"
 vm="$(vmsg 'VIEWS: Batch Jobs — sre-jobs')"; case "$vm" in *"drops saved view(s) backend"*) ;; *) echo "FAIL dropping a saved view is not named (same kind, other case) ($vm)"; fail=1;; esac
 vr 0 "$(b "$min VIEWS: batch jobs — backend, sre-jobs")" "the same kind with the same views passes"
 vr 0 "$(b "$min VIEWS: other work — sre-jobs")" "another kind keeps its own views"
 printf 'not json' > "$T/views-bad.json"
-QG_VIEWS_FILE="$T/views-bad.json" NOVIEWS=1 run 2 "$(b "$min VIEWS: batch jobs — sre-jobs")" "unreadable saved views refuse (never a pass on unknown)"
+QG_VIEWS_FILE="$T/views-bad.json" NOVIEWS=1 thin "$(b "$min VIEWS: batch jobs — sre-jobs")" "VIEWS" "unreadable saved views warn (never a pass on unknown)"
 # The required POV checks still run whatever VIEWS says.
-vm="$(vmsg 'VIEWS: batch jobs — sre-jobs, backend' )"; [ -z "$vm" ] || { echo "FAIL the full brief with VIEWS is refused ($vm)"; fail=1; }
+vm="$(vmsg 'VIEWS: batch jobs — sre-jobs, backend' )" && ! grep -q BRIEF_THIN <<<"$vm" || { echo "FAIL the full brief with VIEWS is warned or refused ($vm)"; fail=1; }
 nox="${good/EXPERT POV: Senior SRE who runs batch jobs /}"; [ "$nox" != "$good" ] || { echo "FAIL fixture: no EXPERT POV to take out"; fail=1; }
 # shellcheck disable=SC2069  # stderr only: the refusal text, stdout dropped
-vm="$(b "$nox CARD: sre-jobs VIEWS: batch jobs — sre-jobs, backend" | NOVIEWS=1 NOCARD=1 withchat | QG_VIEWS_FILE="$vf" node brief-gate.mjs 2>&1 >/dev/null)"; [ $? = 2 ] && grep -q 'EXPERT POV' <<<"$vm" || { echo "FAIL a VIEWS line replaced EXPERT POV ($vm)"; fail=1; }
-QG_VIEWS_FILE="$vf" NOVIEWS=1 NOCARD=1 run 2 "$(b "$min VIEWS: batch jobs — sre-jobs, backend")" "a VIEWS line never replaces CARD"
+vm="$(NOVIEWS=1 NOCARD=1 QG_VIEWS_FILE="$vf" said "$(b "$nox CARD: sre-jobs VIEWS: batch jobs — sre-jobs, backend")")"; [ $? = 0 ] && grep -q 'BRIEF_THIN.*EXPERT POV' <<<"$vm" || { echo "FAIL a VIEWS line replaced EXPERT POV ($vm)"; fail=1; }
+QG_VIEWS_FILE="$vf" NOVIEWS=1 NOCARD=1 thin "$(b "$min VIEWS: batch jobs — sre-jobs, backend")" "CARD" "a VIEWS line never replaces CARD"
 NOVIEWS=1 run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"helper","prompt":"look up a thing"}}' "a helper brief needs no VIEWS line"
 # Overlapping launches each keep their kind (Codex review of #363): 12 saves at once, 12 kinds kept, no lock left behind.
 pf="$T/views-par.json"
 for k in $(seq 1 12); do node --input-type=module -e "import { saveViews } from './pov-gates.mjs'; const r = saveViews('VIEWS: kind $k — sre-jobs', process.argv[1]); if (r) { console.error(r); process.exit(1); }" "$pf" & done; wait
 [ "$(node -e 'console.log(Object.keys(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))).length)' "$pf" 2>&1)" = 12 ] || { echo "FAIL overlapping saves lost a kind ($(cat "$pf" 2>&1))"; fail=1; }
 [ ! -e "$pf.lock" ] || { echo "FAIL a save left its lock behind"; fail=1; }
+# WHAT STILL STOPS (her go 26 Dec 2026): a brief with only her quoted words and a REVIEW CLASS launches, warned once.
+bare="$(b 'ASKED FOR: “yes go ahead” REVIEW CLASS: none — internal tooling')"
+out="$(echo "$bare" | NOCARD=1 NOVIEWS=1 NODOCS=1 withchat | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs 2>/dev/null)"; [ $? = 0 ] && node -e 'const m=JSON.parse(process.argv[1]).systemMessage;process.exit((m.match(/BRIEF_THIN/g)||[]).length===1&&["no SCOPE","EXPERT POV","CUSTOMER POV","ENTAILS","DOCS","CARD","VIEWS"].every(w=>m.includes(w))&&!m.includes("\n")?0:1)' "$out" || { echo "FAIL a bare brief does not launch with one warning line naming every gap ($out)"; fail=1; }
 node pov-gates.mjs --self-test >/dev/null || { echo "FAIL pov-gates self-test"; fail=1; }
+# A paperwork check that CRASHES is named in the warning, the later checks still run, and a safety stop still refuses.
+cr="$T/crash"; mkdir -p "$cr"; cp brief-gate.mjs quality-gates.mjs land "$cr"/
+sed 's/^export const povProblem = (txt) => {$/export const povProblem = (txt) => { throw new Error("boom");/' pov-gates.mjs > "$cr/pov-gates.mjs"
+grep -q 'throw new Error("boom")' "$cr/pov-gates.mjs" || { echo "FAIL fixture: povProblem was not made to crash"; fail=1; }
+out="$(echo "$bare" | NOCARD=1 NOVIEWS=1 NODOCS=1 withchat | TASK_SHEETS_DIR="$T/tasks" node "$cr/brief-gate.mjs" 2>/dev/null)"; [ $? = 0 ] && grep -q 'EXPERT POV could not be checked (boom).*CUSTOMER POV' <<<"$out" || { echo "FAIL a crashed paperwork check is not named, or stops the launch ($out)"; fail=1; }
+echo "$(b x)" | withchat | TASK_SHEETS_DIR="$T/tasks" node "$cr/brief-gate.mjs" >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL a crashed paperwork check lets an unsafe brief launch"; fail=1; }
 # The ask and reply checkpoints of the rules registry run with the brief gate (same CI step).
 "$(dirname "$0")/test-rules-checkpoints.sh" || fail=$((fail+1))
 [ $fail = 0 ] && echo "brief-gate: all ok"; exit $fail

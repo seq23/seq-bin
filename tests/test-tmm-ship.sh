@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# tmm-deploy: every refusal deploys nothing, and a good run deploys once and reads the checkout. No network: npx and
+# tmm-ship: every refusal deploys nothing, and a good run deploys once and reads the checkout. No network: npx and
 # curl are stand-ins, git is a real throwaway repo.
 set -uo pipefail
-T="$(cd "$(dirname "$0")/.." && pwd)/tmm-deploy"
-W=$(mktemp -d "${TMPDIR:-/tmp}/tmm-deploy.XXXXXX"); trap 'rm -rf "$W"' EXIT
+T="$(cd "$(dirname "$0")/.." && pwd)/tmm-ship"
+W=$(mktemp -d "${TMPDIR:-/tmp}/tmm-ship.XXXXXX"); trap 'rm -rf "$W"' EXIT
 fail=0; ok() { echo "  ok: $1"; }; bad() { echo "  FAIL: $1"; fail=1; }
 mkdir -p "$W/bin" "$W/cf"; export PATH="$W/bin:$PATH" TMM_CF_HOME="$W/cf" TMM_HEALTH_WAIT=0 CALLS="$W/calls" WHO="$W/who" HEALTH_BODY="$W/health"
 cat > "$W/bin/npx" <<'S'

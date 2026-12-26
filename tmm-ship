@@ -1,5 +1,5 @@
 #!/bin/sh
-# tmm-deploy: put Taylor-Made Milestones + Heavenly Hello (one Worker) live, from a clean checkout of origin/main
+# tmm-ship: put Taylor-Made Milestones + Heavenly Hello (one Worker) live, from a clean checkout of origin/main
 # only and with Brittny's own Cloudflare login only, then prove the checkout. `land` runs it for
 # seq23/taylor-made-milestones, inside its deploy worktree.
 #
@@ -7,8 +7,8 @@
 # cleared on 24 Dec to free disk, and the next landing had no way to deploy. The login now has its own home,
 # ~/.config/tmm-cloudflare (never in a repo): `account` holds the account id, and wrangler keeps its sign-in there.
 #
-#   tmm-deploy            deploy the current folder (must be origin/main, clean)
-#   tmm-deploy --check    only say whether the login is there and is hers; deploys nothing
+#   tmm-ship            deploy the current folder (must be origin/main, clean)
+#   tmm-ship --check    only say whether the login is there and is hers; deploys nothing
 set -eu
 CFHOME="${TMM_CF_HOME:-$HOME/.config/tmm-cloudflare}"
 HEALTH="${TMM_HEALTH_URL:-https://taylormademilestones.com/checkout-health}"

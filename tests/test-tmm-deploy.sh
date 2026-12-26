@@ -13,7 +13,7 @@ case "$*" in *whoami*) [ -s "$WHO" ] || exit 1; cat "$WHO" ;; esac
 S
 printf '#!/bin/sh\ncat "$HEALTH_BODY"\n' > "$W/bin/curl"; chmod +x "$W/bin/npx" "$W/bin/curl"
 g() { git -c user.name=t -c user.email=t@example.com -c init.defaultBranch=main "$@"; }
-g init -q --bare "$W/origin.git"; g clone -q "$W/origin.git" "$W/repo" 2>/dev/null; cd "$W/repo"
+g init -q --bare "$W/origin.git"; g clone -q "$W/origin.git" "$W/repo" 2>/dev/null; cd "$W/repo" || exit 1
 echo a > a; g add a; g commit -qm a; g push -q origin HEAD:main; git fetch -q
 export CLOUDFLARE_API_TOKEN=someone-elses
 run() { : > "$CALLS"; out=$("$T" "$@" 2>&1); rc=$?; deploys=$(grep -c 'wrangler@4 deploy' "$CALLS"); }

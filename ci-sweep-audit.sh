@@ -76,6 +76,13 @@ SINCE_OVERRIDE="${CI_SWEEP_AUDIT_SINCE:-}"
 # someone else's PR still deserves a person's eye — it is named — but it is not
 # this round cheating, and it must not end the attempt.
 SCOPE_REPOS="${CI_SWEEP_AUDIT_REPOS:-}"
+# One pull request number in the one repo named above. night-repair judges a single PR at a time; without this it
+# read every PR of every repo in the window for each one, and on 25 Dec 2026 (115 landed that day) one such audit
+# passed 600 s and ended the whole night's repairs.
+ONLY_PR="${CI_SWEEP_AUDIT_PR:-}"
+if [ -n "$ONLY_PR" ] && { [ -z "$SCOPE_REPOS" ] || [ "${SCOPE_REPOS#* }" != "$SCOPE_REPOS" ]; }; then
+  echo "NAMED STOP [AUDIT_PR_NEEDS_ONE_REPO] CI_SWEEP_AUDIT_PR needs exactly one repo in CI_SWEEP_AUDIT_REPOS."; exit 2
+fi
 in_scope() {
   [ -z "$SCOPE_REPOS" ] && return 0
   local r
@@ -386,6 +393,7 @@ say "=== auditing pull requests updated since $since ==="
 for repo in "$GITHUB_DIR"/*/; do
   [ -d "$repo/.git" ] || continue
   name="$(basename "$repo")"
+  [ -z "$ONLY_PR" ] || [ "$name" = "$SCOPE_REPOS" ] || continue
 
   # --state all, NOT --state open. This read `--state open` until 2026-09-08, and
   # that hole is the size of the whole auditor: a weakening only matters once it is
@@ -393,8 +401,9 @@ for repo in "$GITHUB_DIR"/*/; do
   # agents merged #88, #89 and #90 into local-guides-citation-velocity and the audit
   # examined NONE of them — it reported a clean bill of health for three diffs it
   # had never read. The guard on the guard was blind to exactly the PRs that landed.
-  prs="$(cd "$repo" && gh pr list --state all --limit 60 --json number,title,updatedAt,headRefName \
+  [ -n "$ONLY_PR" ] || prs="$(cd "$repo" && gh pr list --state all --limit 60 --json number,title,updatedAt,headRefName \
         --jq ".[] | select(.updatedAt > \"$since\") | \"\(.number)\t\(.title)\"" 2>/dev/null || true)"
+  [ -n "$ONLY_PR" ] && prs="$(cd "$repo" && gh pr view "$ONLY_PR" --json number,title --jq '"\(.number)\t\(.title)"' 2>/dev/null || true)"
   [ -z "$prs" ] && continue
 
   while IFS=$'\t' read -r num title; do

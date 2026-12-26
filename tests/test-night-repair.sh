@@ -133,6 +133,8 @@ cat > "$W/bin/audit" <<'EOF'
 # Like ci-sweep-audit.sh, names every PR it looked at; audit-silent and audit-fatal are the two bad answers.
 F="$(cat "$(dirname "$0")/../fake-path")"
 [ -f "$F/audit-silent" ] && exit 0
+echo "$CI_SWEEP_AUDIT_REPOS#$CI_SWEEP_AUDIT_PR" >> "$F/audit-asked"
+[ -f "$F/audit-slow" ] && sleep 5
 word=OK; [ -f "$F/audit-fatal" ] && word=FATAL
 for i in $(seq 900 960); do echo "$word $CI_SWEEP_AUDIT_REPOS#$i"; done
 EOF
@@ -257,6 +259,12 @@ night 2; state livefix-shop-1 checks
 fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; touch "$FAKE/audit-fatal"
 night 0; check "a weakened test is never ready" "! grep -q '\"state\": \"ready\"' $NIGHT_REPAIR_DIR/tries.json"
 morning; has "says why" "$D/morning" "may weaken a test"
+
+# 10c. A slow audit leaves its PR unread and never ends the night (25 Dec 2026: one 600 s audit stopped every repair at 03:57).
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; touch "$FAKE/audit-slow"; config '{"audit_seconds":1}'
+night 2; state livefix-shop-1 checks
+check "the runner did not break" "! grep -q 'runner broke' $D/out"
+check "the audit is asked for its one PR" "grep -qE '^shop#[0-9]+$' $FAKE/audit-asked"
 
 # 11. REVIEW-AWARE LIMIT: enough green PRs waiting means no new job, and the morning says so.
 fresh; repo shop; repo mill; config '{"waiting_limit":1,"concurrency":1}'

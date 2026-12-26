@@ -934,9 +934,13 @@ class Repair:
 
     def weakened(self):
         e = self.entry()
-        r = subprocess.run([AUDIT], capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL,
-                           env={**os.environ, "CI_SWEEP_AUDIT_SINCE": e["opened"], "CI_SWEEP_AUDIT_REPOS": self.repo})
         ref = "%s#%s" % (self.repo, e["number"])
+        try:
+            r = subprocess.run([AUDIT], capture_output=True, text=True, timeout=CONFIG.get("audit_seconds", 600), stdin=subprocess.DEVNULL,
+                               env={**os.environ, "CI_SWEEP_AUDIT_SINCE": e["opened"], "CI_SWEEP_AUDIT_REPOS": self.repo,
+                                    "CI_SWEEP_AUDIT_PR": str(e["number"])})
+        except subprocess.TimeoutExpired:
+            raise Unread("the audit of %s took too long; it stays unread, never ready" % ref)
         hit = [x for x in r.stdout.split("\n") if re.search(r"(FATAL|SUSPECT) %s\b" % re.escape(ref), x)]
         if hit:
             return "its checks are green, but it may weaken a test: " + hit[0].split("— ")[-1]

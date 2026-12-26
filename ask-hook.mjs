@@ -4,28 +4,31 @@
 //   ENTAILS  every ask: name the expert, list what it fully entails, check each part live, name gaps.
 //   RULING   her words set a standing rule: it becomes a registry rule with an enforcement, or a dated
 //            Open Loops row, this turn (asks-become-checks).
-//   DISCUSS  discussion mode: build nothing until she says go.
 //   NOAGENTS "you yourself", "no subagents", "just do it now": work directly.
 //   LASTLINE every message: end the reply with the last line alone, so reply-check's Stop hook never has to send me
 //            back (her ask 18 Dec 2026, "can u fix this": the soft bounce showed her a hook error and a second reply).
-//   STUCK    pr-watch's Stuck PRs block (HANDOFF.md, every 30 min by day) is put in front of the coordinator on every
-//            message, so a green or stuck PR is landed or taken over that turn (her ask 10 Dec 2026, after P&P #267 sat
+//   STUCK    pr-watch's Stuck PRs block (HANDOFF.md, every 30 min by day) is put in front of the coordinator when it
+//            changes, so a green or stuck PR is landed or taken over that turn (her ask 10 Dec 2026, after P&P #267 sat
 //            green for hours: "what are u gonna do so this bullshit doesnt happen again").
 //   SIZE     the session is past 250K context or 24 h old: write HANDOFF.md and tell her to open a fresh session
 //            (19 Dec 2026 usage autopsy, her yes: re-reading long sessions was 67% of a day's usage).
 //   BLITZ    "#blitzmode" / "#blitzmode off" in her own words switches the night-shift blitz setting (her words
 //            26 Dec 2026: "maybe we just need a mode switch #blitzmode or something where it works overdrive").
+//   ONLY WHAT CHANGED (26 Dec 2026): a note whose text was already given on this session's last turn is not added
+//            again (hashes in ~/.boss-os/ask-hook/, one file per session). After a compaction, or when the session,
+//            transcript or state cannot be read, every note is sent. BLITZ is never held back.
+// No word list decides that she wants a discussion: the model reads that (best-method).
 // Usage: hook (JSON on stdin) | ask-hook.mjs --self-test
-import { readFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, appendFileSync, rmSync, statSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const NIGHT_SHIFT = process.env.NIGHT_SHIFT_BIN || join(dirname(fileURLToPath(import.meta.url)), 'night-shift');
 
 export const RULING = /\b(make sure|always|never|from now on|should (?:already|always)|every time|going forward|must)\b/i;
-export const DISCUSS = /\b(let'?s discuss|discuss(?:ion)?|let'?s talk|thoughts on|what do (?:u|you) (?:think|suggest))\b/i;
 export const NOAGENTS = /\b(no subagents?|no agents?|(?:u|you) yourself|do it yourself|just do it now)\b/i;
 
 export const LASTLINE = 'LAST_LINE: end every reply with the last line alone: "🔴 NEEDS YOU: <only she can do it>" or "✅ nothing needed from you".';
@@ -64,8 +67,9 @@ export function sessionSize(path, now = Date.now()) {
 export function sizeNote(size) {
   if (!size) return null;
   const why = [];
-  if (size.ctx >= HANDOFF_AT) why.push(`${Math.round(size.ctx / 1000)}K context`);
-  if (size.ageH >= MAX_AGE_H) why.push(`${Math.round(size.ageH)} h old`);
+  // Whole steps (50K, a day), so the note reads the same until the session has grown by one.
+  if (size.ctx >= HANDOFF_AT) why.push(`over ${Math.floor(size.ctx / 50_000) * 50}K context`);
+  if (size.ageH >= MAX_AGE_H) why.push(`over ${Math.floor(size.ageH / 24) * 24} h old`);
   return why.length ? `SIZE: this session is ${why.join(' and ')}. Finish the current step, write ~/HANDOFF.md and tell her to open a fresh session (handoff rule, 250K).` : null;
 }
 
@@ -95,7 +99,6 @@ export function notes(prompt, size = null, usageFlags = '') {
   const words = p.trim().split(/\s+/).length;
   const out = words < 6 ? [] : ['ENTAILS: name the expert and judge as them; list what this ask fully entails; check each part against the live system; name every gap in this reply with a fix or a dated Open Loops row.'];
   if (RULING.test(p)) out.push('RULING: her words may set a standing rule. Only how I work across all her businesses, or what she calls a rule ("make this a rule"), goes in the rules registry (boss-os src/shared/boss/rules.json) with what enforces it; a decision about one product goes into that product\'s code and notes instead.');
-  if (DISCUSS.test(p)) out.push('DISCUSS: discussion mode. Build nothing until she says go.');
   if (NOAGENTS.test(p)) out.push('NOAGENTS: work directly, no agents.');
   out.push(LASTLINE);
   let h = ''; try { h = readFileSync(join(homedir(), 'HANDOFF.md'), 'utf8'); } catch { /* no note yet */ }
@@ -105,24 +108,59 @@ export function notes(prompt, size = null, usageFlags = '') {
   return out;
 }
 
+export const STATE_DIR = process.env.ASK_HOOK_STATE_DIR || join(homedir(), '.boss-os', 'ask-hook');
+// A compaction drops the notes given before it. These are the two entries Claude Code writes to a transcript then
+// (text quoted inside a message is escaped, so it does not match).
+const COMPACTED = /"subtype":"compact_boundary"|"isCompactSummary":true/;
+export const SCAN_MAX = 20_000_000;
+const sha = (t) => createHash('sha256').update(String(t)).digest('hex').slice(0, 24);
+
+function readRange(path, from, len) {
+  const fd = openSync(path, 'r');
+  try { const b = Buffer.alloc(len); readSync(fd, b, 0, len, from); return b.toString('utf8'); } finally { closeSync(fd); }
+}
+
+// The lines this turn adds: those not given on this session's last turn. Anything that cannot be checked (no session or
+// transcript, a subagent, a compaction since, an unreadable or unwritable state file) adds every line.
+export function onlyChanged(lines, input, dir = STATE_DIR) {
+  const { session_id: id, transcript_path: path, agent_id: agent } = input || {};
+  if (!id || !path || agent) return lines;
+  try {
+    let size = null; // null: no transcript file yet, as on a session's first message
+    try { size = statSync(path).size; } catch { /* nothing to search: every line, below */ }
+    const file = join(dir, sha(id));
+    let last = null; try { last = JSON.parse(readFileSync(file, 'utf8')); } catch { /* first turn, or unreadable */ }
+    const now = lines.map(sha);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, JSON.stringify({ path, size: size ?? 0, lines: now }));
+    if (last?.path !== path) return lines;
+    // A transcript that is gone or shorter than last turn makes readRange throw: every line, below.
+    const grew = size - last.size;
+    if (grew > SCAN_MAX || COMPACTED.test(readRange(path, last.size, grew))) return lines;
+    return lines.filter((_, i) => !last.lines.includes(now[i]));
+  } catch { return lines; }
+}
+
 function selfTest() {
   let f = 0; const ok = (c, n) => { if (!c) { f++; console.log('FAIL ' + n); } };
   ok(notes('fix the footer on the pricing page')[0].startsWith('ENTAILS'), 'every real ask gets ENTAILS');
   ok(notes('make sure the delete all works').some((n) => n.startsWith('RULING')), 'a ruling is flagged');
-  ok(notes("let's discuss how it works").some((n) => n.startsWith('DISCUSS')), 'discussion is flagged');
+  ok(!notes("let's discuss how it works, thoughts on it?").some((n) => n.startsWith('DISCUSS')), 'no word list calls a message a discussion');
   ok(notes('do it yourself no subagents').some((n) => n.startsWith('NOAGENTS')), 'no agents is flagged');
-  ok(!notes('fix the footer').some((n) => /^(RULING|DISCUSS)/.test(n)), 'a plain ask is not over-flagged');
+  ok(!notes('fix the footer').some((n) => n.startsWith('RULING')), 'a plain ask is not over-flagged');
   ok(notes('').length === 0, 'an empty prompt adds nothing');
   ok(notes('go').includes(LASTLINE) && notes('fix the footer on the pricing page').includes(LASTLINE), 'every message gets the last-line reminder');
   ok(!notes('go').some((n) => n.startsWith('ENTAILS')) && !notes('ok thanks').some((n) => n.startsWith('ENTAILS')), 'a short reply gets no ENTAILS');
-  ok(notes('lets discuss').some((n) => n.startsWith('DISCUSS')), 'a short reply still gets its mode flags');
+  ok(notes('no agents').some((n) => n.startsWith('NOAGENTS')), 'a short reply still gets its mode flags');
   const block = (rows) => `### Stuck PRs (pr-watch 17:32 CT)\n${rows}\n<!-- STUCK-PRS:END -->`;
   ok(/p-n-p#267 green/.test(stuckNote(block('- **seq23/p-n-p#267 green** 2 h, land not started')) || ''), 'a green stuck PR is named');
   ok(stuckNote(block('- _Red: the night fix pass takes them._')) === null, 'a block with no PR rows adds nothing');
   ok(stuckNote('no block here') === null, 'no block adds nothing');
   ok(stuckNote(block('- **seq23/join-west-peek-main#51 green** 34 h, labelled hold/do-not-merge: left alone')) === null, 'a PR on hold is not repeated');
-  ok(sizeNote({ ctx: 260_000, ageH: 2 })?.startsWith('SIZE: this session is 260K context'), 'a big session gets the handoff note');
-  ok(/30 h old/.test(sizeNote({ ctx: 50_000, ageH: 30 }) || ''), 'an old session gets the handoff note');
+  ok(sizeNote({ ctx: 260_000, ageH: 2 })?.startsWith('SIZE: this session is over 250K context'), 'a big session gets the handoff note');
+  ok(/over 24 h old/.test(sizeNote({ ctx: 50_000, ageH: 30 }) || ''), 'an old session gets the handoff note');
+  ok(sizeNote({ ctx: 260_000, ageH: 30 }) === sizeNote({ ctx: 290_000, ageH: 40 }), 'a little more context or age is the same note');
+  ok(sizeNote({ ctx: 260_000, ageH: 2 }) !== sizeNote({ ctx: 310_000, ageH: 2 }), 'a 50K step is a new note');
   ok(sizeNote({ ctx: 240_000, ageH: 23 }) === null && sizeNote(null) === null, 'a normal session adds nothing');
   ok(notes('go', { ctx: 300_000, ageH: 1 }).some((n) => n.startsWith('SIZE')), 'the size note rides even a short reply');
   ok(notes('go', { ctx: 0, ageH: 0 }, 'x: Long sessions: a (1 h)').some((n) => n.startsWith('USAGE')), 'a fresh session sees yesterday\'s long sessions');
@@ -139,6 +177,35 @@ function selfTest() {
   ok(/NOT on/.test(blitzNote('on', () => { throw new Error('gone'); })), 'a broken night-shift is never reported as on');
   ok(/NOT off/.test(blitzNote('off', () => 'blitz mode is ON until Tue 22:00')), 'an off that did not happen is said');
   ok(blitzNote(null) === null, 'no command, no note');
+  const tmp = mkdtempSync(join(tmpdir(), 'ask-hook-'));
+  try {
+    const t = join(tmp, 't.jsonl'); const d = join(tmp, 'state'); const line = (o) => appendFileSync(t, JSON.stringify(o) + '\n');
+    const turn = (lines, more = {}, dir = d) => onlyChanged(lines, { session_id: 'a', transcript_path: t, ...more }, dir).join(',');
+    ok(turn(['A', 'B']) === 'A,B', 'the first turn gets every line');
+    line({ type: 'user', text: 'the words "subtype":"compact_boundary" quoted in a message' });
+    ok(turn(['A', 'B']) === '', 'a session\'s first transcript and the same lines add nothing; quoted marker text is not a compaction');
+    ok(turn(['A', 'C']) === 'C', 'only the changed line is added');
+    ok(turn(['A', 'B']) === 'B', 'a line missing last turn counts as changed');
+    ok(turn(['A', 'B'], { session_id: 'b' }) === 'A,B', 'another session has its own memory');
+    ok(turn(['A', 'B'], { agent_id: 'x' }) === 'A,B' && turn(['A', 'B']) === '', 'a subagent gets every line and changes no memory');
+    line({ type: 'system', subtype: 'compact_boundary' });
+    ok(turn(['A', 'B']) === 'A,B', 'after a compaction every line returns');
+    ok(turn(['A', 'B']) === '', 'and only once');
+    line({ type: 'user', isCompactSummary: true });
+    ok(turn(['A', 'B']) === 'A,B', 'a compaction summary alone also brings every line back');
+    appendFileSync(t, 'x'.repeat(SCAN_MAX + 1) + '\n');
+    ok(turn(['A', 'B']) === 'A,B', 'more growth than can be searched is unknown: every line');
+    writeFileSync(t, '');
+    ok(turn(['A', 'B']) === 'A,B', 'a transcript that shrank is unknown: every line');
+    rmSync(t);
+    ok(turn(['A', 'B']) === 'A,B' && turn(['A', 'B']) === 'A,B', 'a transcript that went missing is unknown: every line');
+    writeFileSync(t, '{}\n');
+    writeFileSync(join(tmp, 'other.jsonl'), '{}\n');
+    ok(turn(['A', 'B'], { transcript_path: join(tmp, 'other.jsonl') }) === 'A,B', 'a new transcript file gets every line');
+    ok(turn(['A', 'B'], {}, join(t, 'no-such-dir')) === 'A,B', 'an unwritable state folder gets every line');
+    ok(turn(['A', 'B'], { transcript_path: join(t, 'under-a-file') }) === 'A,B', 'an unreadable transcript gets every line');
+    ok(turn(['A'], { session_id: undefined }) === 'A' && turn(['A'], { transcript_path: undefined }) === 'A', 'no session or transcript, every line');
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
   console.log(f ? `SELF-TEST FAILED (${f})` : 'SELF-TEST OK'); process.exit(f ? 1 : 0);
 }
 
@@ -147,7 +214,7 @@ else {
   let input = {}; try { input = JSON.parse(readFileSync(0, 'utf8') || '{}'); } catch { process.exit(0); }
   let flags = ''; try { flags = readFileSync(join(homedir(), 'Work/tasks/measure/usage-flags.txt'), 'utf8').trim(); } catch { /* no report yet */ }
   if (/Long sessions[^:]*: none$/.test(flags)) flags = '';
-  const n = notes(input.prompt, input.transcript_path ? sessionSize(input.transcript_path) : null, flags);
+  const n = onlyChanged(notes(input.prompt, input.transcript_path ? sessionSize(input.transcript_path) : null, flags), input);
   // A night session or a builder is not her: its prompt never switches the mode.
   const blitz = process.env.NIGHT_SHIFT_CHILD || input.agent_id ? null : blitzNote(blitzCommand(input.prompt));
   if (blitz) n.unshift(blitz);

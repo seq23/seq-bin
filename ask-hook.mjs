@@ -17,6 +17,7 @@
 //   ONLY WHAT CHANGED (26 Dec 2026): a note whose text was already given on this session's last turn is not added
 //            again (hashes in ~/.boss-os/ask-hook/, one file per session). After a compaction, or when the session,
 //            transcript or state cannot be read, every note is sent. BLITZ is never held back.
+//            Each turn leaves one line of counts (no words from the chat) in ~/Library/Logs/ask-hook.log.
 // No word list decides that she wants a discussion: the model reads that (best-method).
 // Usage: hook (JSON on stdin) | ask-hook.mjs --self-test
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, appendFileSync, rmSync, statSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
@@ -214,7 +215,14 @@ else {
   let input = {}; try { input = JSON.parse(readFileSync(0, 'utf8') || '{}'); } catch { process.exit(0); }
   let flags = ''; try { flags = readFileSync(join(homedir(), 'Work/tasks/measure/usage-flags.txt'), 'utf8').trim(); } catch { /* no report yet */ }
   if (/Long sessions[^:]*: none$/.test(flags)) flags = '';
-  const n = onlyChanged(notes(input.prompt, input.transcript_path ? sessionSize(input.transcript_path) : null, flags), input);
+  const all = notes(input.prompt, input.transcript_path ? sessionSize(input.transcript_path) : null, flags);
+  const n = onlyChanged(all, input);
+  if (input.session_id && input.transcript_path && !input.agent_id) {
+    try {
+      mkdirSync(join(homedir(), 'Library', 'Logs'), { recursive: true });
+      appendFileSync(join(homedir(), 'Library', 'Logs', 'ask-hook.log'), `${new Date().toISOString()} added ${n.length} of ${all.length}\n`);
+    } catch { /* a log that cannot be written never changes what the turn gets */ }
+  }
   // A night session or a builder is not her: its prompt never switches the mode.
   const blitz = process.env.NIGHT_SHIFT_CHILD || input.agent_id ? null : blitzNote(blitzCommand(input.prompt));
   if (blitz) n.unshift(blitz);

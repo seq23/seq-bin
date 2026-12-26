@@ -22,4 +22,10 @@ if grep -qE "DISCUSS|LAST_LINE" <<<"$three"; then echo "FAIL a keyword discussio
 echo '{"type":"system","subtype":"compact_boundary","content":"Conversation compacted"}' >> "$tmp/t.jsonl"
 four=$(turn "go")
 grep -q LAST_LINE <<<"$four" || { echo "FAIL the last-line note did not return after a compaction"; exit 1; }
+log="$HOME/Library/Logs/ask-hook.log"
+[ "$(grep -c ' added 0 of ' "$log")" = 1 ] || { echo "FAIL the log does not count the one turn that added nothing"; exit 1; }
+if grep -qiE "delete all|discuss" "$log"; then echo "FAIL the log holds words from the chat"; exit 1; fi
+rm -rf "$tmp/Library"; : > "$tmp/Library"
+five=$(printf '{"session_id":"s2","transcript_path":"%s","prompt":"go"}' "$tmp/t.jsonl" | node ask-hook.mjs) || { echo "FAIL a log that cannot be written stopped the hook"; exit 1; }
+grep -q LAST_LINE <<<"$five" || { echo "FAIL a log that cannot be written lost the notes"; exit 1; }
 echo "rules-checkpoints: all ok"

@@ -249,6 +249,29 @@ test("green: a page 4 px taller than the screen reaches its bottom even when the
   assert.match(o.out, /gesture did not scroll the page; used scrollBy/);
 });
 
+// ---- splitting a walk between CI jobs ----
+test("--viewports scrolls only the named screens and says so; an unknown name is refused", async () => {
+  const o = await walkPage("/steady", { extra: ["--browsers", "chromium", "--viewports", "tablet,desktop"] });
+  assert.equal(o.code, 0, o.out);
+  assert.match(o.out, /x 2 viewports \(tablet, desktop only\) x chromium = 2 runs/);
+  const bad = await walkPage("/steady", { extra: ["--viewports", "watch"] });
+  assert.equal(bad.code, 2, bad.out);
+});
+test("--shard: the parts of the dead-end crawl add up to the whole; a bad shard is refused", async () => {
+  const count = async (extra) => {
+    const o = await walkPage("/steady", { extra: ["--no-scroll", "--dead-ends", ...extra] });
+    assert.equal(o.code, 0, o.out);
+    return Number(/dead ends: (\d+) pages crawled/.exec(o.out)[1]);
+  };
+  const whole = await count([]);
+  assert.equal(whole, 2, "the fixture's home page and the journey's page");
+  assert.equal((await count(["--shard", "1/2"])) + (await count(["--shard", "2/2"])), whole);
+  for (const extra of [["--dead-ends", "--shard", "3/2"], ["--shard", "1/2"]]) {
+    const bad = await walkPage("/steady", { extra: ["--no-scroll", ...extra] });
+    assert.equal(bad.code, 2, bad.out);
+  }
+});
+
 // ---- both browsers: WebKit runs too, and says it cannot measure layout shift ----
 test("chromium and webkit both scroll the page; webkit says layout shift is measured by position, height and covering only", async () => {
   const green = await walkPage("/steady", { extra: [] });

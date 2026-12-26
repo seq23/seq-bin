@@ -5,6 +5,10 @@ card-designs miss (19 Dec 2026): 100 designs shipped that were not links, and no
 
     journeys [--file journeys.json] [--base <site>=<url>]... [--only <id>]... [--must-only]
              [--dead-ends [--strict]] [--out DIR] [--step-timeout 15] [--journey-timeout 120] [--cap 200]
+             [--viewports phone,tablet,desktop,small] [--shard i/n]
+
+`--viewports` (which screens the scroll check uses) and `--shard` (which nth of the dead-end pages) split one walk between CI jobs
+that run side by side. Run every part: a part checks only its own share, and its report line names it.
 
 Install once: `npm ci --prefix ~/bin/journeys-lib && npx --prefix ~/bin/journeys-lib playwright install chromium`
 (without it `journeys` prints `NAMED STOP [JOURNEYS_TOOL_NOT_INSTALLED]` and the command to run).

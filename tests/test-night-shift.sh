@@ -1,7 +1,8 @@
 #!/bin/bash
 # night-shift against a fake `claude`, fake task sheets, a forced clock and scratch dirs: offline, no model, no money.
-# Proves: the Stop hook blocks ONCE on "NEEDS YOU" with open independent steps and never with no plan, all parked, all waiting on
-# her, a stale plan, a finished plan or inside a night session; night mode starts a detached shift only when the lock is free;
+# Proves: the Stop hook blocks ONCE per turn (ending ✅ or 🔴) while an approved plan has a step no live builder holds, and never
+# with no plan, all parked, all waiting on her, a stale plan, a finished plan, another session's plan or inside a night or
+# builder session; blitz mode (on, off, 22:00, the 24 h cap, an unreadable flag) blocks at night too and asks for one self wake; night mode starts a detached shift only when the lock is free;
 # the night window follows the Mac's zone; the supervisor runs a FRESH session per step on the plan seat (no API key, the
 # starting session's config dir), works dependent steps in order, leaves her step alone and puts it on the morning list, parks a
 # step after two failures (error kept), stops at the run cap, the 06:30 wall clock, a systemic failure and a refused seat
@@ -22,7 +23,7 @@ export NIGHT_SHIFT_HOME="$W/home" NIGHT_SHIFT_TASKS="$W/tasks" NIGHT_SHIFT_MORNI
 export NIGHT_SHIFT_TZ="America/Chicago" NIGHT_SHIFT_CLAUDE="$W/bin/claude" NIGHT_SHIFT_SPAWN_LOG="$W/spawn.log" NIGHT_SHIFT_NO_CAFFEINATE=1
 export WHATS_BROKEN_DIR="$W/wb" BOSS_MORNING_STORE=off
 export NIGHT_SHIFT_SCRIPT="$NS" NS CLAUDE_CONFIG_DIR="$W/cfgdir-a" ANTHROPIC_API_KEY="sk-test-never-used" W
-unset NIGHT_SHIFT_NOW NIGHT_SHIFT_CHILD NIGHT_SHIFT_QUIET_SECONDS NIGHT_SHIFT_PUSH
+unset NIGHT_SHIFT_NOW NIGHT_SHIFT_CHILD NIGHT_SHIFT_QUIET_SECONDS NIGHT_SHIFT_PUSH CLAUDE_CODE_SESSION_ID
 NIGHT="2026-12-22T23:00:00"; DAY="2026-12-22T14:00:00"; APPROVED="2026-12-22T16:00:00"
 mkdir -p "$W/bin" "$W/beh" "$W/scratch"
 # The fake session: reads the prompt on stdin, finds its STEP, then behaves as told by $W/beh/<job>-<step>.
@@ -77,12 +78,12 @@ reset; export NIGHT_SHIFT_NOW="$DAY"
 out="$(hook "$NEEDS")"; check "no plan: no block" eq "$out" ""
 sheet j building "$APPROVED" "$S1" "$SHER"; out="$(hook "$NEEDS")"
 check "open step + NEEDS YOU: blocks" has <(echo "$out") '"decision": "block"'
-check "block names the open step" has <(echo "$out") "j s1: write the first file"
+check "block names the open step" has <(echo "$out") "j:s1 write the first file"
 check "block does not list her step" hasnt <(echo "$out") "Cloudflare"
 rm -f "$W/spawn.log"; out="$(hook "$NEEDS_ACTIVE")"; check "stop_hook_active: no second block (never loops)" eq "$out" ""
 check "active turn arms the quiet watcher, once" has "$W/spawn.log" "watch --session s1"
 check "watcher gets the session's own config dir" has "$W/spawn.log" "--config-dir $W/cfgdir-b"
-rm -f "$W/spawn.log"; out="$(hook "$NONEEDS")"; check "turn not ending on NEEDS YOU: no block by day" eq "$out" ""
+rm -f "$W/spawn.log"; out="$(hook "$NONEEDS")"; check "a turn ending ✅ with an unheld step is blocked too" has <(echo "$out") '"decision": "block"'
 check "turn not ending on NEEDS YOU: no watcher by day" test ! -s "$W/spawn.log"
 sheet j building "$APPROVED" '- [parked] s1 | waits: none | x | why: no' '- [done] s2 | waits: none | y | proof: z' "$SHER"
 out="$(hook "$NEEDS")"; check "all parked/done/her: no block" eq "$out" ""
@@ -359,6 +360,144 @@ PY
 python3 "$NS" report > "$W/rep.out" 2>&1
 check "named once: the next morning does not name it again" has "$W/home/2026-12-23.md" "- nothing new"
 
+# ---- no idle ending while approved work has no builder, and blitz mode (26 Dec 2026)
+# inp <field>=<json> ... : a Stop input for session s1 ending ✅, with the given fields replaced
+inp() { python3 - "$W" "$@" <<'PY'
+import json, sys
+d = {"stop_hook_active": False, "session_id": "s1", "last_assistant_message": "all good\n\n✅ nothing needed from you",
+     "transcript_path": sys.argv[1] + "/cfgdir-b/projects/p/s.jsonl", "background_tasks": [], "session_crons": []}
+for kv in sys.argv[2:]:
+    k, v = kv.split("=", 1); d[k] = json.loads(v)
+print(json.dumps(d))
+PY
+}
+# job <description> [type] [id] : one in-flight background task
+task() { printf '[{"id":"%s","type":"%s","status":"running","description":"%s"}]' "${3:-a1}" "${2:-subagent}" "$1"; }
+BLOCK='"decision": "block"'
+blocked() { has <(echo "$1") "$BLOCK"; }
+free() { ! blocked "$1"; }
+
+reset; export NIGHT_SHIFT_NOW="$DAY"; sheet j building "$APPROVED" "$S1"
+out="$(hook "$(inp)")"; check "✅ ending, unheld step: refused" blocked "$out"
+check "the refusal says it asks once" has <(echo "$out") "blocks once per turn"
+check "blitz off: the refusal does not claim blitz" hasnt <(echo "$out") "blitz mode"
+out="$(hook "$(inp stop_hook_active=true)")"; check "once per turn: the second ending is let through" eq "$out" ""
+out="$(hook "$(inp background_tasks="$(task 'j:s1 write the first file')")")"; check "a builder naming job:id holds the step" eq "$out" ""
+out="$(hook "$(inp background_tasks="$(task 'j:s10 another step')")")"; check "job:s10 does not hold s1" blocked "$out"
+out="$(hook "$(inp background_tasks="$(task 'otherj:s1 another job')")")"; check "another job's s1 does not hold this one" blocked "$out"
+out="$(hook "$(inp background_tasks="$(task 'j:s1 tailing a log' shell)")")"; check "a shell that names the step is not a builder" blocked "$out"
+out="$(hook "$(inp agent_id='"a9"')")"; check "a builder's own ending is not checked" eq "$out" ""
+out="$(hook "$(inp transcript_path='"/x/projects/p/u/subagents/agent-a9.jsonl"')")"; check "a subagent transcript is not checked" eq "$out" ""
+
+python3 "$NS" mark j s1 doing --by a7 > /dev/null
+check "mark --by records the holder" has "$W/tasks/j.md" "| by: a7"
+out="$(hook "$(inp background_tasks="$(task 'no name here' subagent a7)")")"; check "doing by a live task: held" eq "$out" ""
+out="$(hook "$(inp)")"; check "doing by a task that is gone: refused again" blocked "$out"
+sheet j building "$APPROVED" '- [doing] s1 | waits: none | claimed by the shift | by: night-shift'
+out="$(hook "$(inp)")"; check "a dead night shift's claim holds nothing" blocked "$out"
+mkdir -p "$W/home"; holdlock; holder=$!; sleep 1
+out="$(hook "$(inp)")"; check "a running night shift's claim holds its step" eq "$out" ""
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+
+# only the session that owns the plan is asked
+reset; export NIGHT_SHIFT_NOW="$DAY"
+CLAUDE_CODE_SESSION_ID=other python3 "$NS" plan p --dir "$W/scratch" --step "first thing" > /dev/null
+check "plan stamps the session" has "$W/tasks/p.md" "Session: other"
+out="$(hook "$(inp)")"; check "another session's plan is not asked of this one" eq "$out" ""
+out="$(hook "$(inp session_id='"other"')")"; check "the session that planned it is asked" blocked "$out"
+CLAUDE_CODE_SESSION_ID=s1 NIGHT_SHIFT_CHILD=1 python3 "$NS" mark p s1 doing > /dev/null
+check "a night session's claim does not take the plan over" has "$W/tasks/p.md" "Session: other"
+CLAUDE_CODE_SESSION_ID=s1 python3 "$NS" mark p s1 doing > /dev/null
+check "mark doing takes the plan over" has "$W/tasks/p.md" "Session: s1"
+check "…with one Session line" eq "$(count "$W/tasks/p.md" '^Session: ')" 1
+out="$(hook "$(inp)")"; check "…and this session is now asked" blocked "$out"
+filler=(); for i in $(seq 1 36); do filler+=("note $i"); done
+sheet full building "$APPROVED" "${filler[@]:0:35}" "$S1"
+CLAUDE_CODE_SESSION_ID=other python3 "$NS" mark full s1 doing > /dev/null
+check "a full 40-line sheet is not grown by a stamp" eq "$(grep -c '' "$W/tasks/full.md")" 40
+
+# a sheet or folder that cannot be read is said, never passed over
+reset; export NIGHT_SHIFT_NOW="$DAY"; sheet j building "$APPROVED" "$S1"; mkdir -p "$W/tasks/bad.md"
+out="$(hook "$(inp)")"; check "an unreadable sheet is named" has <(echo "$out") "could not read 1 task sheet(s): bad.md"
+check "…and the readable plan is still enforced" blocked "$out"
+: > "$W/notadir"; out="$(NIGHT_SHIFT_TASKS="$W/notadir" hook "$(inp)")"
+check "an unreadable sheets folder is said" has <(echo "$out") "could not read the task sheets folder"
+out="$(NIGHT_SHIFT_TASKS="$W/absent" hook "$(inp)")"; check "no sheets folder at all: nothing to say" eq "$out" ""
+
+# blitz: on, off, when it ends
+reset; export NIGHT_SHIFT_NOW="$DAY"
+python3 "$NS" blitz > "$W/b.txt"; check "off by default" has "$W/b.txt" "blitz mode is OFF"
+python3 "$NS" blitz on > "$W/b.txt"; check "on: says until 22:00 today" has "$W/b.txt" "blitz mode is ON until Tue 22:00"
+python3 "$NS" status > "$W/b.txt"; check "status shows it" has "$W/b.txt" "blitz mode is ON until Tue 22:00"
+NIGHT_SHIFT_NOW="2026-12-22T21:59:00" python3 "$NS" blitz > "$W/b.txt"; check "21:59 still on" has "$W/b.txt" "blitz mode is ON"
+NIGHT_SHIFT_NOW="2026-12-22T22:00:00" python3 "$NS" blitz > "$W/b.txt"; check "ends at 22:00" has "$W/b.txt" "blitz mode is OFF"
+python3 "$NS" blitz off > "$W/b.txt"; check "off switch" has "$W/b.txt" "blitz mode is OFF"
+check "off removes the flag" test ! -e "$W/home/blitz"
+python3 "$NS" blitz off > "$W/b.txt" 2>&1; check "off twice is fine" has "$W/b.txt" "blitz mode is OFF"
+NIGHT_SHIFT_NOW="2026-10-31T22:00:00" python3 "$NS" blitz on > /dev/null
+NIGHT_SHIFT_NOW="2026-11-01T20:59:00" python3 "$NS" blitz > "$W/b.txt"; check "clock-change day: on at 20:59" has "$W/b.txt" "blitz mode is ON"
+NIGHT_SHIFT_NOW="2026-11-01T21:00:00" python3 "$NS" blitz > "$W/b.txt"; check "never longer than 24 real hours (25 h day)" has "$W/b.txt" "blitz mode is OFF"
+echo 'not json' > "$W/home/blitz"
+python3 "$NS" blitz > "$W/b.txt"; check "an unreadable flag is off, and said" has "$W/b.txt" "OFF (its flag file cannot be read)"
+sheet j building "$APPROVED" "$S1"; rm -f "$W/spawn.log"; out="$(NIGHT_SHIFT_NOW="$NIGHT" hook "$(inp)")"
+check "unreadable flag at night: night shift as usual" has "$W/spawn.log" "run --reason night"
+
+# blitz refuses at night too; off hands the night back to the shift
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j building "$APPROVED" "$S1"; python3 "$NS" blitz on > /dev/null; rm -f "$W/spawn.log"
+out="$(hook "$(inp)")"; check "blitz at 23:00: refused, not handed to the shift" blocked "$out"
+check "…says it is blitz mode" has <(echo "$out") "(blitz mode)"
+check "…and no shift is started beside the live session" test ! -s "$W/spawn.log"
+python3 "$NS" blitz off > /dev/null; rm -f "$W/spawn.log"; out="$(hook "$(inp)")"
+check "after off: the ending is free again at night" free "$out"
+check "…and the shift takes the step" has "$W/spawn.log" "run --reason night"
+
+# the self wake
+reset; export NIGHT_SHIFT_NOW="$DAY"; sheet j building "$APPROVED" "$S1"; python3 "$NS" blitz on > /dev/null
+WAKE='[{"id":"c42","schedule":"*/10 * * * *","recurring":true,"prompt":"blitz-wake: check"}]'
+RUNNING="$(task 'j:s1 write the first file')"
+out="$(hook "$(inp background_tasks="$RUNNING")")"; check "blitz, builder running, no wake: refused" blocked "$out"
+check "…asks for a 10 minute CronCreate" has <(echo "$out") 'CronCreate (skip if CronList already shows a blitz-wake one): cron `*/10 * * * *`'
+out="$(hook "$(inp background_tasks="$RUNNING" session_crons="$WAKE")")"; check "wake already set: free to end" eq "$out" ""
+out="$(hook "$(inp background_tasks="$RUNNING" stop_hook_active=true)")"; check "the wake is asked once per turn" eq "$out" ""
+sheet j building "$APPROVED" '- [done] s1 | waits: none | x | proof: y'
+out="$(hook "$(inp session_crons="$WAKE")")"; check "nothing left: asks to delete the wake" has <(echo "$out") "CronDelete c42"
+out="$(hook "$(inp)")"; check "nothing left and no wake: free" eq "$out" ""
+python3 "$NS" blitz off > /dev/null
+out="$(hook "$(inp background_tasks="$RUNNING" session_crons="$WAKE")")"; check "blitz off: asks to delete the wake" has <(echo "$out") "CronDelete c42"
+out="$(hook "$(inp background_tasks="$RUNNING")")"; check "blitz off: no wake is asked for" eq "$out" ""
+
+# a shift or watcher never takes a step a live builder holds
+reset; export NIGHT_SHIFT_NOW="$NIGHT"; sheet j building "$APPROVED" "$S1" "$S2"; rm -f "$W/spawn.log"
+hook "$(inp background_tasks="$(task 'j:s1 write')")" > /dev/null
+check "night: the shift is told to skip the held step" has "$W/spawn.log" "--skip j:s1"
+export NIGHT_SHIFT_NOW="$DAY"; rm -f "$W/spawn.log"
+out="$(hook "$(inp background_tasks="$(task 'j:s1 write')")")"; check "the held step is not listed" hasnt <(echo "$out") "j:s1 "
+check "the unheld one is" has <(echo "$out") "j:s2 "
+hook "$(inp stop_hook_active=true background_tasks="$(task 'j:s1 write')" last_assistant_message='"x\n\n🔴 NEEDS YOU: y"')" > /dev/null
+check "day watcher is told to skip it too" has "$W/spawn.log" "--skip j:s1"
+export NIGHT_SHIFT_NOW="$NIGHT"; python3 "$NS" run --reason test --skip j:s1 > /dev/null 2>&1
+check "run --skip leaves the held step alone" has "$W/tasks/j.md" "- [todo] s1 "
+check "…and works the other" has "$W/tasks/j.md" "- [done] s2 "
+
+# the prompt hook is her switch: "#blitzmode" and "#blitzmode off" through the real ask-hook
+reset; export NIGHT_SHIFT_NOW="$DAY"; sheet j building "$APPROVED" "$S1"
+ASK="$(dirname "$NS")/ask-hook.mjs"
+ask() { python3 -c 'import json,sys; print(json.dumps({"prompt": sys.argv[1], "session_id": "s1"}))' "$1" | node "$ASK"; }
+out="$(ask '#blitzmode')"; check "#blitzmode switches it on and says until when" has <(echo "$out") "blitz mode is ON until Tue 22:00"
+check "…the flag is written" test -e "$W/home/blitz"
+out="$(hook "$(inp)")"; check "…and the Stop hook is then in blitz mode" has <(echo "$out") "(blitz mode)"
+out="$(ask '<task-notification><result>#blitzmode off</result></task-notification>')"; check "an agent report cannot switch it off" test -e "$W/home/blitz"
+out="$(ask '#blitzmode off')"; check "#blitzmode off says off" has <(echo "$out") "blitz mode is OFF"
+check "…and removes the flag" test ! -e "$W/home/blitz"
+out="$(NIGHT_SHIFT_CHILD=1 ask '#blitzmode')"; check "a night session's prompt switches nothing" test ! -e "$W/home/blitz"
+out="$(NIGHT_SHIFT_BIN="$W/absent" ask '#blitzmode')"; check "no night-shift: she is told it is NOT on" has <(echo "$out") "NOT on"
+
+reset; export NIGHT_SHIFT_NOW="$DAY"; sheet j building "$APPROVED" "$S1"
+ask '#blitzmode' >/dev/null; out="$(hook "$(inp)")"; ask '#blitzmode off' >/dev/null
+check "the switch on is logged" grep -q "T14:00:00.* blitz mode is ON until Tue 22:00" "$W/home/hook.log"
+check "a held turn ending is logged" grep -q "held the turn ending: 1 step(s) with no live builder (blitz)" "$W/home/hook.log"
+check "the switch off is logged" grep -q "blitz mode is OFF" "$W/home/hook.log"
+
 if [ "$fails" -gt 0 ]; then echo "FAIL: $fails failed, $passes passed"; exit 1; fi
-if [ "$passes" -lt 105 ]; then echo "FAIL: only $passes checks ran (expected 105+): a run that checks nothing is not a pass"; exit 1; fi
+if [ "$passes" -lt 185 ]; then echo "FAIL: only $passes checks ran (expected 185+): a run that checks nothing is not a pass"; exit 1; fi
 echo "PASS: $passes checks"

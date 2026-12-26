@@ -11,20 +11,29 @@ THE PLAN lives in the job's task sheet ~/Work/tasks/<job>.md (the existing store
     STATUS: building|review|landing|PASS|FAIL <pr> <sha> <date>      (line 1; `building` or `OPEN` is worked)
     Dir: /abs/path            where a step runs (the worktree)
     Approved: <iso time>      when she approved the plan (a plan older than plan_max_age_days is not worked)
+    Session: <id>             the live session whose Stop check the plan belongs to (the last to `plan` or `mark doing`)
     - [todo|doing|done|parked] <id> | waits: none|her|outside:<what> | <step text> | after: <id,id> | proof: <how it is proven> | why: <why parked>
-    A `doing` step a shift or its session claimed ends with `| by: night-shift`; only those are put back when a shift starts.
+    A `doing` step ends with `| by: <task id>` (a live session's builder) or `| by: night-shift`; only the latter are put back
+    when a shift starts.
 A step is INDEPENDENT (night-shift may run it) when status is todo, waits is none and every `after:` step is done.
 A step that waits on her says in its text the page or click (it goes on the morning list).
 
+THE STOP HOOK holds a turn that ends while a step of this session's approved plan is open, waits on nobody and has no live
+builder: once per turn, with the list. A step is HELD when a running background agent's description names `<job>:<id>`, when it is
+`doing` by a running task, or while the night shift that claimed it is alive. In BLITZ MODE ("#blitzmode" in her prompt, on until
+the next night_start, never past blitz_hours) that holds day and night, and the session also wakes itself every
+blitz_wake_minutes while builders run. Outside it, night mode starts a shift and leaves the session alone.
+
 Commands (one file; python3 stdlib only):
   night-shift plan <job> --dir D --goal G --step "text [@her|@outside:x] [@after:s1]" ...   write/extend the plan
-  night-shift mark <job> <id> todo|doing|done|parked [--proof P] [--why W] [--waits W]
-  night-shift run [--reason R] [--config-dir D] [--job J]     the supervisor (one at a time; lock)
+  night-shift mark <job> <id> todo|doing|done|parked [--proof P] [--why W] [--waits W] [--by TASK]
+  night-shift blitz on|off|status                             the #blitzmode switch (her words 26 Dec 2026)
+  night-shift run [--reason R] [--config-dir D] [--job J] [--skip job:id,...]   the supervisor (one at a time; lock)
   night-shift hook                                            the Stop hook (JSON on stdin)
   night-shift report                                          write the morning report (the 06:30 launchd job); settles
                                                               OPEN sheets and names plans whose phases are on no sheet
   night-shift install [--config-dir D ...|--all] [--check]    wire the Stop hook into Claude Code config dirs
-  night-shift status                                          open steps, night mode, lock
+  night-shift status                                          open steps, night mode, blitz mode, lock
 
 Env for tests only: NIGHT_SHIFT_{HOME,TASKS,NOW,TZ,CLAUDE,CONFIG,MORNING,PUSH,QUIET_SECONDS,SPAWN_LOG,SCRIPT}, WHATS_BROKEN_DIR.
 Seat: the headless runs use the config dir of the session that started them (CLAUDE_CONFIG_DIR, else read off the transcript
@@ -56,7 +65,13 @@ DEFAULTS = {
     "systemic_fail_limit": 3,  # this many failed runs in a row (any steps) = the seat or the plan is broken: stop
     "plan_max_age_days": 3,
     "model": "",
+    "blitz_hours": 24,         # blitz mode never outlives this, whatever the clock does (it normally ends at night_start)
+    "blitz_wake_minutes": 10,  # how often a blitz session wakes itself to check its builders
 }
+# Background tasks (Stop hook input) that can hold a plan step. A shell or a monitor is not a builder.
+BUILDER_TYPES = ("subagent", "workflow", "teammate", "cloud session")
+WAKE = "blitz-wake"
+UNREAD = []   # task sheets the last sheets() call could not read; the hook says so instead of passing over them
 T0 = time.monotonic()
 SHEET_MAX_LINES = 40
 STEP_RE = re.compile(r"^- \[(todo|doing|done|parked)\] (\S+)(?: \| (.*))?$")
@@ -101,6 +116,18 @@ def cfg():
 
 def home_dir():
     return os.environ.get("NIGHT_SHIFT_HOME") or os.path.join(HOME, "Work", "night-shift")
+
+
+def hook_log(line):
+    """What the hook did and when (blitz switched, turn held), so it can be read afterwards. Never stops the hook."""
+    path = (os.path.join(os.environ["NIGHT_SHIFT_HOME"], "hook.log") if os.environ.get("NIGHT_SHIFT_HOME")
+            else os.path.join(HOME, "Library", "Logs", "night-shift-hook.log"))
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as f:
+            f.write("%s %s\n" % (now().isoformat(timespec="seconds"), line))
+    except OSError:
+        pass
 
 
 def tasks_dir():
@@ -172,6 +199,67 @@ def say(msg):
     print("%s %s" % (now().strftime("%Y-%m-%d %H:%M:%S"), msg), flush=True)
 
 
+# ---------------------------------------------------------------- blitz mode (her words 26 Dec 2026: "a mode switch #blitzmode")
+def blitz_path():
+    return os.path.join(home_dir(), "blitz")
+
+
+def blitz_since():
+    """When blitz mode was switched on; None with no flag. OSError/ValueError/KeyError/TypeError = the flag cannot be read."""
+    try:
+        with open(blitz_path()) as f:
+            since = dt.datetime.fromisoformat(json.load(f)["since"])
+    except FileNotFoundError:
+        return None
+    return since.replace(tzinfo=zone()) if since.tzinfo is None else since.astimezone(zone())
+
+
+def blitz_until(t, c=None):
+    """When blitz mode ends, or None when it is off (no flag, ended, unreadable). It ends at the next night_start after it was
+    switched on, where night shift takes over, and never lasts longer than blitz_hours."""
+    c = c or cfg()
+    try:
+        since = blitz_since()
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if since is None:
+        return None
+    h, m = hm(c["night_start"])
+    end = dt.datetime.combine(since.date(), dt.time(h, m), tzinfo=since.tzinfo)
+    if end <= since:
+        end = dt.datetime.combine(since.date() + dt.timedelta(days=1), dt.time(h, m), tzinfo=since.tzinfo)
+    utc = dt.timezone.utc       # real elapsed hours: a clock-change night is 23 or 25 hours long
+    end = min(end.astimezone(utc), since.astimezone(utc) + dt.timedelta(hours=c["blitz_hours"]))
+    return end.astimezone(since.tzinfo) if since.astimezone(utc) <= t.astimezone(utc) < end else None
+
+
+def blitz_line(t, c=None):
+    until = blitz_until(t, c)
+    if until:
+        return "blitz mode is ON until %s" % until.strftime("%a %H:%M")
+    try:
+        blitz_since()
+    except (OSError, ValueError, KeyError, TypeError):
+        return "blitz mode is OFF (its flag file cannot be read)"
+    return "blitz mode is OFF"
+
+
+def cmd_blitz(a):
+    c, t = cfg(), now()
+    if a.state == "on":
+        os.makedirs(home_dir(), exist_ok=True)
+        atomic_write(blitz_path(), json.dumps({"since": t.isoformat(timespec="seconds")}) + "\n")
+    elif a.state == "off":
+        try:
+            os.remove(blitz_path())
+        except FileNotFoundError:
+            pass
+    if a.state in ("on", "off"):
+        hook_log(blitz_line(now(), c))
+    print(blitz_line(now(), c))
+    return 0
+
+
 # ---------------------------------------------------------------- the task sheet
 def clean(s, n=240):
     s = re.sub(r"\s+", " ", str(s or "")).strip().replace(" | ", " / ")
@@ -224,7 +312,7 @@ def read_sheet(path):
     if lines and lines[-1] == "":
         lines.pop()
     sh = {"path": path, "job": os.path.basename(path)[:-3], "lines": lines, "steps": [], "dir": "", "approved": None, "status": "",
-          "night_off": False, "goal": ""}
+          "night_off": False, "goal": "", "session": ""}
     m = re.match(r"^STATUS:\s*(\w+)", lines[0]) if lines else None
     sh["status"] = m.group(1) if m else ""
     for i, ln in enumerate(lines):
@@ -236,6 +324,8 @@ def read_sheet(path):
             sh["dir"] = ln[4:].strip()
         elif ln.startswith("Goal:"):
             sh["goal"] = ln[5:].strip()
+        elif ln.startswith("Session:"):
+            sh["session"] = ln[8:].strip()
         elif ln.startswith("Approved:"):
             try:
                 a = dt.datetime.fromisoformat(ln[9:].strip())
@@ -250,6 +340,7 @@ def read_sheet(path):
 def sheets(c=None, only=None):
     c = c or cfg()
     out = []
+    del UNREAD[:]
     try:
         names = sorted(os.listdir(tasks_dir()))
     except OSError:
@@ -258,7 +349,9 @@ def sheets(c=None, only=None):
         if not n.endswith(".md") or (only and n[:-3] != only):
             continue
         sh = read_sheet(os.path.join(tasks_dir(), n))
-        if sh and sh["steps"]:
+        if sh is None:
+            UNREAD.append(n)
+        elif sh["steps"]:
             out.append(sh)
     return out
 
@@ -273,16 +366,37 @@ def eligible(sh, t, c):
     return bool(sh["dir"])
 
 
-def independent(sh, st):
-    if st["status"] != "todo" or st["waits"] != "none":
+def ready(sh, st):
+    """Waiting on nobody, and every step it comes after is done."""
+    if st["waits"] != "none":
         return False
     done = {s["id"] for s in sh["steps"] if s["status"] == "done"}
     return all(a in done for a in st["after"])
 
 
-def open_steps(c=None, t=None, only=None):
+def independent(sh, st):
+    return st["status"] == "todo" and ready(sh, st)
+
+
+def open_steps(c=None, t=None, only=None, skip=""):
+    """The steps a shift may start. `skip` = "job:id,..." a live session's builder already holds."""
     c, t = c or cfg(), t or now()
-    return [(sh, st) for sh in sheets(c, only) if eligible(sh, t, c) for st in sh["steps"] if independent(sh, st)]
+    skipped = set(filter(None, (skip or "").split(",")))
+    return [(sh, st) for sh in sheets(c, only) if eligible(sh, t, c) for st in sh["steps"]
+            if independent(sh, st) and "%s:%s" % (sh["job"], st["id"]) not in skipped]
+
+
+def held(sh, st, tasks, shift_alive):
+    """Is a live builder on this step? A builder task whose description names `job:id`, a `doing` step whose `by:` names a live
+    task, or one the running night shift claimed."""
+    if st["status"] == "doing":
+        if st["by"] == "night-shift":
+            if shift_alive:
+                return True
+        elif st["by"] and any(st["by"] in (k.get("id"), k.get("description"), k.get("name")) for k in tasks):
+            return True
+    named = re.compile(r"(?<![\w-])%s[:# ]%s(?![\w-])" % (re.escape(sh["job"]), re.escape(st["id"])), re.I)
+    return any(k.get("type") in BUILDER_TYPES and named.search("%s %s" % (k.get("description") or "", k.get("name") or "")) for k in tasks)
 
 
 def write_lock():
@@ -292,8 +406,19 @@ def write_lock():
     return f
 
 
-def edit_step(job, sid, fn):
-    """Read-modify-write ONE step line under a lock; the rest of the sheet is untouched."""
+def stamp_session(lines):
+    """`Session: <id>` = the live session whose Stop check this plan belongs to (the last one to plan or take a step of it)."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not sid or os.environ.get("NIGHT_SHIFT_CHILD"):
+        return lines
+    kept = [l for l in lines if not l.startswith("Session:")]
+    if len(kept) == len(lines) and len(lines) >= SHEET_MAX_LINES:
+        return lines        # a full sheet stays unstamped: every session is asked about it
+    return kept[:1] + ["Session: " + sid] + kept[1:]
+
+
+def edit_step(job, sid, fn, claim=False):
+    """Read-modify-write ONE step line under a lock; the rest of the sheet is untouched (claim: the Session line too)."""
     lk = write_lock()
     try:
         path = os.path.join(tasks_dir(), job + ".md")
@@ -306,7 +431,7 @@ def edit_step(job, sid, fn):
         st = hit[0]
         fn(st)
         sh["lines"][st["line"]] = fmt_step(st)
-        atomic_write(path, "\n".join(sh["lines"]) + "\n")
+        atomic_write(path, "\n".join(stamp_session(sh["lines"]) if claim else sh["lines"]) + "\n")
         return st
     finally:
         lk.close()
@@ -327,7 +452,7 @@ def atomic_write(path, text):
 def cmd_mark(a):
     def fn(st):
         st["status"] = a.status
-        st["by"] = "night-shift" if a.status == "doing" and os.environ.get("NIGHT_SHIFT_CHILD") else ""
+        st["by"] = clean(a.by) or ("night-shift" if a.status == "doing" and os.environ.get("NIGHT_SHIFT_CHILD") else "")
         if a.status == "done":
             if not clean(a.proof):
                 raise SystemExit("night-shift: a step is done only with --proof (the command you ran and what it printed)")
@@ -338,7 +463,7 @@ def cmd_mark(a):
             st["proof"] = a.proof
         if a.waits:
             st["waits"] = a.waits
-    edit_step(a.job, a.id, fn)
+    edit_step(a.job, a.id, fn, claim=a.status == "doing")
     print("marked %s %s %s" % (a.job, a.id, a.status))
     # The last open step closing gives an OPEN sheet its PASS or DONE back.
     path = os.path.join(tasks_dir(), a.job + ".md")
@@ -386,7 +511,7 @@ def cmd_plan(a):
             print("added %s %s" % (a.job, sid))
         if len(lines) > SHEET_MAX_LINES:
             raise SystemExit("night-shift: the sheet would be %d lines; a task sheet is at most %d (trim Done/Next, keep the plan)" % (len(lines), SHEET_MAX_LINES))
-        atomic_write(path, "\n".join(lines) + "\n")
+        atomic_write(path, "\n".join(stamp_session(lines)) + "\n")
     finally:
         lk.close()
 
@@ -681,9 +806,9 @@ def cmd_run(a):
             elif t >= end:
                 stop = ("WALL_CLOCK", "the %s clock reached %s" % (c["night_end"], end.isoformat(timespec="minutes")))
             else:
-                todo = open_steps(c, t, a.job)
+                todo = open_steps(c, t, a.job, a.skip)
                 if not todo:
-                    stop = ("DONE", "every step is done, parked or waiting on her")
+                    stop = ("DONE", "every step is done, parked or waiting on her%s" % (" or held by a live builder" if a.skip else ""))
             if stop:
                 break
             sh, st = todo[0]
@@ -779,28 +904,66 @@ def cmd_hook(a):
         data = json.load(sys.stdin)
     except ValueError:
         return 0
+    if data.get("agent_id") or "/subagents/" in (data.get("transcript_path") or ""):
+        return 0        # a builder's own ending is not the session's
     c, t = cfg(), now()
-    todo = open_steps(c, t)
-    if not todo:        # no plan, or every step done/parked/waiting on her: nothing to wake anyone for
-        return 0
+    out, asks = {}, []
+    blind = ""
+    try:
+        os.listdir(tasks_dir())
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        blind = "the task sheets folder (%s)" % e.strerror
+    plans = [sh for sh in sheets(c) if eligible(sh, t, c)]
+    if UNREAD:
+        blind = "%d task sheet(s): %s" % (len(UNREAD), ", ".join(UNREAD[:4]))
+    if blind:
+        out["systemMessage"] = "night-shift: could not read %s. Those steps were NOT checked." % blind
+    tasks = data.get("background_tasks") or []
+    shift_alive = not lock_free()
+    live = [(sh, st) for sh in plans for st in sh["steps"] if st["status"] in ("todo", "doing")]
+    taken = {(sh["job"], st["id"]) for sh, st in live if held(sh, st, tasks, shift_alive)}
+    loose = [(sh, st) for sh, st in live if ready(sh, st) and (sh["job"], st["id"]) not in taken]
+    todo = [(sh, st) for sh, st in loose if st["status"] == "todo"]                  # what a shift may start, any session's
+    unheld = [(sh, st) for sh, st in loose if sh["session"] in ("", data.get("session_id", ""))]     # what THIS session owes
+    blitz = blitz_until(t, c)
+    night = is_night(t, c) and not blitz
+    again = bool(data.get("stop_hook_active"))      # the turn was already held once: never twice
+    if unheld and not night and not again:
+        names = "; ".join("%s:%s %s" % (sh["job"], st["id"], st["text"][:80]) for sh, st in unheld[:8])
+        asks.append(
+            "%d step(s) of an approved plan have no live builder%s: %s. Before ending: start a background builder for each (put "
+            "`<job>:<id>` in the agent's description so this check can see it), or `%s mark <job> <id> doing --by <task id>`, or finish "
+            "it (`mark <job> <id> done --proof \"...\"`), or park it (`mark <job> <id> parked --waits her --why \"<page or click>\"`). "
+            "(This check blocks once per turn.)" % (len(unheld), " (blitz mode)" if blitz else "", names, SELF))
+    builders = [k for k in tasks if k.get("type") in BUILDER_TYPES]
+    wakes = [w for w in data.get("session_crons") or [] if WAKE in (w.get("prompt") or "")]
+    wanted = bool(blitz and (builders or unheld))
+    if wanted and not wakes and not again:
+        asks.append(
+            "Blitz mode: set the self wake with CronCreate (skip if CronList already shows a %s one): cron `*/%d * * * *`, recurring, "
+            "prompt \"%s: check every running builder (one with no new output since the last wake is stuck: stop it and take it over) "
+            "and start a builder for any plan step nobody holds. Run `%s blitz status`; if blitz is off, or nothing is running or "
+            "unheld, CronDelete this wake.\"" % (WAKE, c["blitz_wake_minutes"], WAKE, SELF))
+    elif wakes and not wanted and not again:
+        asks.append("The blitz wake is no longer needed: CronDelete %s." % ", ".join(str(w.get("id")) for w in wakes))
+    if asks:
+        hook_log("held the turn ending: %d step(s) with no live builder%s" % (len(unheld), " (blitz)" if blitz else ""))
+        out.update(decision="block", reason="night-shift: " + " ".join(asks))
     cdir = config_dir_of(data)
+    skip = ["--skip", ",".join(sorted("%s:%s" % k for k in taken))] if taken else []
     needs = bool(NEEDS_RE.match(((data.get("last_assistant_message") or "").strip().split("\n") or [""])[-1].strip()))
-    names = "; ".join("%s %s: %s" % (sh["job"], st["id"], st["text"][:80]) for sh, st in todo[:6])
-    if is_night(t, c):
-        if lock_free():
-            spawn(["run", "--reason", "night", "--config-dir", cdir])
-        print(json.dumps({"systemMessage": "night-shift: %d open step(s) need nothing from her; fresh sessions are working them." % len(todo)}))
-        return 0
-    if not needs:
-        return 0
-    if not data.get("stop_hook_active"):
-        print(json.dumps({"decision": "block", "reason": (
-            "night-shift: %d plan step(s) do not wait on her and are still open: %s. Work them now (a fresh agent per step), or mark one "
-            "`%s mark <job> <id> parked --waits her --why \"<page or click>\"` if it truly cannot go on. Then end with the 🔴 NEEDS YOU line "
-            "for only what is hers. (This check blocks once.)" % (len(todo), names, SELF))}))
-        return 0
-    # She was asked and the turn ended anyway: if she stays quiet, night-shift takes over (watcher polls a file, never a model).
-    spawn(["watch", "--session", data.get("session_id", "x"), "--transcript", data.get("transcript_path", ""), "--config-dir", cdir])
+    if night and todo:
+        if not shift_alive:
+            spawn(["run", "--reason", "night", "--config-dir", cdir] + skip)
+        msg = "night-shift: %d open step(s) need nothing from her; fresh sessions are working them." % len(todo)
+        out["systemMessage"] = " ".join(filter(None, [msg, out.get("systemMessage")]))
+    elif not night and needs and todo and "decision" not in out:
+        # She was asked and the turn ended anyway: if she stays quiet, night-shift takes over (watcher polls a file, never a model).
+        spawn(["watch", "--session", data.get("session_id", "x"), "--transcript", data.get("transcript_path", ""), "--config-dir", cdir] + skip)
+    if out:
+        print(json.dumps(out))
     return 0
 
 
@@ -825,11 +988,11 @@ def cmd_watch(a):
         time.sleep(poll)
         if mtime() > base + 1:      # the session moved: she replied, or it is working again
             return 0
-        if not open_steps(c):
+        if not open_steps(c, skip=a.skip):
             return 0
         if time.time() - max(base, began) >= quiet:
             say("watch: no reply for %d s after NEEDS YOU: starting the shift" % quiet)
-            return cmd_run(argparse.Namespace(reason="quiet", config_dir=a.config_dir, job=None))
+            return cmd_run(argparse.Namespace(reason="quiet", config_dir=a.config_dir, job=None, skip=a.skip))
     return 0
 
 
@@ -876,6 +1039,7 @@ def cmd_install(a):
 def cmd_status(a):
     c, t = cfg(), now()
     print("now %s zone %s night=%s until %s lock_free=%s" % (t.isoformat(timespec="minutes"), t.tzinfo, is_night(t, c), deadline(t, c).isoformat(timespec="minutes"), lock_free()))
+    print(blitz_line(t, c))
     for sh, st in open_steps(c, t):
         print("open %s %s %s" % (sh["job"], st["id"], st["text"][:80]))
     return 0
@@ -886,17 +1050,18 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("plan"); s.add_argument("job"); s.add_argument("--dir"); s.add_argument("--goal"); s.add_argument("--step", action="append")
     s = sub.add_parser("mark"); s.add_argument("job"); s.add_argument("id"); s.add_argument("status", choices=["todo", "doing", "done", "parked"])
-    s.add_argument("--proof", default=""); s.add_argument("--why", default=""); s.add_argument("--waits")
-    s = sub.add_parser("run"); s.add_argument("--reason", default="manual"); s.add_argument("--config-dir"); s.add_argument("--job")
+    s.add_argument("--proof", default=""); s.add_argument("--why", default=""); s.add_argument("--waits"); s.add_argument("--by", default="")
+    s = sub.add_parser("run"); s.add_argument("--reason", default="manual"); s.add_argument("--config-dir"); s.add_argument("--job"); s.add_argument("--skip", default="")
     sub.add_parser("hook")
-    s = sub.add_parser("watch"); s.add_argument("--session", default="x"); s.add_argument("--transcript", default=""); s.add_argument("--config-dir")
+    s = sub.add_parser("watch"); s.add_argument("--session", default="x"); s.add_argument("--transcript", default=""); s.add_argument("--config-dir"); s.add_argument("--skip", default="")
     s = sub.add_parser("report"); s.add_argument("--date")
     s = sub.add_parser("install"); s.add_argument("--config-dir", action="append"); s.add_argument("--all", action="store_true"); s.add_argument("--check", action="store_true")
     sub.add_parser("status")
+    s = sub.add_parser("blitz"); s.add_argument("state", nargs="?", default="status", choices=["on", "off", "status"])
     a = p.parse_args()
     if a.cmd == "mark" and a.waits and not (a.waits in ("none", "her") or a.waits.startswith("outside:")):
         raise SystemExit("night-shift: --waits is none, her or outside:<what>")
-    fn = {"plan": cmd_plan, "mark": cmd_mark, "run": cmd_run, "hook": cmd_hook, "watch": cmd_watch, "report": cmd_report, "install": cmd_install, "status": cmd_status}[a.cmd]
+    fn = {"plan": cmd_plan, "mark": cmd_mark, "run": cmd_run, "hook": cmd_hook, "watch": cmd_watch, "report": cmd_report, "install": cmd_install, "status": cmd_status, "blitz": cmd_blitz}[a.cmd]
     return fn(a) or 0
 
 

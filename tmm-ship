@@ -1,0 +1,35 @@
+#!/bin/sh
+# tmm-ship: put Taylor-Made Milestones + Heavenly Hello (one Worker) live, from a clean checkout of origin/main
+# only and with Brittny's own Cloudflare login only, then prove the checkout. `land` runs it for
+# seq23/taylor-made-milestones, inside its deploy worktree.
+#
+# WHY it lives here (26 Dec 2026): it used to sit in a ~/Work folder with her login beside it. That folder was
+# cleared on 24 Dec to free disk, and the next landing had no way to deploy. The login now has its own home,
+# ~/.config/tmm-cloudflare (never in a repo): `account` holds the account id, and wrangler keeps its sign-in there.
+#
+#   tmm-ship            deploy the current folder (must be origin/main, clean)
+#   tmm-ship --check    only say whether the login is there and is hers; deploys nothing
+set -eu
+CFHOME="${TMM_CF_HOME:-$HOME/.config/tmm-cloudflare}"
+HEALTH="${TMM_HEALTH_URL:-https://taylormademilestones.com/checkout-health}"
+stop() { echo "NAMED STOP [$1] $2" >&2; exit "$3"; }
+cf() { env -u CLOUDFLARE_API_TOKEN -u CF_API_TOKEN -u CLOUDFLARE_API_KEY -u CLOUDFLARE_ACCOUNT_ID -u XDG_CONFIG_HOME HOME="$CFHOME" npx --yes wrangler@4 "$@"; }
+
+[ -s "$CFHOME/account" ] || stop NO_LOGIN "no login at $CFHOME; nothing deployed. Sign in to her Cloudflare once with that folder as HOME." 7
+ACCOUNT=$(tr -d '[:space:]' < "$CFHOME/account")
+[ -n "$ACCOUNT" ] || stop NO_LOGIN "$CFHOME/account is empty; nothing deployed" 7
+who=$(cf whoami 2>/dev/null) || stop NOT_SIGNED_IN "wrangler is not signed in to her account; nothing deployed" 9
+printf '%s' "$who" | grep -qF "$ACCOUNT" || stop NOT_HER_ACCOUNT "wrangler is signed in to a different account; nothing deployed" 9
+[ "${1:-}" = "--check" ] && { echo "OUTPUT login ok"; exit 0; }
+
+git fetch -q origin main
+[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || stop NOT_MAIN "this folder is not at origin/main; nothing deployed" 6
+[ -z "$(git status --porcelain --untracked-files=no)" ] || stop DIRTY "this folder has changes that are not on main; nothing deployed" 6
+echo "deploying $(git rev-parse --short HEAD) (origin/main)"
+cf deploy
+i=0
+until curl -fsS --max-time 20 "$HEALTH" | grep -q '"ok":true'; do
+  i=$((i+1)); [ "$i" -lt 4 ] || stop CHECKOUT_HEALTH_FAILED "deployed, but $HEALTH does not say ok" 8
+  sleep "${TMM_HEALTH_WAIT:-5}"
+done
+echo "OUTPUT deployed, checkout-health ok"

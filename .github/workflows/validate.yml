@@ -378,6 +378,10 @@ jobs:
       - name: disk-sweep.sh removes only leaked clones, old fixtures and merged worktrees, and alerts once when low
         run: ./tests/test-disk-sweep.sh
 
+      # 26 Dec 2026: the shop's deploy script was lost with a cleared work folder; it lives here now.
+      - name: tmm-ship refuses a wrong login or a wrong checkout, and reads the checkout afterwards
+        run: ./tests/test-tmm-ship.sh
+
       # 9 Nov 2026: the compaction hook overwrote a hand-written Today status in ~/HANDOFF.md.
       - name: handoff-on-compact.sh keeps a same-day hand-written status and replaces only its own note
         run: ./tests/test-handoff-keeps-curated.sh

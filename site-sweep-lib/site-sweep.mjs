@@ -62,7 +62,7 @@ async function readCapped(res, max) {
     n += value.length; chunks.push(value);
     if (n > max) { await reader.cancel(); break; }
   }
-  return { text: Buffer.concat(chunks).toString('utf8'), bytes: n };
+  return { text: Buffer.concat(chunks).toString('utf8'), bytes: n, truncated: n > max };
 }
 
 // Follows redirects by hand so every hop is seen. Never throws: an outage is {error}, never a pass.
@@ -89,11 +89,11 @@ export async function fetchChain(url, ctx, { method = 'GET', body = true } = {})
         continue;
       }
       const type = res.headers.get('content-type') || '';
-      let text = '', bytes = 0;
+      let text = '', bytes = 0, truncated = false;
       if (body && method === 'GET' && res.status < 400 && /html|xml|text\/plain/i.test(type)) {
-        try { ({ text, bytes } = await readCapped(res, 3_000_000)); } catch (e) { return { url, chain, error: errName(e) }; }
+        try { ({ text, bytes, truncated } = await readCapped(res, 3_000_000)); } catch (e) { return { url, chain, error: errName(e) }; }
       } else { try { await res.body?.cancel(); } catch { /* already closed */ } }
-      return { url, final: cur, status: res.status, headers: res.headers, type, text, bytes, ttfb, chain };
+      return { url, final: cur, status: res.status, headers: res.headers, type, text, bytes, truncated, ttfb, chain };
     }
     return { url, chain, error: 'REDIRECT_LOOP' };
   })();
@@ -236,6 +236,7 @@ export async function sweepSite(site, optsIn = {}) {
     const r = await fetchChain(sm, ctx);
     if (r.error || r.status !== 200) { skipped++; add('SITEMAP_UNREADABLE', 'error', sm, r.error || `answered ${r.status}`); continue; }
     if (/\.gz($|\?)/i.test(sm)) { skipped++; add('SITEMAP_UNREADABLE', 'info', sm, 'gzip sitemap not read by the sweep'); continue; }
+    if (r.truncated) { skipped++; add('SITEMAP_UNREADABLE', 'info', sm, 'sitemap exceeds the sweep read limit'); continue; }
     const p = parseSitemap(r.text);
     if (p.kind === 'unknown') { skipped++; add('SITEMAP_UNREADABLE', 'error', sm, 'not a sitemap (no urlset or sitemapindex)'); continue; }
     readOne = true;

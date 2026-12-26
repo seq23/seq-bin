@@ -225,7 +225,7 @@ test('main: an audited site says "see audit"; an unreadable audit list runs ever
 });
 
 // A sitemap of / and /ok (or an index whose second file 404s), and a home page linking to pages it leaves out.
-async function gaps(broken) {
+async function gaps(broken, oversized = false) {
   let base = '';
   const srv = await serve((q, r) => {
     const u = q.url.split('?')[0];
@@ -234,7 +234,10 @@ async function gaps(broken) {
     if (u === '/robots.txt') return send(200, `User-agent: *\nDisallow: /blocked\nSitemap: ${base}/sitemap.xml\n`, 'text/plain');
     if (u === '/sitemap.xml') return send(200, broken ? `<sitemapindex><sitemap><loc>${base}/s1.xml</loc></sitemap><sitemap><loc>${base}/s2.xml</loc></sitemap></sitemapindex>` : set, 'application/xml');
     if (u === '/s1.xml') return send(200, set, 'application/xml');
-    if (u === '/s2.xml') return send(404, 'no', 'text/plain');
+    if (u === '/s2.xml') {
+      if (oversized) return send(200, `<urlset><!--${' '.repeat(3_200_000)}--><url><loc>${base}/unlisted</loc></url></urlset>`, 'application/xml');
+      return send(404, 'no', 'text/plain');
+    }
     const links = ['/ok', '/unlisted', '/unlisted-noindex', '/unlisted?q=1', '/unlisted-canon', '/blocked', '/unlisted.pdf'].map((l) => `<a href="${l}">l</a>`).join('');
     if (u === '/') return send(200, page(links, { canonical: `${base}/` }));
     if (u === '/unlisted-noindex') return send(200, page('x', { canonical: `${base}${u}`, head: '<meta name="robots" content="noindex">' }));
@@ -261,6 +264,16 @@ test('with part of the sitemap unread, "not in the sitemap" is unknown, and the 
     const r = await sweepSite({ id: 'gap', url: s.base + '/', repo: 'x' }, fast);
     assert.ok(has(r, 'SITEMAP_UNREADABLE', '/s2.xml'));
     assert.ok(!has(r, 'NOT_IN_SITEMAP'), 'a partial sitemap cannot prove a page is missing');
+    assert.match(r.sampleNote, /part of the sitemap was not read/);
+  } finally { await s.close(); }
+});
+
+test('a capped sitemap cannot prove that a linked page is missing', async () => {
+  const s = await gaps(true, true);
+  try {
+    const r = await sweepSite({ id: 'gap', url: s.base + '/', repo: 'x' }, fast);
+    assert.ok(!has(r, 'NOT_IN_SITEMAP'), 'the linked page is listed beyond the read cap');
+    assert.ok(has(r, 'SITEMAP_UNREADABLE', '/s2.xml'));
     assert.match(r.sampleNote, /part of the sitemap was not read/);
   } finally { await s.close(); }
 });

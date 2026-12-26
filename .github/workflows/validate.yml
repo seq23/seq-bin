@@ -425,6 +425,11 @@ jobs:
       - name: quiet helpers (ci-status, test-quiet, pr-brief) never hide a failure
         run: ./tests/test-quiet-helpers.sh
 
+      # 26 Dec 2026: builders run full suites on GitHub, not on the Mac. ci-run is green only when every run of
+      # the pushed commit passed on an open PR; it never force-pushes and never pushes main.
+      - name: ci-run never says green for a red, missing, unread or unfinished commit, and never force-pushes
+        run: ./tests/test-ci-run.sh
+
       # 22 Dec 2026 (night-shift): a plan the owner approved is worked overnight by fresh headless sessions.
       - name: night-shift hook blocks once, runs fresh plan-seat sessions, stops by name, and installs without replacing hooks
         run: ./tests/test-night-shift.sh

@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""ci-run: run the full test suite on GitHub instead of on the Mac.
+
+Her blitz plan, 26 Dec 2026: the Mac was short of memory and builders queued behind each other's heavy runs. A builder
+commits, runs this in its worktree, and the Mac stays free. It pushes the current branch (never a force push, never
+main), then hands the wait to wait-runs for that exact commit, so there is one reader of GitHub runs, not two.
+
+  ci-run [--timeout <secs>] [--poll <secs>]
+
+  --timeout   the bounded wait (default 540 s, inside one 10-minute tool call); still running: run ci-run again
+  --poll      seconds between reads (default 20, minimum 5)
+
+The LAST line of output names the verdict, so it survives a pipe through tail:
+  exit 0    CI-RUN VERDICT: GREEN              every run for this commit passed, read twice one poll apart
+  exit 1    NAMED STOP [CI_RED]                the failing run and its failed log's last lines are printed above it
+  exit 2    NAMED STOP [CI_TIMEOUT]            still running when the wait ended
+  exit 75   NAMED STOP [CI_UNKNOWN|NO_PR|PR_CONFLICT]  no run, no open PR, or GitHub could not be read: NEVER green
+  exit 65   NAMED STOP [NOT_A_CHECKOUT|DETACHED_HEAD|ON_MAIN|UNCOMMITTED|NOT_GITHUB|PUSH_FAILED]  nothing was waited on
+  exit 64   usage
+
+An open PR is required: most repos run their suites on pull_request only, so a green without a PR would be a green
+with the tests never run. The first ci-run on a new branch pushes it and stops with NO_PR; open the PR, run it again.
+Env (tests only): WAIT_RUNS_GH (default gh), WAIT_RUNS_MIN_POLL (default 5), CI_RUN_APPEAR_SECS (default 180).
+"""
+import json, os, re, subprocess, sys, time
+from pathlib import Path
+
+GH = os.environ.get("WAIT_RUNS_GH", "gh")
+MIN_POLL = int(os.environ.get("WAIT_RUNS_MIN_POLL", "5"))
+APPEAR = int(os.environ.get("CI_RUN_APPEAR_SECS", "180"))   # GitHub queues a run within seconds; past this, none is coming
+WAIT_RUNS = Path(__file__).resolve().parent / "wait-runs"
+
+
+def say(line):
+    print(line, flush=True)
+
+
+def stop(code, rc, why):
+    say(f"NAMED STOP [{code}] exit {rc}: {why}")
+    sys.exit(rc)
+
+
+def git(*args, timeout=60):
+    """-> (returncode, stdout, stderr). A git that cannot run at all is a failure, never an empty success."""
+    try:
+        r = subprocess.run(["git", *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, "", str(e)
+    return r.returncode, r.stdout.rstrip("\n"), r.stderr.strip()
+
+
+def parse(argv):
+    o = {"timeout": 540, "poll": 20}
+    if argv and argv[0] in ("-h", "--help"):
+        print(__doc__); sys.exit(0)
+    i = 0
+    while i < len(argv):
+        a, v = argv[i], argv[i + 1] if i + 1 < len(argv) else ""
+        if a not in ("--timeout", "--poll") or not v.isdigit():
+            print(f"usage: ci-run [--timeout <secs>] [--poll <secs>] (bad argument {a})", file=sys.stderr); sys.exit(64)
+        o[a[2:]] = int(v); i += 2
+    if o["poll"] < MIN_POLL:
+        print(f"usage: --poll must be at least {MIN_POLL} seconds", file=sys.stderr); sys.exit(64)
+    return o
+
+
+def checkout():
+    """-> (branch, sha) of a clean, non-main branch, or a named stop."""
+    rc, inside, _ = git("rev-parse", "--is-inside-work-tree")
+    if rc or inside != "true": stop("NOT_A_CHECKOUT", 65, "run ci-run inside your git worktree")
+    rc, branch, _ = git("symbolic-ref", "-q", "--short", "HEAD")
+    if rc or not branch: stop("DETACHED_HEAD", 65, "no branch is checked out; switch to your feature branch")
+    _, default, _ = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
+    if branch in ("main", "master", default.removeprefix("origin/")):
+        stop("ON_MAIN", 65, f"ci-run never pushes {branch}; work on a feature branch")
+    rc, dirty, err = git("status", "--porcelain", "--untracked-files=normal")
+    if rc: stop("UNCOMMITTED", 65, f"could not read git status: {err[:200]}")
+    if dirty:
+        names = [l[3:] for l in dirty.splitlines()]
+        more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+        stop("UNCOMMITTED", 65, f"GitHub would test something else than what is on disk; commit first: {', '.join(names[:5])}{more}")
+    rc, sha, err = git("rev-parse", "HEAD")
+    if rc or len(sha) != 40: stop("NOT_A_CHECKOUT", 65, f"could not read HEAD: {err[:200]}")
+    return branch, sha
+
+
+def github_repo():
+    """owner/repo of where origin pushes to: the address as git would use it, else as it is written."""
+    seen = ""
+    for args in (("remote", "get-url", "--push", "origin"), ("config", "--get", "remote.origin.pushurl"), ("config", "--get", "remote.origin.url")):
+        rc, url, _ = git(*args)
+        if rc or not url: continue
+        seen = seen or url
+        m = re.match(r"^(?:https://(?:[^/@]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
+        if m: return m.group(1)
+    where = re.sub(r"//[^/@]*@", "//", seen)   # never print a token held in the address
+    stop("NOT_GITHUB", 65, f"origin is not a GitHub repo ({where or 'no origin'}); there are no runs to wait on")
+
+
+def push(branch, sha):
+    """Push exactly the commit that will be waited on. Never forced: a rejected push is a stop, not an overwrite."""
+    rc, _, err = git("push", "origin", f"{sha}:refs/heads/{branch}", timeout=300)
+    if rc:
+        say("\n".join(err.splitlines()[-10:]))
+        stop("PUSH_FAILED", 65, f"{branch} was not pushed, so nothing was waited on (git's lines are above; never force it)")
+    git("branch", f"--set-upstream-to=origin/{branch}", branch)
+    say(f"pushed {sha[:12]} to {branch}")
+
+
+def open_pr(repo, branch):
+    """-> the open PR's address, or a named stop."""
+    try:
+        r = subprocess.run([GH, "pr", "list", "-R", repo, "--head", branch, "--state", "open", "--json", "url,mergeable"],
+                           capture_output=True, text=True, timeout=60)
+        if r.returncode != 0: raise ValueError((r.stderr.strip() or f"gh exit {r.returncode}").splitlines()[-1][:200])
+        prs = [(p["url"], p["mergeable"]) for p in json.loads(r.stdout)]
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
+        stop("CI_UNKNOWN", 75, f"could not ask GitHub for this branch's PR (never green): {str(e)[:200]}")
+    if not prs:
+        stop("NO_PR", 75, f"{branch} is pushed but has no open PR, and suites run on the PR: open it (never as a draft), then run ci-run again")
+    url, mergeable = prs[0]
+    if mergeable == "CONFLICTING":
+        stop("PR_CONFLICT", 75, f"GitHub runs no PR checks on a conflicting branch: merge origin's default branch into {branch}, commit, run ci-run again ({url})")
+    return url
+
+
+def wait(repo, sha, secs, poll):
+    """-> (exit code, output) of one wait-runs call."""
+    r = subprocess.run([sys.executable, str(WAIT_RUNS), repo, "--sha", sha, "--timeout", str(secs), "--poll", str(poll)],
+                       capture_output=True, text=True)
+    return r.returncode, (r.stdout + r.stderr).rstrip("\n")
+
+
+def main():
+    o = parse(sys.argv[1:])
+    if not WAIT_RUNS.is_file(): stop("CI_UNKNOWN", 75, f"{WAIT_RUNS} is missing, so no run can be read (never green)")
+    branch, sha = checkout()
+    repo = github_repo()
+    push(branch, sha)
+    url = open_pr(repo, branch)
+    say(f"waiting on {repo} {sha[:12]}, up to {o['timeout']}s ({url})")
+    start = time.time()
+    # Two calls so a commit with no run at all stops after APPEAR seconds instead of the whole wait.
+    first = min(APPEAR, o["timeout"])
+    rc, out = wait(repo, sha, first, o["poll"])
+    left = int(o["timeout"] - (time.time() - start))
+    if rc == 2 and left > 0 and first < o["timeout"]:
+        rc, out = wait(repo, sha, left, o["poll"])
+    if rc == 0:
+        # A second workflow can be queued after the first one already passed (a PR opened seconds ago): read once more.
+        time.sleep(o["poll"])
+        rc, out = wait(repo, sha, max(o["poll"], int(o["timeout"] - (time.time() - start))), o["poll"])
+    say(out)
+    if rc == 0:
+        url = open_pr(repo, branch)   # GitHub may still be working out a conflict right after a push: ask again
+        say(f"CI-RUN VERDICT: GREEN exit 0 ({sha[:12]} on {branch}, {url})")
+        return 0
+    if rc == 1: stop("CI_RED", 1, f"{sha[:12]} is red; read the lines above, fix, commit, run ci-run again")
+    if rc == 2: stop("CI_TIMEOUT", 2, f"{sha[:12]} is still running; run ci-run again to keep waiting")
+    stop("CI_UNKNOWN", 75, f"no run found for {sha[:12]}, or GitHub could not be read (never green); see the line above")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

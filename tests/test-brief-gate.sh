@@ -226,7 +226,7 @@ tp "$T/b2bold.jsonl"; [ $? = 2 ] || { echo "FAIL lines shown two turns back pass
 { usr 'plan it'; asst "$fivetxt"; usr 'go'; node -e 'console.log(JSON.stringify({type:"user",message:{content:[{type:"tool_result",content:"ok"}]}}))'; asst 'launching'; } > "$T/tool.jsonl"
 tp "$T/tool.jsonl" || { echo "FAIL a tool result closed the chat window"; fail=1; }
 # ONE TRY (her words 16 Dec 2026): a brief with several problems names them all in one refusal.
-msg="$(b 'NEW: yes — a brand new intake screen. Build: a new seat called Juniper.' | withchat | node brief-gate.mjs 2>&1 >/dev/null)"; [ $? = 2 ] && grep -q 'all listed at once' <<<"$msg" && grep -q 'BRIEF_INCOMPLETE' <<<"$msg" && grep -q 'ASK_FIRST' <<<"$msg" && grep -q 'Also, not a stop: BRIEF_THIN.*PANEL_MISSING' <<<"$msg" || { echo "FAIL the stops and the paperwork gaps are not named in one refusal ($msg)"; fail=1; }
+msg="$(b 'NEW: yes — a brand new intake screen. Build: a new seat called Juniper.' | withchat | node brief-gate.mjs 2>&1 >/dev/null)"; [ $? = 2 ] && grep -q 'all listed at once' <<<"$msg" && grep -q 'BRIEF_INCOMPLETE' <<<"$msg" && grep -q 'ASK_FIRST' <<<"$msg" && grep -q 'PANEL_MISSING' <<<"${msg%%Also, not a stop*}" && grep -q 'Also, not a stop: BRIEF_THIN.*EXPERT POV' <<<"$msg" || { echo "FAIL the stops and the paperwork gaps are not named in one refusal ($msg)"; fail=1; }
 # PARKED STAYS PARKED (her words 11 Dec 2026): a brief that builds for a paused business is refused; her quoted go passes;
 # a paused name only in the context lines (not ASKED FOR, SCOPE or ENTAILS) passes.
 run 2 "$(b "${min/SCOPE: 1. the business map/SCOPE: 1. how-we-know repo Shorts}")" "a brief whose SCOPE names a paused business is refused"
@@ -296,57 +296,57 @@ Scan pasted text for secrets. Personal counsel, last: cap liability at fees paid
 MD
 pnew="$min ENTAILS: the intake; its test. BUYER BAR: n/a — fixture that no buyer ever sees. NEW: yes — the Panel Fixture Plan intake screen"
 # shellcheck disable=SC2069  # stderr only: the refusal text, stdout dropped
-pg(){ QG_MAP="${PMAP:-$T/pmap.json}" said "$(addpov "$(b "$1")")"; }
-msg="$(pg "$pnew")"; [ $? = 0 ] && grep -q 'PANEL_MISSING: this brief builds something new.*its brief starting "PANEL REVIEW:"' <<<"$msg" || { echo "FAIL a NEW brief with no panel file is not refused with PANEL_MISSING and the fix ($msg)"; fail=1; }
-msg="$(pg "$pnew PANEL: $T/gone.md")"; [ $? = 0 ] && grep -q 'PANEL_MISSING: the panel file .*gone.md does not exist' <<<"$msg" || { echo "FAIL a PANEL file that does not exist is not refused ($msg)"; fail=1; }
-msg="$(pg "$pnew PANEL: panel.md")"; [ $? = 0 ] && grep -q 'not an absolute path' <<<"$msg" || { echo "FAIL a relative PANEL path is not refused ($msg)"; fail=1; }
-msg="$(pg "$pnew PANEL: $T/panel.md")" && ! grep -q PANEL_ <<<"$msg" || { echo "FAIL a complete panel file is refused ($msg)"; fail=1; }
-msg="$(pg "${pnew/NEW: yes — the Panel Fixture Plan intake screen/NEW: no — repair the broken link on the intake}")" && ! grep -q PANEL_ <<<"$msg" || { echo "FAIL a repair (NEW: no) with no panel is refused ($msg)"; fail=1; }
-msg="$(pg "${pnew/NEW: yes — the Panel Fixture Plan intake screen/REVIEW CLASS: launch — first public page}")"; [ $? = 0 ] && grep -q 'PANEL_MISSING.*REVIEW CLASS: launch' <<<"$msg" || { echo "FAIL a launch-class brief with no panel passes ($msg)"; fail=1; }
+pg(){ addpov "$(b "$1")" | withchat | QG_MAP="${PMAP:-$T/pmap.json}" node brief-gate.mjs 2>&1 >/dev/null; }
+msg="$(pg "$pnew")"; [ $? = 2 ] && grep -q 'PANEL_MISSING: this brief builds something new' <<<"$msg" && grep -q 'PANEL REVIEW:' <<<"$msg" && grep -q 'NEW: no' <<<"$msg" || { echo "FAIL a NEW brief with no panel file is not refused with PANEL_MISSING and the fix ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/gone.md")"; [ $? = 2 ] && grep -q 'PANEL_MISSING: the panel file .*gone.md does not exist' <<<"$msg" || { echo "FAIL a PANEL file that does not exist is not refused ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: panel.md")"; [ $? = 2 ] && grep -q 'not an absolute path' <<<"$msg" || { echo "FAIL a relative PANEL path is not refused ($msg)"; fail=1; }
+pg "$pnew PANEL: $T/panel.md" >/dev/null || { echo "FAIL a complete panel file is refused ($(pg "$pnew PANEL: $T/panel.md"))"; fail=1; }
+pg "${pnew/NEW: yes — the Panel Fixture Plan intake screen/NEW: no — repair the broken link on the intake}" >/dev/null || { echo "FAIL a repair (NEW: no) with no panel is refused"; fail=1; }
+msg="$(pg "${pnew/NEW: yes — the Panel Fixture Plan intake screen/REVIEW CLASS: launch — first public page}")"; [ $? = 2 ] && grep -q 'PANEL_MISSING.*REVIEW CLASS: launch' <<<"$msg" || { echo "FAIL a launch-class brief with no panel passes ($msg)"; fail=1; }
 # Incomplete: no competitor link, no personal counsel, no operator section, an empty designer section, the H1 title the
 # only "expert", "technology leader" standing in for "AI leader".
 sed -e 's#https://www.typeform.com/templates/#their site#' -e 's/Personal counsel, last: cap/Cap/' -e 's/^## Operator$/## Notes/' -e 's/^One question per screen on a phone.$//' -e 's/^## Domain expert$/## Background/' -e 's/^### AI leader$/### Technology leader/' "$T/panel.md" > "$T/thin.md"
-msg="$(pg "$pnew PANEL: $T/thin.md")"; [ $? = 0 ] || { echo "FAIL an incomplete panel file passes"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/thin.md")"; [ $? = 2 ] || { echo "FAIL an incomplete panel file passes"; fail=1; }
 why="${msg%%. Launch a panel agent first*}"  # the reason only: the fix text names every heading
 for want in 'PANEL_INCOMPLETE' '"domain expert" section' '"designer/UX" section' '"operator" section' 'real link' 'personal counsel' 'buyer type(s) AI leader in the buyers section'; do
-  grep -qF "$want" <<<"$why" || { echo "FAIL the incomplete-panel warning does not name: $want ($msg)"; fail=1; }
+  grep -qF "$want" <<<"$why" || { echo "FAIL the incomplete-panel refusal does not name: $want ($msg)"; fail=1; }
 done
 gone="${msg#*buyer type(s) }"; gone="${gone%% in the buyers section*}"; [ "$gone" = "AI leader" ] || { echo "FAIL a buyer type the file names (solo, Combined + business) is called missing ($msg)"; fail=1; }
 # Hostile reviews per buyer type and per target industry (the owner, 11 Dec 2026: "hostile reviews from each of these 11 +
 # how ever many industries we are going after"): each is an entry of its own; industries from the map, else the brain.
 sed '/^### Law firms$/,/^A law-firm COO/d' "$T/panel.md" > "$T/noind.md"
-msg="$(pg "$pnew PANEL: $T/noind.md")"; [ $? = 0 ] && grep -qF 'missing: law firms' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a panel missing a target industry's review is not refused naming it ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/noind.md")"; [ $? = 2 ] && grep -qF 'missing: law firms' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a panel missing a target industry's review is not refused naming it ($msg)"; fail=1; }
 grep -qF 'dental practices,' <<<"${msg##*missing: law firms}" && ! grep -qF 'missing: dental' <<<"$msg" || { echo "FAIL an industry the panel reviews (dental) is called missing ($msg)"; fail=1; }
-msg="$(PMAP="$T/pmap-noind.json" pg "$pnew PANEL: $T/panel.md")"; [ $? = 0 ] && grep -qF 'none listed. Add them to the business map' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a sold product with no industry list anywhere is not refused, saying to add it ($msg)"; fail=1; }
+msg="$(PMAP="$T/pmap-noind.json" pg "$pnew PANEL: $T/panel.md")"; [ $? = 2 ] && grep -qF 'none listed. Add them to the business map' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a sold product with no industry list anywhere is not refused, saying to add it ($msg)"; fail=1; }
 printf '# pf brain\n- **Target industries:** dental practices, law firms\n' > "$T/brains/pfb.md"
-msg="$(PMAP="$T/pmap-noind.json" pg "$pnew PANEL: $T/panel.md")" && ! grep -q PANEL_ <<<"$msg" || { echo "FAIL the brain's Target industries line is not read when the map has none ($msg)"; fail=1; }
+PMAP="$T/pmap-noind.json" pg "$pnew PANEL: $T/panel.md" >/dev/null || { echo "FAIL the brain's Target industries line is not read when the map has none ($(PMAP="$T/pmap-noind.json" pg "$pnew PANEL: $T/panel.md"))"; fail=1; }
 printf '# pf brain\n- **Target industries:** dental practices, law firms, clinics\n' > "$T/brains/pfb.md"
-msg="$(PMAP="$T/pmap-noind.json" pg "$pnew PANEL: $T/panel.md")"; [ $? = 0 ] && grep -qF 'missing: clinics' <<<"$msg" || { echo "FAIL an industry from the brain list is not required ($msg)"; fail=1; }
+msg="$(PMAP="$T/pmap-noind.json" pg "$pnew PANEL: $T/panel.md")"; [ $? = 2 ] && grep -qF 'missing: clinics' <<<"$msg" || { echo "FAIL an industry from the brain list is not required ($msg)"; fail=1; }
 rm "$T/brains/pfb.md"
 # A buyer type named only in passing (not an entry of its own) is no review of it.
 sed -e 's/^### Solo$/### Owners/' -e 's/^Wants it done in ten minutes.$/Unlike a solo buyer, wants a team view./' "$T/panel.md" > "$T/passing.md"
-msg="$(pg "$pnew PANEL: $T/passing.md")"; [ $? = 0 ] && grep -qF 'buyer type(s) solo in the buyers' <<<"$msg" || { echo "FAIL a buyer type named only in passing counts as its review ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/passing.md")"; [ $? = 2 ] && grep -qF 'buyer type(s) solo in the buyers' <<<"$msg" || { echo "FAIL a buyer type named only in passing counts as its review ($msg)"; fail=1; }
 # The live-system section (11 Dec 2026): missing, or with no path read, or no rulings read, is refused, named.
 sed '/^## Checked against the live system$/,/^## Domain expert$/{/^## Domain expert$/!d;}' "$T/panel.md" > "$T/nolive.md"
-msg="$(pg "$pnew PANEL: $T/nolive.md")"; [ $? = 0 ] && grep -qF '"checked against the live system" section' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a panel with no live-system section is not refused naming it ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/nolive.md")"; [ $? = 2 ] && grep -qF '"checked against the live system" section' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a panel with no live-system section is not refused naming it ($msg)"; fail=1; }
 sed -e 's#^- code: supabase/intake-retention.sql already#- code: the intake table already#' -e 's#~/Brains/spry.md#the spry brain#' "$T/panel.md" > "$T/nopath.md"
-msg="$(pg "$pnew PANEL: $T/nopath.md")"; [ $? = 0 ] && grep -qF 'a path or link the panel read' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a live-system section naming no path is not refused ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/nopath.md")"; [ $? = 2 ] && grep -qF 'a path or link the panel read' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a live-system section naming no path is not refused ($msg)"; fail=1; }
 sed -e 's#^- rulings: ~/Brains/spry.md Settled decisions (no change proposed)#- also read: ~/Work/notes.md#' "$T/panel.md" > "$T/norule.md"
-msg="$(pg "$pnew PANEL: $T/norule.md")"; [ $? = 0 ] && grep -qF 'the rulings read' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a live-system section naming no rulings is not refused ($msg)"; fail=1; }
+msg="$(pg "$pnew PANEL: $T/norule.md")"; [ $? = 2 ] && grep -qF 'the rulings read' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a live-system section naming no rulings is not refused ($msg)"; fail=1; }
 # GROWTH seat (her words 19 Dec 2026: "we have to be crafty and play in bounds"): a SOLD product's panel also needs a
 # "Growth marketer" section with content; work nobody buys does not. The legal seat alone had set a "promo code" page's layout.
 psold="${pnew/BUYER BAR: n\/a — fixture that no buyer ever sees./BUYER BAR: \$900 — an ops director who just paid — a consultant audit — make first WILL PAY: the ops director gets procedures written for her own team, which ChatGPT cannot know SAMPLE: make first MUST FIND: solo: ten minutes, done. AI leader: the vendor list. combined business and personal: business first, then personal.}"
 { cat "$T/panel.md"; printf '## Growth marketer\nOne reason to switch: setup in 10 minutes instead of 3 days. It goes in the H1. The reference ad leads with that number.\n'; } > "$T/growth.md"
-msg="$(pg "$psold PANEL: $T/panel.md")"; [ $? = 0 ] && grep -qF 'PANEL_INCOMPLETE' <<<"$msg" && grep -qF '"growth marketer" section with content' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a sold product's panel with no growth marketer section is not refused naming it ($msg)"; fail=1; }
+msg="$(pg "$psold PANEL: $T/panel.md")"; [ $? = 2 ] && grep -qF 'PANEL_INCOMPLETE' <<<"$msg" && grep -qF '"growth marketer" section with content' <<<"${msg%%. Launch a panel agent first*}" || { echo "FAIL a sold product's panel with no growth marketer section is not refused naming it ($msg)"; fail=1; }
 { cat "$T/panel.md"; printf '## Growth marketer\n\n'; } > "$T/growth-empty.md"
-msg="$(pg "$psold PANEL: $T/growth-empty.md")"; [ $? = 0 ] && grep -qF '"growth marketer" section' <<<"$msg" || { echo "FAIL an EMPTY growth marketer heading counts ($msg)"; fail=1; }
+msg="$(pg "$psold PANEL: $T/growth-empty.md")"; [ $? = 2 ] && grep -qF '"growth marketer" section' <<<"$msg" || { echo "FAIL an EMPTY growth marketer heading counts ($msg)"; fail=1; }
 sed 's/^## Domain expert$/## Domain expert (a growth marketer)/' "$T/panel.md" > "$T/growth-pass.md"
-msg="$(pg "$psold PANEL: $T/growth-pass.md")"; [ $? = 0 ] && grep -qF '"growth marketer" section' <<<"$msg" || { echo "FAIL a growth marketer named only inside another heading counts ($msg)"; fail=1; }
-msg="$(pg "$psold PANEL: $T/growth.md")" && ! grep -q PANEL_ <<<"$msg" || { echo "FAIL a sold product's panel WITH a growth section is refused ($msg)"; fail=1; }
-msg="$(pg "$pnew PANEL: $T/panel.md")" && ! grep -q PANEL_ <<<"$msg" || { echo "FAIL a non-sold brief (BUYER BAR n/a) is asked for a growth marketer section ($msg)"; fail=1; }
+msg="$(pg "$psold PANEL: $T/growth-pass.md")"; [ $? = 2 ] && grep -qF '"growth marketer" section' <<<"$msg" || { echo "FAIL a growth marketer named only inside another heading counts ($msg)"; fail=1; }
+pg "$psold PANEL: $T/growth.md" >/dev/null || { echo "FAIL a sold product's panel WITH a growth section is refused ($(pg "$psold PANEL: $T/growth.md"))"; fail=1; }
+pg "$pnew PANEL: $T/panel.md" >/dev/null || { echo "FAIL a non-sold brief (BUYER BAR n/a) is asked for a growth marketer section ($(pg "$pnew PANEL: $T/panel.md"))"; fail=1; }
 # PANEL: alone (no NEW:) is still read.
-msg="$(pg "$min ENTAILS: the intake; its test. BUYER BAR: n/a — fixture that no buyer ever sees. PANEL: $T/thin.md")"; [ $? = 0 ] && grep -q PANEL_INCOMPLETE <<<"$msg" || { echo "FAIL a PANEL: file with no NEW: line is not read ($msg)"; fail=1; }
-msg="$(pg "${pnew/NEW: yes — the Panel Fixture Plan intake screen/REVIEW CLASS: launch — first public page} PANEL: $T/panel.md")" && ! grep -q PANEL_ <<<"$msg" || { echo "FAIL a launch-class brief with a complete panel is refused ($msg)"; fail=1; }
+msg="$(pg "$min ENTAILS: the intake; its test. BUYER BAR: n/a — fixture that no buyer ever sees. PANEL: $T/thin.md")"; [ $? = 2 ] && grep -q PANEL_INCOMPLETE <<<"$msg" || { echo "FAIL a PANEL: file with no NEW: line is not read ($msg)"; fail=1; }
+pg "${pnew/NEW: yes — the Panel Fixture Plan intake screen/REVIEW CLASS: launch — first public page} PANEL: $T/panel.md" >/dev/null || { echo "FAIL a launch-class brief with a complete panel is refused"; fail=1; }
 # The map unread: the hook stops earlier (BUYER BAR unknown); the panel check alone also refuses (never a pass on nothing read).
 QG_MAP="$T/no-map.json" node -e 'import("./pov-gates.mjs").then(m=>{const r=m.panelProblem(process.argv[1]);process.exit(r&&/buyer types \(unknown/.test(r.why)?0:1)})' "NEW: yes PANEL: $T/panel.md" </dev/null || { echo "FAIL an unreadable map passes the panel's buyer check"; fail=1; }
 # Scheduled and ai-run'd runs (seq-bin #310: every ai-run lane loads this gate) never meet PANEL on routine work: a job's

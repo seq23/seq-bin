@@ -15,10 +15,12 @@
 //     or one of land's classes — <why>; the words are land's ONE list, REVIEW_CLASSES, read from the land beside this
 //     file; the builder copies it into the PR body as `Review class: ...`); a paused or parked business with no HER GO
 //     (parkedProblem); ASK-FIRST (askFirst below: a new agent, seat, persona name or business, or a build after a
-//     "discuss" or a diagnosis, needs HER YES: "<her words>" naming it; build-phases runs the same); and, above, an agent
-//     type without the 200K cap. All the safety stops are named in one refusal (her words 16 Dec 2026).
+//     "discuss" or a diagnosis, needs HER YES: "<her words>" naming it; build-phases runs the same); PANEL (expert-first,
+//     her standing ruling 11 Dec 2026: a brief for something NEW with no sound independent panel file, PANEL_MISSING /
+//     PANEL_INCOMPLETE); and, above, an agent type without the 200K cap. All the stops are named in one refusal (her
+//     words 16 Dec 2026).
 //  3. PAPERWORK only WARNS, in one BRIEF_THIN line, and the launch goes on: SCOPE, EXPERT POV, CUSTOMER POV, ENTAILS,
-//     DOCS (task 30), BUYER BAR, CARD, VIEWS, WILL PAY + SAMPLE and PANEL (pov-gates.mjs, quality-gates.mjs). A check
+//     DOCS (task 30), BUYER BAR, CARD, VIEWS and WILL PAY + SAMPLE (pov-gates.mjs, quality-gates.mjs). A check
 //     that crashes says it could not be checked in that same line, and never skips a safety stop.
 //  4. VIEWS (her plan, 15 Dec 2026): the views are saved per kind of job (pov-gates.mjs saveViews) on a launch whose
 //     VIEWS line is sound; a later brief of that kind that drops one is warned.
@@ -214,8 +216,9 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     let viewsOk=false;look('VIEWS',()=>{const v=viewsProblem(i.prompt||'');viewsOk=!v;return v;});
     // WILL PAY + SAMPLE (item 8): a sold product (BUYER BAR with a $ price) carries the buyer's own reason to pay.
     look('WILL PAY',()=>willPayProblems(i.prompt||''));
-    // PANEL (her words 11 Dec 2026): a brief for something NEW names an independent panel's file, and the file is read.
-    look('PANEL',()=>{const x=panelProblem(i.prompt||'');return x?`${x.stop}: ${x.why}. ${PANEL_FIX}`:null;});
+    // PANEL is a STOP, not paperwork (expert-first, her standing ruling 11 Dec 2026): a brief for something NEW names an
+    // independent panel's file, and the file is read. A crash in the check is a stop saying so, never a silent launch.
+    try{const x=panelProblem(i.prompt||'');if(x)stops.push(`${x.stop}: ${x.why}. ${PANEL_FIX}`);}catch(e){stops.push(`PANEL unknown: the panel check crashed (${String(e&&e.message||e).slice(0,80)}), so whether an expert panel read this is unknown`);}
     const thinLine=thin.length?`BRIEF_THIN (warning, the launch goes on): ${thin.join('; ')}. The agent-brief skill has each line's form.`:'';
     if(stops.length){
       const msg=stops.length>1?`${stops.length} things to fix, all listed at once:\n- `+stops.join('\n- '):stops[0];

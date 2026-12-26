@@ -13,10 +13,16 @@
 //            green for hours: "what are u gonna do so this bullshit doesnt happen again").
 //   SIZE     the session is past 250K context or 24 h old: write HANDOFF.md and tell her to open a fresh session
 //            (19 Dec 2026 usage autopsy, her yes: re-reading long sessions was 67% of a day's usage).
+//   BLITZ    "#blitzmode" / "#blitzmode off" in her own words switches the night-shift blitz setting (her words
+//            26 Dec 2026: "maybe we just need a mode switch #blitzmode or something where it works overdrive").
 // Usage: hook (JSON on stdin) | ask-hook.mjs --self-test
 import { readFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const NIGHT_SHIFT = process.env.NIGHT_SHIFT_BIN || join(dirname(fileURLToPath(import.meta.url)), 'night-shift');
 
 export const RULING = /\b(make sure|always|never|from now on|should (?:already|always)|every time|going forward|must)\b/i;
 export const DISCUSS = /\b(let'?s discuss|discuss(?:ion)?|let'?s talk|thoughts on|what do (?:u|you) (?:think|suggest))\b/i;
@@ -63,6 +69,24 @@ export function sizeNote(size) {
   return why.length ? `SIZE: this session is ${why.join(' and ')}. Finish the current step, write ~/HANDOFF.md and tell her to open a fresh session (handoff rule, 250K).` : null;
 }
 
+// Her own words only. Claude Code also runs this hook on a subagent reporting back, another session's message and a
+// scheduled task (hooks docs, UserPromptSubmit), so every tagged block (agent report, system note, pasted text) is cut
+// first: a report that only mentions #blitzmode must never switch it. Quoted or backticked is a mention, not the command.
+export function blitzCommand(prompt) {
+  const own = String(prompt || '').replace(/<([a-z]+(?:[-_][a-z]+)+)\b[^>]*>[\s\S]*?(?:<\/\1[^>]*>|$)/g, ' ');
+  const all = [...own.matchAll(/(?<![\w/`"'“‘])#blitzmode\b(?:[ \t:-]+(off)\b)?/gi)];
+  return all.length ? (all.at(-1)[1] ? 'off' : 'on') : null;
+}
+
+export function blitzNote(cmd, run = (args) => execFileSync(NIGHT_SHIFT, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })) {
+  if (!cmd) return null;
+  let said = ''; try { said = String(run(['blitz', cmd])).trim(); } catch { /* said stays empty: not confirmed */ }
+  if (!said.startsWith(`blitz mode is ${cmd.toUpperCase()}`)) return `BLITZ: she asked for blitz mode ${cmd} and night-shift did not confirm it. Tell her it is NOT ${cmd}, then fix night-shift.`;
+  return cmd === 'on'
+    ? `BLITZ: ${said} (every session). Start a background builder now for every ready step of the approved plan, each description starting \`<job>:<step id>\`, and never wait on one to start the next. If she only mentioned #blitzmode, or asks for regular mode, run \`night-shift blitz off\`.`
+    : `BLITZ: ${said}. Regular mode. If a blitz-wake cron is set, CronDelete it.`;
+}
+
 export function notes(prompt, size = null, usageFlags = '') {
   const p = String(prompt || '');
   if (!p.trim()) return [];
@@ -104,6 +128,17 @@ function selfTest() {
   ok(notes('go', { ctx: 0, ageH: 0 }, 'x: Long sessions: a (1 h)').some((n) => n.startsWith('USAGE')), 'a fresh session sees yesterday\'s long sessions');
   ok(!notes('go', { ctx: 90_000, ageH: 1 }, 'x').some((n) => n.startsWith('USAGE')), 'a running session does not repeat them');
   ok(sessionSize('/nonexistent/x.jsonl') === null, 'a missing transcript adds nothing');
+  ok(blitzCommand('ok go #blitzmode') === 'on' && blitzCommand('#BlitzMode OFF please') === 'off', 'her switch reads on and off');
+  ok(blitzCommand('#blitzmode for now ... no, #blitzmode off') === 'off', 'the last word wins');
+  ok(blitzCommand('#blitzmode-off') === 'off', 'a hyphen before off still reads as off');
+  ok(blitzCommand('go into overdrive') === null && blitzCommand('the `#blitzmode` switch') === null, 'no hashtag, or a quoted mention, switches nothing');
+  ok(blitzCommand('<task-notification>\n<result>typed #blitzmode off</result>\n</task-notification>') === null, "an agent's report switches nothing");
+  ok(blitzCommand('<agent-message from="a">#blitzmode</agent-message>') === null && blitzCommand('<cross-session-message from="b">#blitzmode') === null, "another agent's message switches nothing");
+  ok(blitzCommand('<pasted_content id="1">\n#blitzmode\n</pasted_content id="1">\n#blitzmode off') === 'off', 'pasted text is not her command, her words after it are');
+  ok(blitzNote('on', () => 'blitz mode is ON until Tue 22:00\n').startsWith('BLITZ: blitz mode is ON until Tue 22:00'), 'on is confirmed from night-shift');
+  ok(/NOT on/.test(blitzNote('on', () => { throw new Error('gone'); })), 'a broken night-shift is never reported as on');
+  ok(/NOT off/.test(blitzNote('off', () => 'blitz mode is ON until Tue 22:00')), 'an off that did not happen is said');
+  ok(blitzNote(null) === null, 'no command, no note');
   console.log(f ? `SELF-TEST FAILED (${f})` : 'SELF-TEST OK'); process.exit(f ? 1 : 0);
 }
 
@@ -113,6 +148,9 @@ else {
   let flags = ''; try { flags = readFileSync(join(homedir(), 'Work/tasks/measure/usage-flags.txt'), 'utf8').trim(); } catch { /* no report yet */ }
   if (/Long sessions[^:]*: none$/.test(flags)) flags = '';
   const n = notes(input.prompt, input.transcript_path ? sessionSize(input.transcript_path) : null, flags);
+  // A night session or a builder is not her: its prompt never switches the mode.
+  const blitz = process.env.NIGHT_SHIFT_CHILD || input.agent_id ? null : blitzNote(blitzCommand(input.prompt));
+  if (blitz) n.unshift(blitz);
   if (n.length) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: n.join('\n') } }));
   process.exit(0);
 }

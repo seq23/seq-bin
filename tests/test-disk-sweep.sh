@@ -68,7 +68,7 @@ for b in dirty unpushed unmerged; do
   if grep -q "left alone: .wt-$b (used" "$T/out"; then bad "$b worktree was kept only for being recent, so its own rule went untested"; fi
 done
 [ ! -s "$T/w/sent" ] || bad "an alert was sent while space was fine"
-tail -1 "$T/out" | grep -q '^OUTPUT freed .* GB, free .* GB (clones 2, fixtures 1, worktrees 1 removed; 3 left alone)$' || bad "census wrong: $(tail -1 "$T/out")"
+tail -1 "$T/out" | grep -q '^OUTPUT freed .* GB, free .* GB (clones 2, fixtures 1, test leftovers 0, worktrees 1 removed; 3 left alone)$' || bad "census wrong: $(tail -1 "$T/out")"
 [ "$(counts)" = "OWED 1 disk sweeps|OUTPUT 1 disk sweeps run|" ] || bad "a full sweep's count lines are wrong: $(counts)"
 
 # Only what is clearly a Chrome copy with no sign-in in it goes.
@@ -219,6 +219,18 @@ grep -q "removed (Chrome clone): " "$T/out" || bad "a removed clone still claims
 DISK_SWEEP_DF_PATH="$T" DISK_SWEEP_TEMP="$T/nope" bash "$S" >"$T/out" 2>&1; rc=$?
 [ "$rc" = 2 ] && grep -q "NAMED STOP \[NO_TEMP_DIR\]" "$T/out" || bad "missing temp dir was not NAMED STOP exit 2 (rc $rc)"
 [ "$(counts)" = "OWED 1 disk sweeps|" ] || bad "a stopped sweep must show owed and not done: $(counts)"
+
+# Our own test runs' leftovers: only the named kinds, only over six hours old, never one in use, none if lsof cannot say.
+leftovers() { local k; for k in miniflare-old wpos-d1-old pbs-render-old mine-old miniflare-open; do mkdir -p "$T/w/temp/$k/d"; old "$T/w/temp/$k"; done; mkdir -p "$T/w/temp/miniflare-new"; }
+setup; leftovers; printf '#!/bin/sh\necho "n%s/w/temp/miniflare-open/d/db.sqlite"\n' "$T" >"$T/w/lsof-left"; chmod +x "$T/w/lsof-left"
+DISK_SWEEP_LOW_GB=0 run --dry-run; [ -d "$T/w/temp/miniflare-old" ] && grep -q "would remove (test leftover" "$T/out" || bad "dry run removed or did not name a test leftover"
+LSOF_STUB="$T/w/lsof-left" DISK_SWEEP_LOW_GB=0 run
+for k in miniflare-old wpos-d1-old pbs-render-old; do [ ! -d "$T/w/temp/$k" ] || bad "$k was kept"; done
+[ -d "$T/w/temp/miniflare-new" ] || bad "a fresh test folder was removed"
+[ -d "$T/w/temp/mine-old" ] && [ -d "$T/w/temp/other-old" ] || bad "a folder of no named kind was removed"
+[ -d "$T/w/temp/miniflare-open" ] || bad "a test folder in use was removed"
+setup; leftovers; LSOF_STUB="$T/w/lsof-fail" DISK_SWEEP_LOW_GB=0 run
+[ -d "$T/w/temp/miniflare-old" ] && grep -q "test leftovers (could not check" "$T/out" || bad "test leftovers went although nobody could say what is in use"
 
 [ "$fail" = 0 ] && echo "PASS: disk-sweep.sh behaviour (dry run, clones, fixtures, worktrees, alert once, refused alert)"
 exit "$fail"

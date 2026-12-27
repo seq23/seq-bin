@@ -502,7 +502,7 @@ check "partner-now holds a slot under its own name" "grep -qx $STEP-partner $FAK
 
 row() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get(sys.argv[2],{}).get(sys.argv[3],""))' "$NIGHT_REPAIR_DIR/tries.json" "$1" "$2"; }
 on_branch() { git -C "$D/remote-$1.git" show "$2:$3" 2>/dev/null; }   # on_branch <repo> <branch> <file>, as it was pushed
-third=2026-12-15T23:30; fourth=2026-12-16T23:30
+third=2026-12-15T23:30
 
 # 31. ONE WORKER TAKES AT MOST 3 NOTES: seven notes of one repo are three workers, one after another, three PRs.
 fresh; westpeek

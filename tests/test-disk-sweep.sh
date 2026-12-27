@@ -40,7 +40,7 @@ setup() {
   printf '#!/bin/sh\nexit 1\n' >"$T/w/lsof-fail"; chmod +x "$T/w/lsof-fail"
   printf '#!/bin/sh\necho "$1" >>"%s/w/sent"\nexit "${NOTIFY_RC:-0}"\n' "$T" >"$T/w/notify-stub"; chmod +x "$T/w/notify-stub"
 }
-run() { DISK_SWEEP_TEMP="$T/w/temp" DISK_SWEEP_CLONES="$T/w/X/clones" DISK_SWEEP_GITHUB="$T/w/gh" \
+run() { DISK_SWEEP_BROWSERS="$T/w/browser" DISK_SWEEP_TEMP="$T/w/temp" DISK_SWEEP_CLONES="$T/w/X/clones" DISK_SWEEP_GITHUB="$T/w/gh" \
   DISK_SWEEP_STATE="$T/w/state" DISK_SWEEP_DF_PATH="${DF_OVERRIDE:-$T}" DISK_SWEEP_GH="$T/w/gh-stub" \
   DISK_SWEEP_NOTIFY="$T/w/notify-stub" DISK_SWEEP_LSOF="${LSOF_STUB:-$T/w/lsof-ok}" DISK_SWEEP_PS="${PS_STUB:-$T/w/ps-ok}" DISK_SWEEP_TODAY=2026-11-07 bash "$S" "$@" >"$T/out" 2>&1; echo $? >"$T/rc"; }
 
@@ -229,6 +229,17 @@ grep -q "removed (Chrome clone): " "$T/out" || bad "a removed clone still claims
 DISK_SWEEP_DF_PATH="$T" DISK_SWEEP_TEMP="$T/nope" bash "$S" >"$T/out" 2>&1; rc=$?
 [ "$rc" = 2 ] && grep -q "NAMED STOP \[NO_TEMP_DIR\]" "$T/out" || bad "missing temp dir was not NAMED STOP exit 2 (rc $rc)"
 [ "$(counts)" = "OWED 1 disk sweeps|" ] || bad "a stopped sweep must show owed and not done: $(counts)"
+
+# Chrome's downloaded AI model: only while space is low, never the profile beside it, never one in use, none if lsof cannot say.
+model() { mkdir -p "$T/w/browser/shared/OptGuideOnDeviceModel/v1" "$T/w/browser/shared/Default"; echo x >"$T/w/browser/shared/OptGuideOnDeviceModel/v1/weights.bin"; echo x >"$T/w/browser/shared/Default/Cookies"; }
+M="$T/w/browser/shared/OptGuideOnDeviceModel"
+setup; model; DISK_SWEEP_LOW_GB=999999 run
+[ ! -e "$M" ] || bad "the AI model was kept while space is low"; [ -f "$T/w/browser/shared/Default/Cookies" ] || bad "a browser profile file was removed"
+setup; model; DISK_SWEEP_LOW_GB=0 run; [ -e "$M" ] || bad "the AI model was removed with space to spare"
+setup; model; DISK_SWEEP_LOW_GB=999999 run --dry-run; [ -e "$M" ] || bad "a dry run removed the AI model"
+setup; model; LSOF_STUB="$T/w/lsof-fail" DISK_SWEEP_LOW_GB=999999 run; [ -e "$M" ] || bad "the AI model was removed though its use could not be checked"
+setup; model; printf '#!/bin/sh\necho "n%s/v1/weights.bin"\n' "$M" >"$T/w/lsof-model"; chmod +x "$T/w/lsof-model"
+LSOF_STUB="$T/w/lsof-model" DISK_SWEEP_LOW_GB=999999 run; [ -e "$M" ] || bad "an AI model in use was removed"
 
 # Our own test runs' leftovers: only the named kinds, only over six hours old, never one in use, none if lsof cannot say.
 leftovers() { local k; for k in miniflare-old wpos-d1-old pbs-render-old mine-old miniflare-open; do mkdir -p "$T/w/temp/$k/d"; old "$T/w/temp/$k"; done; mkdir -p "$T/w/temp/miniflare-new"; }

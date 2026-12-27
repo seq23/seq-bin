@@ -511,6 +511,7 @@ for p in $ps7; do state "$p" ready; done
 for f in "$FAKE"/prompt-*; do check "a worker holds at most 3 notes" "[ \$(grep -cE '^- partnerfix-[0-9a-f]+: /' $f) -le 3 ]"; done
 check "never two workers on one repo at once" "[ \$(sort -n $FAKE/peaks | tail -1) -eq 1 ]"
 check "three PRs" "[ \$(ls $FAKE/body-* | grep -c .) -eq 3 ]"
+check "the log says how many notes a worker holds" "grep -qF '3 of at most 3 notes)' $D/out"
 
 # 32. A CUT LOSES NOTHING: the edits are committed to the branch, and the next worker carries on.
 fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode cut; config '{"worker_minutes":0.05}'

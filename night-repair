@@ -1219,7 +1219,8 @@ class Line:
                 self.unread(slug, why)
             if not r.notes:
                 return
-            say("%s: a worker starts on %s (%s)" % (repo, ", ".join(n["slug"] for n in r.notes), r.notes[0]["kind"]))
+            say("%s: a worker starts on %s (%s, %d of at most %d notes)" % (repo, ", ".join(n["slug"] for n in r.notes), r.notes[0]["kind"],
+                                                                         len(r.notes), int(CONFIG.get("notes_per_worker", 3))))
             done = [n for k in r.notes for n in [k] + copies.get(k["slug"], [])]
             with SHARED:
                 for n in done:

@@ -89,7 +89,7 @@ print(g(r"into the OS \(tailed\): (\d+)"), g(r"no work opened\): (\d+)"), g(r"(\
 PY
 )
 SUBJ="Partner tail digest: $N_INTO into the OS, $N_AROUND went around Porter, $N_FIXED fixed"
-if RES="$(cd "$REPO" && node scripts/vault/vault.mjs run -- node "$HOME_DIR/bin/scooter-watch-report.mjs" "$OUT" "$SUBJ" 2>&1)"; then
+if RES="$(cd "$REPO" && SCOOTER_WATCH_KIND=note node scripts/vault/vault.mjs run -- node "$HOME_DIR/bin/scooter-watch-report.mjs" "$OUT" "$SUBJ" 2>&1)"; then
   echo "$WEEK" > "$SENT_FILE"
   tell "OUTPUT 1 weekly partner digests sent"
   echo "[digest] $(date -u +%Y-%m-%dT%H:%M:%SZ) $RES"

@@ -20,6 +20,9 @@ const FOOTER = `<footer style="padding:16px"><ul style="list-style:none;margin:0
 const doc = ({ title, head = "", body, footer = FOOTER, style = "" }) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><style>body{margin:0;font:16px system-ui}${style}</style>${head}</head><body>${body}${footer}</body></html>`;
 const steady = (extra = "", opts = {}) => doc({ title: "Steady", body: `<main style="padding:16px"><h1>Pitch</h1><label for="e">Email</label><input id="e" style="display:block;margin-bottom:16px"><img src="/ok.png" width="40" height="40" alt="dot">${para(26)}${extra}</main>`, ...opts });
 
+// A chat bubble always over the page's last button. In a closed fold-out nobody can see that button; in an open one it is really covered.
+const fold = (open) => steady(`<aside style="position:fixed;bottom:0;right:0;width:200px;height:120px;background:#333;color:#fff">Chat</aside>`, { footer: `<footer style="padding:16px 16px 140px"><a href="/" style="display:inline-block;min-height:48px">Home</a></footer><details${open} style="margin:0"><summary style="height:20px">By email</summary><button style="display:block;width:100%;height:48px">Send</button></details>` });
+
 // A site with a strict CSP (style-src 'self', no inline styles): its own files are served with these two headers and types.
 const STRICT = "default-src 'self'; style-src 'self'; script-src 'self'";
 const strict = (head = "") => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Strict</title><link rel="stylesheet" href="/fx.css">${head}</head><body><main><h1>Pitch</h1><p>A founder reads this on a phone the night before a pitch.</p></main></body></html>`;
@@ -49,6 +52,8 @@ const routes = {
   // a fixed bottom dock sits on the footer links at the end of the page
   "/dock-covers": () => steady(`<div style="position:fixed;bottom:0;left:0;right:0;height:120px;background:#333;color:#fff">Dock</div>`),
   // a fixed header that shrinks while scrolling
+  "/closed-fold": () => fold(""),
+  "/open-fold": () => fold(" open"),
   "/shrink": () => steady(`<div id="h" style="position:fixed;top:0;left:0;right:0;height:96px;background:#eee;pointer-events:none">Header</div><script>addEventListener('scroll',function(){document.getElementById('h').style.height=scrollY>150?'48px':'96px'})</script>`, { style: "body{padding-top:96px}" }),
   // footer links too small to tap on a phone
   "/tiny-footer": () => steady("", { footer: `<footer style="padding:16px"><a href="/" style="font-size:11px;line-height:12px">Home</a> <a href="/steady" style="font-size:11px;line-height:12px">Steady</a></footer>` }),
@@ -141,6 +146,12 @@ for (const p of ["/steady", "/steady-fixed", "/tall-footer"]) {
   });
 }
 
+test("green: a button inside a closed fold-out is not reported as covered (WebKit and Chromium)", async () => {
+  const o = await walkPage("/closed-fold", { extra: [] });
+  assert.ok(!/is covered by/.test(o.out), o.out);
+  assert.match(o.out, /webkit/);
+});
+
 // ---- red: each defect has its own finding ----
 const RED = [
   ["/shift-only", "cls", /layout shift/],
@@ -150,6 +161,7 @@ const RED = [
   ["/jump", "jump", /should be at/],
   ["/dock-covers", "footer", /footer link .* covered by/],
   ["/dock-covers", "cover", /is covered by .* at every scroll position/],
+  ["/open-fold", "cover", /button "Send" is covered by .* at every scroll position/],
   ["/shrink", "fixed-height", /changed height/],
   ["/tiny-footer", "footer", /px tall/],
   ["/cut-footer", "footer", /footer link .* is cut off/],

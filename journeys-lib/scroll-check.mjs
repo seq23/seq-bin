@@ -76,7 +76,8 @@ const TARGETS = ({ pins, phoneLike, footerOnly, firstScreen }) => {
   const root = document.documentElement;
   const maxY = Math.max(0, Math.max(root.scrollHeight, document.body ? document.body.scrollHeight : 0) - vh);
   const inPinned = (el) => { for (let e = el; e && e !== document.body; e = e.parentElement) { const p = getComputedStyle(e).position; if (p === "fixed" || p === "sticky") return true; } return false; };
-  const visible = (el) => { const r = el.getBoundingClientRect(), cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.display !== "none" && cs.visibility !== "hidden" && Number(cs.opacity) > 0 && !el.closest("[hidden],[inert],[aria-hidden=true]"); };
+  // A closed <details> still gives its contents a box in WebKit, so checkVisibility is asked too: nobody can see or press them.
+  const visible = (el) => { const r = el.getBoundingClientRect(), cs = getComputedStyle(el); return (!el.checkVisibility || el.checkVisibility()) && r.width > 0 && r.height > 0 && cs.display !== "none" && cs.visibility !== "hidden" && Number(cs.opacity) > 0 && !el.closest("[hidden],[inert],[aria-hidden=true]"); };
   const label = (el) => ((el.innerText || el.value || el.getAttribute("aria-label") || el.placeholder || el.name || el.tagName) + "").trim().replace(/\s+/g, " ").slice(0, 40);
   const footers = [...document.querySelectorAll("footer,[role=contentinfo]")];
   const footerLinks = footers.flatMap((f) => [...f.querySelectorAll("a[href]")]).filter(visible);

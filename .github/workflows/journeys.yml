@@ -88,7 +88,13 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --prefix .journeys-tool/journeys-lib --no-audit --no-fund
-          npx --prefix .journeys-tool/journeys-lib playwright install --with-deps chromium webkit
+          # A download that hangs is stopped and tried again: on 26 Dec 2026 one hung for the job's whole 20 minutes and nothing was walked.
+          for try in 1 2 3; do
+            timeout -k 15 240 npx --prefix .journeys-tool/journeys-lib playwright install --with-deps chromium webkit && break
+            echo "browser install stopped or failed (try $try of 3)"
+            [ "$try" -lt 3 ] || exit 1
+            sudo pkill -x apt-get || true; sudo dpkg --configure -a || true
+          done
       - name: Start the site (only with server_command)
         if: inputs.server_command != ''
         env:

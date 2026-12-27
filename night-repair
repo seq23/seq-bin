@@ -159,6 +159,11 @@ def must(cmd, cwd=None, timeout=120, stdin=None):
     return r.stdout
 
 
+# The hold's words until 26 Dec 2026, when any byte of the shared config counted, another session's new branch included. A
+# note held in these words was never really judged, so it is taken again, once: a hold made since names the setting.
+OLD_SETTINGS_HOLD = "the worker changed the repo's git settings; they were put back and its work was not sent"
+
+
 def git_settings(path):
     """Every setting in one git config file, in order: [(key, value)]."""
     rows = must(["git", "config", "--file", path, "--no-includes", "--list", "-z"]).split("\0")
@@ -176,12 +181,12 @@ def is_bookkeeping(setting, own_branch):
 
 
 def settings_changed(path, before, own_branch):
-    """Did anything but bookkeeping change since `before` (the file's bytes)? If so the old settings are put back, and the
-    branches other sessions made meanwhile are kept."""
+    """Did anything but bookkeeping change since `before` (the file's bytes)? -> the names of the settings that did, [] when
+    none. If any did, the old settings are put back and the branches other sessions made meanwhile are kept."""
     with open(path, "rb") as f:
         after = f.read()
     if after == before:
-        return False
+        return []
     old = path + ".night-repair-%d" % threading.get_ident()
     try:
         with open(old, "wb") as f:
@@ -191,13 +196,17 @@ def settings_changed(path, before, own_branch):
             now_ = git_settings(path)
         except Unread:
             now_ = None   # a file git cannot read is a change
-        if now_ is not None and [x for x in was if not is_bookkeeping(x, own_branch)] == [x for x in now_ if not is_bookkeeping(x, own_branch)]:
-            return False
+        a = [x for x in was if not is_bookkeeping(x, own_branch)]
+        b = [x for x in now_ or [] if not is_bookkeeping(x, own_branch)]
+        if now_ is not None and a == b:
+            return []
+        # First and last part of each name only: the middle of url.<address>.insteadOf can carry a token.
+        named = sorted({"%s.%s" % (k.split(".")[0], k.split(".")[-1]) for k, _ in [x for x in b if x not in a] + [x for x in a if x not in b]})
         for key, value in now_ or []:
             if is_bookkeeping((key, value), own_branch) and (key, value) not in was:
                 must(["git", "config", "--file", old, key, value])
         os.replace(old, path)
-        return True
+        return named if now_ is not None and named else ["a config git cannot read" if now_ is None else "their order"]
     finally:
         if os.path.exists(old):
             os.remove(old)
@@ -841,7 +850,7 @@ class Repair:
         finally:
             changed = settings_changed(config, before, self.branch)
         if changed:
-            return self.put("held", "the worker changed the repo's git settings; they were put back and its work was not sent")
+            return self.put("held", "the worker changed a git setting (%s); it was put back and its work was not sent" % ", ".join(changed[:4]))
         if down:
             raise Stop(75, "WORKER_DOWN", down)
         if late:
@@ -1022,6 +1031,8 @@ def wants_work(n, e):
         return False
     if e.get("state") == "unsent" and os.path.isdir(os.path.join(GITHUB, ".wt-" + (e.get("job") or n["slug"]))):
         return False
+    if e.get("state") == "held" and e.get("why") == OLD_SETTINGS_HOLD:
+        return True
     return not (e.get("state") in SETTLED and e.get("digest") == n["digest"])
 
 

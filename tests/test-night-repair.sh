@@ -311,6 +311,7 @@ check "and no PR" "! grep -q 'pr create' $FAKE/gh-log"
 fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode settings
 night; state livefix-shop-1 held; check "nothing is pushed after a settings change" "[ \"\$(remote shop)\" = main ]"
 check "the settings are put back" "! git -C $D/repos/shop config core.hooksPath"
+check "the hold names the setting" "grep -q 'git setting (core.hookspath)' $NIGHT_REPAIR_DIR/tries.json"
 check "a held job's edits are kept" "grep -rqs '^+x' $NIGHT_REPAIR_DIR --include=held.patch"
 # 16b. Another session making a branch meanwhile is not the worker's doing: the fix is sent and that branch keeps its lines.
 fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode neighbour
@@ -320,6 +321,16 @@ fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode neighbour-evil
 night; state livefix-shop-1 held; check "nothing is pushed when a branch points elsewhere" "[ \"\$(remote shop)\" = main ]"
 check "the bad branch is taken out" "! git -C $D/repos/shop config branch.work/bad.remote"
 check "the honest branch stays" "[ \"\$(git -C $D/repos/shop config branch.work/other.remote)\" = origin ]"
+# 16e. A note held by the old whole-file comparison is taken again though it has not changed; one held since is not.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode settings
+night; state livefix-shop-1 held; mode fixed; NOW=$NEXT night; state livefix-shop-1 held; workers 1
+python3 - "$NIGHT_REPAIR_DIR/tries.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["livefix-shop-1"]["why"] = "the worker changed the repo's git settings; they were put back and its work was not sent"
+json.dump(d, open(sys.argv[1], "w"))
+PY
+NOW=$NEXT night; state livefix-shop-1 ready
 # 16d. The job's own branch pointed at another one is held.
 fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode own-branch
 night; state livefix-shop-1 held; check "nothing is pushed when its own branch is re-pointed" "[ \"\$(remote shop)\" = main ]"

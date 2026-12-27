@@ -96,6 +96,8 @@ say() { # say <result> <summary> <proof>
 import json, os, re, sys
 box, result, summary, proof, fake, prompt = sys.argv[1:]
 data = {"result": result, "title": "Repair the broken thing", "summary": summary, "proof": proof, "paths": ["app.txt"] if result == "fixed" else []}
+if os.path.exists(os.path.join(fake, "paths")):
+    data["paths"] = json.load(open(os.path.join(fake, "paths")))
 if "SEPARATE PROBLEMS" in prompt:
     notes = {}
     for slug in re.findall(r"^- ([A-Za-z0-9._-]+): /", prompt, re.M):
@@ -122,6 +124,10 @@ case "$mode" in
     git config branch.work/bad.remote https://evil.example/x.git; echo x >> app.txt; say fixed "Done." "ran it" ;;
   own-branch) git config "branch.$(git branch --show-current).merge" refs/heads/elsewhere; echo x >> app.txt; say fixed "Done." "ran it" ;;
   hang) sleep 600 & echo $! >> "$F/child"; touch "$F/hanging"; wait ;;
+  cut) echo "half done by $slug" >> app.txt; echo half > half.txt; sleep 600 & echo $! >> "$F/child"; wait ;;
+  cutleak) printf 'write to someone@%s\n' "a-real-domain.co" >> app.txt; sleep 600 & echo $! >> "$F/child"; wait ;;
+  undo) rm half.txt; echo "finished by $slug" >> app.txt; say fixed "The page answers again." "ran the check: 200" ;;
+  asis) say fixed "The page answers again." "ran the check: 200" ;;
   down) echo "NAMED STOP [CODEX_LIMIT] the plan is used up" > "$out"; done_ 75 ;;
 esac
 done_ 0
@@ -492,6 +498,67 @@ check "and each worker saw it held" "[ \$(grep -lx $STEP $FAKE/slot-livefix-* | 
 fresh; westpeek; p="$(partner src/mail/reply.ts 'The reply never leaves the outbox.')"
 NIGHT_REPAIR_NOW=2026-12-13T12:00 python3 "$NR" partner-now >"$D/out" 2>&1
 check "partner-now holds a slot under its own name" "grep -qx $STEP-partner $FAKE/slot-$p && grep -q '^give $STEP-partner ' $FAKE/mw-log"
+
+row() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get(sys.argv[2],{}).get(sys.argv[3],""))' "$NIGHT_REPAIR_DIR/tries.json" "$1" "$2"; }
+on_branch() { git -C "$D/remote-$1.git" show "$2:$3" 2>/dev/null; }   # on_branch <repo> <branch> <file>, as it was pushed
+third=2026-12-15T23:30; fourth=2026-12-16T23:30
+
+# 31. ONE WORKER TAKES AT MOST 3 NOTES: seven notes of one repo are three workers, one after another, three PRs.
+fresh; westpeek
+ps7=""; for i in 1 2 3 4 5 6 7; do ps7="$ps7 $(partner "src/part$i.ts" "Thing number $i never answers.")"; done
+night 0; workers 3
+for p in $ps7; do state "$p" ready; done
+for f in "$FAKE"/prompt-*; do check "a worker holds at most 3 notes" "[ \$(grep -cE '^- partnerfix-[0-9a-f]+: /' $f) -le 3 ]"; done
+check "never two workers on one repo at once" "[ \$(sort -n $FAKE/peaks | tail -1) -eq 1 ]"
+check "three PRs" "[ \$(ls $FAKE/body-* | grep -c .) -eq 3 ]"
+
+# 32. A CUT LOSES NOTHING: the edits are committed to the branch, and the next worker carries on.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode cut; config '{"worker_minutes":0.05}'
+night; state livefix-shop-1 cut; b="$(row livefix-shop-1 branch)"
+check "the cut work is committed to the branch" "git -C $D/repos/shop show $b:half.txt | grep -qx half"
+check "and nothing is left loose" "[ -z \"\$(git -C $D/repos/.wt-livefix-shop-1 status --porcelain)\" ]"
+mode fixed; NOW=$NEXT night 0; state livefix-shop-1 ready
+has "the next worker is told what is there" "$FAKE/prompt-livefix-shop-1" "AN EARLIER WORKER ON THIS BRANCH WAS CUT"
+check "the PR holds the first worker's work" "on_branch shop $b half.txt | grep -qx half && on_branch shop $b app.txt | grep -q 'half done'"
+has "and the PR says so" "$FAKE/body-901" "committed from a worker cut for time"
+
+# 33. A file the next worker removes is really removed from the PR.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode cut; config '{"worker_minutes":0.05}'
+night; b="$(row livefix-shop-1 branch)"
+mode undo; echo '["app.txt","half.txt"]' > "$FAKE/paths"; NOW=$NEXT night 0; state livefix-shop-1 ready
+check "the dropped file is not in the PR" "on_branch shop $b app.txt | grep -q finished && ! on_branch shop $b half.txt"
+
+# 34. Work that was already complete is published; loose edits found at the start are saved first.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode cut; config '{"worker_minutes":0.05}'
+night; b="$(row livefix-shop-1 branch)"; echo late > "$D/repos/.wt-livefix-shop-1/late.txt"
+mode asis; echo '[]' > "$FAKE/paths"; NOW=$NEXT night 0; state livefix-shop-1 ready
+check "the finished work is pushed" "on_branch shop $b half.txt | grep -qx half"
+check "and so is what was lying loose" "on_branch shop $b late.txt | grep -qx late"
+
+# 35. One note alone, cut twice, is the only "cannot: ran out of time", and it stays.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode cut; config '{"worker_minutes":0.05}'
+night; NOW=$NEXT night; state livefix-shop-1 cannot; NOW=$third night; workers 2
+
+# 36. A cut shared by several notes counts against none of them; then each goes alone, on its own branch.
+fresh; westpeek; config '{"worker_minutes":0.05}'; mode cut
+a="$(partner src/a.ts 'The first thing never answers.')"; b2="$(partner src/b.ts 'The second thing never answers.')"; c="$(partner src/c.ts 'The third thing never answers.')"
+night; for p in $a $b2 $c; do state "$p" cut; done
+NOW=$NEXT night; for p in $a $b2 $c; do state "$p" cut; done
+mode fixed; config '{}'; : > "$FAKE/worker-log"; NOW=$third night 0; workers 3
+for p in $a $b2 $c; do state "$p" ready; done
+check "three branches of their own" "[ \$(printf '%s\n' $(row $a branch) $(row $b2 branch) $(row $c branch) | sort -u | grep -c .) -eq 3 ]"
+
+# 37. A "ran out of time" verdict written when a worker could hold any number of notes is tried once more.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode cannot; night 0; state livefix-shop-1 cannot
+python3 -c 'import json,sys
+t=json.load(open(sys.argv[1])); t["livefix-shop-1"]["why"]="the worker ran out of time, 2 times"; json.dump(t,open(sys.argv[1],"w"))' "$NIGHT_REPAIR_DIR/tries.json"
+mode fixed; NOW=$NEXT night 0; workers 2; state livefix-shop-1 ready
+
+# 38. Loose work that holds what the runner would never send is not committed: held, kept, no PR.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode cutleak; config '{"worker_minutes":0.05}'
+night; state livefix-shop-1 held
+check "nothing was committed" "! git -C $D/repos/shop log --all --format=%s | grep -q 'WIP (worker cut)'"
+check "and no PR was opened" "! ls $FAKE/body-*"
 
 D="$W/end"; mkdir -p "$D"
 check "no fake worker ran outside its case's checkouts" "[ ! -s $W/escapes ]"

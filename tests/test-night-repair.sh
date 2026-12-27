@@ -124,6 +124,7 @@ case "$mode" in
     git config branch.work/bad.remote https://evil.example/x.git; echo x >> app.txt; say fixed "Done." "ran it" ;;
   own-branch) git config "branch.$(git branch --show-current).merge" refs/heads/elsewhere; echo x >> app.txt; say fixed "Done." "ran it" ;;
   hang) sleep 600 & echo $! >> "$F/child"; touch "$F/hanging"; wait ;;
+  cutdel) rm app.txt; echo half > half.txt; sleep 600 & echo $! >> "$F/child"; wait ;;
   cut) echo "half done by $slug" >> app.txt; echo half > half.txt; sleep 600 & echo $! >> "$F/child"; wait ;;
   cutleak) printf 'write to someone@%s\n' "a-real-domain.co" >> app.txt; sleep 600 & echo $! >> "$F/child"; wait ;;
   undo) rm half.txt; echo "finished by $slug" >> app.txt; say fixed "The page answers again." "ran the check: 200" ;;
@@ -523,11 +524,23 @@ has "the next worker is told what is there" "$FAKE/prompt-livefix-shop-1" "AN EA
 check "the PR holds the first worker's work" "on_branch shop $b half.txt | grep -qx half && on_branch shop $b app.txt | grep -q 'half done'"
 has "and the PR says so" "$FAKE/body-901" "committed from a worker cut for time"
 
+# 32b. The committed work outlives the worktree: the branch is not reset to main.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode cut; config '{"worker_minutes":0.05}'
+night; b="$(row livefix-shop-1 branch)"; git -C "$D/repos/shop" worktree remove --force "$D/repos/.wt-livefix-shop-1"
+mode fixed; NOW=$NEXT night 0; state livefix-shop-1 ready
+check "a removed worktree does not lose the committed work" "on_branch shop $b half.txt | grep -qx half"
+
 # 33. A file the next worker removes is really removed from the PR.
 fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode cut; config '{"worker_minutes":0.05}'
 night; b="$(row livefix-shop-1 branch)"
 mode undo; echo '["app.txt","half.txt"]' > "$FAKE/paths"; NOW=$NEXT night 0; state livefix-shop-1 ready
 check "the dropped file is not in the PR" "on_branch shop $b app.txt | grep -q finished && ! on_branch shop $b half.txt"
+
+# 33b. A file the CUT worker removed stays removed, and the PR still goes out.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode cutdel; config '{"worker_minutes":0.05}'
+night; b="$(row livefix-shop-1 branch)"
+mode asis; echo '["app.txt","half.txt"]' > "$FAKE/paths"; NOW=$NEXT night 0; state livefix-shop-1 ready
+check "the cut worker's removal is in the PR" "on_branch shop $b half.txt | grep -qx half && ! on_branch shop $b app.txt"
 
 # 34. Work that was already complete is published; loose edits found at the start are saved first.
 fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode cut; config '{"worker_minutes":0.05}'

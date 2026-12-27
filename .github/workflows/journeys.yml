@@ -63,6 +63,10 @@ on:
         description: "how long the walk may run before the job is cancelled (default 20; a site whose scroll check covers 20+ pages in two browsers needs more)"
         type: number
         default: 20
+      parts:
+        description: "how the walk is split into jobs that run side by side: a JSON list, each entry the screens one job scrolls (every entry together must name all four). Each job walks every journey and its share of the dead-end pages."
+        type: string
+        default: '["phone,tablet,desktop,small"]'
       tool_ref:
         description: "seq-bin ref the tool is read from (keep it equal to the tag in `uses:`)"
         type: string
@@ -71,6 +75,12 @@ permissions:
   contents: read
 jobs:
   journeys:
+    # one part keeps the plain name, so a check already required by name still matches
+    name: journeys${{ strategy.job-total > 1 && format(' ({0})', matrix.viewports) || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        viewports: ${{ fromJSON(inputs.parts) }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
@@ -116,11 +126,18 @@ jobs:
           DEAD_ENDS: ${{ inputs.dead_ends }}
           STRICT: ${{ inputs.strict }}
           MUST_ONLY: ${{ inputs.must_only }}
+          PARTS: ${{ inputs.parts }}
+          VIEWPORTS: ${{ matrix.viewports }}
+          SHARD: ${{ strategy.job-index }}/${{ strategy.job-total }}
         run: |
           set -euo pipefail
-          args=(--file "$CONFIG" --out journeys-out)
+          # a screen left out of the list would never be scrolled and nothing would say so
+          for v in phone tablet desktop small; do
+            jq -e --arg v "$v" '[.[] | split(",")[]] | index($v) != null' <<<"$PARTS" >/dev/null || { echo "NAMED STOP [JOURNEYS_PART_MISSING] no part scrolls the $v screen; parts is $PARTS"; exit 2; }
+          done
+          args=(--file "$CONFIG" --out journeys-out --viewports "$VIEWPORTS")
           [ -z "$BASE" ] || args+=(--base "$BASE")
-          [ "$DEAD_ENDS" != true ] || args+=(--dead-ends)
+          [ "$DEAD_ENDS" != true ] || args+=(--dead-ends --shard "$((${SHARD%/*} + 1))/${SHARD#*/}")
           [ "$STRICT" != true ] || args+=(--strict)
           [ "$MUST_ONLY" != true ] || args+=(--must-only)
           node .journeys-tool/journeys-lib/journeys.mjs "${args[@]}"
@@ -130,7 +147,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: journeys-report
+          name: journeys-report${{ strategy.job-total > 1 && format('-{0}', strategy.job-index) || '' }}
           path: |
             journeys-out
             !journeys-out/filmstrip
@@ -141,7 +158,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: journeys-filmstrip
+          name: journeys-filmstrip${{ strategy.job-total > 1 && format('-{0}', strategy.job-index) || '' }}
           path: journeys-out/filmstrip
           if-no-files-found: ignore
           retention-days: 5

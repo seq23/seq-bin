@@ -40,10 +40,10 @@ fi
 tell "OWED 1 weekly partner digests"
 
 OUT="$STATE_DIR/digest-$(date -u +%Y%m%dT%H%M%SZ).txt"
-python3 - "$MAILLOG" "$FIXLOG" "$OUT" <<'PY'
+python3 - "$MAILLOG" "$FIXLOG" "$OUT" "$STATE_DIR/report.log" <<'PY'
 import sys, re, datetime as dt
 from email.utils import parsedate_to_datetime
-maillog, fixlog, out = sys.argv[1:4]
+maillog, fixlog, out, reportlog = sys.argv[1:5]
 now = dt.datetime.now(dt.timezone.utc)
 since = now - dt.timedelta(days=7)
 def parse(s):
@@ -73,11 +73,24 @@ for line in open(fixlog, encoding="utf8"):
         cur.append(line)
 if cur and keep: entries.append("".join(cur))
 fixed = sum(1 for e in entries if re.search(r"\*\*Fix(ed)?:\*\*\s*(?!none)", e, re.I) and "github.com" in e)
+# No report.log yet is none handed over; one that cannot be read is "not read", never 0.
+wren = 0
+try:
+    for line in open(reportlog, encoding="utf8", errors="replace"):
+        stamp, _, rest = line.partition(" ")
+        d = parse(stamp)
+        if rest.startswith("handed to Wren:") and d and d >= since:
+            wren += 1
+except FileNotFoundError:
+    pass
+except OSError:
+    wren = "not read"
 with open(out, "w", encoding="utf8") as w:
     w.write(f"Partner tail — weekly digest, {since.strftime('%d %b')} to {now.strftime('%d %b %Y')}\n\n")
     w.write(f"Partner emails into the OS (tailed): {len(into)}\n" + ("\n".join(into) or "  - none") + "\n\n")
     w.write(f"Went around Porter (Scooter to Sequoia only, no os@, no work opened): {len(around)}\n" + ("\n".join(around) or "  - none") + "\n\n")
     w.write(f"Tail findings and fixes this week ({len(entries)} event(s), {fixed} fix(es) landed):\n" + ("\n".join(entries).strip() or "  - none") + "\n\n")
+    w.write(f"Technical findings sent to Wren instead of your inbox: {wren}\n\n")
     w.write("Window runs through 15 Jan 2027. Fix log: ~/Library/Logs/scooter-watch/state/fix-log.md\n")
 print(f"{len(into)} {len(around)} {fixed}")
 PY

@@ -24,8 +24,11 @@
 #   · ~/GitHub/.wt-* worktrees whose `git status --short` is empty, nothing is unpushed and the branch
 #     is merged (HEAD on origin/main, or a merged PR whose head is exactly HEAD), and whose git index
 #     has not changed in 6 h (a running agent may still be in it). Anything else is LISTED and left alone.
+#   · ~/.boss-os/browser/<profile>/OptGuideOnDeviceModel, only while space is low: the AI model Chrome downloads by itself
+#     into our agents' own browser profiles (27 Dec 2026: 4 GB, the disk at 6.5 GB free). No agent uses it, Chrome can
+#     fetch it again, and nothing else in a profile is touched. Kept while a process has it open or lsof cannot be read.
 # Never: how-we-know renders/audio, ~/.cache/huggingface, ~/.colima, Documents, Desktop, Downloads,
-# Pictures, Photos, Movies, ~/.Trash. `allowed()` refuses any path outside the four classes above.
+# Pictures, Photos, Movies, ~/.Trash. `allowed()` refuses any path outside the classes above.
 #
 # Under 15 GB free after the sweep: ONE row a day on Boss OS's Updates page (never an email, 7 Nov 2026), through
 # (`npm run notify` in boss-os, from Simone; the same path mac-cleanup uses). A refused send is
@@ -76,6 +79,8 @@ GITHUB="${DISK_SWEEP_GITHUB:-$HOME/GitHub}"
 STATE="${DISK_SWEEP_STATE:-$HOME/.boss-os/disk-sweep}"
 DF_PATH="${DISK_SWEEP_DF_PATH:-/System/Volumes/Data}"
 GH="${DISK_SWEEP_GH:-gh}"
+BROWSERS="${DISK_SWEEP_BROWSERS:-$HOME/.boss-os/browser}"
+MODEL=OptGuideOnDeviceModel
 TODAY="${DISK_SWEEP_TODAY:-$(TZ=America/Chicago date +%F)}"
 
 lsof_bounded() { perl -e 'alarm shift; exec @ARGV' "$LSOF_SECS" "$LSOF" "$@"; }
@@ -110,6 +115,7 @@ allowed() {
   for pre in "${TEST_LEFTOVERS[@]}"; do
     case "$p" in "$TEMP/$pre"*/*) ;; "$TEMP/$pre"*) return 0 ;; esac
   done
+  case "$p" in "$BROWSERS"/*/*/*) ;; "$BROWSERS"/*/"$MODEL") return 0 ;; esac
   case "$p" in
     "$CLONES"/*|"$TEMP"/repair-fixture-*|"$GITHUB"/.wt-*) ;;
     *) return 1 ;;
@@ -221,6 +227,18 @@ if [ -n "$left" ]; then
       remove "$d" "test leftover" && n_left=$((n_left + 1))
     done <<<"$left"
   fi
+fi
+
+# 2c. Chrome's own downloaded AI model in our agents' browser profiles, only while space is low.
+now_kb="$(free_kb)"
+if num "$now_kb" && below "$(gb "$now_kb")" "$LOW_GB"; then
+  for d in "$BROWSERS"/*/"$MODEL"; do
+    [ -d "$d" ] && [ ! -L "$d" ] || continue
+    real="$(cd "$d" && pwd -P)"
+    if ! open_files="$(lsof_bounded -n -P -Fn 2>/dev/null)" || [ -z "$open_files" ]; then kept+=("Chrome's AI model (could not check if it is in use)")
+    elif grep -qF -e "n$real/" -e "n$d/" <<<"$open_files"; then kept+=("Chrome's AI model (a process has it open)")
+    else remove "$d" "Chrome's downloaded AI model"; fi
+  done
 fi
 
 # 3. Finished worktrees.

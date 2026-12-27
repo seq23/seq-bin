@@ -459,6 +459,12 @@ RECORD, for every event (fixed or not):
      "STUCK: <what is stopped, for whom, and the one thing that unsticks it>" in plain words. Judge it by
      meaning: a genuine wait on the partner's own decision is not STUCK; anything else that leaves his ask
      undone is.
+     When there is a STUCK line, the THIRD line is "STUCK_KIND: repair" or "STUCK_KIND: owner", judged by meaning.
+     repair: everything still stopped is a fault in West Peek OS or its repos that an engineer can fix without her;
+     the report then goes to Wren to fix instead of to her inbox. owner: anything that touches security, a site or app
+     that is down, money, a sign-in, password or code, legal, an investor or brokerage matter, or something only she
+     or a partner can do or decide, and whenever you are not sure. Write "STUCK_KIND: owner" too, with or without a
+     STUCK line, when anything in the report needs her.
 PROMPT
 
   mkdir -p "$FIXLOCK"

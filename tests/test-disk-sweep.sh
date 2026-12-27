@@ -180,6 +180,16 @@ setup; recent; LSOF_STUB="$T/w/lsof-inside" DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP
 alive merged && grep -q "a running process is inside it" "$T/out" || bad "critical run removed a worktree a process is inside"
 setup; recent; LSOF_STUB="$T/w/lsof-fail" DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
 alive merged && grep -q "could not check running processes" "$T/out" || bad "critical run removed a worktree while lsof was unreadable"
+# ...a running command that names a script inside it keeps it, though its cwd is elsewhere (27 Dec 2026)...
+psline() { printf '#!/bin/sh\necho "node %s --out x"\n' "$1" >"$T/w/ps-names"; chmod +x "$T/w/ps-names"; }
+setup; recent; psline "$T/w/gh/.wt-merged/scripts/run.mjs"; PS_STUB="$T/w/ps-names" DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
+alive merged && grep -q "left alone: .wt-merged (a running command names it)" "$T/out" || bad "critical run removed a worktree a running command names"
+# ...but a command naming a worktree with a longer name does not...
+setup; recent; psline "$T/w/gh/.wt-merged-two/scripts/run.mjs"; PS_STUB="$T/w/ps-names" DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
+! alive merged || bad "a command naming .wt-merged-two kept .wt-merged"
+# ...and an unreadable command list keeps it.
+setup; recent; PS_STUB="$T/w/ps-fail" DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
+alive merged && grep -q "could not check running processes" "$T/out" || bad "critical run removed a worktree while ps was unreadable"
 # ...and critical never touches dirty, unpushed or unmerged work.
 setup; for b in dirty unpushed unmerged; do touch -t "$(ago20)" "$("${G[@]}" -C "$T/w/gh/.wt-$b" rev-parse --path-format=absolute --git-path index)"; done
 DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run

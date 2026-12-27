@@ -17,7 +17,8 @@ UNTIL MORNING THEN"). 1. Read the open notes into four lanes: partner, live fail
 newest first (partner: oldest first). Left alone, and counted: a repo in night-repair.json skip_repos, a business the map
 says is paused or parked, a note someone is on (line 1 no longer STATUS: TODO), a note an open PR already names, a live
 verdict already handed to Boss OS. Unread notes never go to a worker.
-2. Notes of one repo with the same finding collapse to one; all a repo's notes are one job, one PR per repo per pass, each
+2. Notes of one repo with the same finding collapse to one. ONE WORKER TAKES AT MOST 3 NOTES (notes_per_worker; 27 Dec 2026, one
+worker was given 14 with 40 minutes, was cut, and left its work loose): a repo's notes go in batches, one job and one PR each, each
 note with its own outcome. Up to `concurrency` jobs run at once, never two on one repo, until the queue is empty or
 `finish_by` (no start after `last_start`), with no cap on how many. It never waits for a PR's checks before starting the
 next job: finished PRs are settled while new workers run. It stops starting when `waiting_limit` green PRs wait for the
@@ -39,6 +40,11 @@ Claude and Antigravity run with every permission on, so each runs in one written
 worktree and cannot read her logins. Her git settings are put back if it
 changed them (another session's new branch, noted in the same shared file, is not a change), a held job's edits are kept
 in its box as held.patch, and its commits are read for addresses and keys before anything is pushed.
+
+A CUT LOSES NOTHING (27 Dec 2026). A worker cut for time, or gone without a report, has its edits committed to the job's branch
+("WIP (worker cut)"); edits found loose at the next start are committed the same way; the next worker is told to read them and
+carry on. A cut while the worker held several notes counts against none of them; after max_tries such cuts each is taken alone,
+and only cuts alone can say "cannot: ran out of time".
 
 MEMORY (~/Library/Logs/night-repair). tries.json: per note, what was tried and the note's fingerprint: a note tried and
 unchanged is not tried again. A run cut off does not count as a try. <night>/record.json: rewritten after every step, so a
@@ -102,6 +108,12 @@ SLOT_LOCK = threading.Lock()
 SLOT_USERS = 0        # workers in flight under the one slot
 LANE_DOWN = (69, 75, 76, 78)   # ai-run: no lane could work (its NAMED STOP line says why)
 SETTLED = ("ready", "clear", "cannot", "red", "held", "closed", "landed")
+WIP = "WIP (worker cut)"   # the subject of a commit that keeps a cut worker's unfinished work
+OUT_OF_TIME = "the worker ran out of time"
+CARRIED = ("\nAN EARLIER WORKER ON THIS BRANCH WAS CUT FOR TIME. Its unfinished work is committed here: read `git log origin/main..HEAD` "
+           "and `git diff origin/main...HEAD`, keep what is right and finish it; do not start over. Undo, by editing the files, any "
+           "part that is wrong, or that belongs to no problem listed here and is not complete. In result.json list only the files "
+           "you changed now (an empty list if the work there was already complete).")
 
 
 class Stop(Exception):
@@ -781,8 +793,39 @@ class Repair:
         if os.path.exists(os.path.join(self.wt, ".git")):
             return
         self.git("worktree", "prune", cwd=self.home)
+        if not from_branch and self.holds_cut_work():
+            self.git("worktree", "add", "-q", self.wt, self.branch, cwd=self.home)
+            return
         self.git("worktree", "add", "-q", self.wt, "-B", self.branch,
                  "origin/" + self.branch if from_branch else "origin/main", cwd=self.home)
+
+    def holds_cut_work(self):
+        ref = "refs/heads/" + self.branch
+        if call(["git", "rev-parse", "--verify", "-q", ref], cwd=self.home).returncode != 0:
+            return False
+        return any(x.startswith(WIP) for x in self.git("log", "--format=%s", "origin/main.." + ref, cwd=self.home).split("\n"))
+
+    def carried(self, head="HEAD"):
+        """The files the branch already changes, when some of it was a cut worker's work; else nothing."""
+        if not any(x.startswith(WIP) for x in self.git("log", "--format=%s", "origin/main.." + head).split("\n")):
+            return set()
+        return set(self.git("-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", "origin/main..." + head).split("\n")) - {""}
+
+    def save_work(self):
+        """Loose edits in the job's worktree are committed to its branch -> "" or why they were not."""
+        if not os.path.exists(os.path.join(self.wt, ".git")):
+            return ""
+        git = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"]
+        must([*git, "add", "--all"], self.wt, timeout=300)
+        if call([*git, "diff", "--cached", "--quiet"], cwd=self.wt).returncode == 0:
+            return ""
+        names = must([*git, "diff", "--cached", "--name-only", "--no-renames"], self.wt).split("\n")
+        bad = self.secret_in_patch(names, must([*git, "diff", "--cached", "--no-ext-diff", "--no-textconv"], self.wt, timeout=300))
+        if bad:
+            return bad
+        must([*git, "commit", "-qm", "%s: %s" % (WIP, self.lead)], self.wt)
+        say("%s: unfinished work committed to %s" % (self.lead, self.branch))
+        return ""
 
     def brief(self):
         """Each note's files for the worker. A note whose evidence cannot be read leaves the job -> [(slug, why)]."""
@@ -832,6 +875,11 @@ class Repair:
 
     def work(self, seconds, extra="", from_branch=False):
         self.open_worktree(from_branch)
+        bad = self.save_work()
+        if bad:
+            return self.put("held", "an earlier worker's loose work was not committed: " + bad)
+        if self.carried():
+            extra = CARRIED + extra
         common = self.git("rev-parse", "--path-format=absolute", "--git-common-dir")
         config = os.path.join(common, "config")
         with open(config, "rb") as f:
@@ -854,7 +902,7 @@ class Repair:
         if down:
             raise Stop(75, "WORKER_DOWN", down)
         if late:
-            return self.unfinished("the worker ran out of time")
+            return self.unfinished(OUT_OF_TIME)
         report = load(os.path.join(self.box, "result.json"), None)
         try:
             result, summary = report["result"], clean(report.get("summary"), 300)
@@ -904,7 +952,8 @@ class Repair:
         if self.git("rev-parse", "HEAD") != starting_head:
             return self.put("held", "the worker committed outside the repair runner")
         paths = report.get("paths")
-        if not paths:
+        earlier = self.carried(starting_head)
+        if not paths and not (earlier and isinstance(paths, list)):
             return self.put("cannot", "it said fixed and changed nothing or listed no paths")
         if not isinstance(paths, list) or any(not isinstance(p, str) or "\x00" in p or any(x in ("", ".", "..", ".git") for x in p.split("/")) for p in paths):
             return self.put("held", "the worker did not list explicit repository-relative file paths")
@@ -912,11 +961,17 @@ class Repair:
         if call([*git, "diff", "--cached", "--quiet"], cwd=self.wt).returncode != 0:
             return self.put("held", "the worker left staged changes")
         try:
-            must([*git, "add", "--", *paths], self.wt)
+            # A file the cut worker deleted is gone from the index too: nothing is left to stage for it. One deleted only
+            # now is still tracked, so its deletion is staged.
+            tracked = set(must([*git, "ls-files", "-z", "--", *paths], self.wt).split("\x00")) if paths else set()
+            stage = [f for f in paths if f not in earlier or f in tracked or os.path.lexists(os.path.join(self.wt, f))]
+            if stage:
+                must([*git, "add", "--", *stage], self.wt)
             staged = must([*git, "diff", "--cached", "--name-only", "--no-renames", "-z"], self.wt)
         except Unread:
             return self.put("held", "the runner could not stage the reported files")
-        if set(staged.strip("\x00").split("\x00")) != set(paths):
+        changed = set(staged.split("\x00")) - {""}
+        if not changed <= set(paths) or not set(paths) - changed <= earlier:
             return self.put("held", "the staged files differ from the worker's exact list")
         if call([*git, "diff", "--quiet"], cwd=self.wt).returncode != 0:
             return self.put("held", "the worker left tracked changes outside its list")
@@ -924,18 +979,37 @@ class Repair:
         bad = self.secret_in_patch(paths, "+" + title + "\n" + patch)
         if bad:
             return self.put("held", "not committed: " + bad)
-        must([*git, "commit", "-qm", title], self.wt)
+        if changed:
+            must([*git, "commit", "-qm", title], self.wt)
         return self.publish(title, summary, proof)
 
     def unfinished(self, why):
-        state = ""
+        bad = self.save_work()
+        if bad:
+            return self.put("held", "%s, and its unfinished work was not committed: %s" % (why, bad))
+        state, shared = "", len(self.notes) > 1
         for n in self.notes:
-            cuts = self.entry(n).get("cuts", 0) + 1
+            e = self.entry(n)
+            if shared:
+                together = e.get("shared_cuts", 0) + 1
+                state = self.put("cut", why + " on several problems; the next worker carries on", notes=[n], shared_cuts=together,
+                                 alone=together >= CONFIG["max_tries"])
+                continue
+            cuts = e.get("cuts", 0) + 1
             if cuts >= CONFIG["max_tries"]:
-                state = self.put("cannot", "%s, %d times" % (why, cuts), notes=[n], cuts=cuts)
+                state = self.put("cannot", "%s, %d times" % (why, cuts), notes=[n], cuts=cuts, final=True)
             else:
                 state = self.put("cut", why + "; the next night carries on", notes=[n], cuts=cuts)
         return state
+
+    def release(self):
+        """This branch is going out as this job's PR: a cut note that did not go with it starts its own."""
+        mine = {n["slug"] for n in self.notes}
+        with SHARED:
+            others = [(s, e) for s, e in self.tries.items()
+                      if s not in mine and e.get("state") == "cut" and e.get("repo") == self.repo and e.get("branch") == self.branch]
+        for s, e in others:
+            save_try(self.tries, s, {k: v for k, v in e.items() if k not in ("branch", "job")})
 
     def publish(self, title, summary, proof):
         bad = self.dirty_secret()
@@ -950,6 +1024,10 @@ class Repair:
             body = "## What changed\n%s\n\n## Self-review\n%s" % (summary, "\n".join("- " + p for p in proof) or "- none given")
         repairs = "\n".join("Nightly repair of `%s`: %s" % (n["slug"], n["evidence"]) for n in self.notes)
         body += "\n\n---\n%s\nMade by a worker; it waits for the hand read. Land with `--task %s`.\n" % (repairs, self.notes[0]["slug"])
+        if self.carried():
+            body = body.replace("\nMade by a worker;", "\nPart of this branch was committed from a worker cut for time (commits titled "
+                                "'%s'); read it as closely as the rest.\nMade by a worker;" % WIP)
+        self.release()
         kept = dict(title=title, summary=summary, proof=proof)
         try:
             must(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "push", "-q",
@@ -1033,6 +1111,8 @@ def wants_work(n, e):
         return False
     if e.get("state") == "held" and e.get("why") == OLD_SETTINGS_HOLD:
         return True
+    if e.get("state") == "cannot" and str(e.get("why", "")).startswith(OUT_OF_TIME) and not e.get("final"):
+        return True   # written before 27 Dec 2026, when a worker could hold any number of notes: one more try
     return not (e.get("state") in SETTLED and e.get("digest") == n["digest"])
 
 
@@ -1050,6 +1130,7 @@ class Line:
         self.making = set()   # repos with a new job in flight: each may become a PR for the hand read
         self.open_prs, self.seen_prs = {}, threading.Lock()
         self.copies = {}   # job lead -> the notes collapsed into it, so a later look at the PR answers them too
+        self.later = []    # what did not fit in a worker's batch; only the main loop moves it into jobs
         self.notes, self.mine, self.gap_from = {}, set(), None
 
     def left(self):
@@ -1128,13 +1209,18 @@ class Line:
         self.copies.update(copies)
         if not take:
             return
+        take, rest = self.batch(take)
+        if rest:
+            with SHARED:
+                self.later.append([x for k in rest for x in [k] + copies.get(k["slug"], [])])
         r = Repair(take, self.tries, self.reserve)
         try:
             for slug, why in r.brief():
                 self.unread(slug, why)
             if not r.notes:
                 return
-            say("%s: a worker starts on %s (%s)" % (repo, ", ".join(n["slug"] for n in r.notes), r.notes[0]["kind"]))
+            say("%s: a worker starts on %s (%s, %d of at most %d notes)" % (repo, ", ".join(n["slug"] for n in r.notes), r.notes[0]["kind"],
+                                                                         len(r.notes), int(CONFIG.get("notes_per_worker", 3))))
             done = [n for k in r.notes for n in [k] + copies.get(k["slug"], [])]
             with SHARED:
                 for n in done:
@@ -1158,6 +1244,26 @@ class Line:
         except Unread as e:
             for n in r.notes:
                 self.unread(n["slug"], e)
+
+    def batch(self, notes):
+        """-> (what one worker takes now, the rest): at most notes_per_worker. A cut branch's notes stay together and never mix
+        with others, and a note that goes alone goes alone."""
+        def key(n):
+            e = self.tries.get(n["slug"], {})
+            return (e.get("branch", "") if e.get("state") == "cut" else "", n["slug"] if e.get("alone") else "")
+        first = key(notes[0])
+        take = [n for n in notes if key(n) == first][:max(1, int(CONFIG.get("notes_per_worker", 3)))]
+        taken = {n["slug"] for n in take}
+        return take, [n for n in notes if n["slug"] not in taken]
+
+    def queue_later(self):
+        """Each leftover batch goes back ahead of anything of a lower rank."""
+        while self.later:
+            with SHARED:
+                rest = self.later.pop(0)
+            rank = RANKS[rest[0]["kind"]]
+            at = next((i for i, j in enumerate(self.jobs) if RANKS[j[0]["kind"]] > rank), len(self.jobs))
+            self.jobs.insert(at, rest)
 
     def look_again(self, r, since=None):
         for n in r.notes:
@@ -1312,6 +1418,7 @@ class Line:
                             if s.code != "WORKER_DOWN":
                                 raise
                             self.lane_down(args[0], s)
+                        self.queue_later()
             except BaseException:
                 HALT.set()
                 end_all(signal.SIGKILL)

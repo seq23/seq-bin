@@ -50,7 +50,7 @@ FAKE
 node "$d/server.mjs" "$d" & SERVER=$!
 for _ in $(seq 1 100); do [ -s "$d/port" ] && break; sleep 0.1; done
 [ -s "$d/port" ] || { echo "FAIL: the fake OS did not start"; exit 1; }
-export WP_OS_BASE_URL="http://127.0.0.1:$(cat "$d/port")" TAIL_FINDING_RETRY_MS=0
+port="$(cat "$d/port")"; export WP_OS_BASE_URL="http://127.0.0.1:$port" TAIL_FINDING_RETRY_MS=0
 
 run() { # <mode> <report text>
   echo "$1" > "$d/mode"; : > "$d/posts"; rm -f "$d/subject.seen" "$d/kind.seen" "$d/state/report.log"; kill -USR1 "$SERVER"

@@ -233,13 +233,19 @@ merged() { # worktree path; HEAD on origin/main, or a merged PR whose head is ex
   [ -n "$("$GH" pr list -R "$repo" --head "$branch" --state merged --json headRefOid -q ".[] | select(.headRefOid == \"$head\") | .headRefOid" 2>/dev/null)" ]
 }
 # Under CRIT_GB free the 6 h rule is skipped: only a short grace and a running-process check remain.
-CRIT=0; IN_USE="$IN_USE_MIN"; cwds=""; cwds_ok=1
+CRIT=0; IN_USE="$IN_USE_MIN"; cwds=""; cmds=""; cwds_ok=1
 cur_kb="$(free_kb)"
 if num "$cur_kb" && below "$(gb "$cur_kb")" "$CRIT_GB"; then
   CRIT=1; IN_USE="$GRACE_MIN"
   cwds="$(lsof_bounded -d cwd -Fn 2>/dev/null)" || cwds_ok=0
   [ -n "$cwds" ] || cwds_ok=0
+  # A job started from elsewhere on a script INSIDE the worktree has its cwd elsewhere (27 Dec 2026: a run lost its
+  # worktree at minute 45): its command line names the path. ps unreadable is "could not check", like lsof.
+  cmds="$("$PS" -axww -o command= 2>/dev/null)" || cwds_ok=0
+  [ -n "$cmds" ] || cwds_ok=0
 fi
+# The whole path, or something under it: .wt-a never matches .wt-ab.
+cmd_names() { printf '%s\n' "$cmds" | awk -v p="$1" '{ s = $0; while ((i = index(s, p)) > 0) { c = substr(s, i + length(p), 1); if (c !~ /[A-Za-z0-9._-]/) { f = 1; exit } s = substr(s, i + length(p)) } } END { exit !f }'; }
 cwd_inside() { printf '%s\n' "$cwds" | awk -v p="n$1" '$0 == p || index($0, p "/") == 1 { f = 1 } END { exit !f }'; }
 # git status lines on stdin -> "LINK <path>" for an untracked node_modules SYMLINK (git's `node_modules/` ignore
 # pattern does not match a link, so it is listed), "DIRTY <line>" for everything else.
@@ -265,6 +271,7 @@ for wt in "$GITHUB"/.wt-*; do
   if [ "$CRIT" = 1 ]; then
     if [ "$cwds_ok" = 0 ]; then kept+=("$(basename "$wt") (could not check running processes)"); continue; fi
     if cwd_inside "$wt"; then kept+=("$(basename "$wt") (a running process is inside it)"); continue; fi
+    if cmd_names "$wt"; then kept+=("$(basename "$wt") (a running command names it)"); continue; fi
   fi
   git -C "$wt" fetch -q origin 2>/dev/null || true
   status="$(git -C "$wt" status --short 2>&1)" || { kept+=("$(basename "$wt") (git status failed)"); continue; }

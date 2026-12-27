@@ -37,7 +37,8 @@ THE WORKER HAS NONE OF HER LOGINS. Its HOME is an empty scratch folder and its e
 push, wrangler and the vault are all signed out; only the model's own sign-in is in reach. Codex has its own sandbox;
 Claude and Antigravity run with every permission on, so each runs in one written here (fence): it can write only in its
 worktree and cannot read her logins. Her git settings are put back if it
-changed them, and its commits are read for addresses and keys before anything is pushed.
+changed them (another session's new branch, noted in the same shared file, is not a change), a held job's edits are kept
+in its box as held.patch, and its commits are read for addresses and keys before anything is pushed.
 
 MEMORY (~/Library/Logs/night-repair). tries.json: per note, what was tried and the note's fingerprint: a note tried and
 unchanged is not tried again. A run cut off does not count as a try. <night>/record.json: rewritten after every step, so a
@@ -156,6 +157,50 @@ def must(cmd, cwd=None, timeout=120, stdin=None):
         named = [l for l in said if re.search(r"error:|fatal:|! \[|cannot lock ref", l)]   # git prints hints first; the reason is on these lines
         raise Unread("%s: %s" % ("git push" if "push" in cmd else " ".join(cmd[:3]), clean(" ".join(named) or "\n".join(said)[-400:], 300)))
     return r.stdout
+
+
+def git_settings(path):
+    """Every setting in one git config file, in order: [(key, value)]."""
+    rows = must(["git", "config", "--file", path, "--no-includes", "--list", "-z"]).split("\0")
+    return [tuple(r.split("\n", 1)) if "\n" in r else (r, None) for r in rows if r]
+
+
+def is_bookkeeping(setting, own_branch):
+    """Another session's branch noting that it follows origin: git writes these two lines whenever any session on this Mac
+    makes or pushes a branch, into the one file every worktree shares. Nothing here can run code or move a push."""
+    key, value = setting
+    m = re.fullmatch(r"branch\.(.+)\.(remote|merge)", key, re.S)
+    if not m or m.group(1) == own_branch or value is None:
+        return False
+    return value == "origin" if m.group(2) == "remote" else bool(re.fullmatch(r"refs/heads/[^\s]+", value))
+
+
+def settings_changed(path, before, own_branch):
+    """Did anything but bookkeeping change since `before` (the file's bytes)? If so the old settings are put back, and the
+    branches other sessions made meanwhile are kept."""
+    with open(path, "rb") as f:
+        after = f.read()
+    if after == before:
+        return False
+    old = path + ".night-repair-%d" % threading.get_ident()
+    try:
+        with open(old, "wb") as f:
+            f.write(before)
+        was = git_settings(old)
+        try:
+            now_ = git_settings(path)
+        except Unread:
+            now_ = None   # a file git cannot read is a change
+        if now_ is not None and [x for x in was if not is_bookkeeping(x, own_branch)] == [x for x in now_ if not is_bookkeeping(x, own_branch)]:
+            return False
+        for key, value in now_ or []:
+            if is_bookkeeping((key, value), own_branch) and (key, value) not in was:
+                must(["git", "config", "--file", old, key, value])
+        os.replace(old, path)
+        return True
+    finally:
+        if os.path.exists(old):
+            os.remove(old)
 
 
 def gh_json(*args):
@@ -682,6 +727,8 @@ class Repair:
 
     def put(self, state, why="", notes=None, **more):
         given = self.notes if notes is None else notes
+        if state == "held":
+            self.keep_patch()
         for n in given:
             e = {**self.entry(n), "state": state, "why": clean(why, 300), "digest": n["digest"], "repo": self.repo,
                  "branch": self.branch, "job": self.slug, "night": night_of(now()), **more}
@@ -700,6 +747,20 @@ class Repair:
 
     def git(self, *args, cwd=None):
         return must(["git", *args], cwd or self.wt, timeout=300).strip()
+
+    def keep_patch(self):
+        """A held job's edits outlive its worktree: ~/Library/Logs/night-repair/<night>/<job>/held.patch, hers alone to read."""
+        if not os.path.exists(os.path.join(self.wt, ".git")):
+            return
+        try:
+            self.git("add", "--intent-to-add", "--all")
+            patch = must(["git", "diff", "--binary", "--no-ext-diff", "--no-textconv", "origin/main"], self.wt, timeout=300)
+        except Unread as e:
+            say("%s: its edits could not be kept: %s" % (self.slug, e))
+            return
+        if patch.strip():
+            with os.fdopen(os.open(os.path.join(self.box, "held.patch"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                f.write(patch)
 
     def drop_worktree(self):
         if os.path.isdir(self.wt):
@@ -778,11 +839,7 @@ class Repair:
             rc, down, late = run_worker(self.wt, self.box, prompt, seconds, common, self.partner)
             self.by = who_did(self.box + ".lane", self.partner)
         finally:
-            with open(config, "rb") as f:
-                changed = f.read() != before
-            if changed:
-                with open(config, "wb") as f:
-                    f.write(before)
+            changed = settings_changed(config, before, self.branch)
         if changed:
             return self.put("held", "the worker changed the repo's git settings; they were put back and its work was not sent")
         if down:

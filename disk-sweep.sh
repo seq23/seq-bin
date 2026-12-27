@@ -18,11 +18,14 @@
 #     Anything else is LISTED and left alone.
 #     They are APFS clones that share disk blocks, so `du` overstates them;
 #   · $TMPDIR/repair-fixture-* folders older than 24 h (then `git worktree prune` in sprylabs-hpc-site);
+#   · $TMPDIR/<prefix>* folders over 6 h old that our own test runs make and never clear (TEST_LEFTOVERS below;
+#     26 Dec 2026: 15,000 folders, 6.6 GB, the disk at 1.2 GB free and a deploy refused). Test databases and render
+#     scratch only. One a process has open is kept; if lsof cannot be read, none go;
 #   · ~/GitHub/.wt-* worktrees whose `git status --short` is empty, nothing is unpushed and the branch
 #     is merged (HEAD on origin/main, or a merged PR whose head is exactly HEAD), and whose git index
 #     has not changed in 6 h (a running agent may still be in it). Anything else is LISTED and left alone.
 # Never: how-we-know renders/audio, ~/.cache/huggingface, ~/.colima, Documents, Desktop, Downloads,
-# Pictures, Photos, Movies, ~/.Trash. `allowed()` refuses any path outside the three classes above.
+# Pictures, Photos, Movies, ~/.Trash. `allowed()` refuses any path outside the four classes above.
 #
 # Under 15 GB free after the sweep: ONE row a day on Boss OS's Updates page (never an email, 7 Nov 2026), through
 # (`npm run notify` in boss-os, from Simone; the same path mac-cleanup uses). A refused send is
@@ -57,6 +60,10 @@ for a in "$@"; do
   esac
 done
 DAY_MIN=1440
+# What makes each: miniflare and wpos-d1 (West Peek OS and Boss OS test databases, tests/helpers/db.ts), pbs-render
+# (Peace Be Still render-build.mjs), srnet-run and noelle-gh (Boss OS tests). Add a prefix only after finding its maker.
+LEFT_MIN=360 # six hours: no test run lasts that long, and a busy day alone leaves more than a day-old limit would catch
+TEST_LEFTOVERS=(miniflare- wpos-d1- pbs-render- srnet-run- noelle-gh-)
 CLONE_MIN=60
 PS="${DISK_SWEEP_PS:-ps}"
 IN_USE_MIN="${DISK_SWEEP_IN_USE_MIN:-360}" # a worktree whose git index changed in the last 6 h may belong to a running agent
@@ -99,7 +106,10 @@ else CLONES="$(dirname "$TEMP")/X/com.google.Chrome.code_sign_clone"; fi
 
 
 allowed() {
-  local p="$1"
+  local p="$1" pre
+  for pre in "${TEST_LEFTOVERS[@]}"; do
+    case "$p" in "$TEMP/$pre"*/*) ;; "$TEMP/$pre"*) return 0 ;; esac
+  done
   case "$p" in
     "$CLONES"/*|"$TEMP"/repair-fixture-*|"$GITHUB"/.wt-*) ;;
     *) return 1 ;;
@@ -193,6 +203,26 @@ if [ "$n_fix" -gt 0 ] && [ "$DRY" = 0 ] && [ -d "$GITHUB/sprylabs-hpc-site/.git"
   git -C "$GITHUB/sprylabs-hpc-site" worktree prune 2>/dev/null || true
 fi
 
+# 2b. Test leftovers.
+n_left=0; left=""
+for pre in "${TEST_LEFTOVERS[@]}"; do
+  left+="$(find "$TEMP" -mindepth 1 -maxdepth 1 -type d -name "$pre*" -mmin +"$LEFT_MIN" 2>/dev/null)"$'\n'
+done
+left="$(grep . <<<"$left" || true)" # never ${left//…}: on the Mac's bash 3.2 that took over 10 minutes on 1,850 names
+if [ -n "$left" ]; then
+  if ! open_files="$(lsof_bounded -n -P -Fn 2>/dev/null)" || [ -z "$open_files" ]; then
+    kept+=("test leftovers (could not check which are in use)")
+  else
+    real="$(cd "$TEMP" && pwd -P)"
+    open_files="$(grep -F -e "n$real/" -e "n$TEMP/" <<<"$open_files" || true)"
+    while IFS= read -r d; do
+      [ -n "$d" ] || continue
+      if grep -qF -e "n$real/${d##*/}/" -e "n$d/" <<<"$open_files"; then kept+=("${d##*/} (a process has it open)"); continue; fi
+      remove "$d" "test leftover" && n_left=$((n_left + 1))
+    done <<<"$left"
+  fi
+fi
+
 # 3. Finished worktrees.
 merged() { # worktree path; HEAD on origin/main, or a merged PR whose head is exactly HEAD
   local wt="$1" head branch repo
@@ -273,7 +303,7 @@ if [ "$low" = 1 ]; then
     fi
     if [ "$rc" -ne 0 ]; then
       echo "OUTPUT 1 disk sweeps run"
-      echo "OUTPUT freed $(gb "$freed_kb") GB, free ${free_gb} GB (clones $n_clones, fixtures $n_fix, worktrees $n_wt removed; ${#kept[@]} left alone)${GUARD}"
+      echo "OUTPUT freed $(gb "$freed_kb") GB, free ${free_gb} GB (clones $n_clones, fixtures $n_fix, test leftovers $n_left, worktrees $n_wt removed; ${#kept[@]} left alone)${GUARD}"
       echo "NAMED STOP [UPDATE_REFUSED] free space is ${free_gb} GB (< ${LOW_GB}) and the line did not reach the Updates page (exit $rc)." >&2
       exit 9
     fi
@@ -282,4 +312,4 @@ if [ "$low" = 1 ]; then
 fi
 [ "$DRY" = 1 ] && note="${note} · DRY RUN"
 [ "$DRY" = 1 ] || echo "OUTPUT 1 disk sweeps run"
-echo "OUTPUT freed $(gb "$freed_kb") GB, free ${free_gb} GB (clones $n_clones, fixtures $n_fix, worktrees $n_wt removed; ${#kept[@]} left alone)${note}${GUARD}"
+echo "OUTPUT freed $(gb "$freed_kb") GB, free ${free_gb} GB (clones $n_clones, fixtures $n_fix, test leftovers $n_left, worktrees $n_wt removed; ${#kept[@]} left alone)${note}${GUARD}"

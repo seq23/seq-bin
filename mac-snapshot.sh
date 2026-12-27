@@ -13,9 +13,10 @@
 #
 # Media rule (her call 8 Nov 2026): only irreplaceable sources (recorded voice samples, reference audio,
 # original footage). Never rendered videos, Python environments or downloadable models: the README inside
-# the image says where the models come from. ~/Movies/Ask The Flowers is left out: checked 8 Nov 2026, it
+# the image says where the models come from. Ask The Flowers (iCloud, 2026 misc; was ~/Movies) is left out: checked 8 Nov 2026, it
 # holds only rendered exports (trailer v1-v5, _review renders, contact sheets) made from the sources in
-# ~/.boss-os/trailers/ask-the-flowers (build.sh, music, voice, frames), which are in.
+# ~/.boss-os/trailers/ask-the-flowers, which left the Mac on 26 Dec 2026 (her ask): films and sources are in
+# Google Drive, "Movies - one-time backup 2026-12-26", every file checked by hash.
 #
 # Secrets: the vault key and the passphrase go from `security … -w` straight into a 0600 file in staging
 # or a pipe into hdiutil -stdinpass. Neither is ever an argument, an environment variable or a log line.
@@ -170,7 +171,7 @@ Not in the snapshot on purpose (rebuildable or downloadable):
 - ~/Work/claude-work/tts models (Kokoro TTS, used by kokoro_onnx in render.py): kokoro-v1.0.onnx and
   voices-v1.0.bin from https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0
 - Rendered videos: the .mp4 files in ~/.boss-os/trailers (made again by its build.sh from the music,
-  voice and frames kept here) and ~/Movies/Ask The Flowers (rendered exports only).
+  voice and frames kept here) and Ask The Flowers (films and sources: Google Drive, "Movies - one-time backup 2026-12-26").
 - ~/.boss-os/runtime (seq23/boss-os on GitHub), ~/.boss-os/repo-change (job logs), browser and KDP
   sign-in profiles, Claude and Codex chat history.
 EOF

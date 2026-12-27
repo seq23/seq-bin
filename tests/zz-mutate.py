@@ -15,6 +15,7 @@ ROWS = {
     "shared-cuts-go-alone": ('alone=together >= CONFIG["max_tries"])', "alone=False)"),
     "release-left-behind": ("        self.release()\n", "        pass\n"),
     "old-verdict-retried": ("return True   # written before 27 Dec", "return False   # written before 27 Dec"),
+    "count-logged": ("%d of at most %d notes)", "%d, cap %d)"),
     "secret-not-committed": ("        if bad:\n            return bad\n        must([*git, \"commit\"", "        must([*git, \"commit\""),
 }
 

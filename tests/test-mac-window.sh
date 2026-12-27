@@ -75,6 +75,10 @@ for hhmm in 03:00 07:28 23:30; do MAC_WINDOW_NOW=$hhmm "$MW" run LIGHT com.seq.s
 # 1c. So does West Peek OS's own job claimer (her words 14 Dec 2026).
 for hhmm in 02:00 08:30 22:30; do MAC_WINDOW_NOW=$hhmm "$MW" run LIGHT ventures.westpeek.os.local-jobs -- touch "$T/porter-$hhmm" >/dev/null; [ -e "$T/porter-$hhmm" ] && ok || no "West Peek OS jobs did not run at $hhmm"; done
 
+# 1d. So does Simone (her words 27 Dec 2026: "take the rest hours away"), while any other ANY job still rests.
+for hhmm in 03:00 07:10 09:50; do MAC_WINDOW_NOW=$hhmm "$MW" run ANY com.seq.boss-simone-commands -- touch "$T/simone-$hhmm" >/dev/null; [ -e "$T/simone-$hhmm" ] && ok || no "Simone did not run at $hhmm"; done
+[ ! -e "$T/state/pending/com.seq.boss-simone-commands" ] && ok || no "Simone left a pending record"
+
 # 2. Woken outside: never runs, one named line, one pending record (a second wake does not add one).
 out=$(MAC_WINDOW_NOW=06:40 "$MW" run LIGHT com.seq.t-light -- touch "$T/ran-light")
 [ ! -e "$T/ran-light" ] && ok || no "LIGHT ran at 06:40"

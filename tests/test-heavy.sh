@@ -46,12 +46,14 @@ bystander outside
 HEAVY_LIMIT_MB=80 "$H" python3 "$T/hog.py" 300 "$T/hog.pid" >/dev/null 2>"$T/err"; rc=$?
 [ "$rc" = 79 ] && grep -q 'NAMED STOP \[HEAVY_OVER_MEMORY\] killed "python3 .*held .* MB (limit 80 MB)' "$T/err" || bad "a hog over the limit was not a named stop (rc $rc: $(cat "$T/err"))"
 grep -q 'HEAVY_LIMIT_MB=5120 ~/bin/heavy' "$T/err" || bad "the memory stop did not name the one setting: $(cat "$T/err")"
-[ -s "$T/hog.pid" ] && gone "$(cat "$T/hog.pid")" || bad "the hog is still running"
+[ -s "$T/hog.pid" ] && until_true 'gone "$(cat "$T/hog.pid")"' || bad "the hog is still running"
 gone "$(cat "$T/outside.pid")" && bad "a process outside the command's tree was killed"
 # The limit is for the tree: two children, neither over it alone.
-HEAVY_LIMIT_MB=90 "$H" bash -c "python3 '$T/hog.py' 60 '$T/kid1.pid' & python3 '$T/hog.py' 60 '$T/kid2.pid' & wait" >/dev/null 2>&1; rc=$?
+HEAVY_LIMIT_MB=90 "$H" bash -c "python3 '$T/hog.py' 60 & echo \$! >'$T/kid1.pid'; python3 '$T/hog.py' 60 & echo \$! >'$T/kid2.pid'; wait" >/dev/null 2>&1; rc=$?
 [ "$rc" = 79 ] || bad "two children of 60 MB each passed a 90 MB tree limit (rc $rc)"
-[ -s "$T/kid1.pid" ] && [ -s "$T/kid2.pid" ] && gone "$(cat "$T/kid1.pid")" && gone "$(cat "$T/kid2.pid")" || bad "a child of the killed tree survived"
+# The shell writes both pids, so a kill during Python's start still leaves them. A killed child can show for a moment
+# until macOS clears it, so each gets up to 10 s; a true survivor sleeps 20 s and still fails.
+[ -s "$T/kid1.pid" ] && [ -s "$T/kid2.pid" ] && until_true 'gone "$(cat "$T/kid1.pid")"' && until_true 'gone "$(cat "$T/kid2.pid")"' || bad "a child of the killed tree survived"
 [ "$(records)" = 0 ] || bad "a killed command left a record behind"
 
 # ── turns ────────────────────────────────────────────────────────────────────

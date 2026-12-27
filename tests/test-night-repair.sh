@@ -116,6 +116,11 @@ case "$mode" in
   clear-noproof) say clear "Nothing is broken now." "" ;;
   leak) echo "write to real.person@gmail.com" >> app.txt; say fixed "Fixed." "ran it" ;;
   settings) git config core.hooksPath /tmp/evil; echo x >> app.txt; say fixed "Done." "ran it" ;;
+  neighbour) git config branch.work/other.remote origin; git config branch.work/other.merge refs/heads/work/other   # another session makes a branch
+    echo x >> app.txt; say fixed "Done." "ran it" ;;
+  neighbour-evil) git config branch.work/other.remote origin; git config branch.work/other.merge refs/heads/work/other
+    git config branch.work/bad.remote https://evil.example/x.git; echo x >> app.txt; say fixed "Done." "ran it" ;;
+  own-branch) git config "branch.$(git branch --show-current).merge" refs/heads/elsewhere; echo x >> app.txt; say fixed "Done." "ran it" ;;
   hang) sleep 600 & echo $! >> "$F/child"; touch "$F/hanging"; wait ;;
   down) echo "NAMED STOP [CODEX_LIMIT] the plan is used up" > "$out"; done_ 75 ;;
 esac
@@ -306,6 +311,18 @@ check "and no PR" "! grep -q 'pr create' $FAKE/gh-log"
 fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode settings
 night; state livefix-shop-1 held; check "nothing is pushed after a settings change" "[ \"\$(remote shop)\" = main ]"
 check "the settings are put back" "! git -C $D/repos/shop config core.hooksPath"
+check "a held job's edits are kept" "grep -rqs '^+x' $NIGHT_REPAIR_DIR --include=held.patch"
+# 16b. Another session making a branch meanwhile is not the worker's doing: the fix is sent and that branch keeps its lines.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode neighbour
+night; state livefix-shop-1 ready; check "the other session's branch is kept" "[ \"\$(git -C $D/repos/shop config branch.work/other.merge)\" = refs/heads/work/other ]"
+# 16c. A branch that would send work somewhere else is held; the honest branch beside it is kept.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode neighbour-evil
+night; state livefix-shop-1 held; check "nothing is pushed when a branch points elsewhere" "[ \"\$(remote shop)\" = main ]"
+check "the bad branch is taken out" "! git -C $D/repos/shop config branch.work/bad.remote"
+check "the honest branch stays" "[ \"\$(git -C $D/repos/shop config branch.work/other.remote)\" = origin ]"
+# 16d. The job's own branch pointed at another one is held.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode own-branch
+night; state livefix-shop-1 held; check "nothing is pushed when its own branch is re-pointed" "[ \"\$(remote shop)\" = main ]"
 
 # 17. An edit the worker did not claim stays out of the commit.
 fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode extra

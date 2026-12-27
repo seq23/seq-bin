@@ -12,7 +12,11 @@
  * [subject]      optional; defaults to "Partner tail: <first line of the file>".
  *
  * Prints "sent id=<resend id>" on success and exits 0; prints the provider's status/message and
- * exits 1 otherwise. The key is read from process.env inside this file and appears nowhere else.
+ * exits 1 otherwise.
+ *
+ * SCOOTER_WATCH_KIND=note keeps a report on the Mac: nothing is sent, "kept, not emailed" is printed and it exits 0. Her
+ * words, 26 Dec 2026: "i do not want all these emails". A caller says so only for a report that asks nothing of anyone
+ * (what was fixed, a wait for a login, the weekly count); a report with no kind is always emailed. The key is read from process.env inside this file and appears nowhere else.
  */
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -36,6 +40,10 @@ const file = process.argv[2];
 if (!file) {
   console.error("usage: node scooter-watch-report.mjs <report-file> [subject]");
   process.exit(2);
+}
+if (process.env.SCOOTER_WATCH_KIND === "note") {
+  console.log(`kept, not emailed: ${file} subject=${JSON.stringify(process.argv[3] ?? "")}`);
+  process.exit(0);
 }
 const key = process.env.RESEND_API_KEY;
 if (!key) {

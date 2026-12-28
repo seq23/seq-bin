@@ -591,6 +591,31 @@ echo 90 >"$T/pct"; until_true 'running a' || bad "job turn, low: it never starte
 let_go a c; until_true 'running b' || bad "job turn, low: the job's second command never started"
 let_go b; wait "$p_job"; ends c 0 || bad "job turn, low: the outside command failed"
 
+# ── a waiting interactive command goes ahead of a scheduled job's next one ───
+# The interactive one polls slowly, so a job's command that did not stand aside would always win.
+fresh; CLAUDE_CODE_SESSION_ATTENDED=0 bash "$T/job.sh" "$T" "$H" & p_job=$!
+until_true 'running a' || bad "first: the job's first command never started: $(cat "$T/a.err")"
+hold c HEAVY_LIMIT_MB=4000 HEAVY_POLL_SECS=2
+waits c "asks for more memory than usual" || bad "first: the interactive command was not waiting: $(cat "$T/c.err")"
+let_go a; until_true 'running c' || bad "first: the job's next command went ahead of a waiting interactive one: $(cat "$T/c.err")"
+running b && bad "first: the job's command ran while the interactive one should go first"
+let_go c; until_true 'running b' || bad "first: the job's command never started afterwards: $(cat "$T/b.err")"
+let_go b; wait "$p_job"; ends c 0 || bad "first: the interactive command failed"
+# Both slots held by jobs: the job whose command stands aside lends its slot, and the time aside is not a give-up.
+fresh; bystander other; job com.example.other "$(cat "$T/other.pid")"
+CLAUDE_CODE_SESSION_ATTENDED=0 HEAVY_WAIT_SECS=5 bash "$T/job.sh" "$T" "$H" & p_job=$!
+until_true 'running a' || bad "lend: the job's first command never started: $(cat "$T/a.err")"
+hold c; waits c "a scheduled job holds a slot" || bad "lend: the interactive command was not waiting: $(cat "$T/c.err")"
+let_go a; until_true "grep -qs '\"under\": \"com.example.step\"' '$T/st/heavy-queue/'*" || bad "lend: the job's next command did not stand aside: $(cat "$T/b.err")"
+sleep 6; grep -q "HEAVY_WAITED_TOO_LONG" "$T/b.err" && bad "lend: standing aside counted against the job's wait: $(cat "$T/b.err")"
+running c && bad "lend: ran beside a job that had only just started"
+job com.example.other "$(cat "$T/other.pid")" 20
+until_true 'running c' || bad "lend: two jobs held both slots and the interactive command never got one: $(cat "$T/c.err")"
+running b && bad "lend: the job's command ran while its slot was lent"
+let_go c; until_true 'running b' || bad "lend: the job's command never got its slot back: $(cat "$T/b.err")"
+let_go b; wait "$p_job"; ends c 0 || bad "lend: the interactive command failed"
+kill "$(cat "$T/other.pid")" 2>/dev/null
+
 # ── a private HOME is still the same Mac (a repair worker's) ─────────────────
 # The account's home comes from the password database; here that lookup is pointed at a folder of the test's own.
 cat >"$T/acct.py" <<'EOF'

@@ -33,7 +33,9 @@ waits while free memory is under 25%. Under 2 GB of free disk it waits up to 5 m
 (a reused process number is told apart by start time).
 
 A scheduled job's own commands take that job's slot, one at a time: they do not stand in the line, a running one
-is counted in the job's place, and it starts beside an outside command only on the second slot's usual rules. The
+is counted in the job's place, and it starts beside an outside command only on the second slot's usual rules. While
+an interactive command waits, a background job's next command stands aside and lends the job's slot until that one
+has started (a command already running is not stopped for it). The
 records are in the account's home (read from the password database, not $HOME), so a job or a repair worker with
 a private HOME shares them with everyone else.
 
@@ -746,7 +748,7 @@ def take_turn(argv, queue, klass="interactive", owner=None, job=None):
     limit = num("HEAVY_WAIT_SECS", 1800)
     ceiling = max(limit, num("HEAVY_GIVE_WAY_SECS", GIVE_WAY_SECS))
     poll = min(max(num("HEAVY_POLL_SECS", 1), 0.05), 5)
-    start, told, ticket = time.time(), 0.0, None
+    start, told, ticket, aside = time.time(), 0.0, None, None
     gave, polled, yielding, capped = 0.0, start, False, None
     record = os.path.join(base_dir(), "heavy", "%s%d" % (MINE, os.getpid()))
     mine = {"pid": os.getpid(), "start": started_text((info(os.getpid()) or (0, 0, time.time()))[2]),
@@ -777,6 +779,7 @@ def take_turn(argv, queue, klass="interactive", owner=None, job=None):
         if job:
             try:
                 os.makedirs(os.path.join(base_dir(), "heavy"), exist_ok=True)
+                os.makedirs(line_dir, exist_ok=True)
             except OSError as e:
                 say("cannot write the turn queue (%s); running without waiting for a turn, memory still watched" % e.strerror)
                 job = None
@@ -811,32 +814,45 @@ def take_turn(argv, queue, klass="interactive", owner=None, job=None):
                             write(ticket, dict(mine, since=start))
                         held = holders()
                         stop_overdue(held, asked)
-                        ahead, favoured = 0, 0
+                        ahead, favoured, lent, first = 0, 0, set(), False
                         # Every interactive command ahead of every background one; within a kind, arrival.
                         place = (klass == "background", os.path.basename(ticket or ""))
-                        for name in os.listdir(folder(line_dir)) if ticket else ():
+                        for name in os.listdir(folder(line_dir)) if ticket or job else ():
                             path = os.path.join(line_dir, name)
-                            if path == ticket:
+                            if path in (ticket, aside):
                                 continue
                             rec = read(path)
                             try:
                                 if not rec or not alive(rec):
                                     remove(path)
-                                elif (rec.get("class") == "background", name) < place and time.time() - os.path.getmtime(path) < STALE_TICKET:
+                                elif time.time() - os.path.getmtime(path) >= STALE_TICKET:
+                                    pass
+                                elif rec.get("under"):        # a job's command that stood aside: not in the line
+                                    lent.add(rec["under"])
+                                elif job:
+                                    first = first or rec.get("class") != "background"
+                                elif (rec.get("class") == "background", name) < place:
                                     ahead += 1
                                     favoured += rec.get("class") != "background"
                             except FileNotFoundError:   # it left the line as we looked
                                 pass
                         ours = [(n, r) for n, r in sorted(held.items()) if n.startswith(MINE)]
                         used = sum(int(r.get("slots") or 1) for n, r in held.items() if not n.startswith(MINE))
-                        jobs = [] if job else not_standing(held)    # no scheduled job blocks a job's own command
+                        # A job whose next command stood aside lends its slot: nothing of it is running.
+                        idle = dict(not_standing(held))
+                        lent &= set(idle)
+                        jobs = [] if job else [(n, r) for n, r in idle.items() if n not in lent]  # none blocks a job's own command
+                        busy = used - sum(int(idle[n].get("slots") or 1) for n in lent)
                         mate = [(n, r) for n, r in ours if job and r.get("under") == job]
                         # Night jobs hold a slot for hours. Waiting that out would stall every session.
                         young = [(n, r) for n, r in jobs if not r.get("beside") and time.time() - (r.get("since") or time.time()) < num("HEAVY_JOB_SECS", JOB_SECS)]
-                        blocking = young or (jobs if used >= SLOTS else [])
+                        blocking = young or (jobs if busy >= SLOTS else [])
                         no = second_refusal(ours, jobs, klass, my_mb, key) if ours else None
+                        first = first and klass == "background" and not mate
                         if mate:
                             why = "%s; one command of the scheduled job %s runs at a time" % (holding(*mate[0]), job)
+                        elif first:
+                            why = "an interactive command is waiting and goes first; the scheduled job %s queues" % job
                         elif no:
                             why = "%s; no second slot: %s" % (holding(*ours[0]), no)
                         elif not ours and blocking:
@@ -846,7 +862,13 @@ def take_turn(argv, queue, klass="interactive", owner=None, job=None):
                         else:
                             why = no_room()
                         yielding = klass == "background" and bool(why) and bool(
-                            favoured or no == KEPT or any(r.get("class") == "interactive" for _, r in ours))
+                            first or favoured or no == KEPT or any(r.get("class") == "interactive" for _, r in ours))
+                        if first:
+                            aside = aside or os.path.join(line_dir, "%020d-%d" % (time.time_ns(), os.getpid()))
+                            write(aside, dict(mine, under=job, since=start))
+                        elif aside:
+                            remove(aside)
+                            aside = None
                         if why is None:
                             if jobs and not job:
                                 name, rec = jobs[0]
@@ -854,7 +876,7 @@ def take_turn(argv, queue, klass="interactive", owner=None, job=None):
                             capped = SECOND_LIMIT_MB if ours and my_mb > SECOND_LIMIT_MB else None
                             if ours:
                                 say("starting as the second heavy command, held to %s" % size((capped or my_mb) * 1024 ** 2))
-                            slot = {"slots": 0, "under": job} if job else {"slots": SLOTS - used}
+                            slot = {"slots": 0, "under": job} if job else {"slots": max(1, SLOTS - used)}
                             write(record, dict(mine, since=time.time(), awake=uptime(), max=max_secs,
                                                limit=capped or my_mb, alone=peak_refusal(None, key), **slot))
                 except BlockingIOError:
@@ -883,8 +905,9 @@ def take_turn(argv, queue, klass="interactive", owner=None, job=None):
                 told = time.time()
             time.sleep(poll)
     finally:
-        if ticket:
-            remove(ticket)
+        for path in (ticket, aside):
+            if path:
+                remove(path)
 
 
 # ─── running it ─────────────────────────────────────────────────────────────

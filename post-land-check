@@ -69,7 +69,14 @@
 #
 # Scheduled nightly by launchd/com.seq.post-land-check.plist (23:15 Central, inside the Mac's 22:00–07:00
 # window; an ai-run job, so it stays on the Mac: her ruling 22 Nov 2026). Exit: 0 every line got a verdict
-# (FAILs included: they are results, and they are raised) · 1 a line got no verdict · 2 the list is missing or unreadable.
+# (FAILs included: they are results, and they are raised) · 1 a line got no verdict, or every check due this run ended
+# could-not-check · 2 the list is missing or unreadable.
+# A final could-not-check (an outcome COULDNT-CHECK, a form NOT PROVEN) IS an answer: its line closes as COULDNT, it is
+# never counted as "got no verdict", and the run says how many there were as their own count. When every check due this
+# run ended that way the run stays red, NAMED STOP [ALL_COULD_NOT_CHECK], so a checker outage is never silent. An
+# `Outcome: none` line promised no check, so it is in neither number. Forms alone keep their own rule (#462): a NOT
+# PROVEN form is a result with its own alert and does not turn a form-only run red; beside could-not-check outcomes it
+# counts as could-not-check, so it never hides an outage.
 # Env (tests): POST_LAND_DUE_FILE, POST_LAND_AI_RUN, POST_LAND_FREE_READ (stands in for free-read.mjs), POST_LAND_LOG, POST_LAND_NOTIFY (a command given the text),
 #   POST_LAND_TASKS (task sheets dir), POST_LAND_TODAY (YYYY-MM-DD), POST_LAND_OUTCOME_READ (the reader; tests),
 #   POST_LAND_NOTICE (a command given key and text; default: boss-os scripts/ops/outcome-notice.mjs via the vault),
@@ -478,7 +485,7 @@ if [ -z "$NOW_KEY$SAME_KEY" ] && [ -z "$DRY" ]; then
   fi
 fi
 
-fails=0; unproved=0; ran=0; unfiled=0; TALLIED=""
+fails=0; unproved=0; ran=0; unfiled=0; couldnt=0; onone=0; TALLIED=""   # couldnt: final could-not-check answers; onone: closed `Outcome: none` lines
 # 0. RETIRED 18 Dec 2026 (her words: "i dont want these things lingering on open loops at all"): the nightly run no
 # longer gives each DUE outcome check a "Landed, not yet proven" Open Loops row. The dated check lives on the task
 # sheet and in this list (open-loops-scope). open-loops-proof.mjs --sync is kept, unused (retire-never-kill); the
@@ -529,7 +536,7 @@ while IFS=$'\t' read -r kind key sha rest; do
       unfiled=$((unfiled + 1)); notify "A form alert for $key could not be filed; the line stays DUE"
     elif [ "$verdict" = PASS ]; then mark FORM-PROOF "$key" DONE "$url"; say "  PASS $url"
     elif [ "$verdict" = BROKEN ]; then mark FORM-PROOF "$key" FAIL "$url"
-    else mark FORM-PROOF "$key" COULDNT "$url"
+    else mark FORM-PROOF "$key" COULDNT "$url"; couldnt=$((couldnt + 1))
     fi
   else
     unproved=$((unproved + 1)); say "  NO VERDICT: no 'Form proof (production):' comment on $key after the run; the line stays DUE"
@@ -928,7 +935,7 @@ evaluate() { # one attempt at the line in key sha task by expect outc cmd -> set
   seen="$(printf '%s' "$seen" | mask | one_line)"
 }
 
-oruns=0; ofails=0; ounproved=0; owaiting=0
+oruns=0; ofails=0; ounproved=0; owaiting=0; ocouldnt=0
 OUTL=""
 if [ -n "$SAME_KEY" ]; then OUTL="$(outcome_lines | awk -F'\t' -v k="$SAME_KEY" '$1 == k')"
   [ -n "$OUTL" ] || say "same-day: no OUTCOME-CHECK DUE line for $SAME_KEY (already decided, or never written)"
@@ -1053,7 +1060,7 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
     *)    mark OUTCOME-CHECK "$key" COULDNT "$url"; say "  COULDNT-CHECK $key — $seen (final)"
           # A PR that declared `Outcome: none` was never meant to be checked: its line closes quietly, it is not a
           # "got no verdict" line (her question 5 Dec 2026: why it "keeps sayin 1 landed someting has none").
-          if [ "$expect" = none ]; then say "  closed quietly (Outcome: none): $key"; else ounproved=$((ounproved + 1)); fi
+          if [ "$expect" = none ]; then onone=$((onone + 1)); say "  closed quietly (Outcome: none): $key"; else ocouldnt=$((ocouldnt + 1)); fi
           sheet_set "$task" "$key" "STATUS: COULDNT-CHECK $key $sha $TODAY — outcome not proven: $seen ($url)"
           [ -n "$late" ] && [ "$late" -ge 2 ] && notify "COULDN'T CHECK, $late days late: $slugp $shortout — $seen; look: $url"
           vword="COULDN'T CHECK" ;;
@@ -1062,7 +1069,7 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
   rm -f "$vf"
 done <<<"$OUTL"
 [ "$owaiting" -eq 0 ] || say "outcome: $owaiting line(s) stay DUE for a later run"
-ran=$((ran + oruns)); fails=$((fails + ofails)); unproved=$((unproved + ounproved)); TALLIED=1
+ran=$((ran + oruns)); fails=$((fails + ofails)); unproved=$((unproved + ounproved)); couldnt=$((couldnt + ocouldnt)); TALLIED=1
 
 [ "$ran" -gt 0 ] || { say "nothing due${NOW_KEY:+ for $NOW_KEY}"; exit "$SYNC_BAD"; }
 # Auto-archive excess closed (DONE/FAIL/COULDNT) rows so post-land-checks.md stays lean forever (all DUE rows stay untouched).
@@ -1094,6 +1101,8 @@ if [ -z "$DRY" ] && [ -z "$NOW_KEY" ] && [ -z "$SAME_KEY" ] && [ -z "$OUTCOMES_O
   "$HOME/bin/skills-mac" --update || notify "Post-land check: skills-mac could not rebuild the Mac's shared skills; see ~/Library/Logs/post-land-check.log"
 fi
 [ "$fails" -eq 0 ] || notify "Post-land check: $fails FAIL(s); each is marked FAIL in ~/Work/tasks/post-land-checks.md and has a fix sheet in ~/Work/tasks"
+checked=$((ran - onone))   # the checks that were due this run
+[ "$couldnt" -eq 0 ] || say "could not check: $couldnt of $checked check(s) due this run ended COULD NOT CHECK"
 if [ "$unproved" -gt 0 ]; then
   notify "Post-land check: $unproved line(s) got no verdict and stay DUE"
   STOP_LINE="NAMED STOP [NO_VERDICT] $unproved landed change(s) could not be judged, so none of them is called working or broken"
@@ -1103,4 +1112,10 @@ if [ "$unfiled" -gt 0 ]; then
   STOP_LINE="NAMED STOP [ALERT_NOT_FILED] $unfiled form result(s) have no GitHub issue because GitHub did not take it; their lines stay DUE"
   exit 1
 fi
+if [ "$ocouldnt" -gt 0 ] && [ "$couldnt" -eq "$checked" ]; then
+  notify "Post-land check: all $couldnt check(s) due ended COULD NOT CHECK; the checker may be down. See ~/Library/Logs/post-land-check.log"
+  STOP_LINE="NAMED STOP [ALL_COULD_NOT_CHECK] all $couldnt check(s) due this run ended COULD NOT CHECK, so nothing was proven either way"
+  exit 1
+fi
+[ "$couldnt" -eq 0 ] || notify "Post-land check: $couldnt of $checked check(s) ended COULD NOT CHECK"
 exit "$SYNC_BAD"

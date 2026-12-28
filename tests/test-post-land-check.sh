@@ -4,6 +4,8 @@
 # turns it FAIL, raises a banner and files an issue; no verdict comment (or one from another account, or one older
 # than the run) leaves the line DUE and exits 1; every ENG-CHECK runs in ONE ai-run and each PR gets its own verdict;
 # --now runs only that PR's FORM-PROOF; a held lock skips the line; ai-run never eats the remaining lines on stdin.
+# A final could-not-check is an answer (its own count, never "no verdict"); a run where every due check ended that way
+# is red by name (ALL_COULD_NOT_CHECK).
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"; PLC="${PLC_UNDER_TEST:-$HERE/post-land-check}"
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
@@ -352,7 +354,27 @@ READER
 chmod +x "$W/inconclusive-reader"
 due_list "$(oline "$FOUR")"
 check "a deferred GitHub observation on its by-day is a final COULDN'T CHECK on Notices, without a NOT WORKING" eval '[ "$(POST_LAND_OUTCOME_READ="$W/inconclusive-reader" orun)" = 1 ] && grep -q "^- OUTCOME-CHECK COULDNT " "$W/post-land-checks.md" && grep -q "attempt is pending, skipped, or superseded" "$W/store/notices" && ! grep -q "NOT WORKING" "$W/store/notices"'
-check "…and the run's last line names that stop, so the morning list can say why" eval 'tail -1 "$W/out" | grep -q "NAMED STOP \[NO_VERDICT\] 1 landed change"'
+check "…and the run's last line names that stop, so the morning list can say why" eval 'tail -1 "$W/out" | grep -q "NAMED STOP \[ALL_COULD_NOT_CHECK\] all 1 check" && ! grep -q "NO_VERDICT" "$W/out"'
+
+echo "=== a final could-not-check is an answer, counted on its own; a run of nothing else is still red ==="
+GONE='grep -c acted ~/Work/tasks/logs/gone.log'
+reset; osheet; due_list "$F1
+$(oline "$GONE")"; export VERDICT_1="Form proof (production): PASS — ok"
+check "one could-not-check beside a judged check: exit 0, both counted as answered" eval '[ "$(orun)" = 0 ] && grep -qx "OWED 2 due checks judged" "$W/out" && grep -qx "OUTPUT 2 due checks judged" "$W/out" && ! grep -q "NO_VERDICT\|ALL_COULD_NOT_CHECK\|stay DUE" "$W/out" "$W/store/banners"'
+check "…printed and bannered as its own count" eval 'grep -q "could not check: 1 of 2 check(s) due this run ended COULD NOT CHECK" "$W/out" && grep -q "1 of 2 check(s) ended COULD NOT CHECK" "$W/store/banners"'
+check "…its Notices line and repair sheet are kept" eval 'grep -q "NOT CHECKED — COULDN.T CHECK" "$W/store/notices" && ls "$POST_LAND_TASKS"/livefix-*.md >/dev/null'
+OTHER="$(oline "$GONE" | sed 's/o\/app#5/o\/app#4/; s/task:job5/task:job4/')"
+reset; osheet; due_list "$(oline "$GONE")
+$OTHER"
+check "a checker outage (every due check could-not-check): exit 1, never silent" [ "$(orun)" = 1 ]
+check "…named on the last line with the count" eval 'tail -1 "$W/out" | grep -q "NAMED STOP \[ALL_COULD_NOT_CHECK\] all 2 check(s)"'
+check "…bannered, with each line's Notices line and repair sheet" eval 'grep -q "all 2 check(s) due ended COULD NOT CHECK" "$W/store/banners" && [ "$(notices)" = 2 ] && [ "$(ls "$POST_LAND_TASKS"/livefix-*.md | wc -l | tr -d " ")" = 2 ]'
+reset; osheet; due_list "$(oline "$GONE")
+$(oline "$GONE" none | sed 's/o\/app#5/o\/app#4/; s/task:job5/task:job4/')"
+check "an Outcome: none line beside an outage does not hide it" eval '[ "$(orun)" = 1 ] && grep -q "ALL_COULD_NOT_CHECK\] all 1 check" "$W/out"'
+reset; osheet; due_list "$F1
+$(oline "$GONE")"; export VERDICT_1="Form proof (production): NOT PROVEN — timed out"
+check "a NOT PROVEN form beside a could-not-check outcome does not hide the outage" eval '[ "$(orun)" = 1 ] && grep -q "ALL_COULD_NOT_CHECK\] all 2 check(s)" "$W/out"'
 
 reset; osheet
 cat > "$W/repo-reader" <<'READER'

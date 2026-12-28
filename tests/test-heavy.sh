@@ -591,6 +591,31 @@ echo 90 >"$T/pct"; until_true 'running a' || bad "job turn, low: it never starte
 let_go a c; until_true 'running b' || bad "job turn, low: the job's second command never started"
 let_go b; wait "$p_job"; ends c 0 || bad "job turn, low: the outside command failed"
 
+# ── a waiting interactive command goes ahead of a scheduled job's next one ───
+# The interactive one polls slowly, so a job's command that did not stand aside would always win.
+fresh; CLAUDE_CODE_SESSION_ATTENDED=0 bash "$T/job.sh" "$T" "$H" & p_job=$!
+until_true 'running a' || bad "first: the job's first command never started: $(cat "$T/a.err")"
+hold c HEAVY_LIMIT_MB=4000 HEAVY_POLL_SECS=2
+waits c "asks for more memory than usual" || bad "first: the interactive command was not waiting: $(cat "$T/c.err")"
+let_go a; until_true 'running c' || bad "first: the job's next command went ahead of a waiting interactive one: $(cat "$T/c.err")"
+running b && bad "first: the job's command ran while the interactive one should go first"
+let_go c; until_true 'running b' || bad "first: the job's command never started afterwards: $(cat "$T/b.err")"
+let_go b; wait "$p_job"; ends c 0 || bad "first: the interactive command failed"
+# Both slots held by jobs: the job whose command stands aside lends its slot, and the time aside is not a give-up.
+fresh; bystander other; job com.example.other "$(cat "$T/other.pid")"
+CLAUDE_CODE_SESSION_ATTENDED=0 HEAVY_WAIT_SECS=5 bash "$T/job.sh" "$T" "$H" & p_job=$!
+until_true 'running a' || bad "lend: the job's first command never started: $(cat "$T/a.err")"
+hold c; waits c "a scheduled job holds a slot" || bad "lend: the interactive command was not waiting: $(cat "$T/c.err")"
+let_go a; until_true "grep -qs '\"under\": \"com.example.step\"' '$T/st/heavy-queue/'*" || bad "lend: the job's next command did not stand aside: $(cat "$T/b.err")"
+sleep 6; grep -q "HEAVY_WAITED_TOO_LONG" "$T/b.err" && bad "lend: standing aside counted against the job's wait: $(cat "$T/b.err")"
+running c && bad "lend: ran beside a job that had only just started"
+job com.example.other "$(cat "$T/other.pid")" 20
+until_true 'running c' || bad "lend: two jobs held both slots and the interactive command never got one: $(cat "$T/c.err")"
+running b && bad "lend: the job's command ran while its slot was lent"
+let_go c; until_true 'running b' || bad "lend: the job's command never got its slot back: $(cat "$T/b.err")"
+let_go b; wait "$p_job"; ends c 0 || bad "lend: the interactive command failed"
+kill "$(cat "$T/other.pid")" 2>/dev/null
+
 # ── a private HOME is still the same Mac (a repair worker's) ─────────────────
 # The account's home comes from the password database; here that lookup is pointed at a folder of the test's own.
 cat >"$T/acct.py" <<'EOF'
@@ -638,9 +663,131 @@ until_true 'running a' || bad "fence: the outside command never started: $(cat "
 HEAVY_SECOND_SECS=60 HEAVY_WAIT_SECS=1 fenced /usr/bin/python3 -I "$T/acct.py" "$H" true 2>"$T/err"; rc=$?
 [ "$rc" = 75 ] && ! grep -q "cannot write" "$T/err" || bad "a fenced worker's command did not wait its turn (rc $rc: $(cat "$T/err"))"
 let_go a; ends a 0 || bad "fence: the outside command failed"
+# The fence hides the session folders, so a fenced worker cannot tell whether someone is at the Mac: the second slot stays kept.
+fresh; CLAUDE_CODE_SESSION_ATTENDED=0 at one "$H" bash -c "echo \$\$ >'$T/a.pid'; while [ -d '$T' ] && [ ! -e '$T/a.go' ]; do sleep 0.1; done" 2>"$T/a.err" &
+# shellcheck disable=SC2034 # ends a reads p_a through eval
+p_a=$!
+until_true 'running a' || bad "fence, session: the outside command never started: $(cat "$T/a.err")"
+CLAUDE_CODE_SESSION_ATTENDED=0 HEAVY_SECOND_SECS=0 HEAVY_WAIT_SECS=2 HEAVY_GIVE_WAY_SECS=2 fenced /usr/bin/python3 -I "$T/acct.py" "$H" true 2>"$T/err"; rc=$?
+[ "$rc" = 75 ] && grep -q "kept for your interactive session" "$T/err" || bad "a fenced worker took the slot kept for the open session (rc $rc: $(cat "$T/err"))"
+let_go a; ends a 0 || bad "fence, session: the outside command failed"
 for f in heavy/com.example.forged pending/com.example.forged heavy-queue/forged second-slot.other; do
   fenced /bin/sh -c "echo x >'$state/$f'" 2>/dev/null; [ -e "$state/$f" ] && bad "a fenced worker wrote mac-window's $f"
 done
+
+
+# What a command used last time is a number whoever can write the slot folder chose. One no measurement can be counts
+# for nothing: a lone command read it at its start and died on it.
+cat >"$T/peak.py" <<'EOF'
+import importlib.machinery, importlib.util, json, os, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("heavy", sys.argv[1])
+h = importlib.util.module_from_spec(importlib.util.spec_from_loader("heavy", loader))
+loader.exec_module(h)
+key, path = h.peak_key(["true"]), os.path.join(h.base_dir(), "peaks.json")
+os.makedirs(h.base_dir(), exist_ok=True)
+for huge in (-int("9" * 400), int("9" * 400)):          # the long positive one is left in place for the real run
+    with open(path, "w") as f:
+        json.dump({key: huge}, f)
+    if h.peak_refusal(90, key) is not None:
+        sys.exit("a number no measurement can be was believed")
+EOF
+fresh; out="$(python3 "$T/peak.py" "$H" 2>&1)" || bad "a 400-digit peak: $(echo "$out" | tail -1)"
+HEAVY_WAIT_SECS=2 "$H" true 2>"$T/err"; rc=$?
+[ "$rc" = 0 ] && ! grep -q Traceback "$T/err" || bad "a 400-digit peak stopped the command it was written for (rc $rc: $(tail -1 "$T/err"))"
+
+# ── a deploy is never cut ────────────────────────────────────────────────────
+# Every way heavy stops a command, met by a stand-in deploy: it must finish first, then the stop lands.
+mkdir -p "$T/dep"
+cat >"$T/dep/wrangler" <<'EOF'
+#!/bin/bash
+: >"$D.started"
+[ -z "${HOG:-}" ] || python3 "$HOG" 100 >/dev/null 2>&1 & hog=$!
+sleep "${DEPLOY_SECS:-3}"
+[ -z "${HOG:-}" ] || kill "$hog"
+: >"$D.done"
+EOF
+ship="bash '$T/dep/wrangler' pages deploy"
+started_d() { until_true "[ -e '$T/$1.started' ]" || bad "deploy $1: it never started: $(cat "$T/$1.err" 2>/dev/null)"; }
+finished() { [ -e "$T/$1.done" ]; }
+
+fresh; D="$T/d1" HEAVY_MAX_SECS=1 "$H" bash -c "$ship; sleep 30" 2>"$T/d1.err"; rc=$?
+finished d1 || bad "the time limit cut a deploy off (rc $rc: $(cat "$T/d1.err"))"
+[ "$rc" = 77 ] && grep -q "is deploying; nothing of it is stopped until the deploy ends" "$T/d1.err" || bad "a deploy past the time limit: rc $rc, $(cat "$T/d1.err")"
+
+fresh; D="$T/d2" HOG="$T/hog.py" HEAVY_LIMIT_MB=40 "$H" bash -c "$ship" 2>"$T/d2.err"; rc=$?
+finished d2 && [ "$rc" = 0 ] || bad "the memory limit cut a deploy off (rc $rc: $(cat "$T/d2.err"))"
+# The deploy ends between heavy's reading and its stop: a finished deploy is never reported as stopped. A race, so ten.
+for n in 1 2 3 4 5 6 7 8 9 10; do
+  fresh; D="$T/e$n" DEPLOY_SECS=1.1 HEAVY_SAMPLE_SECS=0.05 HOG="$T/hog.py" HEAVY_LIMIT_MB=40 "$H" bash -c "$ship" 2>"$T/e$n.err"; rc=$?
+  finished "e$n" && [ "$rc" = 0 ] || { bad "a deploy that finished over the limit was reported as stopped (round $n, rc $rc)"; break; }
+done
+
+fresh; D="$T/d3" "$H" bash -c "$ship; sleep 30" 2>"$T/d3.err" & a=$!
+started_d d3; kill -TERM "$a"; { wait "$a"; rc=$?; } 2>/dev/null
+finished d3 && [ "$rc" = 143 ] || bad "a stop from outside cut a deploy off, or was lost (rc $rc: $(cat "$T/d3.err"))"
+
+# Told to stop before the deploy began: the hard stop that follows the grace must not land inside it.
+fresh; D="$T/d9" HEAVY_GRACE_SECS=2 "$H" bash -c "trap '' TERM; : >'$T/d9.up'; sleep 1; $ship" 2>"$T/d9.err" & a=$!
+until_true "[ -e '$T/d9.up' ]" || bad "deploy, early stop: it never started"
+kill -TERM "$a"; { wait "$a"; } 2>/dev/null
+finished d9 || bad "the hard stop after the grace cut a deploy off: $(cat "$T/d9.err")"
+
+fresh; D="$T/d4" "$H" bash -c "echo \$\$ >'$T/d4.pid'; $ship; exec sleep 30" 2>"$T/d4.err" & a=$!
+started_d d4; kill -9 "$a"; { wait "$a"; } 2>/dev/null
+until_true 'finished d4' || bad "a killed wrapper's reaper cut a deploy off"
+until_true 'gone "$(cat "$T/d4.pid")"' || bad "the reaper left the command running after its deploy"
+
+fresh; D="$T/d5" "$H" bash -c "$ship >/dev/null 2>&1 & sleep 0.5" 2>"$T/d5.err"; rc=$?
+finished d5 && [ "$rc" = 0 ] || bad "a deploy left running behind the command was cut off (rc $rc)"
+
+# Another heavy finds the holder long past its limit: it waits for the deploy, it does not kill its way in.
+fresh; D="$T/d6" DEPLOY_SECS=9 HEAVY_MAX_SECS=1 "$H" bash -c "$ship" 2>"$T/d6.err" & a=$!
+started_d d6; sleep 1.5
+HEAVY_SECOND_SECS=999 HEAVY_OVERDUE_SECS=0 HEAVY_GRACE_SECS=1 HEAVY_WAIT_SECS=30 "$H" test -e "$T/d6.done" 2>"$T/err"; rc=$?
+[ "$rc" = 0 ] || bad "another command took an overdue holder's turn in the middle of its deploy (rc $rc: $(cat "$T/err"))"
+{ wait "$a"; } 2>/dev/null
+
+fresh; hold a; until_true 'running a' || bad "deploy, low memory: the first never started"
+D="$T/d7" "$H" bash -c "$ship" 2>"$T/d7.err" & a=$!
+started_d d7; echo 14 >"$T/pct"; { wait "$a"; rc=$?; } 2>/dev/null
+finished d7 && [ "$rc" = 0 ] || bad "low memory cut a deploy off (rc $rc: $(cat "$T/d7.err"))"
+echo 90 >"$T/pct"; let_go a; ends a 0 || bad "deploy, low memory: the other command failed"
+
+fresh; rm -f "$T/o.rc"
+python3 "$T/claude.py" 0 "D='$T/d8' '$H' bash -c \"$ship; sleep 30\" 2>'$T/d8.err'; echo \$? >'$T/o.rc'" >/dev/null 2>&1 & claude=$!
+started_d d8; session_dies; until_true '[ -s "$T/o.rc" ]' || bad "deploy, orphan: it kept running"
+finished d8 && [ "$(cat "$T/o.rc")" = 80 ] || bad "a dead session's deploy was cut off (rc $(cat "$T/o.rc"): $(cat "$T/d8.err"))"
+
+# What counts as a deploy, and that a live process nothing can be read from is left alone.
+# A command ended by kill -9 (the hard stop, the system's own memory killer) is passed on, not turned into a crash.
+fresh; "$H" bash -c 'kill -9 $$' 2>"$T/d10.err"; rc=$?
+[ "$rc" = 137 ] && ! grep -q Traceback "$T/d10.err" || bad "a command ended by kill -9: rc $rc, $(cat "$T/d10.err")"
+
+cat >"$T/words.py" <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("heavy", sys.argv[1])
+h = importlib.util.module_from_spec(importlib.util.spec_from_loader("heavy", loader))
+loader.exec_module(h)
+YES = ["wrangler pages deploy dist", "node /r/node_modules/wrangler/wrangler-dist/cli.js pages deploy dist",
+       "npm exec wrangler pages deploy dist", "npx wrangler d1 migrations apply DB --remote",
+       "npx wrangler d1 execute DB --remote --file x.sql", "node scripts/deploy/production.mjs",
+       "bash scripts/deploy-production.sh", "bash distribution_scripts/deploy_distribution.sh",
+       "npm run deploy", "npm run deploy:production", "eas submit --platform ios", "xcrun altool --upload-app -f a.ipa",
+       "npm publish"]
+NO = ["npx wrangler d1 execute DB --local --file x.sql", "npx wrangler dev", "npm run ship", "npm run build",
+      "npm run postdeploy:smoke", "node scripts/post_deploy_smoke_test.js",
+      "node /r/node_modules/.bin/vitest run tests/deploy.test.js", "sh -c npm run build && wrangler pages deploy dist",
+      "bash -lc wrangler deploy", "grep -r wrangler deploy", "sleep 30"]
+wrong = [c for c in YES if not h.deploy_words(c.split())] + [c for c in NO if h.deploy_words(c.split())]
+if wrong:
+    sys.exit("read wrongly: %s" % wrong)
+h.argv_of = lambda pid: None
+if not h.deploying([os.getpid()]):
+    sys.exit("a live process whose command line cannot be read was taken as safe to cut")
+EOF
+out="$(python3 "$T/words.py" "$H" 2>&1)" || bad "what counts as a deploy: $out"
 
 [ "$fail" = 0 ] && echo "PASS: heavy and mac-memory behaviour"
 exit "$fail"

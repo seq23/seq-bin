@@ -104,6 +104,7 @@ odd() { # every wrong shape a worker can write under heavy's own names
   mkfifo "$state/heavy/heavy-cmd.82" "$state/heavy-queue/1-1"
   echo '{"pid": 99999999999}' >"$state/heavy/heavy-cmd.83"   # too big for os.kill
   printf '{"pid": %s}' "$(printf '%0400d' 0 | tr 0 9)" >"$state/heavy/heavy-cmd.84"   # too big for a float
+  printf '{"pid": %s, "slots": 1, "since": %s}' $$ "$(printf '%0400d' 0 | tr 0 9)" >"$state/heavy/heavy-cmd.86"   # in a sum
   echo '[]' >"$state/heavy-queue/1-2"; }
 odd
 run $PY -B "$H" true; rc=$?; clean "heavy with wrong-shaped records"

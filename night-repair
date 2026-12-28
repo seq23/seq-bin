@@ -462,7 +462,8 @@ def worker_env(box):
         os.makedirs(os.path.dirname(home + link), exist_ok=True)
         if os.path.exists(real) and not os.path.lexists(home + link):
             os.symlink(real, home + link)
-    keep = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME", "SHELL", "TERM") if k in os.environ}
+    keep = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME", "SHELL", "TERM",
+                                      "AI_RUN_CLAUDE_RESERVE") if k in os.environ}
     return {**keep, "HOME": home, "CODEX_HOME": os.environ.get("CODEX_HOME") or HOME + "/.codex", "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1",
             "npm_config_cache": os.path.join(home, ".npm"), "AI_RUN_CALLER": "night-repair", "AI_RUN_NO_CREDIT": "1",
             "AI_RUN_AGY_WEEKLY_FLOOR": str(CONFIG["antigravity_reserve"]), "AI_RUN_AGY_BIN": os.path.join(box, "agy"),
@@ -474,7 +475,11 @@ def worker_env(box):
             "AI_RUN_VAULT_HOME": os.environ.get("AI_RUN_VAULT_HOME") or HOME,
             "AI_RUN_ADD_DIRS": box, "AI_RUN_LOG": os.environ.get("AI_RUN_LOG") or HOME + "/Library/Logs/ai-run.log",
             "AI_RUN_PAUSE_FILE": os.environ.get("AI_RUN_PAUSE_FILE") or HOME + "/.boss-os/ai-pause-until",
-            "AI_RUN_CHAINS_MJS": os.environ.get("AI_RUN_CHAINS_MJS") or HOME + "/.boss-os/runtime/src/shared/models/chains.mjs"}
+            "AI_RUN_CHAINS_MJS": os.environ.get("AI_RUN_CHAINS_MJS") or HOME + "/.boss-os/runtime/src/shared/models/chains.mjs",
+            # ai-run looks for these under $HOME, which here is the empty box: without them the 25% of her plan kept back
+            # was not applied to a repair, and a lane already rate limited was asked again.
+            "AI_RUN_CLAUDE_USAGE_FILE": os.environ.get("AI_RUN_CLAUDE_USAGE_FILE") or HOME + "/.local/state/claude-rate-limits.json",
+            "AI_RUN_COOLDOWN_DIR": os.environ.get("AI_RUN_COOLDOWN_DIR") or HOME + "/.boss-os/lane-cooldown"}
 
 
 def end_child(child, sig=signal.SIGTERM):

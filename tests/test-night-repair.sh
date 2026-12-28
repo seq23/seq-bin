@@ -33,7 +33,12 @@ state() { check "$1 is $2" "[ \"\$(python3 -c 'import json,sys;print(json.load(o
 workers() { check "$1 worker run(s), saw $(grep -c . "$FAKE/worker-log" 2>/dev/null)" "[ \$(grep -c . $FAKE/worker-log) -eq $1 ]"; }
 remote() { git -C "$D/remote-$1.git" for-each-ref --format='%(refname:short)' refs/heads; }
 
+usage() { python3 -c 'import json,sys,time
+now=time.time(); u={"used_percentage":float(sys.argv[2]),"resets_at":now+9000}
+json.dump({"saved_at":now,"rate_limits":{"five_hour":u,"seven_day":u}},open(sys.argv[1],"w"))' "$D/usage.json" "$1"; }
+two() { fresh; repo shop; repo mill; note livefix-shop-1 shop 1 "12 Dec"; note livefix-mill-1 mill 1 "11 Dec"; mode clear; }
 mkdir -p "$W/bin"
+echo "$B/ai-run" > "$W/real-ai-run"
 export REAL_MAC_WINDOW="$B/mac-window"
 cat > "$W/bin/mac-window" <<'EOF'
 #!/bin/bash
@@ -75,6 +80,11 @@ ls "$F/mw-state/heavy" > "$F/slot-$slug" 2>/dev/null   # the heavy slots held wh
 echo "$slug role=$role overnight=$night token=${CLAUDE_CODE_OAUTH_TOKEN:-none} hers=${GH_TOKEN:-}${GITHUB_TOKEN:-} fence=$([ "${AI_RUN_CLAUDE_BIN:-}" = "$box/claude" ] && echo 1) box=$box cwd=$PWD" >> "$F/env-log"
 echo "$slug vaulthome=${AI_RUN_VAULT_HOME:-} wprepo=${AI_RUN_WP_VAULT_REPO:-}" >> "$F/vault-log"
 grep -o '(deny file-read.*' "$box/claude" >> "$F/fence-read" 2>/dev/null
+real="$(cat "$(dirname "$0")/../real-ai-run")"
+eval "$(sed -n -e '/^claude_reserve()/,/^}/p' -e '/^COOLDOWN_DIR=/p' -e '/^cooldown_enabled()/,/^}/p' -e '/^cooldown_active()/,/^}/p' "$real")"
+claude_reserve >> "$F/reserve-log"
+echo "cooled: $(cooldown_active claude)" >> "$F/cooled-log"
+echo "usage=${AI_RUN_CLAUDE_USAGE_FILE:-unset} cooldown=${AI_RUN_COOLDOWN_DIR:-unset} reserve=${AI_RUN_CLAUDE_RESERVE:-unset}" >> "$F/usage-log"
 # ai-run's usage lines for this run, where night-repair asked for them: a fall from Codex, then the lane that answered.
 row="$(cat "$F/lane-$slug" 2>/dev/null || cat "$F/lane" 2>/dev/null)"
 if [ -n "$row" ] && [ -n "${AI_RUN_LANE_FILE:-}" ]; then
@@ -284,10 +294,6 @@ night 0; workers 1
 morning; has "morning says held" "$D/morning" "Held for the hand read"; has "with the limit" "$D/morning" "limit 1"
 
 # 12. QUOTA-AWARE pacing: no plan room left spreads the starts; part room shortens the gap; unknown adds none.
-usage() { python3 -c 'import json,sys,time
-now=time.time(); u={"used_percentage":float(sys.argv[2]),"resets_at":now+9000}
-json.dump({"saved_at":now,"rate_limits":{"five_hour":u,"seven_day":u}},open(sys.argv[1],"w"))' "$D/usage.json" "$1"; }
-two() { fresh; repo shop; repo mill; note livefix-shop-1 shop 1 "12 Dec"; note livefix-mill-1 mill 1 "11 Dec"; mode clear; }
 timed() { t=$(date +%s); AI_RUN_CLAUDE_USAGE_FILE="$D/usage.json" night 0; took=$(( $(date +%s) - t )); }
 two; config '{"pacing_gap_seconds":6,"headroom_seconds":0}'; usage 75; timed
 workers 2; check "no room: the second start waits the gap, took ${took}s" "[ $took -ge 6 ]"
@@ -460,6 +466,23 @@ lane_line cafe "lane=claude seat=not recorded"
 lane_line inn "lane not recorded"
 has "the worker's ai-run is told where the vaults are" "$FAKE/vault-log" "vaulthome=$W/home wprepo=$W/home/GitHub/west-peek-os"
 has "the fenced worker cannot read West Peek's vault folder" "$FAKE/fence-read" "/.west-peek-os\")"
+
+# A worker's HOME is empty: her plan's use and the lane cooldowns are named to it, or ai-run cannot see them.
+two; config '{"pacing_gap_seconds":0}'; usage 80
+mkdir -p "$D/cool"; printf '%s\tweekly limit\n' "$(($(date +%s) + 600))" > "$D/cool/claude"
+AI_RUN_CLAUDE_USAGE_FILE="$D/usage.json" AI_RUN_COOLDOWN_DIR="$D/cool" night 0
+has "a repair worker is held to the 25% of her plan kept back" "$FAKE/reserve-log" "her plan 7-day use 80% (reserve 25%"
+has "a repair worker skips a lane already rate limited" "$FAKE/cooled-log" "cooled: weekly limit"
+two; config '{"pacing_gap_seconds":0}'; usage 80
+AI_RUN_CLAUDE_RESERVE=10 AI_RUN_CLAUDE_USAGE_FILE="$D/usage.json" night 0
+has "a reserve set for the night reaches the worker" "$FAKE/usage-log" "reserve=10"
+check "and at 10% kept back, 80% used is not a stop" "[ ! -s \"$FAKE/reserve-log\" ]"
+two; config '{"pacing_gap_seconds":0}'; mkdir -p "$HOME/.local/state"
+usage 80; cp "$D/usage.json" "$HOME/.local/state/claude-rate-limits.json"
+( unset AI_RUN_CLAUDE_USAGE_FILE; night 0 )
+has "with nothing set, the worker is pointed at the usage file in her real home" "$FAKE/usage-log" "usage=$HOME/.local/state/claude-rate-limits.json cooldown=$HOME/.boss-os/lane-cooldown"
+has "and reads it" "$FAKE/reserve-log" "her plan 7-day use 80%"
+rm -f "$HOME/.local/state/claude-rate-limits.json"
 
 # A repair still broken and one landed keep naming who did them.
 fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; echo 1 > "$FAKE/ci"; echo "unit tests: 2 failed" > "$FAKE/ci-detail"

@@ -149,17 +149,22 @@ def account_home():
 HEAVY = None
 
 
-def record(path):
-    """A slot or queue record, read the one way heavy reads it (the file beside this one): {} for a link, a pipe, a
-    list or a field of the wrong kind. A fenced repair worker can write these names, so one bad file must never fail
-    the next job (28 Dec 2026)."""
+def loaded_heavy():
+    """heavy, the file beside this one, loaded once."""
     global HEAVY
     if HEAVY is None:
         sys.dont_write_bytecode = True
         loader = importlib.machinery.SourceFileLoader("heavy", os.path.join(os.path.dirname(os.path.realpath(__file__)), "heavy"))
         HEAVY = importlib.util.module_from_spec(importlib.util.spec_from_loader("heavy", loader))
         loader.exec_module(HEAVY)
-    return HEAVY.read(path)
+    return HEAVY
+
+
+def record(path):
+    """A slot or queue record, read the one way heavy reads it (the file beside this one): {} for a link, a pipe, a
+    list or a field of the wrong kind. A fenced repair worker can write these names, so one bad file must never fail
+    the next job (28 Dec 2026)."""
+    return loaded_heavy().read(path)
 
 
 def state_dir(*p):
@@ -593,6 +598,11 @@ def kill_group_but_me(sig):
             pass
 
 
+def deploying_now():
+    """A deploy is never cut: the window's stop and its KILL both wait for one to end."""
+    return loaded_heavy().deploying(others_in_group())
+
+
 def run_until_stop(label, cmd, stopped=None):
     """A heavy run, TERMed at 06:55 so it checkpoints before the 07:00 power-off."""
     stop_in = os.environ.get("MAC_WINDOW_STOP_IN")
@@ -610,9 +620,14 @@ def run_until_stop(label, cmd, stopped=None):
         pass
     child = subprocess.Popen(cmd)
     try:
-        ready = os.environ.get("MAC_WINDOW_STOP_WHEN")
+        ready, held = os.environ.get("MAC_WINDOW_STOP_WHEN"), False
         while child.poll() is None:
-            if time.time() >= stop_at and (not ready or os.path.exists(ready)):
+            due = time.time() >= stop_at and (not ready or os.path.exists(ready))
+            if due and deploying_now():
+                if not held:
+                    say("DEPLOY_HOLDS_THE_STOP %s: it is deploying; the stop lands when the deploy ends" % label)
+                    held = True
+            elif due:
                 say("STOPPING_AT_0655 %s: TERM to its process group so it saves its place" % label)
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
                 os.killpg(os.getpgrp(), signal.SIGTERM)
@@ -622,11 +637,13 @@ def run_until_stop(label, cmd, stopped=None):
                 try:
                     child.wait(timeout=max(0.0, grace_end - time.time()))
                 except subprocess.TimeoutExpired:
+                    while deploying_now():
+                        time.sleep(0.5)
                     kill_group_but_me(signal.SIGKILL)
                     child.wait()
                     say("NAMED STOP [KILLED_AT_WINDOW_END] %s ignored TERM for 3 minutes and was killed" % label)
                     return 75
-                while others_in_group() and time.time() < grace_end:
+                while others_in_group() and (time.time() < grace_end or deploying_now()):
                     time.sleep(0.05)
                 left = others_in_group()
                 kill_group_but_me(signal.SIGKILL)   # a straggler that ignored the TERM never runs past 06:55
@@ -638,7 +655,7 @@ def run_until_stop(label, cmd, stopped=None):
                 if stopped is not None:
                     stopped.append(True)
                 return 0
-            time.sleep(min(5.0, max(0.05, stop_at - time.time())))
+            time.sleep(min(5.0, max(0.5 if held else 0.05, stop_at - time.time())))
         return child.returncode
     finally:
         try:

@@ -13,6 +13,8 @@ printf 'STATUS: PASS seq23/boss-os#540 abc 2026-11-22\n' > "$T/tasks/ok.md"
 mkdir -p "$T/cards"; : > "$T/cards/sre-jobs.md"; : > "$T/cards/backend.md"; export QG_CARDS_DIR="$T/cards" QG_NO_MODEL=1
 # VIEWS (her plan, 15 Dec 2026): withchat adds one too, and the saved views live in the fixture folder, never ~/.claude.
 export QG_VIEWS_FILE="$T/views.json"
+# The night cap counts real builders, so every case above it runs as daytime on a fixture home.
+export BRIEF_GATE_NIGHT=0 BRIEF_GATE_HOME="$T/home" NIGHT_SHIFT_HOME="$T/night"; mkdir -p "$T/home" "$T/night"
 withchat(){ T="$T" node -e '
 const fs=require("fs");let j;try{j=JSON.parse(fs.readFileSync(0,"utf8"))}catch{process.stdout.write("not json");process.exit(0)}
 const i=j.tool_input||{};if(typeof i.prompt==="string"&&!process.env.NOCARD&&!/CARD:/.test(i.prompt))i.prompt+=" CARD: sre-jobs";
@@ -112,22 +114,12 @@ printf 'SCOPE: create a new agent named Ruth\n' > "$T/brief.md"; printf 'SCOPE: 
 node brief-gate.mjs --ask-first "$T/brief.md" </dev/null >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL the launcher (build-phases) check passes a new agent"; fail=1; }
 node brief-gate.mjs --ask-first "$T/ok.md" </dev/null >/dev/null 2>&1 || { echo "FAIL the launcher check refuses a plain brief"; fail=1; }
 node brief-gate.mjs --ask-first "$T/missing.md" </dev/null >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL an unreadable brief file passes the launcher check"; fail=1; }
-# NO REVIEWER AGENTS UNTIL 1 JAN 2027 (her ruling 10 Dec 2026: "no separate reviewers needed going forward, just hand
-# review them yourself and land fast"): every PR reviewer launch before REVIEWERS_FROM is refused, whatever it carries,
-# naming the hand review and land --owner. The cases pin the day, so they do not change meaning on 2 Jan.
-export REVIEWERS_FROM=2099-01-01T06:00:00Z
-rmsg(){ addpov "$1" | withchat | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs 3>&1 1>/dev/null 2>&3; }
-run 2 "$(rev 540)" "a reviewer brief on a PASSed PR with a proven Self-review is refused"
-run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 F2 on seq23/boss-os#539"}}' "a reviewer recheck is refused"
-run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"hostile-review this brief file"}}' "a reviewer brief naming no PR is refused"
-rmsg "$(rev 540)" | grep -q 'AGENT_TYPE_REFUSED: no reviewer agents.*hand.*land <pr> --owner=' || { echo "FAIL the reviewer refusal does not name the hand review and land --owner"; fail=1; }
-rmsg "$(rev 540)" | grep -q 'run again from 2 Jan 2027' || { echo "FAIL the reviewer refusal does not say when reviewers come back"; fail=1; }
-# FROM 2 JAN 2027 (her words 17 Dec 2026: "i want reviewer agents back after jan 1"): a PR reviewer runs; it still gets
-# the creation screen (a reviewer never creates a seat or business).
-REVIEWERS_FROM=2000-01-01T00:00:00Z run 0 "$(rev 540)" "from REVIEWERS_FROM a PR reviewer runs"
-REVIEWERS_FROM=2000-01-01T00:00:00Z run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 F2 on seq23/boss-os#539"}}' "from REVIEWERS_FROM a reviewer recheck runs"
-REVIEWERS_FROM=2000-01-01T00:00:00Z run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os#540, then create a new seat named Ruth for it"}}' "from REVIEWERS_FROM a reviewer brief that creates a seat is still refused"
-REVIEWERS_FROM='' node -e 'import("./brief-gate.mjs").then(m=>process.exit(m.REVIEWERS_FROM==="2027-01-02T06:00:00Z"&&!m.reviewersBack(Date.parse("2027-01-02T05:59:00Z"))&&m.reviewersBack(Date.parse("2027-01-02T06:00:00Z"))?0:1))' </dev/null || { echo "FAIL the default return day is not midnight 2 Jan 2027 Central"; fail=1; }
+# REVIEWERS RUN (28 Dec 2026, "YES make this split perma"): a PR review, a recheck and a file review all launch; each still
+# gets the creation screen (a reviewer never creates a seat or business).
+run 0 "$(rev 540)" "a PR reviewer runs"
+run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 F2 on seq23/boss-os#539"}}' "a reviewer recheck runs"
+run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"hostile-review this brief file"}}' "a reviewer naming no PR runs"
+run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os#540, then create a new seat named Ruth for it"}}' "a reviewer brief that creates a seat is refused"
 run 0 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"helper\",\"prompt\":\"x\"},\"transcript_path\":\"$T/s.jsonl\"}" "no limit on how many agents run"
 # EXPERT POV, builder briefs (her ask 4 Dec 2026): run raw, so the POV in each case is the only one.
 pov(){ local out got; out="$(said "$2")"; got=$?; if [ "$got" != "$1" ] || { [ "$1" = 0 ] && grep -q BRIEF_THIN <<<"$out"; }; then echo "FAIL want $1 got $got: $3 $out"; fail=1; fi; }
@@ -356,14 +348,12 @@ AI_RUN_CALLER=ci-sweep AI_RUN_ROLE=worker pg "$rep" >/dev/null || { echo "FAIL a
 AI_RUN_CALLER=ci-sweep pg "${rep/Repair the Panel Fixture Plan intake\'s broken save button./Diagnose why the intake page is slow; build nothing.}" >/dev/null || { echo "FAIL an ai-run diagnosis brief is refused"; fail=1; }
 BR="$(printf '%s' '{"hookEventName":"PreToolUse","toolCall":{"name":"invoke_subagent","args":{"TypeName":"DeepCoder","Prompt":"NEW: yes — check the nightly job and rerun it"}},"cwd":"/tmp"}' | node ai-run-gates.mjs agy-hook)"
 [ "$BR" = "{}" ] || { echo "FAIL an agy subagent through the ai-run bridge is refused by PANEL ($BR)"; fail=1; }
-# The panel agent runs past the reviewer ban; a PR reviewer stays refused.
+# A panel runs on any of these agent types, and so does a PR reviewer.
 ag(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"%s","prompt":"%s"}}' "$1" "$2" | node brief-gate.mjs >/dev/null 2>&1; }
 ag reviewer 'PANEL REVIEW: judge the Panel Fixture Plan intake design from every constituent' || { echo "FAIL a pre-build panel reviewer is refused"; fail=1; }
 ag claude 'PANEL REVIEW: judge the Panel Fixture Plan intake design from every constituent' || { echo "FAIL a pre-build panel as claude is refused"; fail=1; }
 ag general-purpose 'PANEL REVIEW: judge the Panel Fixture Plan intake design from every constituent' || { echo "FAIL a pre-build panel as general-purpose is refused"; fail=1; }
-ag reviewer 'PANEL REVIEW: review seq23/boss-os#540 before land'; [ $? = 2 ] || { echo "FAIL a PR review dressed as a panel passes"; fail=1; }
-ag reviewer 'review seq23/boss-os#540'; [ $? = 2 ] || { echo "FAIL a PR reviewer passes"; fail=1; }
-ag reviewer 'judge this design, PANEL REVIEW: later'; [ $? = 2 ] || { echo "FAIL a reviewer brief not starting PANEL REVIEW: passes"; fail=1; }
+ag reviewer 'review seq23/boss-os#540' || { echo "FAIL a PR reviewer is refused"; fail=1; }
 # DOCS (task 30, her go 12 Dec 2026): every builder brief names the current docs it read (a URL or a file path), or says
 # n/a with a 4+ word reason. These cases run without the fixture's DOCS line (NODOCS).
 NODOCS=1 thin "$(b "$min")" "DOCS" "a builder brief with no DOCS line is warned"
@@ -417,6 +407,28 @@ sed 's/^export const povProblem = (txt) => {$/export const povProblem = (txt) =>
 grep -q 'throw new Error("boom")' "$cr/pov-gates.mjs" || { echo "FAIL fixture: povProblem was not made to crash"; fail=1; }
 out="$(echo "$bare" | NOCARD=1 NOVIEWS=1 NODOCS=1 withchat | TASK_SHEETS_DIR="$T/tasks" node "$cr/brief-gate.mjs" 2>/dev/null)"; [ $? = 0 ] && grep -q 'EXPERT POV could not be checked (boom).*CUSTOMER POV' <<<"$out" || { echo "FAIL a crashed paperwork check is not named, or stops the launch ($out)"; fail=1; }
 echo "$(b x)" | withchat | TASK_SHEETS_DIR="$T/tasks" node "$cr/brief-gate.mjs" >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL a crashed paperwork check lets an unsafe brief launch"; fail=1; }
+# NIGHT CAP (her words 28 Dec 2026): the sixth builder is refused in night builder mode, counted across seats.
+sub(){ mkdir -p "$T/home/$1/projects/p/s$3/subagents"; : > "$T/home/$1/projects/p/s$3/subagents/agent-$3.jsonl"
+  printf '{"agentType":"%s","toolUseId":"tu%s","finished":%s}' "$2" "$3" "$4" > "$T/home/$1/projects/p/s$3/subagents/agent-$3.meta.json"; }
+good="$(node -e 'const i={subagent_type:"builder",prompt:process.argv[1]};console.log(JSON.stringify({tool_name:"Agent",tool_use_id:process.argv[2],tool_input:i}))' "$POV"'ASKED FOR: "cap the night builders" SCOPE: 1. the cap. REVIEW CLASS: none — a gate fixture only. NEW: no — a repair.' new1)"
+# shellcheck disable=SC2069 # on purpose: only the refusal text (stderr) is read, stdout is dropped
+cap(){ echo "$good" | sed "s/new1/$1/" | withchat | BRIEF_GATE_NIGHT="${2:-1}" node brief-gate.mjs 2>&1 >/dev/null; }
+for n in 1 2 3; do sub .claude builder $n false; done; sub .claude-westpeek builder 4 false
+sub .claude builder 5 true; sub .claude helper 6 false; sub .claude builder 7 false; touch -t 202601010000 "$T/home/.claude/projects/p/s7/subagents/agent-7.jsonl"
+out="$(cap a)" || { echo "FAIL the fifth builder is refused (finished, silent and helper agents must not count): $out"; fail=1; }
+out="$(cap b)"; [ $? = 2 ] && grep -q "NIGHT_CAP: 5 builders" <<<"$out" || { echo "FAIL the sixth builder launched, a claim just made must count: $out"; fail=1; }
+[ ! -e "$T/night/launches/b" ] || { echo "FAIL a refused builder kept its place"; fail=1; }
+cap c 0 >/dev/null || { echo "FAIL the cap refused by day"; fail=1; }
+rm -rf "$T/night/launches"; sub .claude builder 8 false; sub .claude builder 5 true
+out="$(cap tu8)" || { echo "FAIL a builder already on disk is counted twice against its own launch: $out"; fail=1; }
+mv "$T/home" "$T/gone"; out="$(echo "$good" | withchat | BRIEF_GATE_NIGHT=1 node brief-gate.mjs)"; [ $? = 0 ] && grep -q "NIGHT_CAP not checked" <<<"$out" || { echo "FAIL a count that fails is silent or stops the night: $out"; fail=1; }; mv "$T/gone" "$T/home"
+env -u BRIEF_GATE_NIGHT node --input-type=module -e '
+import {writeFileSync} from "node:fs"; import {pathToFileURL} from "node:url";
+const {nightBuilderMode:m}=await import(pathToFileURL(process.cwd()+"/brief-gate.mjs").href); const f=process.argv[1]; const d=(day,h,mi=0)=>new Date(2026,11,day,h,mi);
+const bad=[]; const ok=(c,l)=>c||bad.push(l);
+ok(m(d(28,22),f)&&m(d(28,3),f)&&!m(d(28,6,30),f)&&!m(d(28,21),f),"hours 22:00-06:30");
+writeFileSync(f,d(28,20).toISOString()); ok(m(d(28,20,5),f)&&!m(d(28,19),f)&&!m(d(29,7),f)&&!m(d(29,21),f),"typed at 20:00: from then to 06:30 only");
+if(bad.length){console.log("FAIL night mode: "+bad.join("; "));process.exit(1)}process.exit(0)' "$T/flag" </dev/null || fail=1
 # The ask and reply checkpoints of the rules registry run with the brief gate (same CI step).
 "$(dirname "$0")/test-rules-checkpoints.sh" || fail=$((fail+1))
 [ $fail = 0 ] && echo "brief-gate: all ok"; exit $fail

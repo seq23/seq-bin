@@ -77,11 +77,16 @@ export function sizeNote(size) {
 // Her own words only. Claude Code also runs this hook on a subagent reporting back, another session's message and a
 // scheduled task (hooks docs, UserPromptSubmit), so every tagged block (agent report, system note, pasted text) is cut
 // first: a report that only mentions #blitzmode must never switch it. Quoted or backticked is a mention, not the command.
+const ownWords = (prompt) => String(prompt || '').replace(/<([a-z]+(?:[-_][a-z]+)+)\b[^>]*>[\s\S]*?(?:<\/\1[^>]*>|$)/g, ' ');
 export function blitzCommand(prompt) {
-  const own = String(prompt || '').replace(/<([a-z]+(?:[-_][a-z]+)+)\b[^>]*>[\s\S]*?(?:<\/\1[^>]*>|$)/g, ' ');
+  const own = ownWords(prompt);
   const all = [...own.matchAll(/(?<![\w/`"'“‘])#blitzmode\b(?:[ \t:-]+(off)\b)?/gi)];
   return all.length ? (all.at(-1)[1] ? 'off' : 'on') : null;
 }
+
+// "#nightbuilder" typed from 17:00 on starts night builder mode at once, so its five-builder cap (brief-gate.mjs NIGHT_CAP,
+// her words 28 Dec 2026) holds before 22:00 too. Earlier in the day it is talk about tonight, and 22:00 starts it anyway.
+export const nightBuilderStarts = (prompt, now = new Date()) => now.getHours() >= 17 && /(?<![\w/`"'“‘])#night ?builder/i.test(ownWords(prompt));
 
 export function blitzNote(cmd, run = (args) => execFileSync(NIGHT_SHIFT, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })) {
   if (!cmd) return null;
@@ -178,6 +183,9 @@ function selfTest() {
   ok(/NOT on/.test(blitzNote('on', () => { throw new Error('gone'); })), 'a broken night-shift is never reported as on');
   ok(/NOT off/.test(blitzNote('off', () => 'blitz mode is ON until Tue 22:00')), 'an off that did not happen is said');
   ok(blitzNote(null) === null, 'no command, no note');
+  const eve = new Date(2026, 11, 28, 21, 30), noon = new Date(2026, 11, 28, 12, 0);
+  ok(nightBuilderStarts('ok #nightbuilder go', eve) && nightBuilderStarts('we are in #nightbuildermode', eve), 'her #nightbuilder in the evening starts it');
+  ok(!nightBuilderStarts('a rule for #nightbuildermode', noon) && !nightBuilderStarts('<task-notification>#nightbuilder</task-notification>', eve) && !nightBuilderStarts('the `#nightbuilder` word', eve), 'by day, in a report or quoted it starts nothing');
   const tmp = mkdtempSync(join(tmpdir(), 'ask-hook-'));
   try {
     const t = join(tmp, 't.jsonl'); const d = join(tmp, 'state'); const line = (o) => appendFileSync(t, JSON.stringify(o) + '\n');
@@ -226,6 +234,13 @@ else {
   // A night session or a builder is not her: its prompt never switches the mode.
   const blitz = process.env.NIGHT_SHIFT_CHILD || input.agent_id ? null : blitzNote(blitzCommand(input.prompt));
   if (blitz) n.unshift(blitz);
+  if (!process.env.NIGHT_SHIFT_CHILD && !input.agent_id && nightBuilderStarts(input.prompt)) {
+    const home = process.env.NIGHT_SHIFT_HOME || join(homedir(), 'Work', 'night-shift');
+    let said = 'NIGHT BUILDER: on until 06:30. At most 5 builders at a time on this Mac; brief-gate refuses the sixth.';
+    try { mkdirSync(home, { recursive: true }); writeFileSync(join(home, 'nightbuilder'), new Date().toISOString() + '\n'); }
+    catch (e) { said = `NIGHT BUILDER: the switch could not be saved (${e.message}), so the 5-builder cap starts at 22:00. Keep to 5 yourself until then.`; }
+    n.unshift(said);
+  }
   if (n.length) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: n.join('\n') } }));
   process.exit(0);
 }

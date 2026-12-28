@@ -38,9 +38,10 @@ while IFS= read -r wf; do
   hits="$(grep -nE "$FORBIDDEN" "$wf" | grep -vE '^[0-9]+:[[:space:]]*#')"
   # One named exception (23 Dec 2026): the weekly security scan reads other repos'
   # alerts, which the run's own token cannot. Only security-scan.yml, only this exact
-  # line (an optional READ-ONLY token, falling back to the run's own), nothing else.
+  # line (an optional READ-ONLY token, falling back to the run's own), or the run's own
+  # token alone (28 Dec 2026: the noon check reads its own runs), nothing else.
   if [ "$(basename "$wf")" = "security-scan.yml" ]; then
-    hits="$(printf '%s\n' "$hits" | grep -vE '^[0-9]+:[[:space:]]*GH_TOKEN: \$\{\{ secrets\.SECURITY_SCAN_TOKEN \|\| github\.token \}\}[[:space:]]*$')"
+    hits="$(printf '%s\n' "$hits" | grep -vE '^[0-9]+:[[:space:]]*GH_TOKEN: \$\{\{ (secrets\.SECURITY_SCAN_TOKEN \|\| )?github\.token \}\}[[:space:]]*$')"
   fi
   if [ -n "$hits" ]; then
     echo "  x $wf introduces deployment or credential surface:"

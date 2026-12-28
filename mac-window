@@ -374,19 +374,26 @@ SEND_TIMEOUT = 60
 
 
 def record_start(label):
-    """(log, byte) this launchd run begins at, or None: a hand run, a run inside a recorded one, or no log."""
+    """(log, byte) this launchd run begins at, or None: a hand run, a run inside a recorded one, or no log.
+    A launchd run that gets None says why; a hand run has nothing to record and says nothing."""
     if os.environ.get("MAC_WINDOW_RECORDING"):
         return None
     try:
         log = (plist_json(label) or {}).get("StandardOutPath")
-        if not log or not os.path.samestat(os.fstat(1), os.stat(log)):
-            return None
-        sys.stdout.flush()
-        began = (log, os.fstat(1).st_size)
-    except (OSError, ValueError):
-        return None
-    os.environ["MAC_WINDOW_RECORDING"] = "1"
-    return began
+        if not log:
+            why = "its plist names no StandardOutPath, so the job itself must ask with `mac-window record`"
+        elif not os.path.samestat(os.fstat(1), os.stat(log)):
+            why = "this run's output is not the log its plist names"
+        else:
+            sys.stdout.flush()
+            began = (log, os.fstat(1).st_size)
+            os.environ["MAC_WINDOW_RECORDING"] = "1"
+            return began
+    except (OSError, ValueError) as err:
+        why = "its plist or log could not be read (%s)" % err
+    if os.environ.get("MAC_WINDOW_LAUNCHD_JOB") == label:
+        say("RUN_NOT_SENT_BY_WRAPPER %s: %s" % (label, why))
+    return None
 
 
 def record_run(label, began, rc, wait_until=None):
@@ -413,11 +420,14 @@ def record_run(label, began, rc, wait_until=None):
                 code = None
             out.seek(0)
             # Never "NAMED STOP" in the job's own log: red-jobs would read it as the reason the job stopped.
-            for line in out.read().splitlines()[-5:]:
+            said = out.read().splitlines()[-5:]
+            for line in said:
                 say(line.replace("NAMED STOP", "NOT_SENT"))
         if code != 0:
             say("RUN_NOT_RECORDED %s: %s; the job's own result stands"
                 % (label, "the sender did not finish in time" if code is None else "the sender exited %d" % code))
+        elif not said:
+            say("RUN_NOT_RECORDED %s: the sender said nothing, so no record is known to be kept; the job's own result stands" % label)
     except (OSError, ValueError) as err:
         say("RUN_NOT_RECORDED %s: %s; the job's own result stands" % (label, err))
 
@@ -768,7 +778,13 @@ def main(a):
         return take_step(a[1], int(a[2]), wait)
     if a[0] == "record" and len(a) == 5 and a[2].isdigit() and a[4].isdigit():
         # Only the job `run` below named: a hand run, or another job calling this script, records nothing.
-        if os.environ.get("MAC_WINDOW_LAUNCHD_JOB") == a[1] and not os.environ.get("MAC_WINDOW_RECORDING"):
+        running_job = os.environ.get("MAC_WINDOW_LAUNCHD_JOB")
+        if os.environ.get("MAC_WINDOW_RECORDING"):
+            say("RUN_NOT_SENT_HERE %s: the mac-window run around this job sends its record" % a[1])
+        elif running_job != a[1]:
+            say("RUN_NOT_RECORDED %s: this is %s, so nothing was sent"
+                % (a[1], "the run of " + running_job if running_job else "not a launchd run under `mac-window run " + a[1] + "`"))
+        else:
             record_run(a[1], (a[3], int(a[4])), int(a[2]))
         return 0
     if a[0] == "catch-up":

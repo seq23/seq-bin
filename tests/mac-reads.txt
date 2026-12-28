@@ -21,6 +21,8 @@
 /mac-window
 /heavy
 /mac-memory
+/night-repair
+/night-repair.json
 /launchd-reload
 /apply-pauses
 /resume-paused

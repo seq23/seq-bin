@@ -295,6 +295,25 @@ touch "$T/release-busy-b" "$T/release-plc" "$T/release-step"; wait $b $plc
 mkdir -p "$rec"; echo '{"pid": 999999, "start": "gone", "slots": 0}' > "$rec/com.seq.post-land-check"; : > "$T/lctl.log"
 MAC_WINDOW_NOW=23:40 "$MW" catch-up >/dev/null; grep -q 'kickstart.*com.seq.post-land-check' "$T/lctl.log" && ok || no "a cut-off no-slot night was not started again"
 
+# 9b. A command someone is waiting on (heavy's line) goes ahead of scheduled work: with a slot free, neither a
+# job nor a job's step takes it while that command waits. The waiting command is a real heavy, so its ticket is real.
+rm -rf "$T/state"; rm -f "$T/release-"*; mkdir -p "$T/home"; echo 90 > "$T/pct"; echo 10 > "$T/gb"
+asks() { env HOME="$T/home" HEAVY_FREE_PCT_FILE="$T/pct" HEAVY_FREE_GB_FILE="$T/gb" HEAVY_POLL_SECS=0.1 HEAVY_WAIT_SECS=60 \
+  CLAUDE_CODE_SESSION_ATTENDED="$1" "$HERE/heavy" sh -c "$(held asked)" > "$T/asked.out" 2>&1 & asked=$!; }
+lined() { grep -q 'waiting:' "$T/asked.out" 2>/dev/null; }
+MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.first -- sh -c "$(held first)" > /dev/null & a=$!
+until_true test -e "$rec/com.seq.first" || no "the first job never took its slot"
+asks 1; until_true lined || no "the interactive command never got in line: $(cat "$T/asked.out")"
+out="$(MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.later --no-wait -- true)"
+{ echo "$out" | grep -q 'HEAVY_SLOTS_BUSY' && echo "$out" | grep -q 'an interactive command waiting its turn'; } && ok || no "a job took a slot ahead of a waiting interactive command: $out"
+out="$("$MW" take com.seq.night-repair-step $$)"; got=$?
+{ [ "$got" = 75 ] && [ ! -e "$rec/com.seq.night-repair-step" ]; } && ok || no "a job's step took a slot ahead of a waiting interactive command (rc $got): $out"
+kill -TERM "$asked"; wait "$asked" 2>/dev/null
+asks 0; until_true lined || no "the background command never got in line: $(cat "$T/asked.out")"
+MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.later --no-wait -- sh -c 'echo later-ran' | grep -q '^later-ran' && ok || no "a waiting background command held a job back"
+kill -TERM "$asked"; wait "$asked" 2>/dev/null
+touch "$T/release-first"; wait $a
+
 # 9. RUN RECORD: a run launchd started (stdout is the plist's StandardOutPath) is sent to the sender once;
 # the job's own result never changes. The sender here is a stand-in that writes down what it was asked.
 cat > "$T/sender.js" <<'EOF'

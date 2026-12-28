@@ -12,6 +12,8 @@ trap 'for f in "$T"/*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2>/dev/null; 
 unset HEAVY_HELD HEAVY_LIMIT_MB HEAVY_MAX_SECS HEAVY_OVERDUE_SECS HEAVY_DISK_WAIT_SECS HEAVY_GRACE_SECS
 mkdir -p "$T/home"
 export HOME="$T/home" MAC_WINDOW_STATE="$T/st" HEAVY_FREE_PCT_FILE="$T/pct" HEAVY_FREE_GB_FILE="$T/gb" HEAVY_POLL_SECS=0.1 HEAVY_WAIT_SECS=30
+# Whoever runs this (a CI runner, a repair worker, a session), the cases start as someone at a terminal.
+unset CLAUDE_PID CLAUDE_CODE_ENTRYPOINT; export CLAUDE_CODE_SESSION_ATTENDED=1 XPC_SERVICE_NAME=0
 echo 90 >"$T/pct"; echo 10 >"$T/gb"
 fail=0; bad(){ echo "FAIL: $1"; fail=1; }
 until_true() { local _; for _ in $(seq 1 100); do eval "$1" && return 0; sleep 0.1; done; return 1; } # 10 s at most
@@ -266,6 +268,191 @@ grep -q '"cmd"' "$T/rec" && ! grep -q abc123secret "$T/rec" || bad "a token on t
 rm -rf "$T/st"; "$M" >/dev/null; [ ! -e "$T/st" ] || bad "mac-memory created the turn folder"
 job com.example.dead 999999; printf '{"pid": 999999}' >"$T/st/heavy/heavy-cmd.999999"; "$M" >"$T/mm"
 [ -f "$T/st/heavy/heavy-cmd.999999" ] && grep -q "^heavy turn    free" "$T/mm" || bad "mac-memory removed a record or showed a dead holder"
+
+# ── two at once when there is room ───────────────────────────────────────────
+export HEAVY_SECOND_SECS=0.3 HEAVY_GRACE_SECS=1
+fresh() { rm -rf "$T/st" "$T/order" "$T"/*.go "$T"/{a,b,c,o}.pid "$T"/o.rc "$T"/{a,b,c,o}.err; echo 90 >"$T/pct"; }
+running() { [ -s "$T/$1.pid" ]; }
+let_go() { local n; for n in "$@"; do : >"$T/$n.go"; done; }
+hold() { # name [VAR=value...]: a heavy command in the background that runs until let go
+  local n="$1"; shift
+  env "$@" "$H" bash -c "echo \$\$ >'$T/$n.pid'; echo $n >>'$T/order'; while [ ! -e '$T/$n.go' ]; do sleep 0.1; done" 2>"$T/$n.err" & eval "p_$n=\$!"; }
+said() { until_true "grep -q \"$2\" '$T/$1.err' 2>/dev/null"; }
+waits() { said "$1" "$2" && ! running "$1"; } # still in line, and for this reason
+ends() { local p="p_$1" rc; wait "${!p}" 2>/dev/null; rc=$?; [ "$rc" = "$2" ]; }
+alive_after() { sleep "$1"; shift; local n p; for n in "$@"; do p="p_$n"; kill -0 "${!p}" 2>/dev/null || return 1; done; }
+
+fresh
+hold a; until_true 'running a' || bad "the first never started"
+hold b; until_true 'running b' || bad "no second command ran beside the first: $(cat "$T/b.err")"
+grep -q "starting as the second heavy command, held to 2.0 GB" "$T/b.err" || bad "the second did not say it was held to less: $(cat "$T/b.err")"
+grep -q '"limit": 2048' "$T/st/heavy/heavy-cmd.$p_b" && grep -q '"slots": 2' "$T/st/heavy/heavy-cmd.$p_b" || bad "the second's record: $(cat "$T/st/heavy/heavy-cmd.$p_b")"
+hold c; waits c "no second slot: two heavy commands already run" || bad "a third was not held back: $(cat "$T/c.err")"
+let_go a; until_true 'running c' || bad "the third did not start when the first ended"
+let_go b c; ends a 0 && ends b 0 && ends c 0 || bad "two side by side did not both finish well"
+[ "$(records)" = 0 ] || bad "two side by side left a record behind"
+
+# The second is really held to the lower limit, not just recorded with it.
+cat >"$T/cap.py" <<'EOF'
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("heavy", sys.argv[1])
+heavy = importlib.util.module_from_spec(importlib.util.spec_from_loader("heavy", loader))
+loader.exec_module(heavy)
+heavy.SECOND_LIMIT_MB = 40
+sys.argv = ["heavy"] + sys.argv[2:]
+sys.exit(heavy.main(sys.argv[1:]))
+EOF
+fresh; hold a; until_true 'running a' || bad "cap: the first never started"
+HEAVY_WAIT_SECS=10 /usr/bin/python3 -I "$T/cap.py" "$H" python3 "$T/hog.py" 300 >/dev/null 2>"$T/err"; rc=$?
+[ "$rc" = 79 ] && grep -q "limit 40 MB, because it ran beside another command" "$T/err" || bad "the second was not held to its lower limit (rc $rc: $(cat "$T/err"))"
+let_go a; ends a 0 || bad "cap: the first was disturbed"
+
+# When it must stay one.
+one_only() { # label words [VAR=value of the second]: with "a" running, a second waits for this reason
+  local label="$1" words="$2"; shift 2
+  refused "$label" "no second slot: $words" "$@"; }
+fresh; hold a HEAVY_LIMIT_MB=4096; until_true 'running a' || bad "the big one never started"
+one_only "a second beside a command given more memory" "the running one was given more memory than usual"
+let_go a; ends a 0 || bad "the big one failed"
+fresh; hold a; until_true 'running a' || bad "one: the first never started"
+one_only "a second that asks for more memory than usual" "this one asks for more memory than usual" HEAVY_LIMIT_MB=4096
+one_only "a second before the first had time to show its memory" "the running one started under 60s ago" HEAVY_SECOND_SECS=60
+rm -f "$T/st/second-slot"; echo 44 >"$T/pct"; one_only "a second with 44% free" "only 44% of memory is free (the second slot opens at 45%"
+echo junk >"$T/pct"; one_only "a second when free memory cannot be read" "free memory cannot be read"
+echo 45 >"$T/pct"; HEAVY_WAIT_SECS=3 "$H" true 2>"$T/err" || bad "no second at exactly 45% free: $(cat "$T/err")"
+bystander job3; printf '{"pid": %s, "slots": 1, "beside": true}' "$(cat "$T/job3.pid")" >"$T/st/heavy/com.example.step"
+one_only "a second beside a command and a job's heavy step" "a scheduled job holds a slot"
+rm "$T/st/heavy/com.example.step"; let_go a; ends a 0 || bad "one: the first failed"
+# A record from the heavy before this one carries no limit, so nothing joins it.
+holder "$(cat "$T/job3.pid")" 1000; sed -i '' 's/"slots": 2/"slots": 1/' "$T/st/heavy/heavy-cmd.$(cat "$T/job3.pid")"
+refused "joined a command started by an older heavy" "started by an older heavy"
+
+# ── down to one, and back to two ─────────────────────────────────────────────
+remembered() { until_true "grep -q '\"open\": $1' '$T/st/second-slot'"; }
+slots() { "$H" --check 2>&1; }
+fresh; hold a; until_true 'running a' || bad "gap: the first never started"
+remembered true || bad "90% free did not open the second slot"; sleep 0.5
+slots | grep -q "slots open now: 2 (90% of memory is free)" || bad "--check with room: $(slots)"
+echo 40 >"$T/pct"; sleep 0.5
+slots | grep -q "slots open now: 2" || bad "40% free shut a second slot that was open: $(slots)"
+echo 34 >"$T/pct"; remembered false || bad "34% free did not shut the second slot"
+slots | grep -q "slots open now: 1 (only 34% of memory is free (the second slot opens at 45% and shuts under 35%))" || bad "--check without room: $(slots)"
+hold b; waits b "no second slot: only 34%" || bad "a second started with 34% free: $(cat "$T/b.err")"
+echo 40 >"$T/pct"; alive_after 0.7 b && ! running b || bad "a shut second slot reopened at 40% free"
+echo 46 >"$T/pct"; until_true 'running b' || bad "the second slot did not come back at 46% free"
+let_go a b; ends a 0 && ends b 0 || bad "gap: a command failed"
+
+# ── nearly out of memory with two running ────────────────────────────────────
+fresh; hold a; until_true 'running a' || bad "low: the first never started"
+hold b; until_true 'running b' || bad "low: the second never started"
+echo 15 >"$T/pct"; alive_after 0.7 a b || bad "one was stopped at exactly 15% free"
+echo 14 >"$T/pct"; ends b 76 || bad "the younger was not stopped at 14% free: $(cat "$T/b.err")"
+grep -q "NAMED STOP \[HEAVY_STOPPED_FOR_MEMORY\].*this was the younger one. This is not a test failure: run it again" "$T/b.err" || bad "the low-memory stop did not say what happened: $(cat "$T/b.err")"
+until_true 'gone "$(cat "$T/b.pid")"' || bad "the stopped command is still running"
+echo 10 >"$T/pct"; alive_after 0.7 a || bad "a command running alone was stopped for low memory: $(cat "$T/a.err")"
+let_go a; ends a 0 || bad "low: the older failed"
+fresh; hold a CLAUDE_CODE_SESSION_ATTENDED=0; until_true 'running a' || bad "low: the background one never started"
+hold b; until_true 'running b' || bad "low: the interactive one never joined it"
+echo 14 >"$T/pct"; ends a 76 && grep -q "this was the background one" "$T/a.err" || bad "the older background command was not the one stopped: $(cat "$T/a.err" "$T/b.err")"
+alive_after 0.5 b || bad "the interactive command was stopped too: $(cat "$T/b.err")"
+let_go b; ends b 0 || bad "low: the interactive one failed"
+
+# What a command used last time decides whether it fits beside another.
+fresh; HEAVY_WAIT_SECS=5 "$H" sleep 0.7 2>"$T/err" || bad "peak: the first run failed: $(cat "$T/err")"
+grep -q '[0-9]' "$T/st/peaks.json" || bad "no peak was written down: $(cat "$T/st/peaks.json" 2>&1)"
+hold a; until_true 'running a' || bad "peak: the holder never started"
+HEAVY_TOTAL_BYTES=1000 HEAVY_WAIT_SECS=1 "$H" sleep 0.7 2>"$T/err"; rc=$?
+[ "$rc" = 75 ] && grep -q "last time this command used .*, too much to run beside another" "$T/err" || bad "a command that did not fit last time ran beside another (rc $rc: $(cat "$T/err"))"
+HEAVY_TOTAL_BYTES=1000 HEAVY_WAIT_SECS=5 "$H" true 2>"$T/err" || bad "a command with nothing recorded was held back: $(cat "$T/err")"
+let_go a; ends a 0 || bad "peak: the holder failed"
+
+# ── interactive or background ────────────────────────────────────────────────
+class_of() { env -u CLAUDE_CODE_SESSION_ATTENDED "$@" "$H" bash -c "cat '$T/st/heavy/'heavy-cmd.*" 2>&1 | sed -n 's/.*"class": "\([a-z]*\)".*/\1/p'; }
+fresh
+is() { local want="$1"; shift; local got; got="$(class_of "$@")"; [ "$got" = "$want" ] || bad "started with '$*' counted as '$got', not $want"; }
+is interactive CLAUDE_CODE_SESSION_ATTENDED=1
+is background CLAUDE_CODE_SESSION_ATTENDED=0
+is background CLAUDE_CODE_ENTRYPOINT=sdk-cli
+is background XPC_SERVICE_NAME=ventures.example.job
+is interactive XPC_SERVICE_NAME=application.com.apple.Terminal.1
+is interactive XPC_SERVICE_NAME=0
+
+# Interactive goes ahead of a background command that asked first.
+fresh; hold a HEAVY_LIMIT_MB=4096; until_true 'running a' || bad "line: the holder never started"
+hold b CLAUDE_CODE_SESSION_ATTENDED=0 HEAVY_SECOND_SECS=60; said b "waiting:" || bad "the background one is not waiting"
+grep -q "waiting: giving way to an interactive session: " "$T/b.err" || bad "the waiting line does not say it is giving way: $(cat "$T/b.err")"
+hold c HEAVY_SECOND_SECS=60; said c "waiting:" || bad "the interactive one is not waiting"
+let_go a; until_true 'running c' || bad "the interactive one did not get the free turn: $(cat "$T/c.err")"
+! running b && [ "$(tr '\n' ' ' <"$T/order")" = "a c " ] || bad "a background command that asked first went ahead: $(cat "$T/order")"
+let_go c; until_true 'running b' || bad "the background one never got its turn"
+let_go b; ends a 0 && ends b 0 && ends c 0 || bad "line: a command failed"
+
+# While someone's session is open, background work holds one slot at most.
+session() { # pid started-ms entrypoint: what Claude Code keeps per open session
+  mkdir -p "$T/home/.claude/sessions"; printf '{"pid": %s, "startedAt": %s, "entrypoint": "%s"}' "$1" "$2" "$3" >"$T/home/.claude/sessions/1.json"; }
+bystander claude; now_ms="$(( $(date +%s) * 1000 ))"
+fresh; session "$(cat "$T/claude.pid")" "$now_ms" cli
+hold a CLAUDE_CODE_SESSION_ATTENDED=0; until_true 'running a' || bad "kept: the first background one never started"
+hold b CLAUDE_CODE_SESSION_ATTENDED=0; waits b "the second slot is kept for your interactive session" || bad "two background commands ran while a session was open: $(cat "$T/b.err")"
+hold c; until_true 'running c' || bad "the interactive one could not use the kept slot: $(cat "$T/c.err")"
+let_go c; ends c 0 || bad "kept: the interactive one failed"
+alive_after 0.7 b && ! running b || bad "the background one took the kept slot back"
+rm "$T/home/.claude/sessions/1.json"; until_true 'running b' || bad "background did not use both slots once no session was open: $(cat "$T/b.err")"
+let_go a b; ends a 0 && ends b 0 || bad "kept: a background command failed"
+both_background() { # label: two background commands run side by side
+  fresh; hold a CLAUDE_CODE_SESSION_ATTENDED=0; until_true 'running a' || bad "$1: the first never started"
+  hold b CLAUDE_CODE_SESSION_ATTENDED=0; until_true 'running b' || bad "$1: a slot was kept for nobody: $(cat "$T/b.err")"
+  let_go a b; ends a 0 && ends b 0 || bad "$1: a command failed"; }
+session "$(cat "$T/claude.pid")" "$now_ms" sdk-cli; both_background "a headless session"
+session 999999 "$now_ms" cli; both_background "a closed session"
+session "$(cat "$T/claude.pid")" 1000 cli; both_background "a session file whose number was reused"
+rm -rf "$T/home/.claude"
+
+# Time spent giving way does not count towards the wait stop, up to its own bound.
+fresh; hold a HEAVY_LIMIT_MB=4096; until_true 'running a' || bad "clock: the holder never started"
+hold b CLAUDE_CODE_SESSION_ATTENDED=0 HEAVY_WAIT_SECS=1; alive_after 2.5 b || bad "giving way counted towards the wait stop: $(cat "$T/b.err")"
+let_go a; until_true 'running b' || bad "clock: the background one never ran"
+let_go b; ends a 0 && ends b 0 || bad "clock: a command failed"
+fresh; hold a HEAVY_LIMIT_MB=4096; until_true 'running a' || bad "bound: the holder never started"
+HEAVY_GIVE_WAY_SECS=2 CLAUDE_CODE_SESSION_ATTENDED=0 refused "gave way for ever" ""
+HEAVY_GIVE_WAY_SECS=20 CLAUDE_CODE_SESSION_ATTENDED=0 HEAVY_WAIT_SECS=1 "$H" true 2>"$T/err" & b=$!
+sleep 2; kill -0 $b 2>/dev/null || bad "bound: stopped before its bound: $(cat "$T/err")"
+kill -TERM $b; wait $b 2>/dev/null
+let_go a; ends a 0 || bad "bound: the holder failed"
+# Behind other background work nothing is being given way to: the ordinary wait stop holds.
+fresh; hold a CLAUDE_CODE_SESSION_ATTENDED=0 HEAVY_LIMIT_MB=4096; until_true 'running a' || bad "own kind: the holder never started"
+CLAUDE_CODE_SESSION_ATTENDED=0 refused "a background wait behind background work never stopped" "bash -c"
+let_go a; ends a 0 || bad "own kind: the holder failed"
+
+# ── a session that has died holds nothing ────────────────────────────────────
+cat >"$T/claude.py" <<'EOF'
+import os, subprocess, sys, time
+env = dict(os.environ, CLAUDE_PID=str(os.getpid()), CLAUDE_CODE_SESSION_ATTENDED=sys.argv[1])
+subprocess.Popen(["bash", "-c", sys.argv[2]], env=env, start_new_session=True, stdin=subprocess.DEVNULL)
+time.sleep(60)
+EOF
+launch() { # attended words-in-front-of-heavy: a claude whose shell runs a heavy command "o"
+  python3 "$T/claude.py" "$1" "$2 '$H' bash -c 'echo \$\$ >$T/o.pid; while [ ! -e $T/o.go ]; do sleep 0.1; done' 2>'$T/o.err'; echo \$? >'$T/o.rc'" >/dev/null 2>&1 & claude=$!; }
+session_dies() { kill -9 "$claude"; wait "$claude" 2>/dev/null; }
+fresh; launch 0 ""; until_true 'running o' || bad "orphan: it never started"
+session_dies; until_true '[ -s "$T/o.rc" ]' || bad "an orphan kept running"
+[ "$(cat "$T/o.rc")" = 80 ] && grep -q "NAMED STOP \[HEAVY_ORPHANED\].*has ended.*It did not finish. This is not a test failure" "$T/o.err" || bad "an orphan was not a named stop (rc $(cat "$T/o.rc"): $(cat "$T/o.err"))"
+until_true 'gone "$(cat "$T/o.pid")"' || bad "the orphan's command is still running"
+[ "$(records)" = 0 ] || bad "an orphan left a record behind"
+fresh; hold a HEAVY_LIMIT_MB=4096; until_true 'running a' || bad "orphan line: the holder never started"
+launch 0 ""; said o "waiting:" || bad "orphan line: it never got in line"
+session_dies; until_true '[ -s "$T/o.rc" ]' || bad "an orphan stayed in line"
+[ "$(cat "$T/o.rc")" = 80 ] && grep -q "still waiting, so nothing ran" "$T/o.err" && ! running o || bad "a waiting orphan was not stopped (rc $(cat "$T/o.rc"): $(cat "$T/o.err"))"
+let_go a; ends a 0 || bad "orphan line: the holder failed"
+keeps_running() { # label attended words-in-front: its result is still wanted after the session ends
+  fresh; launch "$2" "$3"; until_true 'running o' || bad "$1: it never started: $(cat "$T/o.err")"
+  session_dies; sleep 1.5
+  [ ! -e "$T/o.rc" ] && ! gone "$(cat "$T/o.pid")" || bad "$1 was stopped when the session ended: $(cat "$T/o.err")"
+  let_go o; until_true '[ -s "$T/o.rc" ]' && [ "$(cat "$T/o.rc")" = 0 ] || bad "$1 did not finish well: $(cat "$T/o.err")"; }
+keeps_running "an attended session's command" 1 ""
+keeps_running "a nohup command" 0 "nohup"
+keeps_running "a command in its own session" 0 "python3 -c 'import os,sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])'"
 
 [ "$fail" = 0 ] && echo "PASS: heavy and mac-memory behaviour"
 exit "$fail"

@@ -438,6 +438,8 @@ grep -A1 '^  1\. "bash w.sh . big"' <<<"$out" | grep -q "waits: .*no second slot
 grep -A1 '^  2\. "bash w.sh . n"' <<<"$out" | grep -q "waits: 1 other heavy command(s) asked first; it cannot go ahead of the one that has to run alone: it has no measured run that ended well" || bad "replay: --status does not say why the second in line waits: $out"
 line_up q; until_true 'running q' || bad "replay: the second slot stayed empty behind the one that has to run alone: $(cat "$T/q.err")"
 grep -q "starting as the second heavy command, held to 2.0 GB, ahead of one that has to run alone" "$T/q.err" || bad "replay: it did not say it went ahead: $(cat "$T/q.err")"
+# A command is "running" a moment before it writes its name down: wait for the line, then read the order.
+until_true 'grep -qx q "$T/order"' || true
 ! running big && ! running n && [ "$(tr '\n' ' ' <"$T/order")" = "h q " ] || bad "replay: who ran: $(tr '\n' ' ' <"$T/order")"
 line_up r; waits r "no second slot: two heavy commands already run" || bad "replay: a third was not held back: $(waiting)"
 # --status: at once, without a turn or a place in line, with each waiter's own reason.
@@ -467,6 +469,7 @@ until_true "grep -qx s '$T/order'" || bad "stream: no small one went ahead: $(ca
 let_go h
 until_true 'running big' || bad "stream: the one that has to run alone was starved: $(waiting | head -12)"
 [ ! -e "$T/stop" ] && kill -0 "$stream" 2>/dev/null || bad "stream: the stream had ended, so this proved nothing"
+until_true 'grep -qx big "$T/order"' || bad "stream: the big one never wrote its name down"
 [ "$(grep -n -m1 -x s "$T/order" | cut -d: -f1)" -lt "$(grep -n -x big "$T/order" | cut -d: -f1)" ] || bad "stream: nothing went ahead first: $(tr '\n' ' ' <"$T/order")"
 : >"$T/stop"; let_go big; ends h 0 && ends big 0 || bad "stream: a command failed"
 wait "$stream"; at_most_two stream; [ "$(records)" = 0 ] || bad "stream: a record or ticket was left behind"

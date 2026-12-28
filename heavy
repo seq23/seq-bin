@@ -1,31 +1,57 @@
 #!/usr/bin/python3
-"""heavy <command...> — run one heavy command at a time on this Mac, with a real memory limit.
+"""heavy <command...> — run a heavy command on this Mac in its turn, with a real memory limit.
 
 Her Mac has 8 GB and many agents work on it at once (22 Dec 2026: one node test grew to 108 GB of
 compressed memory in a minute, beside two tsc runs, two vitest runs and an npm install).
 
   ~/bin/heavy npm test          waits for its turn, runs it, passes input, output and exit code through
   ~/bin/heavy --check           can this Mac watch memory? (the command guard asks before refusing)
+                                and how many commands may run now (0, 1 or 2), and why
 
-Its turn: one heavy command across every session. It uses mac-window's slot records, so launchd heavy
-jobs count too, and a heavy command holds both slots. A scheduled job that has held its slot for over
-10 minutes (night jobs run for hours) no longer holds the line: one command may then run beside it,
-never beside two. A job's single heavy step (mac-window take) lets one command run beside it at once, and a
-job holding no slot blocks nothing. It also waits while free memory is under 25%. Under 2 GB of free disk it waits up to 5
-minutes (HEAVY_DISK_WAIT_SECS), then starts with a warning; under 1 GB it never starts. Waiters go in the
-order they arrived; a dead holder is stepped over (a reused process number is told apart by start time).
+How many run: one, or two while there is room. Never three. A second starts beside the first only when no
+scheduled job holds a slot, the first has run 60 s (so its memory shows), neither was given more than the
+usual limit, and free memory is at least 45%. Once open, the second slot shuts under 35% (in between it stays
+as it was). The second is held to 2 GB. A command that used more than fits beside another last time waits to
+run alone (remembered per repo, folder in it and command, so a new worktree already knows). While two run, under 15% free one is stopped: a background command before an interactive one, then
+the younger.
+
+Who goes first: a command is background only on positive evidence (an unattended or headless Claude, launchd,
+a scheduled job); everything else is interactive (her session, its agents, her own terminal). Every waiting
+interactive command goes ahead of every background one; within a kind, order of arrival. The open session's own
+builders are interactive: their commands and hers go in arrival order. While an interactive
+Claude session is open, background holds at most one slot. A background command already running is never
+stopped to make room (only for memory). Time it waits while giving way does not count toward the 30 minutes,
+with 3 hours in all at most (HEAVY_GIVE_WAY_SECS).
+
+Its turn also counts scheduled jobs: it uses mac-window's slot records. A scheduled job that has held its slot
+for over 10 minutes (night jobs run for hours) no longer holds the line: one command may then run beside it.
+A job's single heavy step (mac-window take) lets one command run beside it at once, and a job holding no slot
+blocks nothing. mac-window gives no scheduled job a new slot while an interactive command waits. It also
+waits while free memory is under 25%. Under 2 GB of free disk it waits up to 5 minutes
+(HEAVY_DISK_WAIT_SECS), then starts with a warning; under 1 GB it never starts. A dead holder is stepped over
+(a reused process number is told apart by start time).
+
+An orphan neither waits nor runs: when an unattended Claude session (CLAUDE_PID,
+CLAUDE_CODE_SESSION_ATTENDED=0) ends while heavy waits or runs for it, heavy stops. nohup, setsid and
+anything started after the session ended are left alone, as is every attended session. This stop and the
+low-memory stop also leave alone a helper the command moved to its own session (setsid; Node's detached: true
+does the same), except that the low-memory stop also takes a detached session of that command holding over
+150 MB (a test's browser or dev server). A command stopped for low memory waits to run alone until it has
+finished once.
 
 Its time: 45 minutes, then it is stopped, so one hung command never keeps the turn. A command that needs
 longer says so: HEAVY_MAX_SECS=7200 ~/bin/heavy ... (3 hours at most). A waiter that finds a holder past its
 limit (its heavy is stuck or stopped) stops it and takes the turn.
 
 Its limit: the physical footprint (compressed memory included, which rss leaves out) of the command and
-everything it starts. Over 3 GB the whole tree is killed. A build that truly needs more says so on that one
+everything it starts. Over 3 GB (2 GB for the second of two) the whole tree is killed. A build that truly needs more says so on that one
 command: HEAVY_LIMIT_MB=5120 ~/bin/heavy ... (5120 at most). Nothing outside the tree is signalled, except an
 overdue holder's own heavy.
 
 Named stops (each says so on stderr; any other exit code is the command's own):
   75  HEAVY_WAITED_TOO_LONG   no turn within 30 minutes (HEAVY_WAIT_SECS)
+  76  HEAVY_STOPPED_FOR_MEMORY  two were running and memory ran out; not a test failure, run it again
+  80  HEAVY_ORPHANED          the unattended session that started it ended
   77  HEAVY_RAN_TOO_LONG      stopped for time; it never finished, so this is not a test failure
   79  HEAVY_OVER_MEMORY       the tree passed the limit and was killed
   78  HEAVY_CANNOT_WATCH      --check only: memory cannot be measured here
@@ -39,6 +65,8 @@ says so and runs without a turn, still watching memory.
 import contextlib
 import ctypes
 import fcntl
+import glob
+import hashlib
 import json
 import os
 import re
@@ -60,6 +88,15 @@ SLOTS = 2                # mac-window's MAX_HEAVY: a heavy command takes them al
 MINE = "heavy-cmd."      # our slot records; every other record belongs to mac-window and is never touched
 JOB_SECS = 600           # a scheduled job gets the Mac to itself this long; after that one command runs beside it
 STALE_TICKET = 30        # a waiter that has not polled for this long (stopped, Ctrl-Z) no longer blocks the line
+SECOND_OPEN_PCT = 45     # free memory that opens the second slot
+SECOND_CLOSE_PCT = 35    # under this it shuts; in between it stays as it was, so it does not flip back and forth
+LOW_PCT = 15             # two running and less than this free: one of them is stopped
+SECOND_AFTER_SECS = 60   # the running command has had this long to show its memory before a second joins it
+SECOND_LIMIT_MB = 2048   # what the second of two is held to
+SPARE_MB = 150           # a detached helper holding more than this is stopped with its command to free memory
+OPEN_MEMORY_SECS = 600   # a remembered "open" nobody has confirmed for this long no longer counts
+GIVE_WAY_SECS = CEILING_SECS   # background work giving way to an interactive session still gives up after this
+KEPT = "the second slot is kept for your interactive session"
 
 libc = ctypes.CDLL(None, use_errno=True)
 
@@ -140,6 +177,13 @@ def ancestors():
     return seen
 
 
+def session_of(pid):
+    try:
+        return os.getsid(pid)
+    except OSError:
+        return None
+
+
 class Tree:
     """The command and everything it started. A process seen once stays in it, so one whose parent died
     (and was handed to launchd) is still counted and still stopped."""
@@ -164,6 +208,20 @@ class Tree:
             self.seen[pid] = i[2]
             todo += children(pid)
         return found
+
+    def session_pids(self, also=frozenset()):
+        """pids() less any helper that moved to a session of its own (setsid, as land-after does): a deliberate
+        detach, which the orphan stop and the low-memory stop leave alone. `also`: detached sessions to take in."""
+        ours = ({session_of(os.getpid()), session_of(self.root)} | set(also)) - {None}
+        return {p for p in self.pids() if session_of(p) in ours}
+
+    def sessions_over(self, limit):
+        """The sessions of this tree's own processes that together hold more than `limit` bytes: detached or
+        not, that is no small helper (a test's browser or dev server), and freeing memory has to reach it."""
+        held = {}
+        for p in self.pids():
+            held[session_of(p)] = held.get(session_of(p), 0) + (footprint(p) or 0)
+        return {s for s, n in held.items() if s is not None and n > limit}
 
     def group_pids(self):
         """Only the command's own process group: a helper that moved to its own session is not in it."""
@@ -399,18 +457,226 @@ def short_of():
     return None
 
 
-def take_turn(argv, queue):
-    """Block until this command may start. With `queue`, returns the slot record it now holds; without,
-    only waits for memory and disk. None when the queue cannot be written."""
+# ─── who asked, and how many may run ────────────────────────────────────────
+def how_started(scheduled):
+    """"background" only on positive evidence (an unattended or headless Claude, launchd, a scheduled job);
+    anything else is someone's and goes first."""
+    attended = os.environ.get("CLAUDE_CODE_SESSION_ATTENDED")
+    if attended == "1":                     # its builder agents carry the same value
+        return "interactive"
+    if attended == "0" or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
+        return "background"
+    service = os.environ.get("XPC_SERVICE_NAME", "")     # "0" in a terminal, "application.…" under an app
+    launchd = service not in ("", "0") and not service.startswith("application.")
+    return "background" if launchd or scheduled else "interactive"
+
+
+def session_live():
+    """True while a Claude session someone sits at is open. Claude Code keeps a file per session; headless ones
+    (claude -p, Wren's and the repair workers' included) say "sdk"."""
+    for path in glob.glob(os.path.expanduser("~/.claude*/sessions/*.json")):
+        rec = read(path)
+        if str(rec.get("entrypoint", "sdk")).startswith("sdk"):
+            continue
+        try:
+            pid, opened = int(rec["pid"]), float(rec["startedAt"]) / 1000
+        except (KeyError, TypeError, ValueError):
+            continue
+        began = started(pid) if pid > 0 else None
+        if began and began <= opened + 60:  # a later start is another process with a reused number
+            return True
+    return False
+
+
+def session_owner():
+    """(claude's pid, its start, the process it started for us) to watch, or None when the result may be wanted
+    whatever happens to the session: attended, nohup, setsid, or we cannot tell."""
+    try:
+        pid = int(os.environ.get("CLAUDE_PID", ""))
+    except ValueError:
+        return None
+    if os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") != "0" or signal.getsignal(signal.SIGHUP) == signal.SIG_IGN:
+        return None
+    top, up, seen = os.getpid(), os.getppid(), set()
+    while up > 1 and up != pid and up not in seen:
+        seen.add(up)
+        top, up = up, (info(up) or (0,))[0]
+    began = started(pid) if up == pid and pid > 1 else None
+    try:
+        if not began or os.getsid(0) != os.getsid(top):
+            return None
+    except OSError:
+        return None
+    return pid, began, top
+
+
+def orphaned(owner):
+    """True once that claude is gone (a reused number has another start) and what it started has no parent."""
+    if not owner:
+        return False
+    pid, began, top = owner
+    if started(pid) == began:
+        return False
+    now = info(top)
+    return not now or now[0] <= 1
+
+
+def orphan_stop(argv, owner, what):
+    say("NAMED STOP [HEAVY_ORPHANED] stopped \"%s\": the unattended session that started it (pid %d) has ended and "
+        "nobody will read the result. %s This is not a test failure." % (describe(argv), owner[0], what))
+
+
+def memory_text(pct):
+    if pct is None:
+        return "free memory cannot be read"
+    return ("only %d%% of memory is free (the second slot opens at %d%% and shuts under %d%%)"
+            % (pct, SECOND_OPEN_PCT, SECOND_CLOSE_PCT))
+
+
+def second_open(pct, remember=True):
+    """Is there room for two? Opens at SECOND_OPEN_PCT, shuts under SECOND_CLOSE_PCT, unchanged in between."""
+    if pct is None:
+        return False
+    path = os.path.join(base_dir(), "second-slot")
+    if SECOND_CLOSE_PCT <= pct < SECOND_OPEN_PCT:
+        try:
+            state = time.time() - os.path.getmtime(path) < OPEN_MEMORY_SECS and read(path).get("open") is True
+        except OSError:
+            state = False
+    else:
+        state = pct >= SECOND_OPEN_PCT
+    if remember:
+        with contextlib.suppress(OSError):
+            write(path, {"open": state})
+    return state
+
+
+def peak_key(argv):
+    """The repo, the folder inside it and the command: every worktree of a repo shares what was learnt."""
+    where = os.getcwd() if os.path.isdir(".") else ""
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):     # not a repo: the folder
+        common, inside = subprocess.run(["git", "rev-parse", "--git-common-dir", "--show-prefix"], capture_output=True,
+                                        text=True, timeout=5, check=True).stdout.split("\n")[:2]
+        where = os.path.realpath(common) + "\0" + inside
+    return hashlib.sha1("\0".join([where] + argv).encode("utf-8", "replace")).hexdigest()
+
+
+def total_memory():
+    value, size = ctypes.c_uint64(), ctypes.c_size_t(8)
+    if libc.sysctlbyname(b"hw.memsize", ctypes.byref(value), ctypes.byref(size), None, ctypes.c_size_t(0)):
+        return 0
+    return value.value
+
+
+def peak_refusal(pct, key):
+    """What this command used last time says it does not fit beside another. Nothing recorded: no opinion."""
+    used = read(os.path.join(base_dir(), "peaks.json")).get(key)
+    if isinstance(used, dict):     # stopped for low memory: it never got to show what it needs
+        return "it was stopped for low memory last time, so it runs alone until it has finished once"
+    if not isinstance(used, int):
+        return None
+    total = num("HEAVY_TOTAL_BYTES", 0) or total_memory()
+    if used > SECOND_LIMIT_MB * 1024 ** 2 or (total and pct - used * 100 / total < MIN_FREE_PCT):
+        return "last time this command used %s, too much to run beside another" % size(used)
+    return None
+
+
+def remember_peak(key, used, stopped=False):
+    """What the command used. `stopped` (for low memory) is kept as a mark that only a finished run clears."""
+    path = os.path.join(base_dir(), "peaks.json")
+    with contextlib.suppress(OSError), lock():
+        peaks = read(path)
+        old = peaks.pop(key, None)
+        if used <= 0 and not stopped and not isinstance(old, dict):
+            return
+        peaks[key] = {"stopped_at": used} if stopped else used
+        write(path, dict(list(peaks.items())[-200:]))
+
+
+def second_refusal(ours, jobs, klass, mb, key, remember=True):
+    """Why a command may not start beside the one running, or None. When in doubt: one."""
+    if len(ours) >= SLOTS:
+        return "two heavy commands already run"
+    if jobs:
+        return "a scheduled job holds a slot"
+    first = ours[0][1]
+    if not isinstance(first.get("limit"), (int, float)):
+        return "the running one was started by an older heavy"
+    if first["limit"] > LIMIT_MB:
+        return "the running one was given more memory than usual"
+    if mb > LIMIT_MB:
+        return "this one asks for more memory than usual, so it waits to run alone"
+    if klass == "background" and first.get("class") == "background" and session_live():
+        return KEPT
+    wait = num("HEAVY_SECOND_SECS", SECOND_AFTER_SECS)
+    if time.time() - (first.get("since") or time.time()) < wait:
+        return "the running one started under %ds ago" % wait
+    pct = free_pct()
+    if not second_open(pct, remember):
+        return memory_text(pct)
+    return peak_refusal(pct, key)
+
+
+def slots_now():
+    """(how many heavy commands may run right now, why), for --check."""
+    try:
+        held = holders() if os.path.isdir(base_dir()) else {}
+    except OSError:
+        return 1, "the slot records cannot be read"
+    ours = [(n, r) for n, r in held.items() if n.startswith(MINE)]
+    jobs = [(n, r) for n, r in held.items() if not n.startswith(MINE)]
+    if len(ours) >= SLOTS:
+        return 2, "both are in use"
+    pct, short = free_pct(), short_of()
+    if not ours and not jobs and short and not short[1]:
+        return 0, short[0]       # nothing starts at all (no room, or a reading failed), so say so
+    if jobs:
+        no = "a scheduled job holds a slot"
+    elif ours:
+        no = second_refusal(ours, jobs, "interactive", LIMIT_MB, None, False)
+    else:
+        no = None if second_open(pct, False) else memory_text(pct)
+    if no:
+        return 1, no
+    return 2, "%d%% of memory is free%s" % (pct, "; background commands get one while a session is open" if session_live() else "")
+
+
+def must_stop(record):
+    """With two of ours running and memory nearly gone: why this one is the one to stop, or None.
+    A background command before an interactive one, then the younger."""
+    try:
+        held = holders()
+    except OSError:
+        return None
+    ours = [(r.get("class") == "background", r.get("since") or 0, n) for n, r in held.items() if n.startswith(MINE)]
+    if len(ours) < 2 or max(ours)[2] != os.path.basename(record):
+        return None
+    return "the background one" if max(ours)[0] and not min(ours)[0] else "the younger one"
+
+
+def take_turn(argv, queue, klass="interactive", owner=None):
+    """Block until this command may start. With `queue`, returns (the slot record it now holds, the lower memory
+    limit in MB when it runs second); without, only waits for memory and disk. No record when the queue cannot
+    be written."""
     limit = num("HEAVY_WAIT_SECS", 1800)
+    ceiling = max(limit, num("HEAVY_GIVE_WAY_SECS", GIVE_WAY_SECS))
     poll = min(max(num("HEAVY_POLL_SECS", 1), 0.05), 5)
     start, told, ticket = time.time(), 0.0, None
+    gave, polled, yielding, capped = 0.0, start, False, None
     record = os.path.join(base_dir(), "heavy", "%s%d" % (MINE, os.getpid()))
     mine = {"pid": os.getpid(), "start": started_text((info(os.getpid()) or (0, 0, time.time()))[2]),
-            "cmd": describe(argv), "cwd": os.path.basename(os.getcwd() if os.path.isdir(".") else "")}
+            "cmd": describe(argv), "cwd": os.path.basename(os.getcwd() if os.path.isdir(".") else ""), "class": klass}
     line_dir = os.path.join(base_dir(), "heavy-queue")
-    max_secs = limits()[1]
+    my_mb, max_secs = limits()
+    key = peak_key(argv)
     low_since, asked = None, {}
+
+    def holding(name, rec):
+        left = time_left(rec)
+        return ("%s has had the turn for %s (pid %s%s)"
+                % ('"%s"' % rec["cmd"] if rec.get("cmd") else "the scheduled job " + name,
+                   age(rec.get("since")), rec.get("pid"),
+                   "" if left is None else "; stopped for time within %s" % age(time.time() - max(left, 0))))
 
     def no_room():
         short = short_of()
@@ -437,7 +703,12 @@ def take_turn(argv, queue):
                 say("cannot write the turn queue (%s); running without waiting for a turn, memory still watched" % e.strerror)
                 queue, ticket = False, None
         while True:
-            why = None
+            now = time.time()
+            gave, polled = gave + (now - polled if yielding else 0), now
+            why, yielding = None, False
+            if orphaned(owner):
+                orphan_stop(argv, owner, "It was still waiting, so nothing ran.")
+                sys.exit(80)
             gb = free_disk_gb()                    # counted while still in line, so ten waiters do not wait in turn
             low_since = (low_since or time.time()) if gb is not None and gb < MIN_DISK_GB else None
             if queue:
@@ -449,38 +720,48 @@ def take_turn(argv, queue):
                             write(ticket, dict(mine, since=start))
                         held = holders()
                         stop_overdue(held, asked)
-                        ahead = 0
-                        for name in sorted(os.listdir(line_dir)):
+                        ahead, favoured = 0, 0
+                        # Every interactive command ahead of every background one; within a kind, arrival.
+                        place = (klass == "background", os.path.basename(ticket))
+                        for name in os.listdir(line_dir):
                             path = os.path.join(line_dir, name)
                             if path == ticket:
-                                break
+                                continue
                             rec = read(path)
-                            if not rec or not alive(rec):
-                                remove(path)
-                            elif time.time() - os.path.getmtime(path) < STALE_TICKET:
-                                ahead += 1
+                            try:
+                                if not rec or not alive(rec):
+                                    remove(path)
+                                elif (rec.get("class") == "background", name) < place and time.time() - os.path.getmtime(path) < STALE_TICKET:
+                                    ahead += 1
+                                    favoured += rec.get("class") != "background"
+                            except FileNotFoundError:   # it left the line as we looked
+                                pass
                         ours = [(n, r) for n, r in sorted(held.items()) if n.startswith(MINE)]
                         jobs = [(n, r) for n, r in sorted(held.items()) if not n.startswith(MINE)]
                         used = sum(int(r.get("slots") or 1) for _, r in jobs)
                         # Night jobs hold a slot for hours. Waiting that out would stall every session.
                         young = [(n, r) for n, r in jobs if not r.get("beside") and time.time() - (r.get("since") or time.time()) < num("HEAVY_JOB_SECS", JOB_SECS)]
-                        blocking = ours or young or (jobs if used >= SLOTS else [])
-                        if blocking:
-                            name, rec = blocking[0]
-                            left = time_left(rec)
-                            why = ("%s has had the turn for %s (pid %s%s)"
-                                   % ('"%s"' % rec["cmd"] if rec.get("cmd") else "the scheduled job " + name,
-                                      age(rec.get("since")), rec.get("pid"),
-                                      "" if left is None else "; stopped for time within %s" % age(time.time() - max(left, 0))))
+                        blocking = young or (jobs if used >= SLOTS else [])
+                        no = second_refusal(ours, jobs, klass, my_mb, key) if ours else None
+                        if no:
+                            why = "%s; no second slot: %s" % (holding(*ours[0]), no)
+                        elif not ours and blocking:
+                            why = holding(*blocking[0])
                         elif ahead:
                             why = "%d other heavy command(s) asked first" % ahead
                         else:
                             why = no_room()
+                        yielding = klass == "background" and bool(why) and bool(
+                            favoured or no == KEPT or any(r.get("class") == "interactive" for _, r in ours))
                         if why is None:
                             if jobs:
                                 name, rec = jobs[0]
                                 say("the scheduled job %s has run for %s; starting beside it" % (name, age(rec.get("since"))))
-                            write(record, dict(mine, slots=SLOTS - used, since=time.time(), awake=uptime(), max=max_secs))
+                            capped = SECOND_LIMIT_MB if ours and my_mb > SECOND_LIMIT_MB else None
+                            if ours:
+                                say("starting as the second heavy command, held to %s" % size((capped or my_mb) * 1024 ** 2))
+                            write(record, dict(mine, slots=SLOTS - used, since=time.time(), awake=uptime(), max=max_secs,
+                                               limit=capped or my_mb))
                 except BlockingIOError:
                     why = "the queue lock is held by another process"
                 except OSError as e:
@@ -492,16 +773,18 @@ def take_turn(argv, queue):
             if why is None:
                 if told:
                     say("your turn after %s; starting" % age(start))
-                return record if queue else None
-            if time.time() - start >= limit:
+                return (record, capped) if queue else (None, None)
+            if time.time() - start - gave >= limit or time.time() - start >= ceiling:
                 say("NAMED STOP [HEAVY_WAITED_TOO_LONG] \"%s\" did not start: after %s, %s. Nothing ran. "
                     "Run it again in the background; ~/bin/mac-memory shows who has the turn. No command keeps it past "
                     "its time limit. Stop a holder only if it is your own hung command: kill its pid (that stops all it started)."
                     % (describe(argv), age(start), why))
                 sys.exit(75)
             if not told or time.time() - told >= 300:
-                say("waiting: %s. It starts by itself (gives up after %s). If your tool stops sooner, run it in the background."
-                    % (why, "%d min" % (limit // 60) if limit >= 120 else "%ds" % limit))
+                span = lambda secs: "%d min" % (secs // 60) if secs >= 120 else "%ds" % secs
+                say("waiting: %s%s. It starts by itself (gives up after %s%s). If your tool stops sooner, run it in the background."
+                    % ("giving way to an interactive session: " if yielding else "", why, span(limit),
+                       ", not counting time spent giving way; %s in all at most" % span(ceiling) if klass == "background" else ""))
                 told = time.time()
             time.sleep(poll)
     finally:
@@ -543,10 +826,13 @@ def start_reaper():
         os._exit(0)
 
 
-def run(argv, record, scheduled):
+def run(argv, record, scheduled, capped=None, owner=None):
     """Run argv, watching its tree. Returns the exit code (negative: died of that signal)."""
     limit_mb, max_secs = limits()
+    limit_mb = capped or limit_mb
     limit = limit_mb * 1024 ** 2
+    key, peak = peak_key(argv), 0
+    look, every = 0.0, min(max(num("HEAVY_POLL_SECS", 1), 0.05), 1)
     sample = min(max(num("HEAVY_SAMPLE_SECS", 0.25), 0.05), 1.0)
     # Its own process group lets a whole tree be found and stopped. Not on a terminal (it must keep reading
     # the keyboard) and not inside a mac-window job (its 06:55 stop signals one group).
@@ -575,6 +861,27 @@ def run(argv, record, scheduled):
         while child.poll() is None:
             sizes = [footprint(p) for p in tree.pids()]
             total = sum(s for s in sizes if s)
+            peak = max(peak, total)
+            if time.monotonic() >= look:
+                look = time.monotonic() + every
+                if orphaned(owner):
+                    tree.stop(min(num("HEAVY_GRACE_SECS", 10), 2), tree.session_pids)
+                    child.wait()
+                    orphan_stop(argv, owner, "It did not finish.")
+                    return 80
+                if record:
+                    pct = free_pct()
+                    second_open(pct)
+                    which = must_stop(record) if pct is not None and pct < LOW_PCT else None
+                    if which:
+                        big = tree.sessions_over(SPARE_MB * 1024 ** 2)
+                        tree.stop(min(num("HEAVY_GRACE_SECS", 10), 2), lambda: tree.session_pids(big))
+                        child.wait()
+                        remember_peak(key, peak, stopped=True)
+                        say("NAMED STOP [HEAVY_STOPPED_FOR_MEMORY] stopped \"%s\": only %d%% of memory was free with two "
+                            "heavy commands running, and this was %s. This is not a test failure: run it again; it will "
+                            "wait to run alone." % (describe(argv), pct, which))
+                        return 76
             readable = readable or any(s is not None for s in sizes)
             blind = 0 if readable or not sizes else blind + 1
             if blind == 4:
@@ -582,6 +889,13 @@ def run(argv, record, scheduled):
             if total > limit:
                 tree.kill()
                 child.wait()
+                if record:
+                    remember_peak(key, peak)
+                if capped:
+                    say("NAMED STOP [HEAVY_OVER_MEMORY] killed \"%s\": it and what it started held %s (limit %s, because it "
+                        "ran beside another command). This is not a test failure: run it again; heavy remembers what it "
+                        "used and lets it wait to run alone." % (describe(argv), size(total), size(limit)))
+                    return 79
                 more = ("" if limit_mb >= MAX_LIMIT_MB else
                         " A build that truly needs more: HEAVY_LIMIT_MB=%d ~/bin/heavy <command> (this one command only)." % MAX_LIMIT_MB)
                 say("NAMED STOP [HEAVY_OVER_MEMORY] killed \"%s\": it and what it started held %s (limit %s). "
@@ -614,6 +928,8 @@ def run(argv, record, scheduled):
             left = tree.stop(min(num("HEAVY_GRACE_SECS", 10), 2), None if got else tree.group_pids)
             if left:
                 say("stopped %d process(es) the command left running" % left)
+        if record and not got:
+            remember_peak(key, peak)
         return child.returncode
     finally:
         try:
@@ -630,6 +946,7 @@ def main(argv):
             say("NAMED STOP [HEAVY_CANNOT_WATCH] memory cannot be measured here")
             return 78
         print("heavy: ok")
+        print("heavy: slots open now: %d (%s)" % slots_now())
         return 0
     if argv[:1] in (["-h"], ["--help"]) or not argv or argv == ["--"]:
         print(__doc__.strip())
@@ -637,6 +954,7 @@ def main(argv):
     if argv[0] == "--":
         argv = argv[1:]
 
+    owner = session_owner()                # read before our own signal handlers go in
     above = ancestors()
     try:
         held = holders() if os.path.isdir(base_dir()) else {}
@@ -663,9 +981,9 @@ def main(argv):
     # an outer heavy command detached (queueing behind its own parent would wait for ever).
     inherited = os.environ.get("HEAVY_HELD", "")
     queue = not scheduled and not (inherited.isdigit() and int(inherited) in ours)
-    record = take_turn(argv, queue)
+    record, capped = take_turn(argv, queue, how_started(scheduled), owner)
     try:
-        return run(argv, record, scheduled)
+        return run(argv, record, scheduled, capped, owner)
     finally:
         if record:
             remove(record)

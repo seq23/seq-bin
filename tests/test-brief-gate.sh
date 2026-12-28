@@ -423,6 +423,7 @@ echo "$(b x)" | withchat | TASK_SHEETS_DIR="$T/tasks" node "$cr/brief-gate.mjs" 
 sub(){ mkdir -p "$T/home/$1/projects/p/s$3/subagents"; : > "$T/home/$1/projects/p/s$3/subagents/agent-$3.jsonl"
   printf '{"agentType":"%s","toolUseId":"tu%s","finished":%s}' "$2" "$3" "$4" > "$T/home/$1/projects/p/s$3/subagents/agent-$3.meta.json"; }
 good="$(node -e 'const i={subagent_type:"builder",prompt:process.argv[1]};console.log(JSON.stringify({tool_name:"Agent",tool_use_id:process.argv[2],tool_input:i}))' "$POV"'ASKED FOR: "cap the night builders" SCOPE: 1. the cap. REVIEW CLASS: none — a gate fixture only. NEW: no — a repair.' new1)"
+# shellcheck disable=SC2069 # on purpose: only the refusal text (stderr) is read, stdout is dropped
 cap(){ echo "$good" | sed "s/new1/$1/" | withchat | BRIEF_GATE_NIGHT="${2:-1}" node brief-gate.mjs 2>&1 >/dev/null; }
 for n in 1 2 3; do sub .claude builder $n false; done; sub .claude-westpeek builder 4 false
 sub .claude builder 5 true; sub .claude helper 6 false; sub .claude builder 7 false; touch -t 202601010000 "$T/home/.claude/projects/p/s7/subagents/agent-7.jsonl"

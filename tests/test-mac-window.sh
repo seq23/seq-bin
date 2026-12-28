@@ -355,6 +355,63 @@ MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.later --no-wait -- sh -c 'echo late
 kill -TERM "$asked"; wait "$asked" 2>/dev/null
 touch "$T/release-first"; wait $a
 
+# 9c. Who a waiting step goes ahead of, and every way it leaves heavy's line.
+export MAC_WINDOW_STATE="$T/state-line"; rec="$MAC_WINDOW_STATE/heavy"; line="$MAC_WINDOW_STATE/heavy-queue"; rm -f "$T/release-"*
+in_line() { [ "$(ls "$line" 2>/dev/null | wc -l | tr -d ' ')" = "$1" ]; }
+MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.busy-c -- sh -c "$(held busy-c)" > /dev/null & a=$!
+MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.busy-d -- sh -c "$(held busy-d)" > /dev/null & b=$!
+until_true test -e "$rec/com.seq.busy-c" -a -e "$rec/com.seq.busy-d" || no "the two busy jobs never registered"
+# night-repair cuts a waiting take with TERM: the take removes its ticket on the way out
+"$MW" take com.seq.step-1 $$ --wait 30 > /dev/null & tk=$!
+until_true in_line 1 || no "the step to be stopped never got in line"
+kill -TERM $tk; wait $tk 2>/dev/null; in_line 0 && ok || no "a stopped step left its ticket behind"
+# a job already waiting when the steps asked is not held back by them; steps go in the order they asked;
+# a job that asks after a waiting step does not go ahead of it
+MAC_WINDOW_NOW=23:30 MAC_WINDOW_WAIT_POLL=0.1 "$MW" run HEAVY com.seq.older -- sh -c "$(held older)" > "$T/older.out" & o=$!
+until_true grep -q HEAVY_WAITING "$T/older.out" || no "the older job never waited"
+MAC_WINDOW_WAIT_POLL=10 "$MW" take com.seq.step-1 $$ --wait 40 > "$T/s1.out" & s1=$!
+until_true grep -q HEAVY_WAITING "$T/s1.out" || no "the first step never waited"
+MAC_WINDOW_WAIT_POLL=0.1 "$MW" take com.seq.step-2 $$ --wait 40 > "$T/s2.out" & s2=$!
+until_true grep -q 'HEAVY_WAITING.*a command that asked first' "$T/s2.out" || no "the second step did not see the first ahead: $(cat "$T/s2.out")"
+touch "$T/release-busy-c"; wait $a
+until_true test -e "$rec/com.seq.older" && ok || no "a job that asked before the steps was held back by them: $(cat "$T/older.out")"
+touch "$T/release-older"; wait $o
+out="$(MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.later --no-wait -- true)"
+echo "$out" | grep -q 'HEAVY_SLOTS_BUSY.*a job step that asked first' && ok || no "a later job went ahead of a waiting step: $out"
+wait $s1; got=$?
+{ [ "$got" = 0 ] && [ -e "$rec/com.seq.step-1" ] && [ ! -e "$rec/com.seq.step-2" ]; } && ok || no "the first step in line was not served first (rc $got)"
+"$MW" give com.seq.step-1 $$
+wait $s2; got=$?
+{ [ "$got" = 0 ] && [ -e "$rec/com.seq.step-2" ]; } && ok || no "the second step was not served next (rc $got)"
+"$MW" give com.seq.step-2 $$; touch "$T/release-busy-d"; wait $b
+# only a live waiter holds a place: an empty or unreadable ticket, and a dead process's, are passed over
+sleep 60 & other=$!
+echo '{}' > "$line/00000000000000000001-1"; echo 'not json' > "$line/00000000000000000002-2"
+"$MW" take com.seq.step-1 $$ > /dev/null && ok || no "a ticket that names no process blocked the line"
+"$MW" give com.seq.step-1 $$
+printf '{"pid": %d, "cmd": "made up", "class": "background"}' "$other" > "$line/00000000000000000003-$other"
+out="$("$MW" take com.seq.step-1 $$)"; got=$?
+{ [ "$got" = 75 ] && [ ! -e "$rec/com.seq.step-1" ]; } && ok || no "a step with no wait went ahead of an earlier waiter (rc $got): $out"
+kill -9 $other; wait $other 2>/dev/null
+"$MW" take com.seq.step-1 $$ > /dev/null && ok || no "a dead waiter's ticket still blocked the line"
+"$MW" give com.seq.step-1 $$; rm -f "$line/"*
+# a step waiting for its own label's slot holds no place: the second slot stays open to later jobs
+sleep 60 & other=$!
+printf '{"pid": %d, "slots": 1}' "$other" > "$rec/com.seq.step-1"
+MAC_WINDOW_WAIT_POLL=0.1 "$MW" take com.seq.step-1 $$ --wait 30 > "$T/s1.out" & s1=$!
+until_true grep -q HEAVY_WAITING "$T/s1.out" || no "the step did not wait for its own label: $(cat "$T/s1.out")"
+out="$(MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.later --no-wait -- echo later-ran)"
+echo "$out" | grep -q '^later-ran' && ok || no "a step waiting on its own label held a later job back: $out"
+kill -TERM $s1; wait $s1 2>/dev/null
+# a line it cannot write in is said once, and the step still waits its full time
+printf '{"pid": %d, "slots": 1}' "$other" > "$rec/com.seq.other"
+chmod 500 "$line"
+out="$(MAC_WINDOW_WAIT_POLL=0.1 "$MW" take com.seq.step-2 $$ --wait 1)"; got=$?
+chmod 700 "$line"
+{ [ "$got" = 75 ] && [ "$(echo "$out" | grep -c 'cannot write the turn queue')" = 1 ]; } && ok || no "an unwritable line was not said once (rc $got): $out"
+kill $other; wait $other 2>/dev/null
+export MAC_WINDOW_STATE="$T/state"; rec="$T/state/heavy"; line="$T/state/heavy-queue"; rm -f "$T/release-"*
+
 # 9. RUN RECORD: a run launchd started (stdout is the plist's StandardOutPath) is sent to the sender once;
 # the job's own result never changes. The sender here is a stand-in that writes down what it was asked.
 cat > "$T/sender.js" <<'EOF'

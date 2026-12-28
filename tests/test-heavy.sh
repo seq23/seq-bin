@@ -607,7 +607,9 @@ EOF
 acct="$T/acct"; state="$acct/.local/state/mac-window"; mkdir -p "$acct/.claude/sessions" "$T/one" "$T/two"
 at() { local home="$1"; shift; env -u MAC_WINDOW_STATE -u HEAVY_SESSIONS_HOME TEST_ACCOUNT="$acct" HOME="$T/$home" /usr/bin/python3 -I "$T/acct.py" "$@"; }
 fresh; rm -rf "$state"
-at one "$H" bash -c "echo \$\$ >'$T/a.pid'; while [ -d '$T' ] && [ ! -e '$T/a.go' ]; do sleep 0.1; done" 2>"$T/a.err" & p_a=$!
+at one "$H" bash -c "echo \$\$ >'$T/a.pid'; while [ -d '$T' ] && [ ! -e '$T/a.go' ]; do sleep 0.1; done" 2>"$T/a.err" &
+# shellcheck disable=SC2034 # ends a reads p_a through eval
+p_a=$!
 until_true 'running a' || bad "private HOME: the first never started: $(cat "$T/a.err")"
 HEAVY_SECOND_SECS=60 HEAVY_WAIT_SECS=1 at two "$H" true 2>"$T/err"; rc=$?
 [ "$rc" = 75 ] && grep -q "had the turn" "$T/err" || bad "a command with another HOME did not see the running one (rc $rc: $(cat "$T/err"))"
@@ -630,6 +632,8 @@ fresh; rm -f "$state/heavy.lock" "$state/peaks.json" "$state/second-slot"
 out="$(HEAVY_WAIT_SECS=3 fenced /usr/bin/python3 -I "$T/acct.py" "$H" bash -c "cat '$state/heavy/'heavy-cmd.*" 2>&1)"
 echo "$out" | grep -q '"slots": 2' && ! echo "$out" | grep -q "cannot write" || bad "a fenced worker's command took no turn: $out"
 at one "$H" bash -c "echo \$\$ >'$T/a.pid'; while [ -d '$T' ] && [ ! -e '$T/a.go' ]; do sleep 0.1; done" 2>"$T/a.err" &
+# shellcheck disable=SC2034 # ends a reads p_a through eval
+p_a=$!
 until_true 'running a' || bad "fence: the outside command never started: $(cat "$T/a.err")"
 HEAVY_SECOND_SECS=60 HEAVY_WAIT_SECS=1 fenced /usr/bin/python3 -I "$T/acct.py" "$H" true 2>"$T/err"; rc=$?
 [ "$rc" = 75 ] && ! grep -q "cannot write" "$T/err" || bad "a fenced worker's command did not wait its turn (rc $rc: $(cat "$T/err"))"

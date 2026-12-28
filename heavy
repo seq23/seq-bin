@@ -1068,9 +1068,10 @@ def run(argv, record, scheduled, capped=None, owner=None):
         told_held = []
 
         def deploy_first():
-            """Asked before every stop: True while a deploy runs, and the stop waits for it."""
+            """Asked before every stop: True while a deploy runs, and the stop waits for it. True as well once the
+            command has ended by itself: a deploy that finished was reported as stopped (28 Dec 2026)."""
             if not deploying(tree.pids()):
-                return False
+                return child.poll() is not None
             if not told_held:
                 told_held.append(True)
                 say('"%s" is deploying; nothing of it is stopped until the deploy ends' % describe(argv))
@@ -1106,7 +1107,8 @@ def run(argv, record, scheduled, capped=None, owner=None):
             blind = 0 if readable or not sizes else blind + 1
             if blind == 4:
                 say("cannot measure this command's memory here; it is running without a limit")
-            if total > limit and not deploy_first():
+            # Measured again after the answer: what a deploy held is gone once it has ended.
+            if total > limit and not deploy_first() and sum(footprint(p) or 0 for p in tree.pids()) > limit:
                 tree.kill()
                 child.wait()
                 if record:

@@ -717,6 +717,11 @@ finished d1 || bad "the time limit cut a deploy off (rc $rc: $(cat "$T/d1.err"))
 
 fresh; D="$T/d2" HOG="$T/hog.py" HEAVY_LIMIT_MB=40 "$H" bash -c "$ship" 2>"$T/d2.err"; rc=$?
 finished d2 && [ "$rc" = 0 ] || bad "the memory limit cut a deploy off (rc $rc: $(cat "$T/d2.err"))"
+# The deploy ends between heavy's reading and its stop: a finished deploy is never reported as stopped. A race, so ten.
+for n in 1 2 3 4 5 6 7 8 9 10; do
+  fresh; D="$T/e$n" DEPLOY_SECS=1.1 HEAVY_SAMPLE_SECS=0.05 HOG="$T/hog.py" HEAVY_LIMIT_MB=40 "$H" bash -c "$ship" 2>"$T/e$n.err"; rc=$?
+  finished "e$n" && [ "$rc" = 0 ] || { bad "a deploy that finished over the limit was reported as stopped (round $n, rc $rc)"; break; }
+done
 
 fresh; D="$T/d3" "$H" bash -c "$ship; sleep 30" 2>"$T/d3.err" & a=$!
 started_d d3; kill -TERM "$a"; { wait "$a"; rc=$?; } 2>/dev/null

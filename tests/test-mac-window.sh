@@ -374,7 +374,7 @@ until_true grep -q HEAVY_WAITING "$T/s1.out" || no "the first step never waited"
 MAC_WINDOW_WAIT_POLL=0.1 "$MW" take com.seq.step-2 $$ --wait 40 > "$T/s2.out" & s2=$!
 until_true grep -q 'HEAVY_WAITING.*a command that asked first' "$T/s2.out" || no "the second step did not see the first ahead: $(cat "$T/s2.out")"
 touch "$T/release-busy-c"; wait $a
-until_true test -e "$rec/com.seq.older" && ok || no "a job that asked before the steps was held back by them: $(cat "$T/older.out")"
+until_true test -e "$rec/com.seq.older" && ok || { no "a job that asked before the steps was held back by them: $(cat "$T/older.out")"; kill -TERM $o; }   # killed, or a broken line waits for ever
 touch "$T/release-older"; wait $o
 out="$(MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.later --no-wait -- true)"
 echo "$out" | grep -q 'HEAVY_SLOTS_BUSY.*a job step that asked first' && ok || no "a later job went ahead of a waiting step: $out"

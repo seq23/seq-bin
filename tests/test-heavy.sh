@@ -60,7 +60,7 @@ HEAVY_LIMIT_MB=90 "$H" bash -c "python3 '$T/hog.py' 60 & echo \$! >'$T/kid1.pid'
 
 # ── turns ────────────────────────────────────────────────────────────────────
 : >"$T/order"
-"$H" bash -c "echo A-start >>'$T/order'; sleep 1.5; echo A-end >>'$T/order'" & a=$!
+"$H" bash -c "echo A-start >>'$T/order'; while [ -d '$T' ] && [ ! -e '$T/A.go' ]; do sleep 0.1; done; echo A-end >>'$T/order'" & a=$!
 until_true '[ -s "$T/order" ]' || bad "the first command never started"
 HEAVY_POLL_SECS=1 "$H" bash -c "echo B >>'$T/order'; sleep 0.3" 2>"$T/errb" & b=$! # looks for its turn seldom, C often
 until_true '[ "$(ls "$T/st/heavy-queue" 2>/dev/null | wc -l)" -ge 1 ]' || bad "the second command took no place in line"
@@ -69,6 +69,7 @@ sleep 0.4
 MAC_WINDOW_STATE="$T/st" "$M" >"$T/mm"
 grep -q "held by: bash -c .*A-start" "$T/mm" && grep -q "waiting: bash -c .*echo B" "$T/mm" || bad "mac-memory did not show who holds and who waits: $(sed -n 6,9p "$T/mm")"
 grep -q "^free memory   90%" "$T/mm" && grep -q "^swap " "$T/mm" && grep -q "^free disk " "$T/mm" && grep -qE "^ +[0-9.]+ (MB|GB)  " "$T/mm" || bad "mac-memory screen is missing a line"
+: >"$T/A.go" # A ends only now, so the screen above was read while A held, however slow the Mac is
 wait $a $b $c
 [ "$(tr '\n' ' ' <"$T/order")" = "A-start A-end B C " ] || bad "commands did not take turns in the order they came: $(tr '\n' ' ' <"$T/order")"
 grep -q '^heavy: waiting: "bash -c .* has had the turn' "$T/errb" && grep -q "^heavy: your turn" "$T/errb" || bad "the waiter did not say it was waiting: $(cat "$T/errb")"
@@ -364,6 +365,8 @@ echo 90 >"$T/pct"; rm -f "$T/b.pid"; hold b
 waits b "it was stopped for low memory last time" || bad "a rerun of a command stopped for memory started second again: $(cat "$T/b.err")"
 let_go a; ends a 0 || bad "low: the older failed"
 until_true 'running b' || bad "the stopped command did not get to run alone: $(cat "$T/b.err")"
+hold c; waits c "the running one cannot be joined: it was stopped for low memory last time" || bad "a command that runs alone was joined because it started first: $(cat "$T/c.err")"
+let_go c
 let_go b; ends b 0 || bad "low: the rerun failed"
 rm -f "$T"/{a,b}.{pid,go,err}; hold a; until_true 'running a' || bad "low: the holder after the rerun never started"
 hold b; until_true 'running b' || bad "a command that has since finished alone is still kept from running second: $(cat "$T/b.err")"
@@ -506,6 +509,47 @@ python3 "$T/claude.py" 0 "'$H' bash '$T/kids.sh' '$T' o 2>'$T/o.err'; echo \$? >
 until_true '[ -s "$T/o-help.pid" ] && running o' || bad "detached, orphan: it never started: $(cat "$T/o.err")"
 sleep 1.3; session_dies; until_true '[ -s "$T/o.rc" ]' && [ "$(cat "$T/o.rc")" = 80 ] || bad "detached, orphan: not stopped: $(cat "$T/o.err")"
 detached_survives "the orphan stop" o
+
+# The same for one that used more than the second slot allows (the line is lowered to 40 MB here).
+big="echo \$\$ >'$T/o.pid'; python3 '$T/hog.py' 60 '$T/big.pid' & h=\$!; while [ -d '$T' ] && [ ! -e '$T/o.go' ]; do sleep 0.1; done; kill \$h"
+fresh; rm -f "$T/big.pid"; /usr/bin/python3 -I "$T/cap.py" "$H" bash -c "$big" 2>"$T/o.err" & p_o=$!
+until_true '[ -s "$T/big.pid" ]' || bad "alone, big: the first run never started: $(cat "$T/o.err")"
+sleep 1.3; let_go o; wait "$p_o" || bad "alone, big: the first run failed: $(cat "$T/o.err")"
+rm -f "$T"/o.{go,pid,err} "$T/big.pid"; /usr/bin/python3 -I "$T/cap.py" "$H" bash -c "$big" 2>"$T/o.err" & p_o=$!
+until_true 'running o' || bad "alone, big: the rerun never started: $(cat "$T/o.err")"
+hold b; waits b "the running one cannot be joined: last time this command used" || bad "a command that used too much to run beside another was joined: $(cat "$T/b.err")"
+let_go o; until_true 'running b' || bad "alone, big: the waiter never started: $(cat "$T/b.err")"
+let_go b; wait "$p_o" && ends b 0 || bad "alone, big: a command failed"
+
+# A detached land worker is never stopped for low memory, however much it holds: a land cut off half way is worse.
+printf '%s\n' '#!/bin/bash' 'python3 "$2" 60 "$3"' >"$T/land-after"
+land="python3 -c 'import os,sys; os.setsid(); os.execv(\"/bin/bash\", [\"bash\"] + sys.argv[1:])' '$T/land-after' --worker '$T/hog.py' '$T/big.pid' >/dev/null 2>&1 & echo \$\$ >'$T/b.pid'; wait"
+fresh; rm -f "$T/big.pid"; hold a; until_true 'running a' || bad "land worker: the first never started"
+/usr/bin/python3 -I "$T/spare.py" "$H" bash -c "$land" 2>"$T/b.err" & p_b=$!
+until_true '[ -s "$T/big.pid" ] && running b' || bad "land worker: the second never started: $(cat "$T/b.err")"
+sleep 1.3; echo 14 >"$T/pct"; ends b 76 || bad "land worker: the command was not stopped: $(cat "$T/b.err")"
+sleep 0.5; if gone "$(cat "$T/big.pid")"; then bad "a detached land worker was stopped for low memory"; else kill "$(cat "$T/big.pid")"; fi
+let_go a; ends a 0 || bad "land worker: the older failed"
+
+# A process list that cannot be read: which detached one is a land worker is unknown, so every one is left.
+{ sed '/^sys.argv = /,$d' "$T/spare.py"; cat <<'EOF'
+real = heavy.subprocess.run
+def blind(argv, *a, **k):
+    if argv[0] == "/bin/ps":
+        raise OSError("test: the process list cannot be read")
+    return real(argv, *a, **k)
+heavy.subprocess.run = blind
+sys.argv = ["heavy"] + sys.argv[2:]
+sys.exit(heavy.main(sys.argv[1:]))
+EOF
+} >"$T/blind.py"
+helper="python3 -c 'import os,sys; os.setsid(); os.execv(sys.executable, [sys.executable] + sys.argv[1:])' '$T/hog.py' 60 '$T/big.pid' >/dev/null 2>&1 & echo \$\$ >'$T/b.pid'; wait"
+fresh; rm -f "$T/big.pid"; hold a; until_true 'running a' || bad "blind: the first never started"
+/usr/bin/python3 -I "$T/blind.py" "$H" bash -c "$helper" 2>"$T/b.err" & p_b=$!
+until_true '[ -s "$T/big.pid" ] && running b' || bad "blind: the second never started: $(cat "$T/b.err")"
+sleep 1.3; echo 14 >"$T/pct"; ends b 76 || bad "blind: the command was not stopped: $(cat "$T/b.err")"
+sleep 0.5; if gone "$(cat "$T/big.pid")"; then bad "with no process list a detached process was stopped, which could have been a land worker"; else kill "$(cat "$T/big.pid")"; fi
+let_go a; ends a 0 || bad "blind: the older failed"
 
 # What was learnt in one worktree of a repo holds in the next one.
 git init -q "$T/repo" && git -C "$T/repo" -c user.name=t -c user.email=t@invalid commit -q --allow-empty -m x &&

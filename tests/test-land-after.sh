@@ -674,6 +674,12 @@ echo green > "$FAKE/mac"; lockgone
 check "…and the first one still lands, once" eval 'line1 "$T/done/macwait.md" | grep -q "^STATUS: PASS" && [ "$(grep -c LANDED "$T"/logs/macwait-7.log)" -eq 1 ]'
 reset; echo mac > "$FAKE/land-mode"; echo inline > "$FAKE/mac"
 la 7 --task mackill; waiting mackill
+# heavy stops no detached land worker for low memory: its own reading of the process list must find this real one.
+check "heavy knows this running worker for a land worker in a session of its own" \
+  /usr/bin/env python3 -I -c 'import importlib.machinery as m, importlib.util as u, os, sys
+sys.dont_write_bytecode = True
+l = m.SourceFileLoader("heavy", sys.argv[1]); h = u.module_from_spec(u.spec_from_loader("heavy", l)); l.exec_module(h)
+p = int(sys.argv[2]); sys.exit(0 if h.land_workers([p, os.getpid()]) == {p} else 1)' "$HERE/../heavy" "$(cat "$(find "$T/locks" -name pid | head -1)")"
 kill -9 "$(cat "$(find "$T/locks" -name pid | head -1)")"
 "$LA" --status > "$W/out" 2>&1
 check "killed while waiting: --status says no land is running" eval 'grep -F mackill "$W/out" | grep -qF "stale: landing, no land running"'

@@ -12,8 +12,9 @@ How many run: one, or two while there is room. Never three. A second starts besi
 scheduled job holds a slot, the first has run 60 s (so its memory shows), neither was given more than the
 usual limit, and free memory is at least 45%. Once open, the second slot shuts under 35% (in between it stays
 as it was). The second is held to 2 GB. A command that used more than fits beside another last time waits to
-run alone (remembered per repo, folder in it and command, so a new worktree already knows). While two run, under 15% free one is stopped: a background command before an interactive one, then
-the younger.
+run alone, whether it would start second or first: nothing joins it (remembered per repo, folder in it and
+command, so a new worktree already knows). While two run, under 15% free one is stopped: a background command
+before an interactive one, then the younger.
 
 Who goes first: a command is background only on positive evidence (an unattended or headless Claude, launchd,
 a scheduled job); everything else is interactive (her session, its agents, her own terminal). Every waiting
@@ -36,8 +37,9 @@ CLAUDE_CODE_SESSION_ATTENDED=0) ends while heavy waits or runs for it, heavy sto
 anything started after the session ended are left alone, as is every attended session. This stop and the
 low-memory stop also leave alone a helper the command moved to its own session (setsid; Node's detached: true
 does the same), except that the low-memory stop also takes a detached session of that command holding over
-150 MB (a test's browser or dev server). A command stopped for low memory waits to run alone until it has
-finished once.
+150 MB (a test's browser or dev server). A detached land-after worker is never taken for low memory, whatever
+it holds; if the process list cannot be read, no detached session is. A command stopped for low memory runs
+alone until it has finished once.
 
 Its time: 45 minutes, then it is stopped, so one hung command never keeps the turn. A command that needs
 longer says so: HEAVY_MAX_SECS=7200 ~/bin/heavy ... (3 hours at most). A waiter that finds a holder past its
@@ -85,6 +87,7 @@ MIN_DISK_GB = 2.0        # under this a command waits DISK_WAIT_SECS, then start
 FLOOR_DISK_GB = 1.0      # under this it never starts
 DISK_WAIT_SECS = 300
 SLOTS = 2                # mac-window's MAX_HEAVY: a heavy command takes them all, so nothing heavy runs beside it
+LAND_WORKER = re.compile(r"(^|/| )land-after --worker( |$)")   # how land-after starts its detached worker
 MINE = "heavy-cmd."      # our slot records; every other record belongs to mac-window and is never touched
 JOB_SECS = 600           # a scheduled job gets the Mac to itself this long; after that one command runs beside it
 STALE_TICKET = 30        # a waiter that has not polled for this long (stopped, Ctrl-Z) no longer blocks the line
@@ -252,6 +255,20 @@ class Tree:
             time.sleep(0.05)
         self.kill(find)
         return len(left)
+
+
+def land_workers(pids):
+    """Of these processes, the sessions a land-after worker runs in: a land cut off half way is never worth the
+    memory. None: the process list cannot be read."""
+    try:
+        r = subprocess.run(["/bin/ps", "-o", "pid=,command=", "-p", ",".join(map(str, pids))],
+                           capture_output=True, text=True, errors="replace", timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    rows = [line.strip().partition(" ") for line in r.stdout.splitlines()]
+    if r.returncode and not rows:
+        return None
+    return {session_of(int(pid)) for pid, _, command in rows if LAND_WORKER.search(command.strip())} - {None}
 
 
 # ─── the queue (mac-window's slot records) ──────────────────────────────────
@@ -569,14 +586,15 @@ def total_memory():
 
 
 def peak_refusal(pct, key):
-    """What this command used last time says it does not fit beside another. Nothing recorded: no opinion."""
+    """What this command used last time says it does not fit beside another. Nothing recorded: no opinion.
+    With no `pct`, only what holds whatever is free: said of the one already running, which is in that figure."""
     used = read(os.path.join(base_dir(), "peaks.json")).get(key)
     if isinstance(used, dict):     # stopped for low memory: it never got to show what it needs
         return "it was stopped for low memory last time, so it runs alone until it has finished once"
     if not isinstance(used, int):
         return None
     total = num("HEAVY_TOTAL_BYTES", 0) or total_memory()
-    if used > SECOND_LIMIT_MB * 1024 ** 2 or (total and pct - used * 100 / total < MIN_FREE_PCT):
+    if used > SECOND_LIMIT_MB * 1024 ** 2 or (pct is not None and total and pct - used * 100 / total < MIN_FREE_PCT):
         return "last time this command used %s, too much to run beside another" % size(used)
     return None
 
@@ -602,6 +620,8 @@ def second_refusal(ours, jobs, klass, mb, key, remember=True):
     first = ours[0][1]
     if not isinstance(first.get("limit"), (int, float)):
         return "the running one was started by an older heavy"
+    if first.get("alone"):
+        return "the running one cannot be joined: %s" % first["alone"]
     if first["limit"] > LIMIT_MB:
         return "the running one was given more memory than usual"
     if mb > LIMIT_MB:
@@ -761,7 +781,7 @@ def take_turn(argv, queue, klass="interactive", owner=None):
                             if ours:
                                 say("starting as the second heavy command, held to %s" % size((capped or my_mb) * 1024 ** 2))
                             write(record, dict(mine, slots=SLOTS - used, since=time.time(), awake=uptime(), max=max_secs,
-                                               limit=capped or my_mb))
+                                               limit=capped or my_mb, alone=peak_refusal(None, key)))
                 except BlockingIOError:
                     why = "the queue lock is held by another process"
                 except OSError as e:
@@ -875,6 +895,8 @@ def run(argv, record, scheduled, capped=None, owner=None):
                     which = must_stop(record) if pct is not None and pct < LOW_PCT else None
                     if which:
                         big = tree.sessions_over(SPARE_MB * 1024 ** 2)
+                        workers = land_workers(tree.pids())
+                        big = set() if workers is None else big - workers    # unknown: leave every detached one
                         tree.stop(min(num("HEAVY_GRACE_SECS", 10), 2), lambda: tree.session_pids(big))
                         child.wait()
                         remember_peak(key, peak, stopped=True)

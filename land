@@ -1456,6 +1456,26 @@ trusted_review_required() { # stdin: PR view JSON (headRefName, files, from_git_
     or any(.files[]?; (.path // "") | test("^\\.github(/|$)"))' >/dev/null 2>&1; rc=$?
   [ "$rc" -ne 1 ]   # jq -e: 1 = read and false; true, or anything unread, is protected
 }
+# ONE NOELLE HEAD MAY BE JUDGED INSTEAD (her yes 27 Dec 2026: "she should be a full agent like simone"). Noelle's judge
+# verb runs outside her sandbox, reads the exact diff, and only when it needs no reviewer writes a receipt in a folder
+# that sandbox cannot write. It opens ONE thing: review_class's protected line, so such a head is classed like anyone's
+# (a label, a class line or a path still asks for review). Her PR's body still never counts as a review or a bypass.
+# No receipt, an old one, or one for another repo, PR or head is protected, as before; so is any .github/ change.
+agent_judged() { # stdin: PR view JSON (headRefName, headRefOid, url, files, from_git_github) -> rc 0 judged | 1 not
+  local j url repo num head
+  j="$(cat)"
+  jq -e '((.headRefName // "") | startswith("noelle/")) and .from_git_github == false
+    and (any(.files[]?; (.path // "") | test("^\\.github(/|$)")) | not)' <<<"$j" >/dev/null 2>&1 || return 1
+  url="$(jq -r '.url // ""' <<<"$j")"; head="$(jq -r '.headRefOid // ""' <<<"$j")"
+  [[ "$url" =~ ^https://github\.com/seq23/([A-Za-z0-9_-][A-Za-z0-9._-]*)/pull/([1-9][0-9]*)$ ]] || return 1
+  repo="${BASH_REMATCH[1]}"; num="${BASH_REMATCH[2]}"
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+  # .at is the judge's clock in seconds: good for one day, and never from the future.
+  jq -se --arg repo "seq23/$repo" --argjson pr "$num" --arg head "$head" \
+    'length == 1 and (.[0] | .repo == $repo and .pr == $pr and .head == $head
+      and (.at | type) == "number" and (now - .at) < 86400 and (.at - now) < 300)' \
+    "$HOME/.boss-os/noelle/guard/judged/$repo/$num" >/dev/null 2>&1
+}
 verified_workflow_paths() { # $1 PR  $2 exact head; stdin: PR view JSON -> it, plus .from_git_github (the head's own diff
   # from its merge base touches .github/, deleted and renamed-out paths included) | rc 75 git could not tell (never "no")
   local meta base changes touches=false
@@ -1763,7 +1783,8 @@ review_class() { # $1 every path on main; stdin: PR view JSON (labels, label_his
   # -> rc 0 it needs a reviewer's PASS (why on stdout) | 1 no class | 2 cannot tell: the Review class line is asked for (why on stdout)
   local j why rc hits store code
   j="$(cat)"
-  trusted_review_required <<<"$j" && { echo "it is protected: a noelle/ branch or a change under .github/"; return 0; }
+  trusted_review_required <<<"$j" && ! agent_judged <<<"$j" \
+    && { echo "it is protected: a noelle/ branch or a change under .github/"; return 0; }
   jq -e '.labels | type == "array"' <<<"$j" >/dev/null 2>&1 || { echo "its labels could not be read"; return 0; }
   jq -e 'any(.labels[]; (.name // "") == "review-required")' <<<"$j" >/dev/null 2>&1 && { echo "it carries the review-required label"; return 0; }
   jq -e '.label_history | type == "array"' <<<"$j" >/dev/null 2>&1 || { echo "its label history could not be read"; return 0; }

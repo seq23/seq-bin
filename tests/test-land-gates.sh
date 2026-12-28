@@ -25,7 +25,7 @@ grep -q '^body_gates "$PR" "$HEAD" "$PRMETA" "${OWNER_WORDS:+1}"; BODY_RC=$?$' "
   || { echo "FAIL: land no longer runs gate_pr (through body_gates) before merging"; exit 1; }
 grep -q 'BASELINE_RED="$(baseline_red "$CHECKS")" && die' "$LAND" || { echo "FAIL: land no longer reads the ship-ready-baseline check"; exit 1; }
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
-export LAND_DIR="$W/landdir"; mkdir -p "$LAND_DIR"; printf '{"live": ["o/live"]}\n' > "$LAND_DIR/live-repos.json"   # the list beside land (its re-exec sets LAND_DIR)
+export LAND_DIR="$W/landdir"; mkdir -p "$LAND_DIR"; printf '{"live": ["o/live", "seq23/live"]}\n' > "$LAND_DIR/live-repos.json"   # the list beside land (its re-exec sets LAND_DIR)
 cp "$(dirname "$0")/../quality-gates.mjs" "$LAND_DIR/"   # land runs its quality checks from beside itself
 cp "$(dirname "$0")/../outcome-read" "$LAND_DIR/"   # the one reader land asks about every real Outcome check
 cp "$(dirname "$0")/../device-gate-merge" "$LAND_DIR/"   # land asks it for the iPhone test (same LAND_DIR); a repo with no gate answers nothing
@@ -457,6 +457,57 @@ check "outage: a head git cannot fetch -> rc 75, never false" eval '[ "$VRC" -eq
 git -C "$W/r" remote set-url origin "$W/no-such-origin.git"; vwp "$PR_HEAD"
 check "outage: origin cannot be fetched -> rc 75, never false" eval '[ "$VRC" -eq 75 ] && [ "$VW" != false ]'
 git -C "$W/r" remote set-url origin "$W/origin.git"
+echo "=== one noelle/ head may be judged (her yes 27 Dec 2026): a receipt from outside her sandbox opens only its classing ==="
+repo; pr_head 2 '  return x + 2;'
+H="$W/home"; J="$H/.boss-os/noelle/guard/judged/live"
+ours() { jq -c --arg h "$PR_HEAD" '.headRefOid = $h | .url = "https://github.com/seq23/live/pull/9"'; }
+receipt() { # [jq edit of the true receipt] -> writes it where the judge verb writes it
+  rm -rf "$H"; mkdir -p "$J"; jq -cn --arg h "$PR_HEAD" '{repo: "seq23/live", pr: 9, head: $h, at: (now | floor)}' | jq -c "${1:-.}" > "$J/9"; }
+TYPO="$(FAST=1 NOREVIEW=1 meta 'Fixes a typo.' '[{"path":"src/sync.ts"}]')"
+HERS="$(ours <<<"$TYPO" | noelle)"
+rm -rf "$H"; HOME="$H" gate "$HERS"
+check "no receipt: a noelle/ head is protected as before -> refused REVIEW_REQUIRED" eval '[ "$RC" -eq 1 ] && code_is REVIEW_REQUIRED'
+receipt; HOME="$H" gate "$HERS"
+check "a receipt for this repo, PR and head, review class none, green of every other gate -> lands (rc 0)" [ "$RC" -eq 0 ]
+refused_receipt() { # label
+  HOME="$H" gate "$HERS"; check "$1 -> refused REVIEW_REQUIRED" eval '[ "$RC" -eq 1 ] && code_is REVIEW_REQUIRED'; }
+receipt '.head = "0123456789012345678901234567890123456789"'; refused_receipt "a receipt for another head (the head moved after the judge)"
+receipt '.head = .head[0:12]'; refused_receipt "a receipt naming only a short sha"
+receipt '.at = .at - 90000'; refused_receipt "a receipt older than a day"
+receipt '.at = .at + 3600'; refused_receipt "a receipt dated in the future"
+receipt '.at = "now"'; refused_receipt "a receipt whose time is not a number"
+receipt 'del(.at)'; refused_receipt "a receipt with no time"
+receipt '.repo = "seq23/other"'; refused_receipt "a receipt naming another repo"
+receipt '.pr = 8'; refused_receipt "a receipt naming another PR"
+receipt; : > "$J/9"; refused_receipt "an empty receipt"
+receipt; echo 'not json' > "$J/9"; refused_receipt "a receipt that is not JSON"
+receipt; cp "$J/9" "$J/one"; cat "$J/one" >> "$J/9"; refused_receipt "a file holding two receipts"
+receipt
+HOME="$H" gate "$(jq -c 'del(.headRefOid)' <<<"$HERS")"
+check "a PR view with no head sha -> refused REVIEW_REQUIRED" eval '[ "$RC" -eq 1 ] && code_is REVIEW_REQUIRED'
+HOME="$H" gate "$(jq -c '.url = "https://github.com/o/live/pull/9"' <<<"$HERS")"
+check "a receipt opens only seq23's own repo, not o/live -> refused REVIEW_REQUIRED" eval '[ "$RC" -eq 1 ] && code_is REVIEW_REQUIRED'
+HOME="$H" gate "$(jq -c '.files = [{path: ".github/workflows/ci.yml"}]' <<<"$HERS")"
+check "a judged noelle/ head with a .github/ change -> still protected, refused" eval '[ "$RC" -eq 1 ] && code_is REVIEW_REQUIRED'
+HOME="$H" gate "$(jq -c '.from_git_github = true' <<<"$HERS")"
+check "a judged noelle/ head whose exact diff saw .github -> still protected, refused" eval '[ "$RC" -eq 1 ] && code_is REVIEW_REQUIRED'
+HOME="$H" gate "$(jq -c 'del(.from_git_github)' <<<"$HERS")"
+check "a judged noelle/ head whose exact diff was never read -> still protected, refused" eval '[ "$RC" -eq 1 ] && code_is REVIEW_REQUIRED'
+HOME="$H" gate "$(jq -c '.labels = [{name: "review-required"}]' <<<"$HERS")"
+check "a judged noelle/ head carrying review-required -> still needs the reviewer" eval '[ "$RC" -eq 1 ] && code_is REVIEW_REQUIRED'
+HOME="$H" gate "$(jq -c 'del(.label_history)' <<<"$HERS")"
+check "a judged noelle/ head whose label history is unread -> still needs the reviewer" eval '[ "$RC" -eq 1 ] && code_is REVIEW_REQUIRED'
+DECLARED="$(jq -c --arg g "$GOOD" '.body += "\nReview class: private-data — it reads mail\n" + $g + "\nOwner override: \"ship it right now\" (27 Nov 2026 19:30 CT)"' <<<"$HERS")"
+HOME="$H" gate "$DECLARED"
+check "a judged noelle/ head that declares a class: her body's PASS and override still do not count -> refused" eval '[ "$RC" -eq 1 ] && code_is REVIEW_REQUIRED'
+HOME="$H" gate "$(jq -c '.files = [{path: "site/index.html"}, {path: "CNAME"}]' <<<"$HERS")"
+check "a judged noelle/ head that puts something new in public -> still needs the reviewer" eval '[ "$RC" -eq 1 ] && code_is REVIEW_REQUIRED'
+HOME="$H" gate "$(ours <<<"$TYPO")"
+check "control: the same PR on a normal branch lands with a receipt on disk (rc 0)" [ "$RC" -eq 0 ]
+rm -rf "$H"; HOME="$H" gate "$(ours <<<"$TYPO")"
+check "control: and with no receipt at all (rc 0): no other head is changed" [ "$RC" -eq 0 ]
+receipt; HOME="$H" gate "$(ours <<<"$TYPO" | jq -c '.headRefName = "feat/noelle/x"')"
+check "control: a branch merely containing noelle/ is a normal branch, as before (rc 0)" [ "$RC" -eq 0 ]
 }
 
 run_cases
@@ -497,4 +548,13 @@ neg "main's own commits counted as the PR's new code" 's/ --name-only "\$1\.\.\$
 neg "a quality gate that never asks for a review" 's/^  if \[ -n "\$launch" \]; then cls=.*$/  return 0/'
 neg "a mutation gate that never reads the body" '/^proof_listed()/a\
   return 0'
+neg "a judged receipt that opens nothing" '/^agent_judged()/a\
+  return 1'
+neg "a receipt that need not name this head" 's/ and \.head == \$head$//'
+neg "a receipt of any age" 's/ and (now - \.at) < 86400 and (\.at - now) < 300)/)/'
+neg "a receipt naming another repo" 's/\.repo == \$repo and \.pr == \$pr/.pr == $pr/'
+neg "a receipt naming another PR" 's/ and \.pr == \$pr and/ and/'
+neg "a file holding more than one receipt" 's/length == 1 and (\.\[0\]/(.[0]/'
+neg "a judged receipt that opens a .github change" '/^agent_judged()/,/^}/s/github(\/|\$)/never-matches/'
+neg "a judged receipt that opens an exact diff that saw .github" 's/startswith("noelle\/")) and \.from_git_github == false$/startswith("noelle\/"))/'
 echo "test-land-gates: every gate refuses what it should and lets through what it should"

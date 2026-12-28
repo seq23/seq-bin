@@ -18,6 +18,7 @@ WB="$HERE/../whats-broken"
 [ -x "$WB" ] || { echo "FAIL: no whats-broken at $WB"; exit 1; }
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 export HOME="$W/home"; mkdir -p "$HOME/Work/tasks"
+export MAC_WINDOW_STATE="$HOME/.local/state/mac-window"   # mac-window goes by the account, not HOME
 F="$W/fake"; BIN="$W/bin"; mkdir -p "$F" "$BIN"
 export FAKE_DIR="$F" PATH="$BIN:$PATH" TMPDIR="$W"
 export WHATS_BROKEN_LAND_AFTER="$W/fake-land-after" WHATS_BROKEN_NOTIFY="$W/fake-notify" WHATS_BROKEN_MAC_WINDOW="$HERE/../mac-window"

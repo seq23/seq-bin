@@ -64,6 +64,7 @@ MAC_WINDOW_STOP_WHEN (a file: the stop also waits until it exists, so a test sto
 import datetime as dt
 import json
 import os
+import pwd
 import shutil
 import signal
 import subprocess
@@ -135,8 +136,16 @@ def closes_in(cls, m):
     return (end - m) % 1440 or 1440
 
 
+def account_home():
+    """The real account's home, never $HOME: a job run with a private one must count the same slots (heavy too)."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return os.path.expanduser("~")
+
+
 def state_dir(*p):
-    base = os.environ.get("MAC_WINDOW_STATE") or os.path.expanduser("~/.local/state/mac-window")
+    base = os.environ.get("MAC_WINDOW_STATE") or os.path.join(account_home(), ".local/state/mac-window")
     d = os.path.join(base, *p)
     os.makedirs(d, exist_ok=True)
     return d

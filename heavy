@@ -32,6 +32,11 @@ waits while free memory is under 25%. Under 2 GB of free disk it waits up to 5 m
 (HEAVY_DISK_WAIT_SECS), then starts with a warning; under 1 GB it never starts. A dead holder is stepped over
 (a reused process number is told apart by start time).
 
+A scheduled job's own commands take that job's slot, one at a time: they do not stand in the line, a running one
+is counted in the job's place, and it starts beside an outside command only on the second slot's usual rules. The
+records are in the account's home (read from the password database, not $HOME), so a job or a repair worker with
+a private HOME shares them with everyone else.
+
 An orphan neither waits nor runs: when an unattended Claude session (CLAUDE_PID,
 CLAUDE_CODE_SESSION_ATTENDED=0) ends while heavy waits or runs for it, heavy stops. nohup, setsid and
 anything started after the session ended are left alone, as is every attended session. This stop and the
@@ -71,6 +76,7 @@ import glob
 import hashlib
 import json
 import os
+import pwd
 import re
 import signal
 import subprocess
@@ -272,8 +278,17 @@ def land_workers(pids):
 
 
 # ─── the queue (mac-window's slot records) ──────────────────────────────────
+def account_home():
+    """The real account's home, from the password database. Never $HOME: a repair worker runs with a private one, and
+    would keep its own slots and see no session, so three ran at once (28 Dec 2026)."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return os.path.expanduser("~")
+
+
 def base_dir():
-    return os.environ.get("MAC_WINDOW_STATE") or os.path.expanduser("~/.local/state/mac-window")
+    return os.environ.get("MAC_WINDOW_STATE") or os.path.join(account_home(), ".local/state/mac-window")
 
 
 def started_text(sec):
@@ -342,7 +357,7 @@ def holders():
     for name in names:
         rec = read(os.path.join(d, name))
         if rec and alive(rec):
-            if rec.get("slots") == 0:          # a job that only waits: it holds nothing and nothing runs under it
+            if rec.get("slots") == 0 and not rec.get("under"):     # a job that only waits: nothing runs under it
                 continue
             if not rec.get("since"):            # mac-window's records carry no time of their own
                 with contextlib.suppress(OSError):
@@ -491,7 +506,8 @@ def how_started(scheduled):
 def session_live():
     """True while a Claude session someone sits at is open. Claude Code keeps a file per session; headless ones
     (claude -p, Wren's and the repair workers' included) say "sdk"."""
-    for path in glob.glob(os.path.expanduser("~/.claude*/sessions/*.json")):
+    home = os.environ.get("HEAVY_SESSIONS_HOME") or account_home()
+    for path in glob.glob(os.path.join(home, ".claude*/sessions/*.json")):
         rec = read(path)
         if str(rec.get("entrypoint", "sdk")).startswith("sdk"):
             continue
@@ -637,6 +653,12 @@ def second_refusal(ours, jobs, klass, mb, key, remember=True):
     return peak_refusal(pct, key)
 
 
+def not_standing(held):
+    """The scheduled jobs' records whose slot no command of theirs is using: a running one counts in its place."""
+    under = {r.get("under") for n, r in held.items() if n.startswith(MINE)}
+    return [(n, r) for n, r in sorted(held.items()) if not n.startswith(MINE) and n not in under]
+
+
 def slots_now():
     """(how many heavy commands may run right now, why), for --check."""
     try:
@@ -644,7 +666,7 @@ def slots_now():
     except OSError:
         return 1, "the slot records cannot be read"
     ours = [(n, r) for n, r in held.items() if n.startswith(MINE)]
-    jobs = [(n, r) for n, r in held.items() if not n.startswith(MINE)]
+    jobs = not_standing(held)
     if len(ours) >= SLOTS:
         return 2, "both are in use"
     pct, short = free_pct(), short_of()
@@ -674,10 +696,11 @@ def must_stop(record):
     return "the background one" if max(ours)[0] and not min(ours)[0] else "the younger one"
 
 
-def take_turn(argv, queue, klass="interactive", owner=None):
+def take_turn(argv, queue, klass="interactive", owner=None, job=None):
     """Block until this command may start. With `queue`, returns (the slot record it now holds, the lower memory
-    limit in MB when it runs second); without, only waits for memory and disk. No record when the queue cannot
-    be written."""
+    limit in MB when it runs second). With `job`, the name of the scheduled job it runs under, the same, but it never
+    stands in the line (the job holds its slot already): the job's commands take that slot one at a time. With
+    neither, only waits for memory and disk. No record when the queue cannot be written."""
     limit = num("HEAVY_WAIT_SECS", 1800)
     ceiling = max(limit, num("HEAVY_GIVE_WAY_SECS", GIVE_WAY_SECS))
     poll = min(max(num("HEAVY_POLL_SECS", 1), 0.05), 5)
@@ -709,7 +732,13 @@ def take_turn(argv, queue, klass="interactive", owner=None):
         say("WARNING: %s; starting anyway after %s. Clear some space soon." % (why, age(low_since)))
         return None
     try:
-        if queue:
+        if job:
+            try:
+                os.makedirs(os.path.join(base_dir(), "heavy"), exist_ok=True)
+            except OSError as e:
+                say("cannot write the turn queue (%s); running without waiting for a turn, memory still watched" % e.strerror)
+                job = None
+        elif queue:
             try:
                 os.makedirs(os.path.join(base_dir(), "heavy"), exist_ok=True)
                 os.makedirs(line_dir, exist_ok=True)
@@ -731,19 +760,19 @@ def take_turn(argv, queue, klass="interactive", owner=None):
                 sys.exit(80)
             gb = free_disk_gb()                    # counted while still in line, so ten waiters do not wait in turn
             low_since = (low_since or time.time()) if gb is not None and gb < MIN_DISK_GB else None
-            if queue:
+            if queue or job:
                 try:
                     with lock():
-                        if os.path.exists(ticket):
+                        if ticket and os.path.exists(ticket):
                             os.utime(ticket)
-                        else:
+                        elif ticket:
                             write(ticket, dict(mine, since=start))
                         held = holders()
                         stop_overdue(held, asked)
                         ahead, favoured = 0, 0
                         # Every interactive command ahead of every background one; within a kind, arrival.
-                        place = (klass == "background", os.path.basename(ticket))
-                        for name in os.listdir(line_dir):
+                        place = (klass == "background", os.path.basename(ticket or ""))
+                        for name in os.listdir(line_dir) if ticket else ():
                             path = os.path.join(line_dir, name)
                             if path == ticket:
                                 continue
@@ -757,13 +786,16 @@ def take_turn(argv, queue, klass="interactive", owner=None):
                             except FileNotFoundError:   # it left the line as we looked
                                 pass
                         ours = [(n, r) for n, r in sorted(held.items()) if n.startswith(MINE)]
-                        jobs = [(n, r) for n, r in sorted(held.items()) if not n.startswith(MINE)]
-                        used = sum(int(r.get("slots") or 1) for _, r in jobs)
+                        used = sum(int(r.get("slots") or 1) for n, r in held.items() if not n.startswith(MINE))
+                        jobs = [] if job else not_standing(held)    # no scheduled job blocks a job's own command
+                        mate = [(n, r) for n, r in ours if job and r.get("under") == job]
                         # Night jobs hold a slot for hours. Waiting that out would stall every session.
                         young = [(n, r) for n, r in jobs if not r.get("beside") and time.time() - (r.get("since") or time.time()) < num("HEAVY_JOB_SECS", JOB_SECS)]
                         blocking = young or (jobs if used >= SLOTS else [])
                         no = second_refusal(ours, jobs, klass, my_mb, key) if ours else None
-                        if no:
+                        if mate:
+                            why = "%s; one command of the scheduled job %s runs at a time" % (holding(*mate[0]), job)
+                        elif no:
                             why = "%s; no second slot: %s" % (holding(*ours[0]), no)
                         elif not ours and blocking:
                             why = holding(*blocking[0])
@@ -774,26 +806,27 @@ def take_turn(argv, queue, klass="interactive", owner=None):
                         yielding = klass == "background" and bool(why) and bool(
                             favoured or no == KEPT or any(r.get("class") == "interactive" for _, r in ours))
                         if why is None:
-                            if jobs:
+                            if jobs and not job:
                                 name, rec = jobs[0]
                                 say("the scheduled job %s has run for %s; starting beside it" % (name, age(rec.get("since"))))
                             capped = SECOND_LIMIT_MB if ours and my_mb > SECOND_LIMIT_MB else None
                             if ours:
                                 say("starting as the second heavy command, held to %s" % size((capped or my_mb) * 1024 ** 2))
-                            write(record, dict(mine, slots=SLOTS - used, since=time.time(), awake=uptime(), max=max_secs,
-                                               limit=capped or my_mb, alone=peak_refusal(None, key)))
+                            slot = {"slots": 0, "under": job} if job else {"slots": SLOTS - used}
+                            write(record, dict(mine, since=time.time(), awake=uptime(), max=max_secs,
+                                               limit=capped or my_mb, alone=peak_refusal(None, key), **slot))
                 except BlockingIOError:
                     why = "the queue lock is held by another process"
                 except OSError as e:
                     say("cannot write the turn queue (%s); running without waiting for a turn, memory still watched" % e.strerror)
-                    queue = False
+                    queue, job = False, None
                     continue
             else:
                 why = no_room()
             if why is None:
                 if told:
                     say("your turn after %s; starting" % age(start))
-                return (record, capped) if queue else (None, None)
+                return (record, capped) if queue or job else (None, None)
             if time.time() - start - gave >= limit or time.time() - start >= ceiling:
                 say("NAMED STOP [HEAVY_WAITED_TOO_LONG] \"%s\" did not start: after %s, %s. Nothing ran. "
                     "Run it again in the background; ~/bin/mac-memory shows who has the turn. No command keeps it past "
@@ -983,7 +1016,8 @@ def main(argv):
     except OSError:
         held = {}
     ours = {int(r["pid"]) for n, r in held.items() if n.startswith(MINE)}
-    scheduled = any(int(r["pid"]) in above for n, r in held.items() if not n.startswith(MINE))
+    job = next((n for n, r in sorted(held.items()) if not n.startswith(MINE) and int(r["pid"]) in above), None)
+    scheduled = job is not None
     if ours & above:                       # heavy inside heavy: the outer one holds the turn and watches
         try:
             os.execvp(argv[0], argv)
@@ -999,11 +1033,12 @@ def main(argv):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(sig) != signal.SIG_IGN:
             signal.signal(sig, stop_waiting)
-    # No turn needed under a holder we cannot exec under: a mac-window job (it holds the slot), or a process
-    # an outer heavy command detached (queueing behind its own parent would wait for ever).
+    # A process an outer heavy command detached takes no turn: queueing behind its own parent would wait for ever.
+    # A scheduled job's command takes the job's slot, not a place in the line (the job already holds its turn).
     inherited = os.environ.get("HEAVY_HELD", "")
-    queue = not scheduled and not (inherited.isdigit() and int(inherited) in ours)
-    record, capped = take_turn(argv, queue, how_started(scheduled), owner)
+    detached = inherited.isdigit() and int(inherited) in ours
+    record, capped = take_turn(argv, not scheduled and not detached, how_started(scheduled), owner,
+                               None if detached else job)
     try:
         return run(argv, record, scheduled, capped, owner)
     finally:

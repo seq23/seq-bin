@@ -7,6 +7,12 @@ compressed memory in a minute, beside two tsc runs, two vitest runs and an npm i
   ~/bin/heavy npm test          waits for its turn, runs it, passes input, output and exit code through
   ~/bin/heavy --check           can this Mac watch memory? (the command guard asks before refusing)
                                 and how many commands may run now (0, 1 or 2), and why
+  ~/bin/heavy --status          answers at once: what runs, who waits in line order, and why each one waits
+  ~/bin/heavy --help            this text. Any other leading option is refused by name (a command whose own
+                                name starts with a dash goes after --)
+
+Only heavy things need it: tests, typechecks, installs, full builds. Run a network lookup, a wait for CI or git
+without it: a light command holds its slot for as long as it runs, like any other.
 
 How many run: one, or two while there is room. Never three. A second starts beside the first only when no
 scheduled job holds a slot, the first has run 60 s (so its memory shows), neither was given more than the
@@ -23,6 +29,13 @@ builders are interactive: their commands and hers go in arrival order. While an 
 Claude session is open, background holds at most one slot. A background command already running is never
 stopped to make room (only for memory). Time it waits while giving way does not count toward the 30 minutes,
 with 3 hours in all at most (HEAVY_GIVE_WAY_SECS).
+
+One exception to arrival order. While the first in line has to run alone (it used too much last time to fit beside
+another, was stopped for low memory, or asked for more memory) and one command is running, a later one may take
+the second slot. It must have been measured: it fits beside another, and the latest run that ended well, or
+went over 5 minutes, took 5 minutes or less. An interactive command is never passed by a background one. The first
+in line is passed for at most 10 minutes from when it first had to wait at the front (HEAVY_PASS_SECS); after that
+nothing more goes ahead and it starts as soon as what is running ends.
 
 Its turn also counts scheduled jobs: it uses mac-window's slot records. A scheduled job that has held its slot
 for over 10 minutes (night jobs run for hours) no longer holds the line: one command may then run beside it.
@@ -114,6 +127,8 @@ SECOND_CLOSE_PCT = 35    # under this it shuts; in between it stays as it was, s
 LOW_PCT = 15             # two running and less than this free: one of them is stopped
 SECOND_AFTER_SECS = 60   # the running command has had this long to show its memory before a second joins it
 SECOND_LIMIT_MB = 2048   # what the second of two is held to
+PASS_SECS = 600          # how long later commands may go past a first in line that has to run alone
+PASS_RUN_SECS = 300      # only a command whose last run that ended well took this long or less goes past it
 SPARE_MB = 150           # a detached helper holding more than this is stopped with its command to free memory
 OPEN_MEMORY_SECS = 600   # a remembered "open" nobody has confirmed for this long no longer counts
 GIVE_WAY_SECS = CEILING_SECS   # background work giving way to an interactive session still gives up after this
@@ -121,8 +136,8 @@ KEPT = "the second slot is kept for your interactive session"
 READ_MAX = 1 << 20       # no record is near this; a file that is, is not one
 NUMBER = (int, float)
 # What a record's fields are, where it has them. peaks.json is keyed by hashes, so it never meets these names.
-KINDS = dict({k: str for k in ("start", "cmd", "cwd", "class", "under")}, pid=int, slots=int, limit=NUMBER, since=NUMBER,
-             max=NUMBER, awake=NUMBER, beside=bool, alone=(str, type(None)))
+KINDS = dict({k: str for k in ("start", "cmd", "cwd", "class", "under", "key")}, pid=int, slots=int, limit=NUMBER,
+             since=NUMBER, max=NUMBER, awake=NUMBER, beside=bool, alone=(str, type(None)), mb=NUMBER, blocked=NUMBER)
 
 libc = ctypes.CDLL(None, use_errno=True)
 
@@ -757,6 +772,173 @@ def remember_peak(key, used, stopped=False):
         write(path, dict(list(peaks.items())[-200:]))
 
 
+def remember_time(key, secs):
+    """How long the command took, for who may go past a command that has to run alone."""
+    path = os.path.join(base_dir(), "runtimes.json")
+    with contextlib.suppress(OSError), lock():
+        times = read(path)
+        times.pop(key, None)
+        times[key] = round(secs, 1)
+        write(path, dict(list(times.items())[-200:]))
+
+
+def own_refusal(pct, key, mb):
+    """What about this command itself keeps it from running beside another, or None."""
+    if mb > LIMIT_MB:
+        return "this one asks for more memory than usual, so it waits to run alone"
+    return peak_refusal(pct, key)
+
+
+def pass_refusal(pct, key, mb):
+    """Why a waiting command may not go past one that has to run alone: only one measured to be small and short does."""
+    no = own_refusal(pct, key, mb)
+    if no:
+        return no
+    used = read(os.path.join(base_dir(), "peaks.json")).get(key)
+    took = read(os.path.join(base_dir(), "runtimes.json")).get(key)
+    if not isinstance(used, int) or not isinstance(took, NUMBER):
+        return "it has no measured run that ended well"
+    most = num("HEAVY_PASS_RUN_SECS", PASS_RUN_SECS)
+    if not 0 <= took <= most:
+        return "its last run took over %ds" % most
+    return None
+
+
+def pass_left(rec):
+    """Seconds for which later commands may still go past this first in line; 0 or less: no longer."""
+    if rec.get("blocked") is None:
+        return 0
+    waited = uptime() - rec["blocked"]     # the whole Mac's clock, as time_left uses
+    return num("HEAVY_PASS_SECS", PASS_SECS) - waited if waited >= 0 else 0
+
+
+def may_pass(ahead, klass, key, mb):
+    """(may this command go past the ones ahead of it, what to add to the reason when not). `ahead`: their records,
+    in line order. Only past a first in line that has to run alone, and never past an earlier one that could go."""
+    head, pct = ahead[0], free_pct()
+    if head.get("blocked") is None or not own_refusal(pct, head.get("key"), head.get("mb", LIMIT_MB)):
+        return False, ""
+    if pass_left(head) <= 0:
+        return False, "; the first in line has been passed for long enough, so nothing more goes ahead of it"
+    if klass == "background" and any(r.get("class") != "background" for r in ahead):
+        return False, "; a background command never goes ahead of an interactive one"
+    no = pass_refusal(pct, key, mb)
+    if no:
+        return False, "; it cannot go ahead of the one that has to run alone: %s" % no
+    if any(not pass_refusal(pct, r.get("key"), r.get("mb", LIMIT_MB)) for r in ahead[1:]):
+        return False, "; an earlier one takes the free slot"
+    return True, ""
+
+
+def waiting_line(skip=(), tidy=True):
+    """([(background, ticket name, record)] in line order, the jobs that lend their slot). Without `tidy` nothing is
+    removed. A ticket not polled for STALE_TICKET does not count."""
+    d, line, lent = os.path.join(base_dir(), "heavy-queue"), [], set()
+    try:
+        names = os.listdir(folder(d))
+    except FileNotFoundError:
+        return line, lent
+    for name in names:
+        path = os.path.join(d, name)
+        if path in skip:
+            continue
+        rec = read(path)
+        try:
+            if not rec or not alive(rec):
+                if tidy:
+                    remove(path)
+            elif time.time() - os.path.getmtime(path) >= STALE_TICKET:
+                pass
+            elif rec.get("under"):        # a job's command that stood aside: not in the line
+                lent.add(rec["under"])
+            else:
+                line.append((rec.get("class") == "background", name, rec))
+        except FileNotFoundError:   # it left the line as we looked
+            pass
+    return sorted(line, key=lambda t: t[:2]), lent
+
+
+def holding(name, rec):
+    left = time_left(rec)
+    return ("%s has had the turn for %s (pid %s%s)"
+            % ('"%s"' % rec["cmd"] if rec.get("cmd") else "the scheduled job " + name,
+               age(rec.get("since")), rec.get("pid"),
+               "" if left is None else "; stopped for time within %s" % age(time.time() - max(left, 0))))
+
+
+def verdict(held, ahead, lent, klass, mb, key, job=None, remember=True):
+    """Whether a command may start, for the queue and for --status alike. `ahead`: the records of the waiting
+    commands ahead of it, in line order (for a job's command: everyone waiting). `why` is None when the records
+    allow it; memory and disk on an idle Mac are asked after."""
+    ours = [(n, r) for n, r in sorted(held.items()) if n.startswith(MINE)]
+    used = sum(int(r.get("slots") or 1) for n, r in held.items() if not n.startswith(MINE))
+    # A job whose next command stood aside lends its slot: nothing of it is running.
+    idle = dict(not_standing(held))
+    lent = lent & set(idle)
+    jobs = [] if job else [(n, r) for n, r in idle.items() if n not in lent]  # none blocks a job's own command
+    busy = used - sum(int(idle[n].get("slots") or 1) for n in lent)
+    mate = [(n, r) for n, r in ours if job and r.get("under") == job]
+    # Night jobs hold a slot for hours. Waiting that out would stall every session.
+    young = [(n, r) for n, r in jobs if not r.get("beside") and time.time() - (r.get("since") or time.time()) < num("HEAVY_JOB_SECS", JOB_SECS)]
+    blocking = young or (jobs if busy >= SLOTS else [])
+    no = second_refusal(ours, jobs, klass, mb, key, remember) if ours else None
+    first = bool(job) and klass == "background" and not mate and any(r.get("class") != "background" for r in ahead)
+    ahead = [] if job else ahead       # a job's command does not stand in the line
+    passes, note = may_pass(ahead, klass, key, mb) if ahead and ours and not no else (False, "")
+    if mate:
+        why = "%s; one command of the scheduled job %s runs at a time" % (holding(*mate[0]), job)
+    elif first:
+        why = "an interactive command is waiting and goes first; the scheduled job %s queues" % job
+    elif no:
+        why = "%s; no second slot: %s" % (holding(*ours[0]), no)
+    elif not ours and blocking:
+        why = holding(*blocking[0])
+    elif ahead and not passes:
+        why = "%d other heavy command(s) asked first%s" % (len(ahead), note)
+    else:
+        why = None
+    gives_way = bool(first or any(r.get("class") != "background" for r in ahead) or no == KEPT
+                     or any(r.get("class") == "interactive" for _, r in ours))
+    return {"why": why, "gives_way": gives_way, "first": first, "jobs": jobs, "used": used, "ours": ours, "passes": passes}
+
+
+def status():
+    """--status: what runs, who waits in line order and why. It takes no turn and no place in the line."""
+    def clean(value):
+        return "".join(c if c.isprintable() else "?" for c in str(value))
+
+    def who(name, rec):
+        return ('"%s" (%s%s, pid %s) for %s'
+                % (clean(rec["cmd"]) if rec.get("cmd") else "the scheduled job " + clean(name),
+                   clean(rec["cwd"]) + ", " if rec.get("cwd") else "", clean(rec.get("class") or "scheduled"),
+                   rec.get("pid"), age(rec.get("since"))))
+    try:
+        held = holders()
+        line, lent = waiting_line(tidy=False)
+    except OSError as e:
+        say("the slot records cannot be read (%s), so what runs and what waits is unknown" % e.strerror)
+        return 1
+    ours = [(n, r) for n, r in sorted(held.items()) if n.startswith(MINE)]
+    print("heavy: running: %d" % len(ours))
+    for name, rec in ours:
+        print("  " + who(name, rec))
+    for name, rec in not_standing(held):
+        print("heavy: a scheduled job holds a slot: " + who(name, rec))
+    for job in sorted(lent):
+        print("heavy: the scheduled job %s's next command stands aside: an interactive command goes first" % clean(job))
+    print("heavy: waiting, in line order: %d" % len(line))
+    for i, (_, name, rec) in enumerate(line):
+        mb, key = rec.get("mb", LIMIT_MB), rec.get("key")
+        why = verdict(held, [r for _, _, r in line[:i]], lent, rec.get("class"), mb, key, remember=False)["why"]
+        short = None if why else short_of()
+        print("  %d. %s" % (i + 1, who(name, rec)))
+        print("     waits: %s" % clean(why or (short and short[0]) or "nothing; it starts at its next look"))
+        if i == 0 and ours and pass_left(rec) > 0 and own_refusal(free_pct(), key, mb):
+            print("     small, short commands may go ahead of it for another %ds" % pass_left(rec))
+    print("heavy: slots open now: %d (%s)" % slots_now())
+    return 0
+
+
 def second_refusal(ours, jobs, klass, mb, key, remember=True):
     """Why a command may not start beside the one running, or None. When in doubt: one."""
     if len(ours) >= SLOTS:
@@ -837,19 +1019,13 @@ def take_turn(argv, queue, klass="interactive", owner=None, job=None):
     start, told, ticket, aside = time.time(), 0.0, None, None
     gave, polled, yielding, capped = 0.0, start, False, None
     record = os.path.join(base_dir(), "heavy", "%s%d" % (MINE, os.getpid()))
-    mine = {"pid": os.getpid(), "start": started_text((info(os.getpid()) or (0, 0, time.time()))[2]),
-            "cmd": describe(argv), "cwd": os.path.basename(os.getcwd() if os.path.isdir(".") else ""), "class": klass}
-    line_dir = os.path.join(base_dir(), "heavy-queue")
     my_mb, max_secs = limits()
     key = peak_key(argv)
+    mine = {"pid": os.getpid(), "start": started_text((info(os.getpid()) or (0, 0, time.time()))[2]),
+            "cmd": describe(argv), "cwd": os.path.basename(os.getcwd() if os.path.isdir(".") else ""), "class": klass,
+            "key": key, "mb": my_mb}
+    line_dir = os.path.join(base_dir(), "heavy-queue")
     low_since, asked = None, {}
-
-    def holding(name, rec):
-        left = time_left(rec)
-        return ("%s has had the turn for %s (pid %s%s)"
-                % ('"%s"' % rec["cmd"] if rec.get("cmd") else "the scheduled job " + name,
-                   age(rec.get("since")), rec.get("pid"),
-                   "" if left is None else "; stopped for time within %s" % age(time.time() - max(left, 0))))
 
     def no_room():
         short = short_of()
@@ -900,55 +1076,18 @@ def take_turn(argv, queue, klass="interactive", owner=None, job=None):
                             write(ticket, dict(mine, since=start))
                         held = holders()
                         stop_overdue(held, asked)
-                        ahead, favoured, lent, first = 0, 0, set(), False
+                        line, lent = waiting_line(skip=(ticket, aside))
                         # Every interactive command ahead of every background one; within a kind, arrival.
                         place = (klass == "background", os.path.basename(ticket or ""))
-                        for name in os.listdir(folder(line_dir)) if ticket or job else ():
-                            path = os.path.join(line_dir, name)
-                            if path in (ticket, aside):
-                                continue
-                            rec = read(path)
-                            try:
-                                if not rec or not alive(rec):
-                                    remove(path)
-                                elif time.time() - os.path.getmtime(path) >= STALE_TICKET:
-                                    pass
-                                elif rec.get("under"):        # a job's command that stood aside: not in the line
-                                    lent.add(rec["under"])
-                                elif job:
-                                    first = first or rec.get("class") != "background"
-                                elif (rec.get("class") == "background", name) < place:
-                                    ahead += 1
-                                    favoured += rec.get("class") != "background"
-                            except FileNotFoundError:   # it left the line as we looked
-                                pass
-                        ours = [(n, r) for n, r in sorted(held.items()) if n.startswith(MINE)]
-                        used = sum(int(r.get("slots") or 1) for n, r in held.items() if not n.startswith(MINE))
-                        # A job whose next command stood aside lends its slot: nothing of it is running.
-                        idle = dict(not_standing(held))
-                        lent &= set(idle)
-                        jobs = [] if job else [(n, r) for n, r in idle.items() if n not in lent]  # none blocks a job's own command
-                        busy = used - sum(int(idle[n].get("slots") or 1) for n in lent)
-                        mate = [(n, r) for n, r in ours if job and r.get("under") == job]
-                        # Night jobs hold a slot for hours. Waiting that out would stall every session.
-                        young = [(n, r) for n, r in jobs if not r.get("beside") and time.time() - (r.get("since") or time.time()) < num("HEAVY_JOB_SECS", JOB_SECS)]
-                        blocking = young or (jobs if busy >= SLOTS else [])
-                        no = second_refusal(ours, jobs, klass, my_mb, key) if ours else None
-                        first = first and klass == "background" and not mate
-                        if mate:
-                            why = "%s; one command of the scheduled job %s runs at a time" % (holding(*mate[0]), job)
-                        elif first:
-                            why = "an interactive command is waiting and goes first; the scheduled job %s queues" % job
-                        elif no:
-                            why = "%s; no second slot: %s" % (holding(*ours[0]), no)
-                        elif not ours and blocking:
-                            why = holding(*blocking[0])
-                        elif ahead:
-                            why = "%d other heavy command(s) asked first" % ahead
-                        else:
-                            why = no_room()
-                        yielding = klass == "background" and bool(why) and bool(
-                            first or favoured or no == KEPT or any(r.get("class") == "interactive" for _, r in ours))
+                        ahead = [r for bg, name, r in line if job or (bg, name) < place]
+                        got = verdict(held, ahead, lent, klass, my_mb, key, job)
+                        ours, jobs, used, first = got["ours"], got["jobs"], got["used"], got["first"]
+                        # First in line and unable to sit beside what runs: from now, small short ones may go by.
+                        if ticket and ours and not ahead and "blocked" not in mine and own_refusal(free_pct(), key, my_mb):
+                            mine["blocked"] = uptime()
+                            write(ticket, dict(mine, since=start))
+                        why = got["why"] or no_room()
+                        yielding = klass == "background" and bool(why) and got["gives_way"]
                         if first:
                             aside = aside or os.path.join(line_dir, "%020d-%d" % (time.time_ns(), os.getpid()))
                             write(aside, dict(mine, under=job, since=start))
@@ -961,9 +1100,12 @@ def take_turn(argv, queue, klass="interactive", owner=None, job=None):
                                 say("the scheduled job %s has run for %s; starting beside it" % (name, age(rec.get("since"))))
                             capped = SECOND_LIMIT_MB if ours and my_mb > SECOND_LIMIT_MB else None
                             if ours:
-                                say("starting as the second heavy command, held to %s" % size((capped or my_mb) * 1024 ** 2))
+                                say("starting as the second heavy command, held to %s%s"
+                                    % (size((capped or my_mb) * 1024 ** 2),
+                                       ", ahead of one that has to run alone" if got["passes"] else ""))
                             slot = {"slots": 0, "under": job} if job else {"slots": max(1, SLOTS - used)}
-                            write(record, dict(mine, since=time.time(), awake=uptime(), max=max_secs,
+                            write(record, dict({k: v for k, v in mine.items() if k != "blocked"},
+                                               since=time.time(), awake=uptime(), max=max_secs,
                                                limit=capped or my_mb, alone=peak_refusal(None, key), **slot))
                 except BlockingIOError:
                     why = "the queue lock is held by another process"
@@ -1127,6 +1269,8 @@ def run(argv, record, scheduled, capped=None, owner=None):
             if time.monotonic() - begun >= max_secs and not deploy_first():
                 tree.stop(min(num("HEAVY_GRACE_SECS", 10), 10))
                 child.wait()
+                if record:
+                    remember_time(key, CEILING_SECS)     # it does not go ahead of others again until it ends well
                 say("NAMED STOP [HEAVY_RAN_TOO_LONG] stopped \"%s\" for time after %s (limit %s). It never finished: "
                     "this is not a test failure. If it was not hung, give it longer: HEAVY_MAX_SECS=%d ~/bin/heavy <command>."
                     % (describe(argv), age(time.time() - (time.monotonic() - begun)), age(time.time() - max_secs), CEILING_SECS))
@@ -1155,6 +1299,10 @@ def run(argv, record, scheduled, capped=None, owner=None):
                 say("stopped %d process(es) the command left running" % left)
         if record and not got:
             remember_peak(key, peak)
+            took = time.monotonic() - begun
+            # A run that failed early says nothing about how long it takes; one that ran long does, either way.
+            if child.returncode == 0 or took > num("HEAVY_PASS_RUN_SECS", PASS_RUN_SECS):
+                remember_time(key, took)
         return child.returncode
     finally:
         try:
@@ -1173,9 +1321,15 @@ def main(argv):
         print("heavy: ok")
         print("heavy: slots open now: %d (%s)" % slots_now())
         return 0
+    if argv[:1] == ["--status"]:
+        return status()
     if argv[:1] in (["-h"], ["--help"]) or not argv or argv == ["--"]:
         print(__doc__.strip())
         return 0 if argv[:1] in (["-h"], ["--help"]) else 2
+    if argv[0].startswith("-") and argv[0] != "--":
+        say("unknown option %s: nothing ran. heavy takes --check, --status, --help, or a command (put -- before a "
+            "command whose name starts with a dash)" % argv[0])
+        return 2
     if argv[0] == "--":
         argv = argv[1:]
 

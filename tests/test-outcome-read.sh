@@ -276,6 +276,50 @@ assert "a.co/cards" in m.short_gap([["curl", "-s"], ["grep", "-c", "new"]], b"",
 assert m.short_gap([["curl", "-s"], ["grep", "-c", "new"]], b"", []) is None
 PY
 
+echo "=== 28 Dec 2026: a failed run of a workflow since switched off is not a live failure (approvalprep #264) ==="
+switched_off() {   # the whole program, as post-land-check runs it; only the GET is faked
+  python3 - "$R" <<'PY'
+import contextlib, importlib.machinery, importlib.util, io, json, sys
+loader = importlib.machinery.SourceFileLoader("orw", sys.argv[1]); sys.dont_write_bytecode = True
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("orw", loader)); loader.exec_module(m)
+# The check approvalprep #264 declared, with a counting stage that needs no jq.
+check = "gh api repos/o/r/actions/workflows/social.yml/runs | grep -c '\"conclusion\": \"success\"'"
+state, conclusion = [""], [""]
+def fake(url, agent, follow=True, status_only=False, fail=True, merge_read=False):
+    if url.endswith("/actions/workflows/social.yml/runs"):
+        return json.dumps({"workflow_runs": [{"status": "completed", "conclusion": conclusion[0], "id": 42, "workflow_id": 7}]}).encode()
+    if url.endswith("/actions/workflows/7"):
+        if state[0] == "unreadable": raise m.CouldNot("HTTP 500")
+        return b"<html>" if state[0] == "junk" else json.dumps({"state": state[0]} if state[0] else {}).encode()
+    if url.endswith("/actions/runs/42/jobs?filter=latest&per_page=100"):
+        return json.dumps({"jobs": [{"steps": [{"name": "Send receipts", "conclusion": "failure"}]}]}).encode()
+    if "/commits/" in url:
+        return json.dumps({"files": []}).encode()
+    raise AssertionError(url)
+m.get = fake
+bad = []
+for now, ran, want, words in (
+    ("disabled_manually", "failure", 5, "switched off"),
+    ("disabled_manually", "timed_out", 5, "switched off"),
+    ("active", "failure", 0, "0"),                 # still a counted shortfall: post-land-check FAILs it
+    ("disabled_inactivity", "failure", 0, "0"),    # nobody chose that stop
+    ("unreadable", "failure", 4, "could not read"),
+    ("junk", "failure", 5, "readable workflow execution evidence"),
+    ("", "failure", 5, "readable workflow execution evidence"),
+):
+    state[0], conclusion[0] = now, ran
+    out = io.TextIOWrapper(io.BytesIO())
+    with contextlib.redirect_stdout(out):
+        rc = m.main(["--floor", "1", "a" * 40, check]); out.flush()
+    said = out.buffer.getvalue().decode().strip()
+    if rc != want or words not in said: bad.append(f"{now}/{ran}: rc {rc} not {want}: {said[:200]}")
+print("; ".join(bad))
+sys.exit(1 if bad else 0)
+PY
+}
+OUT="$(switched_off 2>&1)"; RC=$?
+check "a switched-off workflow's failed run is could-not-check (switched off); an active one still counts" [ "$RC" -eq 0 ]
+
 echo "=== 24 Dec 2026: a check proves what runs: no source line, file list, sheet, hand-off or claude.ai page ==="
 mkdir -p "$H/Work/tasks/lessons" "$H/Work/tasks/measure"
 printf 'x\n' > "$H/HANDOFF.md"; printf 'x\n' > "$H/Work/tasks/post-land-checks.md"; printf 'x\n' > "$H/bin/tool"

@@ -22,7 +22,7 @@ case "$1 $2" in
   "issue list") [ -z "${ISSUE_LIST_DOWN:-}" ] || exit 1; echo "$*" >> "$S/listed"; cat "$S/open_issues.json" 2>/dev/null || echo '[]';;
   "issue close"|"issue edit"|"issue comment") echo "$*" >> "$S/$2d";;
   "pr view") printf 'A title\n\nPR body text\n';;
-  "pr diff") [ "$3" != "${NO_DIFF_PR:-}" ] || exit 1; printf 'THE DIFF LINE\n';;
+  "pr diff") [ "$3" != "${NO_DIFF_PR:-}" ] || exit 1; if [ -n "${PR_DIFF:-}" ]; then cat "$PR_DIFF"; else printf 'THE DIFF LINE\n'; fi;;
   "pr comment") [ -z "${GH_COMMENT_FAIL:-}" ] || exit 1   # pr comment <n> --repo <r> --body-file <f>: appended to that PR's comments, as this account
     f="$S/$(echo "repos/$5/issues/$3/comments" | tr '/' '_').json"; [ -f "$f" ] || echo '[]' > "$f"
     jq --rawfile b "$7" --arg u "${FAKE_ME:-me}" --arg t "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --arg url "https://github.com/$5/pull/$3#code" \
@@ -287,6 +287,31 @@ check "…the sheet's line 1 is FAIL and it stays open" eval 'head -1 "$POST_LAN
 check "…the local log keeps the Notices line she reads" grep -q 'Notices: app #5 Noelle acts on her decisions: NOT WORKING — expected at least 3; saw ' "$W/log"
 check "…the banner says NOT WORKING: expected, saw, look" grep -q '^NOT WORKING: app #5 Noelle acts on her decisions — expected at least 3; saw 0 of 11 decisions acted on; the 4 lines are log headers; look: https://github.com/o/app/pull/5#code$' "$W/store/banners"
 check "…the Notices line says NOT WORKING" grep -qx $'outcome:o/app#5:not-working\tapp #5 Noelle acts on her decisions: NOT WORKING — expected at least 3; saw 0 of 11 decisions acted on; the 4 lines are log headers; look: https://github.com/o/app/pull/5#code' "$W/store/notices"
+
+# A met minimum is never read backwards (peace-be-still #279, 25 Dec 2026): the check counted the link the PR had just
+# added, 2 against at least 1, and the model called that link the old behaviour.
+LINK="cat ~/Work/tasks/logs/page.log | grep -c 'app-store?ct=teens\"'"
+printf '<a href="/go/app-store?ct=teens">en</a>\n<a href="/go/app-store?ct=teens">es</a>\n' > "$H/Work/tasks/logs/page.log"
+pdiff() { # $1 the file changed, then its diff lines
+  { printf 'diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n' "$1" "$1" "$1" "$1"; shift; printf '%s\n' "$@"; } > "$W/pr.diff"; export PR_DIFF="$W/pr.diff"; }
+NEW='+<a href="/go/app-store?ct=teens">'; OLD='-<a href="/go/app-store?ct=teens&amp;ppid=1">'
+backwards() { # $1 check $2 floor
+  reset; osheet; due_list "$(oline "$1" "${2:->=1}")"; export VERDICT_5="Outcome check (live): FAIL — counted 2 of the old tracking string"; orun >/dev/null; }
+pdiff site/teens.html "$OLD" "$NEW"; backwards "$LINK"
+check "a met minimum counting text the PR added: the model's FAIL is not taken (COULDNT-CHECK, never PASS)" eval 'grep -q "^- OUTCOME-CHECK COULDNT o/app#5 " "$W/post-land-checks.md" && first | grep -q "^Outcome check (live): COULDNT-CHECK — the count met the minimum (2, needed 1) for text this change added"'
+check "…no NOT WORKING, its note is unread (no worker takes it), and the comment keeps what the model said" eval '! grep -q "NOT WORKING" "$W/store/notices" && grep -qx "Kind: unread" "$POST_LAND_TASKS/livefix-app-5.md" && jq -r ".[-1].body" "$CJ" | grep -q "^The model answered FAIL: counted 2 of the old tracking string"'
+check "…and the model was told the minimum is met, so the number is not its call" grep -q "it is MET. Do not judge the number again" "$W/store/ai-prompt"
+backwards "$LINK" '>=3'
+check "…the same text short of its minimum is still NOT WORKING by code" eval 'grep -q "^- OUTCOME-CHECK FAIL o/app#5 " "$W/post-land-checks.md" && [ "$(calls)" = 0 ]'
+pdiff site/teens.html '-<a href="/go/app-store?ct=teens">' "$NEW"; backwards "$LINK"
+check "text the PR also removed could be the old behaviour: the model's FAIL stands" grep -q "^- OUTCOME-CHECK FAIL o/app#5 " "$W/post-land-checks.md"
+pdiff site/test/cta.test.mjs "$NEW"; backwards "$LINK"
+check "text added only to a test file proves nothing: the model's FAIL stands" grep -q "^- OUTCOME-CHECK FAIL o/app#5 " "$W/post-land-checks.md"
+pdiff site/teens.html "$NEW"; backwards "cat ~/Work/tasks/logs/acted.log | grep -vc 'app-store?ct=teens\"'"
+check "an inverted count (grep -vc) is not that text's presence: the model's FAIL stands" grep -q "^- OUTCOME-CHECK FAIL o/app#5 " "$W/post-land-checks.md"
+NO_DIFF_PR=5 backwards "$LINK"
+check "a diff that cannot be read: the model's FAIL stands" grep -q "^- OUTCOME-CHECK FAIL o/app#5 " "$W/post-land-checks.md"
+unset PR_DIFF
 
 reset; osheet; due_list "$(oline "$FOUR")"; export VERDICT_5="Outcome check (live): FAIL — the promised result is absent"
 check "a refused repair handoff leaves the check DUE and the fix sheet open" eval '[ "$(POST_LAND_REPAIR=/usr/bin/false orun)" = 1 ] && [ -f "$POST_LAND_TASKS/livefix-app-5.md" ] && grep -q "^- OUTCOME-CHECK DUE" "$W/post-land-checks.md"'

@@ -213,12 +213,32 @@ def held_slots(skip_label=None):
     return total, holders
 
 
+def interactive_waiting():
+    """A command someone is waiting on stands in heavy's line, so no scheduled work takes a slot ahead of it."""
+    d = state_dir("heavy-queue")
+    for name in os.listdir(d):
+        try:
+            path = os.path.join(d, name)
+            fresh = time.time() - os.path.getmtime(path) < 30      # heavy's STALE_TICKET
+            rec = json.load(open(path))
+        except (OSError, ValueError):
+            continue
+        if fresh and rec.get("class") == "interactive" and alive(rec.get("pid", 0), rec.get("start")):
+            return True
+    return False
+
+
+WAITER = "an interactive command waiting its turn"
+
+
 def take_slot(label, want):
     """Atomically take `want` slots for label. Returns (ok, holders)."""
     with locked("heavy"):
         used, holders = held_slots(skip_label=label)
         if used + want > MAX_HEAVY:
             return False, holders
+        if want and interactive_waiting():
+            return False, holders + [WAITER]
         with open(os.path.join(state_dir("heavy"), label), "w") as f:
             json.dump({**me(), "slots": want}, f)
         return True, holders
@@ -252,11 +272,12 @@ def take_step(label, pid, wait):
             except (OSError, ValueError):
                 other = {}
             busy = other.get("pid") != pid and own_slot_alive(label)
-            if not busy and used + 1 <= MAX_HEAVY:
+            first = interactive_waiting()
+            if not busy and not first and used + 1 <= MAX_HEAVY:
                 with open(path, "w") as f:
                     json.dump({"pid": pid, "start": begun, "slots": 1, "beside": True}, f)
                 return 0
-        held_by = ", ".join(holders + ([label] if busy else []))
+        held_by = ", ".join(holders + ([label] if busy else []) + ([WAITER] if first else []))
         if time.time() >= until:
             say("NAMED STOP [HEAVY_STEP_NO_SLOT] %s: no heavy slot came free (held by %s); the step did not start"
                 % (label, held_by))

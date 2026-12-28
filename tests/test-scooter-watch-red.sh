@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 24 Dec 2026, her words: "i should have seen red urgency". A tail that could not fix something sends a subject that
-# starts "🔴 STUCK — NEEDS YOU:" (its own STUCK line, or, failing that, nothing fixed with code repairs left open), and the
-# email carries a red banner. A run that fixed it keeps the plain subject.
+# starts "🔴 STUCK — NEEDS YOU:", and the email carries a red banner. A run that fixed it keeps the plain subject. Here no
+# model answers the decision and Wren's door is missing, the two cases where anything stuck must still reach her.
 set -u
 here="$(cd "$(dirname "$0")/.." && pwd)"; fail=0
 d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT
@@ -25,7 +25,7 @@ run "$(printf 'West Peek: 2027 goals page\nSTUCK: Porter cannot build /nye; the 
 grep -q '^🔴 STUCK — NEEDS YOU: Partner tail: Porter cannot build /nye' "$d/subject.seen" || { echo "FAIL: a STUCK line did not make the subject red: $(cat "$d/subject.seen")"; fail=1; }
 echo '[{"component":"src/a.ts","observed":"x","expected":"y","proof":"z"}]' > "$d/state/tail.engineering.json"
 run "$(printf 'West Peek: 2027 goals page\nFRICTION_FIXED: 0')"
-grep -q '^🔴 STUCK — NEEDS YOU: .*1 code repair(s) not live' "$d/subject.seen" || { echo "FAIL: nothing fixed with a repair open stayed plain: $(cat "$d/subject.seen")"; fail=1; }
+grep -q '^🔴 STUCK — NEEDS YOU: Partner tail: open code repairs: West Peek: 2027 goals page' "$d/subject.seen" || { echo "FAIL: nothing fixed with a repair open stayed plain: $(cat "$d/subject.seen")"; fail=1; }
 rm -f "$d/state/tail.engineering.json"
 run "$(printf 'West Peek: 2027 goals page\nFRICTION_FIXED: 2')"
 grep -q '🔴' "$d/subject.seen" && { echo "FAIL: a fixed run was marked red"; fail=1; }

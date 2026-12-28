@@ -474,6 +474,9 @@ jobs:
       - name: Partner tail gets its full 2 h and retries a capped email once
         run: ./tests/test-scooter-watch-cap.sh
 
+      - name: the red STUCK email goes only for what nobody but her can act on, or when no model can say
+        run: ./tests/test-scooter-watch-decide.sh
+
       - name: A partner tail that could not fix something emails red
         run: ./tests/test-scooter-watch-red.sh
 

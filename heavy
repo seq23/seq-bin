@@ -6,7 +6,7 @@ compressed memory in a minute, beside two tsc runs, two vitest runs and an npm i
 
   ~/bin/heavy npm test          waits for its turn, runs it, passes input, output and exit code through
   ~/bin/heavy --check           can this Mac watch memory? (the command guard asks before refusing)
-                                and how many commands may run now (1 or 2), and why
+                                and how many commands may run now (0, 1 or 2), and why
 
 How many run: one, or two while there is room. Never three. A second starts beside the first only when no
 scheduled job holds a slot, the first has run 60 s (so its memory shows), neither was given more than the
@@ -35,7 +35,9 @@ An orphan neither waits nor runs: when an unattended Claude session (CLAUDE_PID,
 CLAUDE_CODE_SESSION_ATTENDED=0) ends while heavy waits or runs for it, heavy stops. nohup, setsid and
 anything started after the session ended are left alone, as is every attended session. This stop and the
 low-memory stop also leave alone a helper the command moved to its own session (setsid; Node's detached: true
-does the same).
+does the same), except that the low-memory stop also takes a detached session of that command holding over
+150 MB (a test's browser or dev server). A command stopped for low memory waits to run alone until it has
+finished once.
 
 Its time: 45 minutes, then it is stopped, so one hung command never keeps the turn. A command that needs
 longer says so: HEAVY_MAX_SECS=7200 ~/bin/heavy ... (3 hours at most). A waiter that finds a holder past its
@@ -91,6 +93,7 @@ SECOND_CLOSE_PCT = 35    # under this it shuts; in between it stays as it was, s
 LOW_PCT = 15             # two running and less than this free: one of them is stopped
 SECOND_AFTER_SECS = 60   # the running command has had this long to show its memory before a second joins it
 SECOND_LIMIT_MB = 2048   # what the second of two is held to
+SPARE_MB = 150           # a detached helper holding more than this is stopped with its command to free memory
 OPEN_MEMORY_SECS = 600   # a remembered "open" nobody has confirmed for this long no longer counts
 GIVE_WAY_SECS = CEILING_SECS   # background work giving way to an interactive session still gives up after this
 KEPT = "the second slot is kept for your interactive session"
@@ -206,11 +209,19 @@ class Tree:
             todo += children(pid)
         return found
 
-    def session_pids(self):
+    def session_pids(self, also=frozenset()):
         """pids() less any helper that moved to a session of its own (setsid, as land-after does): a deliberate
-        detach, which the orphan stop and the low-memory stop leave alone."""
-        ours = {session_of(os.getpid()), session_of(self.root)} - {None}
+        detach, which the orphan stop and the low-memory stop leave alone. `also`: detached sessions to take in."""
+        ours = ({session_of(os.getpid()), session_of(self.root)} | set(also)) - {None}
         return {p for p in self.pids() if session_of(p) in ours}
+
+    def sessions_over(self, limit):
+        """The sessions of this tree's own processes that together hold more than `limit` bytes: detached or
+        not, that is no small helper (a test's browser or dev server), and freeing memory has to reach it."""
+        held = {}
+        for p in self.pids():
+            held[session_of(p)] = held.get(session_of(p), 0) + (footprint(p) or 0)
+        return {s for s, n in held.items() if s is not None and n > limit}
 
     def group_pids(self):
         """Only the command's own process group: a helper that moved to its own session is not in it."""
@@ -560,6 +571,8 @@ def total_memory():
 def peak_refusal(pct, key):
     """What this command used last time says it does not fit beside another. Nothing recorded: no opinion."""
     used = read(os.path.join(base_dir(), "peaks.json")).get(key)
+    if isinstance(used, dict):     # stopped for low memory: it never got to show what it needs
+        return "it was stopped for low memory last time, so it runs alone until it has finished once"
     if not isinstance(used, int):
         return None
     total = num("HEAVY_TOTAL_BYTES", 0) or total_memory()
@@ -568,14 +581,15 @@ def peak_refusal(pct, key):
     return None
 
 
-def remember_peak(key, used):
-    if used <= 0:
-        return
+def remember_peak(key, used, stopped=False):
+    """What the command used. `stopped` (for low memory) is kept as a mark that only a finished run clears."""
     path = os.path.join(base_dir(), "peaks.json")
     with contextlib.suppress(OSError), lock():
         peaks = read(path)
-        peaks.pop(key, None)
-        peaks[key] = used
+        old = peaks.pop(key, None)
+        if used <= 0 and not stopped and not isinstance(old, dict):
+            return
+        peaks[key] = {"stopped_at": used} if stopped else used
         write(path, dict(list(peaks.items())[-200:]))
 
 
@@ -613,7 +627,9 @@ def slots_now():
     jobs = [(n, r) for n, r in held.items() if not n.startswith(MINE)]
     if len(ours) >= SLOTS:
         return 2, "both are in use"
-    pct = free_pct()
+    pct, short = free_pct(), short_of()
+    if not ours and not jobs and short and not short[1]:
+        return 0, short[0]       # nothing starts at all (no room, or a reading failed), so say so
     if jobs:
         no = "a scheduled job holds a slot"
     elif ours:
@@ -858,11 +874,13 @@ def run(argv, record, scheduled, capped=None, owner=None):
                     second_open(pct)
                     which = must_stop(record) if pct is not None and pct < LOW_PCT else None
                     if which:
-                        tree.stop(min(num("HEAVY_GRACE_SECS", 10), 2), tree.session_pids)
+                        big = tree.sessions_over(SPARE_MB * 1024 ** 2)
+                        tree.stop(min(num("HEAVY_GRACE_SECS", 10), 2), lambda: tree.session_pids(big))
                         child.wait()
+                        remember_peak(key, peak, stopped=True)
                         say("NAMED STOP [HEAVY_STOPPED_FOR_MEMORY] stopped \"%s\": only %d%% of memory was free with two "
-                            "heavy commands running, and this was %s. This is not a test failure: run it again."
-                            % (describe(argv), pct, which))
+                            "heavy commands running, and this was %s. This is not a test failure: run it again; it will "
+                            "wait to run alone." % (describe(argv), pct, which))
                         return 76
             readable = readable or any(s is not None for s in sizes)
             blind = 0 if readable or not sizes else blind + 1

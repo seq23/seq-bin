@@ -319,7 +319,11 @@ let_go a; ends a 0 || bad "the big one failed"
 fresh; hold a; until_true 'running a' || bad "one: the first never started"
 one_only "a second that asks for more memory than usual" "this one asks for more memory than usual" HEAVY_LIMIT_MB=4096
 one_only "a second before the first had time to show its memory" "the running one started under 60s ago" HEAVY_SECOND_SECS=60
-rm -f "$T/st/second-slot"; echo 44 >"$T/pct"; one_only "a second with 44% free" "only 44% of memory is free (the second slot opens at 45%"
+remembered() { until_true "grep -q '\"open\": $1' '$T/st/second-slot'"; }
+# Shut the slot first and wait until that is written down: the running command's own look, taken while 90% was
+# still being read, would otherwise open it again behind the test's back.
+echo 34 >"$T/pct"; remembered false || bad "34% free did not shut the slot before the 44% check"
+echo 44 >"$T/pct"; one_only "a second with 44% free" "only 44% of memory is free (the second slot opens at 45%"
 echo junk >"$T/pct"; one_only "a second when free memory cannot be read" "free memory cannot be read"
 echo 45 >"$T/pct"; HEAVY_WAIT_SECS=3 "$H" true 2>"$T/err" || bad "no second at exactly 45% free: $(cat "$T/err")"
 bystander job3; printf '{"pid": %s, "slots": 1, "beside": true}' "$(cat "$T/job3.pid")" >"$T/st/heavy/com.example.step"
@@ -330,8 +334,11 @@ holder "$(cat "$T/job3.pid")" 1000; sed -i '' 's/"slots": 2/"slots": 1/' "$T/st/
 refused "joined a command started by an older heavy" "started by an older heavy"
 
 # ── down to one, and back to two ─────────────────────────────────────────────
-remembered() { until_true "grep -q '\"open\": $1' '$T/st/second-slot'"; }
 slots() { "$H" --check 2>&1; }
+# Nothing running and no room, or no reading: --check says none, as the queue does.
+fresh; echo junk >"$T/pct"; slots | grep -q "slots open now: 0 (free memory cannot be read)" || bad "--check with unreadable memory: $(slots)"
+refused "started with unreadable memory and nothing running" "free memory cannot be read"
+echo 24 >"$T/pct"; slots | grep -q "slots open now: 0 (only 24% of memory is free" || bad "--check with too little memory: $(slots)"
 fresh; hold a; until_true 'running a' || bad "gap: the first never started"
 remembered true || bad "90% free did not open the second slot"; sleep 0.5
 slots | grep -q "slots open now: 2 (90% of memory is free)" || bad "--check with room: $(slots)"
@@ -352,7 +359,15 @@ echo 14 >"$T/pct"; ends b 76 || bad "the younger was not stopped at 14% free: $(
 grep -q "NAMED STOP \[HEAVY_STOPPED_FOR_MEMORY\].*this was the younger one. This is not a test failure: run it again" "$T/b.err" || bad "the low-memory stop did not say what happened: $(cat "$T/b.err")"
 until_true 'gone "$(cat "$T/b.pid")"' || bad "the stopped command is still running"
 echo 10 >"$T/pct"; alive_after 0.7 a || bad "a command running alone was stopped for low memory: $(cat "$T/a.err")"
+# Its rerun does not start second again, until it has finished once on its own.
+echo 90 >"$T/pct"; rm -f "$T/b.pid"; hold b
+waits b "it was stopped for low memory last time" || bad "a rerun of a command stopped for memory started second again: $(cat "$T/b.err")"
 let_go a; ends a 0 || bad "low: the older failed"
+until_true 'running b' || bad "the stopped command did not get to run alone: $(cat "$T/b.err")"
+let_go b; ends b 0 || bad "low: the rerun failed"
+rm -f "$T"/{a,b}.{pid,go,err}; hold a; until_true 'running a' || bad "low: the holder after the rerun never started"
+hold b; until_true 'running b' || bad "a command that has since finished alone is still kept from running second: $(cat "$T/b.err")"
+let_go a b; ends a 0 && ends b 0 || bad "low: the pair after the rerun failed"
 fresh; hold a CLAUDE_CODE_SESSION_ATTENDED=0; until_true 'running a' || bad "low: the background one never started"
 hold b; until_true 'running b' || bad "low: the interactive one never joined it"
 echo 14 >"$T/pct"; ends a 76 && grep -q "this was the background one" "$T/a.err" || bad "the older background command was not the one stopped: $(cat "$T/a.err" "$T/b.err")"
@@ -475,6 +490,17 @@ until_true '[ -s "$T/b-help.pid" ] && running b' || bad "detached, low: the seco
 sleep 1.3; echo 14 >"$T/pct"; ends b 76 || bad "detached, low: not stopped: $(cat "$T/b.err")"
 detached_survives "the low-memory stop" b
 let_go a; ends a 0 || bad "detached, low: the older failed"
+# A detached helper that holds real memory (a test's browser) goes with its command; the line is lowered to 40 MB
+# here so that a 60 MB one is over it.
+sed 's/heavy.SECOND_LIMIT_MB = 40/heavy.SPARE_MB = 40/' "$T/cap.py" >"$T/spare.py"
+grep -q "heavy.SPARE_MB = 40" "$T/spare.py" || bad "detached, big: the loader was not written"
+fresh; rm -f "$T/big.pid"; hold a; until_true 'running a' || bad "detached, big: the first never started"
+/usr/bin/python3 -I "$T/spare.py" "$H" bash -c "python3 -c 'import os,sys; os.setsid(); os.execv(sys.executable, [sys.executable] + sys.argv[1:])' '$T/hog.py' 60 '$T/big.pid' >/dev/null 2>&1 & echo \$\$ >'$T/b.pid'; wait" 2>"$T/b.err" & p_b=$!
+until_true '[ -s "$T/big.pid" ] && running b' || bad "detached, big: the second never started: $(cat "$T/b.err")"
+sleep 1.3; gone "$(cat "$T/big.pid")" && bad "detached, big: the helper ended before the stop"
+echo 14 >"$T/pct"; ends b 76 || bad "detached, big: not stopped: $(cat "$T/b.err")"
+until_true "gone $(cat "$T/big.pid")" || { bad "detached, big: a detached helper holding 60 MB was left holding it"; kill "$(cat "$T/big.pid")"; }
+let_go a; ends a 0 || bad "detached, big: the older failed"
 fresh; rm -f "$T"/o-{kid,help}.pid
 python3 "$T/claude.py" 0 "'$H' bash '$T/kids.sh' '$T' o 2>'$T/o.err'; echo \$? >'$T/o.rc'" >/dev/null 2>&1 & claude=$!
 until_true '[ -s "$T/o-help.pid" ] && running o' || bad "detached, orphan: it never started: $(cat "$T/o.err")"

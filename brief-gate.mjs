@@ -1,6 +1,6 @@
 // Agent launch gate (her rulings 21-22 Nov 2026; weekend post-mortem 22 Nov: 59% of Fri-Sun spend was general-purpose
 // agents, which skipped this gate and the builder/reviewer 200K compaction cap and ran to 417K context).
-//  1. Work agents must be `builder`, `helper`, `claude` or `general-purpose` (all carry autoCompactWindow 200K in ~/.claude/agents since 25 Nov 2026; helper added that day for any one-off job). Read-only helpers pass.
+//  1. Work agents must be `builder`, `helper`, `reviewer`, `claude` or `general-purpose` (all carry autoCompactWindow 200K in ~/.claude/agents since 25 Nov 2026; helper added that day for any one-off job). Read-only helpers pass.
 //     `reviewer` agents run again since 28 Dec 2026 (the owner: "ok then we bring back a helper agent to review", "YES make
 //     this split perma"), ending the 10 Dec pause. What gets a review: rule hand-review in boss-os rules.json.
 //     A reviewer gets the same creation screen as helper (a reviewer reads; it never creates a seat or business).
@@ -82,7 +82,6 @@ export function nightCapProblem(id, now = new Date()) {
   rmSync(join(dir, mine), { force: true });
   return `NIGHT_CAP: ${ids.size} builders are already at work on this Mac and night builder mode allows ${NIGHT_BUILDERS_MAX} at a time (her words 28 Dec 2026: "no more than 5 builders at a time so this doesnt happen again"). Queue this one and start it when a builder finishes.`;
 }
-
 
 // PARKED STAYS PARKED (her words 11 Dec 2026: "i told u that my YT channels were getting an overhaul and those are all
 // parked"): a builder brief whose ASKED FOR, SCOPE or ENTAILS names a business the map marks paused or parked is refused

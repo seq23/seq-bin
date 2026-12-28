@@ -16,7 +16,7 @@ The Products & Quality page is built from this table by `~/bin/products-quality.
 | CUSTOMER POV | the brief names a real buyer in a real moment | code (line only) | before build | partly | ~/bin/brief-gate.mjs::customerPovProblem |
 | ENTAILS | everything the ask fully means, 2+ parts | code | before build | no | ~/bin/brief-gate.mjs::entailsProblem |
 | SCOPE and REVIEW CLASS | what is in, and whether a reviewer is needed | code | before build | no | ~/bin/brief-gate.mjs::REVIEW CLASS |
-| Fresh review | money, private-data, store, launch, outreach and delete work is read as expert, customer and lawyer: by a fresh helper or reviewer agent, beside CI (28 Dec 2026); the coordinator lands it | code (by class; land --owner clears it after the hand review) | before merge | partly | ~/bin/land::REVIEW_REQUIRED |
+| Fresh review | money, private-data, store, launch, outreach and delete work is read as expert, customer and lawyer: by a fresh helper or reviewer agent, beside CI (28 Dec 2026); the coordinator lands it | code (by class; land --owner clears it after the review) | before merge | partly | ~/bin/land::REVIEW_REQUIRED |
 | ship-ready skill | the veteran's bar for anything people see | habit (I load it) | build and review | partly | - |
 | Tests and CI | the code does what it should; land never merges on red | code | every change | no | ~/bin/land::NOTGREEN |
 | Self-review proof | a PR that changes live behaviour has a `## Self-review` section with real lines (each claim and the command that proves it) | code (that the section has real lines) | before merge | no | ~/bin/land::SELF_REVIEW_MISSING |

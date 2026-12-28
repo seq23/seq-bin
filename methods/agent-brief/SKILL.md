@@ -10,7 +10,7 @@ Why: a storage PR (21 Nov) built every listed feature and still failed review on
 
 **Rule: write the reviewer's verdict first, then the build brief from it.** The builder gets the same checklist the reviewer will use. It runs that checklist on its own real output before handing off. The reviewer still judges independently; the builder never signs its own pass.
 
-**Who reviews (the owner, 28 Dec 2026: "YES make this split perma").** A fresh `helper` or `reviewer` agent, read-only and never the builder, reads anything touching money, private data, deleting, a store, a launch or outside email, any protected path, and anything the coordinator wrote itself. The coordinator hand-reads the small low-risk rest and lands everything with `land <pr> --reads="…" --owner="<the owner's words>"`; a must-fix stops the landing. The review starts at the first push and runs beside CI. After it lands, a helper checks the live result.
+**Who reviews (the owner, 28 Dec 2026: "YES make this split perma").** A fresh `helper` or `reviewer` agent, read-only and never the builder, reads anything touching money, private data, deleting, a store, a launch or outside email, and anything the coordinator wrote itself. The coordinator hand-reads the small low-risk rest and lands everything with `land <pr> --reads="…" --owner="<the owner's words>"`; a must-fix stops the landing. The review starts at the first push and runs beside CI. After it lands, a helper checks the live result.
 
 ## Step 1: write the review first (`REVIEW.md` or the reviewer section)
 Pick every check the fresh reviewer will run on this work:

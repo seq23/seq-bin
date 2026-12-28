@@ -7,7 +7,7 @@ import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const TOOL = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "journeys-lib", "journeys.mjs");
@@ -177,4 +177,19 @@ test("the starter kit's journeys.json (templates/new-site) is valid and its work
   const raw = fs.readFileSync(path.join(path.dirname(TOOL), "..", "templates", "new-site", "journeys.json"), "utf8");
   const r = await run(null, { raw });
   assert.equal(r.rc, 0, r.out); assert.match(r.out, /PASS card-design \(must\)/);
+});
+
+// A worktree borrows a tool's installed packages through a link. To git a link is a file, so a `name/` ignore rule
+// misses it (git-scm.com/docs/gitignore) and it shows as untracked, one `git add -A` from being committed.
+test("a linked node_modules is ignored like an installed one", () => {
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const w = fs.mkdtempSync(path.join(os.tmpdir(), "ignore-"));
+  const git = (...a) => execFileSync("git", ["-C", w, "-c", "core.excludesFile=/dev/null", ...a], { encoding: "utf8" });
+  git("init", "-q");
+  fs.copyFileSync(path.join(root, ".gitignore"), path.join(w, ".gitignore"));
+  for (const tool of ["journeys-lib", "site-sweep-lib", "ship-ready-baseline"]) {
+    fs.mkdirSync(path.join(w, tool));
+    fs.symlinkSync(os.tmpdir(), path.join(w, tool, "node_modules"));
+  }
+  assert.equal(git("status", "--porcelain", "--untracked-files=all"), "?? .gitignore\n");
 });

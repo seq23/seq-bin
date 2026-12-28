@@ -16,8 +16,9 @@
 credentials.json
 token.json
 
-# ship-ready-baseline installs its own deps in CI (npm ci); never committed.
-ship-ready-baseline/node_modules/
+# Each tool installs its own deps (npm ci); never committed. No trailing slash: a worktree may LINK the folder,
+# and a pattern ending in "/" matches only a real directory (https://git-scm.com/docs/gitignore).
+ship-ready-baseline/node_modules
 __pycache__/
-journeys-lib/node_modules/
-site-sweep-lib/node_modules/
+journeys-lib/node_modules
+site-sweep-lib/node_modules

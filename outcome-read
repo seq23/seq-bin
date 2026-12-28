@@ -46,7 +46,8 @@ Exit: 0 it ran (stdout is the output; `grep -c` finding nothing prints 0 and is 
       3 refused: not one of the tools above (one plain line why; nothing was read)
       4 could not read: a site, GitHub or a file did not answer (one plain line why). An outage, never a count.
       5 the evidence is inconclusive: an unfinished run, a version since upgraded, a redirect to another page, or an
-        event nobody has recorded yet (post-land-check's --floor mode only).
+        event nobody has recorded yet, or a failed run of a workflow since switched off (post-land-check's --floor
+        mode only).
       6 a declared target is foreign (--provenance only).
       7 provenance is unavailable (--provenance only).
 """
@@ -421,6 +422,13 @@ def github_gap(path, response, as_of, merge_sha, read):
         if runs and conclusion in {"failure", "timed_out"}:
             if "/workflows/" not in url.path:
                 return "the repository-wide run count does not identify which workflow failed"
+            # A workflow a person switched off keeps its last failed run for ever: no new run can start, so that run says
+            # nothing about now (approvalprep #264, 28 Dec 2026). `disabled_inactivity` is GitHub stopping a schedule
+            # nobody chose to stop, so that failure still counts.
+            if latest.get("workflow_id"):
+                workflow = json.loads(read(f"{runs[1]}/actions/workflows/{int(latest['workflow_id'])}"))
+                if workflow["state"] == "disabled_manually":
+                    return "the workflow is switched off, so no new run can prove or disprove this change"
             run_id = int(latest["id"])
             jobs = json.loads(read(f"{runs[1]}/actions/runs/{run_id}/jobs?filter=latest&per_page=100"))["jobs"]
             if not failed_execution(jobs):

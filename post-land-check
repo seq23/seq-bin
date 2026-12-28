@@ -47,7 +47,8 @@
 # tools (the shared free reader, boss-os scripts/ops/free-read.mjs as Danielle: no shell, no files, no connectors,
 # none of her settings; its exit 3 when down, out of its free allowance or unsure is COULDNT-CHECK), which is given the
 # output and the PR's text and answers `Outcome check (live): PASS|FAIL|COULDNT-CHECK — <what it saw, with counts>`;
-# CODE posts that as the PR comment. A count below the floor never reaches it, and the model's FAIL stands. No
+# CODE posts that as the PR comment. A count below the floor never reaches it, and the model's FAIL stands, except
+# when the counted text is one this PR's own diff added (counts_added_text): that is COULDNT-CHECK. No
 # verdict line, the free reader down or its allowance spent is COULDNT-CHECK. A line with no Outcome declared (her bypass,
 # expect:infer) first asks the same no-tools model to WRITE one check in outcome-read's tools; code runs it the same
 # way. (3) PASS → the line DONE, the task sheet's line 1 DONE (moved to done/), a
@@ -780,7 +781,9 @@ You are a FRESH, independent checker. You did not build PR $1 (merge $2). You ha
 Her order (24 Nov 2026): nothing is called working until its real output is seen live. The PR promised:
   Outcome: $3
   check: $4   (must count >= ${5#>=})
-Code ran that check just now, with no shell and no sign-in. It counted $6. Its output (the first 80 lines), the PR
+Code ran that check just now, with no shell and no sign-in. It counted $6. Code has already compared that with the
+minimum: it is MET. Do not judge the number again, and a count above the minimum is not a problem. The check passes by
+finding what it selects, so read it that way before you call a match the old behaviour. Its output (the first 80 lines), the PR
 and its task sheet are in the source.
 Judge the MEANING: does this output show the promised outcome really happening (not a header row, an error message, a
 test fixture or the old behaviour counted as the new)? A bare number is a reading of what the check selected: judge the
@@ -790,6 +793,36 @@ If the output cannot tell you, say COULDNT-CHECK; never PASS on a guess. Your FI
 then up to five lines of evidence. Every repo is public: counts only, never names, LP names, deal terms, children's
 names, owner emails or secrets.
 EOF
+}
+# A MET MINIMUM IS NEVER READ BACKWARDS (peace-be-still #279, 25 Dec 2026: the check counted the link the PR had just
+# added, "2" against "at least 1", and the model called that link the old behaviour: FAIL, and a repair card for a
+# working page). True only when the check ends in a plain `grep -c` for one literal text of 12+ characters that this
+# PR's diff adds to a file that is neither test nor doc, and removes from none: its presence cannot be the old behaviour.
+# Anything else, or a diff that cannot be read, is false and the model's FAIL stands.
+counts_added_text() { # $1 key  $2 check
+  gh pr diff "${1##*#}" --repo "${1%#*}" </dev/null 2>/dev/null | python3 -I -c '
+import re, shlex, sys
+try:
+    lex = shlex.shlex(sys.argv[1], posix=True, punctuation_chars="|"); lex.whitespace_split = True; lex.commenters = ""
+    words = list(lex)
+except ValueError:
+    sys.exit(1)
+last = words[len(words) - words[::-1].index("|"):] if "|" in words else words
+flags = "".join(w[1:] for w in last[1:-1])
+if len(last) < 3 or last[0] != "grep" or "c" not in flags or set(flags) - set("cF") or not all(w.startswith("-") for w in last[1:-1]):
+    sys.exit(1)
+text, added, removed, skip = last[-1], False, False, True
+if len(text) < 12 or "\n" in text:
+    sys.exit(1)
+for line in sys.stdin.buffer.read().decode("utf-8", "replace").splitlines():
+    if line.startswith("diff --git "):
+        path = line.rsplit(" b/", 1)[-1]
+        skip = bool(re.search(r"(^|/)(tests?|__tests__|e2e|fixtures|docs)/|\.(test|spec)\.|(^|/)test[_-]|\.(md|mdx|txt|rst)$", path, re.I))
+    elif not skip and text in line:
+        added = added or (line.startswith("+") and not line.startswith("+++ "))
+        removed = removed or (line.startswith("-") and not line.startswith("--- "))
+sys.exit(0 if added and not removed else 1)
+' "$2"
 }
 outcome_source() { # $1 output(path) $2 the PR as text $3 task sheet text
   printf -- "--- the check's output ---\n%s\n--- the PR ---\n%s\n--- its task sheet ---\n%s\n" \
@@ -926,6 +959,10 @@ evaluate() { # one attempt at the line in key sha task by expect outc cmd -> set
   if [ -z "$verdict" ]; then   # the floor is met: ONE model with no tools judges what the output means; code posts its verdict
     ans="$(ask_model "$(outcome_prompt "$key" "$sha" "$outc" "$cmd" "$expect" "$n")" "$(outcome_source "$outf" "$(pr_text "$key")" "$sheet_text")" "Outcome check (live):")"; arc=$?
     if v="$(printf '%s\n' "$ans" | verdict_of)"; then IFS=$'\t' read -r verdict seen <<<"$v"; judged=1
+      if [ "$verdict" = FAIL ] && [ "$count_kind" = integer ] && counts_added_text "$key" "$cmd"; then
+        why="The model answered FAIL: $(printf '%s' "$seen" | mask | one_line). Code did not take that: the minimum is met and the counted text is one this change added."
+        verdict=COULDNT; seen="the count met the minimum ($n, needed ${expect##*>=}) for text this change added, but the model read it as failing, so neither is proven"
+      fi
     else
       printf '=== outcome check %s: no verdict line (reader exit %s)\n' "$key" "$arc" >> "$LOG"
       verdict=COULDNT; seen="the checker gave no verdict (it was down, out of its usage limit, or answered nothing)"

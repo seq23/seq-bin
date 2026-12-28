@@ -131,6 +131,8 @@ if [ -n "$REPORT_FILE" ]; then
   # the red email goes only for what nobody but her can act on, or when nothing else can take it.
   FINDING_LINE="$(grep -m1 -E '^STUCK: ' "$REPORT_FILE" | cut -c8- | tr -s '[:space:]' ' ')"
   FAILED="$HANDOFF_REFUSED"
+  # A tail that died part-way left half a report; its last words are not its verdict, so the judge reads it as failed.
+  [ -n "$FAILED" ] || [ "${RC:-0}" -eq 0 ] || FAILED="the tail stopped early (rc=$RC)"
   [ -z "${NO_REPORT:-}" ] || FAILED="the tail wrote no report"
   grep -q "INCOMPLETE" "$REPORT_FILE" && { SUBJ="Partner tail: ${SUBJECT:-partner email} — INCOMPLETE (killed at the 2h cap)"; FAILED="the tail was cut off at its 2h cap"; }
   OPEN=""; [ "${N:-0}" = "0" ] && [ -s "${TAIL_LOG%.log}.engineering.json" ] && OPEN=1

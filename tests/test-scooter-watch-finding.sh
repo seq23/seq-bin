@@ -127,10 +127,11 @@ judge sign-in "" none true; run ok "$REPAIR"; wrens "a kind with no act named"
 developer
 run ok "$(printf 'x\nSTUCK: TEST a\nINCOMPLETE: killed at the cap\nFRICTION_FIXED: 0')"; wrens "a tail cut off at its cap"
 echo 1 > "$d/ai.rc"; run ok "$REPAIR"; wrens "a tail that failed"; rm -f "$d/ai.rc"
+for rc in 1 137; do echo $rc > "$d/ai.rc"; run ok "$(printf 'x\nTEST the checkout charged a buyer twice')"; [ -e "$d/judge.prompt" ] && grep -q "stopped early (rc=$rc)" "$d/judge.prompt" || bad "half a report from a tail that died (rc=$rc) was never read"; done; rm -f "$d/ai.rc"
 echo 75 > "$d/ai.rc"; run ok ""; kept "a wait for a login was emailed"; [ ! -e "$d/judge.prompt" ] || bad "a wait for a login was put to the judge"; rm -f "$d/ai.rc"
 # No report at all (rc 0, nothing written): the decision still rules, and only "send" leaves the Mac.
 run ok ""; wrens "a run that wrote no report, developer work"
-mkdir -p "$d/Work/tasks"; printf 'STATUS: building - now\nGoal: TEST the preview route\n' > "$d/Work/tasks/test-preview.md"
+mkdir -p "$d/Work/tasks"; printf 'STATUS: building - now\nGoal: West Peek TEST the preview route\n' > "$d/Work/tasks/test-preview.md"
 judge none "" none true "" test-preview; run ok "$REPAIR"; kept "work a live session has was raised"; [ "$(posts)" = 0 ] || bad "work a live session has was posted to Wren"
 run ok ""; kept "a run with no report that a live session has was emailed"
 rm -rf "$d/Work/tasks"; developer

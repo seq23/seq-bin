@@ -23,6 +23,8 @@ const ACTS = ["pay", "sign-in", "code", "money-yes", "legal-yes", "partner-yes",
 const URGENT = ["money", "outage", "wren-down", "security", "none"];
 const LEDGER_DAYS = 14;
 const SESSION_HOURS = 3;
+const URGENT_HOURS = 24;
+const WEST_PEEK = /west[ -]?peek|\bwpos\b|\bnetos\b|\bwpv\b/i;
 
 const args = process.argv.slice(2);
 const report = args[0];
@@ -79,6 +81,8 @@ function liveSessions() {
       if (Date.now() - statSync(join(dir, name)).mtimeMs > SESSION_HOURS * 3_600_000) return [];
       const lines = readFileSync(join(dir, name), "utf8").split("\n");
       if (!/^STATUS: (building|review|landing)/.test(lines[0])) return [];
+      // The judge runs on West Peek's seat: only West Peek's own work is shown to it, never another business's sheet.
+      if (!WEST_PEEK.test(`${name}\n${lines.slice(0, 8).join("\n")}`)) return [];
       const goal = lines.find((l) => /^\W*Goal/i.test(l)) ?? lines[1] ?? "";
       return [{ name: name.slice(0, -3), about: oneLine(`${lines[0]} | ${goal}`, 240) }];
     } catch {
@@ -99,7 +103,7 @@ urgent: reaches her at once.
   "money" money is being lost, wrongly charged or at risk right now (a double charge, a checkout that cannot take payment, spend running away). "outage" a live site, app or mail path that people use is down right now. "wren-down" Wren herself is down, switched off or cannot take any work (not merely busy or behind a queue). "security" a secret, account or private data is exposed or under attack right now. "none".
   A change not shipped yet, a repair not live yet, a blocked card or an unanswered email is not an outage.
 stuck: true when something is still stopping work, false when the report says or shows that nothing is stuck.
-same_as: the id from ALREADY EMAILED that is this same block asking the same thing of her, even under another title or in other words. null when it is new, or when it now has money at risk or an outage that the earlier one did not.
+same_as: the id from ALREADY EMAILED that is this same block asking the same thing of her, even under another title or in other words. null when it is new, when it now has money at risk or an outage that the earlier one did not, or when the fault began after that email (a second outage of the same site is new).
 taken_by: the name from LIVE SESSIONS whose goal is clearly this very piece of work (the same site or feature and the same fault), else null. A session doing something else in the same repository is not it.
 act: when act_kind is not "none", one plain sentence naming exactly what she does; otherwise "".
 line: what is stopped and for whom, under 120 characters.
@@ -133,8 +137,11 @@ function judge(input) {
     return { no: "its answer was not JSON" };
   }
   if (!ACTS.includes(a?.act_kind) || !URGENT.includes(a?.urgent) || typeof a?.stuck !== "boolean") return { no: "its answer lacked act_kind, urgent or stuck" };
+  if (a.act_kind !== "none" && a.act != null && typeof a.act !== "string") return { no: "its act was not a sentence" };
   return { a };
 }
+
+const recent = (e) => Date.now() - Date.parse(e.at) < URGENT_HOURS * 3_600_000;
 
 function decide() {
   const failed = oneLine(opt("--failed"), 200);
@@ -142,16 +149,17 @@ function decide() {
   const sessions = liveSessions();
   const { a, no } = judge(prompt(sessions, failed));
   if (no) {
-    const sameWords = emailed.some((e) => e.line === fallback || (stuckLine && e.stuck === stuckLine.slice(0, 300)));
+    const sameWords = emailed.some((e) => recent(e) && (e.line === fallback || (stuckLine && e.stuck === stuckLine.slice(0, 300))));
     if (sameWords) return ["quiet", fallback, `no model (${no}); these exact words were already emailed`];
     // With no STUCK line and a tail that did not fail, the tail's own model already said nothing is stuck.
     return [stuckLine || failed ? "send" : "wren", fallback, `no model could answer: ${no}`];
   }
   const why = oneLine(a.why, 200);
-  const again = emailed.find((e) => e.id === a.same_as);
+  // Something urgent counts as already told for one day only: after that it is a new outage or new money, not an old email.
+  const again = emailed.find((e) => e.id === a.same_as && (a.urgent === "none" || recent(e)));
   const act = a.act_kind === "none" ? "" : oneLine(a.act, 300);
   const line = oneLine(act || a.line || fallback, 140);
-  if (!a.stuck && !stuckLine && !failed && a.urgent === "none") return ["quiet", line, `nothing is stuck: ${why}`];
+  if (!a.stuck && !stuckLine && !failed && a.urgent === "none" && !act) return ["quiet", line, `nothing is stuck: ${why}`];
   // Only she can do it, or it cannot wait. A kind with no act named is not hers.
   if (act || a.urgent !== "none") {
     if (again) return ["quiet", line, `already emailed (${again.id}): ${why}`];

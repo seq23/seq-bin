@@ -46,6 +46,7 @@ report "$CALM"; answer none "" outage false; decide; is send "an outage in a rep
 report "$STUCK"; answer sign-in "" none true; decide; is wren "a kind with no act named"
 answer none "" none true; decide; is wren "developer work"
 report "$CALM"; answer none "" none false; decide; is quiet "nothing is stuck"
+answer pay "TEST pay the renewal" none false; decide; is send "an act of hers in a report that says nothing is stuck"
 answer none "" none false; decide "the tail was cut off"; is wren "a failed tail whose model sees nothing stuck"
 
 # No model, or an answer of the wrong shape: she is told.
@@ -54,6 +55,7 @@ report "$STUCK"; rm -f "$d/answer"; decide; is send "no model could answer"
 echo 'I cannot help with that' > "$d/answer"; decide; is send "an answer that is not JSON"
 echo '{"act_kind":"none"}' > "$d/answer"; decide; is send "an answer with keys missing"
 echo '{"act_kind":"vibes","urgent":"none","stuck":true}' > "$d/answer"; decide; is send "an act kind that does not exist"
+echo '{"act_kind":"pay","act":{"x":1},"urgent":"none","stuck":true}' > "$d/answer"; decide; is send "an act that is not a sentence"; [ "$LINE" = "TEST the letter is stopped" ] || bad "a broken act became the subject: $LINE"
 report "$CALM"; rm -f "$d/answer"; decide "the tail wrote no report"; is send "no model and a failed tail"
 decide; is wren "no model, no STUCK line, nothing failed"
 
@@ -69,6 +71,15 @@ grep -q "$id .*TEST sign in to the mail account" "$d/prompt.seen" || bad "the ju
 answer none "" money true "$id"; decide; is quiet "the same urgent block again"
 answer none "" none true "$id"; decide; is wren-emailed "developer work on a block already emailed"
 answer pay "TEST pay the invoice" none true s00000000; decide; is send "an id that is not in the ledger"
+# Two days on, a new outage or the same words with no model is told again; an act she already has is not.
+python3 - "$ledger" <<'PY'
+import datetime, json, sys
+e = json.loads(open(sys.argv[1]).readline()); e["at"] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+open(sys.argv[1], "w").write(json.dumps(e) + "\n")
+PY
+answer none "" outage true "$id"; decide; is send "a new outage matched to an email two days old"
+answer sign-in "TEST sign in to mail" none true "$id"; decide; is quiet "an act she was asked for two days ago"
+report "$STUCK"; rm -f "$d/answer"; decide; is send "no model, the same words two days later"
 python3 - "$ledger" <<'PY'
 import json, sys
 e = json.loads(open(sys.argv[1]).readline()); e["at"] = "2020-01-01T00:00:00Z"
@@ -79,12 +90,14 @@ answer sign-in "TEST sign in to mail" none true "$id"; decide; is send "an email
 
 # Work a live Claude session holds is not raised; only a live one, and never over her own act.
 report "$STUCK"
-printf 'STATUS: building - now\nGoal: TEST fix the letter\n' > "$d/Work/tasks/test-letter.md"
-printf 'STATUS: PASS 1 abc\nGoal: TEST done\n' > "$d/Work/tasks/test-done.md"
-printf 'STATUS: review 2 def\nGoal: TEST old\n' > "$d/Work/tasks/test-old.md"; touch -t 202001010000 "$d/Work/tasks/test-old.md"
+printf 'STATUS: building - now\nGoal: West Peek: TEST fix the letter\n' > "$d/Work/tasks/test-letter.md"
+printf 'STATUS: building - now\nGoal: TEST another business\n' > "$d/Work/tasks/test-other.md"
+printf 'STATUS: PASS 1 abc\nGoal: West Peek TEST done\n' > "$d/Work/tasks/test-done.md"
+printf 'STATUS: review 2 def\nGoal: West Peek TEST old\n' > "$d/Work/tasks/test-old.md"; touch -t 202001010000 "$d/Work/tasks/test-old.md"
 answer none "" none true "" test-letter; decide; is quiet "a live session has it"
 grep -q 'test-letter: STATUS: building.*TEST fix the letter' "$d/prompt.seen" || bad "the judge was not shown the live session"
 grep -qE 'test-(done|old):' "$d/prompt.seen" && bad "a finished or stale sheet was shown as live"
+grep -q 'TEST another business' "$d/prompt.seen" && bad "another business's sheet was shown to West Peek's model"
 for gone in test-done test-old test-nobody; do answer none "" none true "" "$gone"; decide; is wren "taken by $gone, which is not live"; done
 answer pay "TEST pay it" none true "" test-letter; decide; is send "her own act while a session works"
 answer none "" outage true "" test-letter; decide; is send "an outage while a session works"

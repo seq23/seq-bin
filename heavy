@@ -736,7 +736,8 @@ def peak_refusal(pct, key):
     used = read(os.path.join(base_dir(), "peaks.json")).get(key)
     if isinstance(used, dict):     # stopped for low memory: it never got to show what it needs
         return "it was stopped for low memory last time, so it runs alone until it has finished once"
-    if not isinstance(used, int):
+    # A number no measurement can be counts for nothing: one 400 digits long raised in the sums below.
+    if not isinstance(used, int) or abs(used) >= 1e15:
         return None
     total = num("HEAVY_TOTAL_BYTES", 0) or total_memory()
     if used > SECOND_LIMIT_MB * 1024 ** 2 or (pct is not None and total and pct - used * 100 / total < MIN_FREE_PCT):

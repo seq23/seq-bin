@@ -676,6 +676,26 @@ for f in heavy/com.example.forged pending/com.example.forged heavy-queue/forged 
 done
 
 
+# What a command used last time is a number whoever can write the slot folder chose. One no measurement can be counts
+# for nothing: a lone command read it at its start and died on it.
+cat >"$T/peak.py" <<'EOF'
+import importlib.machinery, importlib.util, json, os, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("heavy", sys.argv[1])
+h = importlib.util.module_from_spec(importlib.util.spec_from_loader("heavy", loader))
+loader.exec_module(h)
+key, path = h.peak_key(["true"]), os.path.join(h.base_dir(), "peaks.json")
+os.makedirs(h.base_dir(), exist_ok=True)
+for huge in (-int("9" * 400), int("9" * 400)):          # the long positive one is left in place for the real run
+    with open(path, "w") as f:
+        json.dump({key: huge}, f)
+    if h.peak_refusal(90, key) is not None:
+        sys.exit("a number no measurement can be was believed")
+EOF
+fresh; out="$(python3 "$T/peak.py" "$H" 2>&1)" || bad "a 400-digit peak: $(echo "$out" | tail -1)"
+HEAVY_WAIT_SECS=2 "$H" true 2>"$T/err"; rc=$?
+[ "$rc" = 0 ] && ! grep -q Traceback "$T/err" || bad "a 400-digit peak stopped the command it was written for (rc $rc: $(tail -1 "$T/err"))"
+
 # ── a deploy is never cut ────────────────────────────────────────────────────
 # Every way heavy stops a command, met by a stand-in deploy: it must finish first, then the stop lands.
 mkdir -p "$T/dep"

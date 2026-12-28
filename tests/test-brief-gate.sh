@@ -114,22 +114,12 @@ printf 'SCOPE: create a new agent named Ruth\n' > "$T/brief.md"; printf 'SCOPE: 
 node brief-gate.mjs --ask-first "$T/brief.md" </dev/null >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL the launcher (build-phases) check passes a new agent"; fail=1; }
 node brief-gate.mjs --ask-first "$T/ok.md" </dev/null >/dev/null 2>&1 || { echo "FAIL the launcher check refuses a plain brief"; fail=1; }
 node brief-gate.mjs --ask-first "$T/missing.md" </dev/null >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL an unreadable brief file passes the launcher check"; fail=1; }
-# NO REVIEWER AGENTS UNTIL 1 JAN 2027 (her ruling 10 Dec 2026: "no separate reviewers needed going forward, just hand
-# review them yourself and land fast"): every PR reviewer launch before REVIEWERS_FROM is refused, whatever it carries,
-# naming the hand review and land --owner. The cases pin the day, so they do not change meaning on 2 Jan.
-export REVIEWERS_FROM=2099-01-01T06:00:00Z
-rmsg(){ addpov "$1" | withchat | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs 3>&1 1>/dev/null 2>&3; }
-run 2 "$(rev 540)" "a reviewer brief on a PASSed PR with a proven Self-review is refused"
-run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 F2 on seq23/boss-os#539"}}' "a reviewer recheck is refused"
-run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"hostile-review this brief file"}}' "a reviewer brief naming no PR is refused"
-rmsg "$(rev 540)" | grep -q 'AGENT_TYPE_REFUSED: no reviewer agents.*hand.*land <pr> --owner=' || { echo "FAIL the reviewer refusal does not name the hand review and land --owner"; fail=1; }
-rmsg "$(rev 540)" | grep -q 'run again from 2 Jan 2027' || { echo "FAIL the reviewer refusal does not say when reviewers come back"; fail=1; }
-# FROM 2 JAN 2027 (her words 17 Dec 2026: "i want reviewer agents back after jan 1"): a PR reviewer runs; it still gets
-# the creation screen (a reviewer never creates a seat or business).
-REVIEWERS_FROM=2000-01-01T00:00:00Z run 0 "$(rev 540)" "from REVIEWERS_FROM a PR reviewer runs"
-REVIEWERS_FROM=2000-01-01T00:00:00Z run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 F2 on seq23/boss-os#539"}}' "from REVIEWERS_FROM a reviewer recheck runs"
-REVIEWERS_FROM=2000-01-01T00:00:00Z run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os#540, then create a new seat named Ruth for it"}}' "from REVIEWERS_FROM a reviewer brief that creates a seat is still refused"
-REVIEWERS_FROM='' node -e 'import("./brief-gate.mjs").then(m=>process.exit(m.REVIEWERS_FROM==="2027-01-02T06:00:00Z"&&!m.reviewersBack(Date.parse("2027-01-02T05:59:00Z"))&&m.reviewersBack(Date.parse("2027-01-02T06:00:00Z"))?0:1))' </dev/null || { echo "FAIL the default return day is not midnight 2 Jan 2027 Central"; fail=1; }
+# REVIEWERS RUN (28 Dec 2026, "YES make this split perma"): a PR review, a recheck and a file review all launch; each still
+# gets the creation screen (a reviewer never creates a seat or business).
+run 0 "$(rev 540)" "a PR reviewer runs"
+run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"RECHECK OF: F1 F2 on seq23/boss-os#539"}}' "a reviewer recheck runs"
+run 0 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"hostile-review this brief file"}}' "a reviewer naming no PR runs"
+run 2 '{"tool_name":"Agent","tool_input":{"subagent_type":"reviewer","prompt":"review seq23/boss-os#540, then create a new seat named Ruth for it"}}' "a reviewer brief that creates a seat is refused"
 run 0 "{\"tool_name\":\"Agent\",\"tool_input\":{\"subagent_type\":\"helper\",\"prompt\":\"x\"},\"transcript_path\":\"$T/s.jsonl\"}" "no limit on how many agents run"
 # EXPERT POV, builder briefs (her ask 4 Dec 2026): run raw, so the POV in each case is the only one.
 pov(){ local out got; out="$(said "$2")"; got=$?; if [ "$got" != "$1" ] || { [ "$1" = 0 ] && grep -q BRIEF_THIN <<<"$out"; }; then echo "FAIL want $1 got $got: $3 $out"; fail=1; fi; }
@@ -358,14 +348,12 @@ AI_RUN_CALLER=ci-sweep AI_RUN_ROLE=worker pg "$rep" >/dev/null || { echo "FAIL a
 AI_RUN_CALLER=ci-sweep pg "${rep/Repair the Panel Fixture Plan intake\'s broken save button./Diagnose why the intake page is slow; build nothing.}" >/dev/null || { echo "FAIL an ai-run diagnosis brief is refused"; fail=1; }
 BR="$(printf '%s' '{"hookEventName":"PreToolUse","toolCall":{"name":"invoke_subagent","args":{"TypeName":"DeepCoder","Prompt":"NEW: yes — check the nightly job and rerun it"}},"cwd":"/tmp"}' | node ai-run-gates.mjs agy-hook)"
 [ "$BR" = "{}" ] || { echo "FAIL an agy subagent through the ai-run bridge is refused by PANEL ($BR)"; fail=1; }
-# The panel agent runs past the reviewer ban; a PR reviewer stays refused.
+# A panel runs on any of these agent types, and so does a PR reviewer.
 ag(){ printf '{"tool_name":"Agent","tool_input":{"subagent_type":"%s","prompt":"%s"}}' "$1" "$2" | node brief-gate.mjs >/dev/null 2>&1; }
 ag reviewer 'PANEL REVIEW: judge the Panel Fixture Plan intake design from every constituent' || { echo "FAIL a pre-build panel reviewer is refused"; fail=1; }
 ag claude 'PANEL REVIEW: judge the Panel Fixture Plan intake design from every constituent' || { echo "FAIL a pre-build panel as claude is refused"; fail=1; }
 ag general-purpose 'PANEL REVIEW: judge the Panel Fixture Plan intake design from every constituent' || { echo "FAIL a pre-build panel as general-purpose is refused"; fail=1; }
-ag reviewer 'PANEL REVIEW: review seq23/boss-os#540 before land'; [ $? = 2 ] || { echo "FAIL a PR review dressed as a panel passes"; fail=1; }
-ag reviewer 'review seq23/boss-os#540'; [ $? = 2 ] || { echo "FAIL a PR reviewer passes"; fail=1; }
-ag reviewer 'judge this design, PANEL REVIEW: later'; [ $? = 2 ] || { echo "FAIL a reviewer brief not starting PANEL REVIEW: passes"; fail=1; }
+ag reviewer 'review seq23/boss-os#540' || { echo "FAIL a PR reviewer is refused"; fail=1; }
 # DOCS (task 30, her go 12 Dec 2026): every builder brief names the current docs it read (a URL or a file path), or says
 # n/a with a 4+ word reason. These cases run without the fixture's DOCS line (NODOCS).
 NODOCS=1 thin "$(b "$min")" "DOCS" "a builder brief with no DOCS line is warned"

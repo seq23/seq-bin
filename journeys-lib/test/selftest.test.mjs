@@ -40,6 +40,10 @@ const routes = {
   "/steady-fixed": () => steady(`<div style="position:fixed;top:0;left:0;right:0;height:56px;background:#eee">Header</div><div style="position:fixed;bottom:0;left:0;right:0;height:64px;background:#ddd">Dock</div>`, { style: "body{padding-top:56px;padding-bottom:64px}" }),
   // a page that takes over the finger and the wheel and moves the page itself about 500 ms later (one step of the screen, as the tool asks): the tool must wait for it and never add a second scroll
   "/late-gesture": () => steady(`<script>function late(e){e.preventDefault();var d=e.deltaY||Math.round(innerHeight*0.7);setTimeout(function(){scrollBy({top:Math.round(innerHeight*0.7),behavior:'instant'})},500)}addEventListener('wheel',late,{passive:false});addEventListener('touchstart',late,{passive:false})</script>`),
+  // the wheel moves the page a bit over half way at once and the rest 600 ms later, as a busy desktop WebKit does
+  "/half-gesture": () => steady(`<script>addEventListener('wheel',function(e){e.preventDefault();var a=Math.round(e.deltaY*0.55),b=e.deltaY-a;scrollBy({top:a,behavior:'instant'});setTimeout(function(){scrollBy({top:b,behavior:'instant'})},600)},{passive:false})</script>`),
+  // the same, but the rest never comes: the page holds the person short of where the gesture should end
+  "/held-short": () => steady(`<script>addEventListener('wheel',function(e){e.preventDefault();scrollBy({top:Math.round(e.deltaY*0.55),behavior:'instant'})},{passive:false})</script>`),
   // ---- SCROLL_JUMP defects ----
   // a banner is inserted above the content once the person scrolls: layout shift, a taller page and a moved position
   "/blip": () => steady(`<script>var d=0;addEventListener('scroll',function(){if(!d&&scrollY>200){d=1;var b=document.createElement('div');b.style.cssText='height:400px;background:#fc0';b.textContent='Banner';document.querySelector('main').prepend(b)}})</script>`),
@@ -236,6 +240,18 @@ test("green: a page that moves the scroll 500 ms after the gesture is waited for
   const o = await walkPage("/late-gesture", { extra: [] });
   assert.equal(o.code, 0, o.out);
   assert.ok(!/FAIL SCROLL_JUMP|should be at/.test(o.out), o.out);
+});
+
+test("green: a wheel that stops half way and finishes 600 ms later is waited for", async () => {
+  const o = await walkPage("/half-gesture", { extra: [] });
+  assert.equal(o.code, 0, o.out);
+  assert.ok(!/FAIL SCROLL_JUMP|should be at/.test(o.out), o.out);
+});
+
+test("red: a page that holds the wheel half way is still a jump", async () => {
+  const o = await walkPage("/held-short", { extra: [] });
+  assert.equal(o.code, 1, o.out);
+  assert.match(o.out, /FAIL SCROLL_JUMP[^\n]*should be at/);
 });
 
 // ---- the walker's own traces are not the site's bugs ----

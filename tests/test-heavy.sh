@@ -675,5 +675,94 @@ for f in heavy/com.example.forged pending/com.example.forged heavy-queue/forged 
   fenced /bin/sh -c "echo x >'$state/$f'" 2>/dev/null; [ -e "$state/$f" ] && bad "a fenced worker wrote mac-window's $f"
 done
 
+
+# ── a deploy is never cut ────────────────────────────────────────────────────
+# Every way heavy stops a command, met by a stand-in deploy: it must finish first, then the stop lands.
+mkdir -p "$T/dep"
+cat >"$T/dep/wrangler" <<'EOF'
+#!/bin/bash
+: >"$D.started"
+[ -z "${HOG:-}" ] || python3 "$HOG" 100 >/dev/null 2>&1 & hog=$!
+sleep "${DEPLOY_SECS:-3}"
+[ -z "${HOG:-}" ] || kill "$hog"
+: >"$D.done"
+EOF
+ship="bash '$T/dep/wrangler' pages deploy"
+started_d() { until_true "[ -e '$T/$1.started' ]" || bad "deploy $1: it never started: $(cat "$T/$1.err" 2>/dev/null)"; }
+finished() { [ -e "$T/$1.done" ]; }
+
+fresh; D="$T/d1" HEAVY_MAX_SECS=1 "$H" bash -c "$ship; sleep 30" 2>"$T/d1.err"; rc=$?
+finished d1 || bad "the time limit cut a deploy off (rc $rc: $(cat "$T/d1.err"))"
+[ "$rc" = 77 ] && grep -q "is deploying; nothing of it is stopped until the deploy ends" "$T/d1.err" || bad "a deploy past the time limit: rc $rc, $(cat "$T/d1.err")"
+
+fresh; D="$T/d2" HOG="$T/hog.py" HEAVY_LIMIT_MB=40 "$H" bash -c "$ship" 2>"$T/d2.err"; rc=$?
+finished d2 && [ "$rc" = 0 ] || bad "the memory limit cut a deploy off (rc $rc: $(cat "$T/d2.err"))"
+
+fresh; D="$T/d3" "$H" bash -c "$ship; sleep 30" 2>"$T/d3.err" & a=$!
+started_d d3; kill -TERM "$a"; { wait "$a"; rc=$?; } 2>/dev/null
+finished d3 && [ "$rc" = 143 ] || bad "a stop from outside cut a deploy off, or was lost (rc $rc: $(cat "$T/d3.err"))"
+
+# Told to stop before the deploy began: the hard stop that follows the grace must not land inside it.
+fresh; D="$T/d9" HEAVY_GRACE_SECS=2 "$H" bash -c "trap '' TERM; : >'$T/d9.up'; sleep 1; $ship" 2>"$T/d9.err" & a=$!
+until_true "[ -e '$T/d9.up' ]" || bad "deploy, early stop: it never started"
+kill -TERM "$a"; { wait "$a"; } 2>/dev/null
+finished d9 || bad "the hard stop after the grace cut a deploy off: $(cat "$T/d9.err")"
+
+fresh; D="$T/d4" "$H" bash -c "echo \$\$ >'$T/d4.pid'; $ship; exec sleep 30" 2>"$T/d4.err" & a=$!
+started_d d4; kill -9 "$a"; { wait "$a"; } 2>/dev/null
+until_true 'finished d4' || bad "a killed wrapper's reaper cut a deploy off"
+until_true 'gone "$(cat "$T/d4.pid")"' || bad "the reaper left the command running after its deploy"
+
+fresh; D="$T/d5" "$H" bash -c "$ship >/dev/null 2>&1 & sleep 0.5" 2>"$T/d5.err"; rc=$?
+finished d5 && [ "$rc" = 0 ] || bad "a deploy left running behind the command was cut off (rc $rc)"
+
+# Another heavy finds the holder long past its limit: it waits for the deploy, it does not kill its way in.
+fresh; D="$T/d6" DEPLOY_SECS=9 HEAVY_MAX_SECS=1 "$H" bash -c "$ship" 2>"$T/d6.err" & a=$!
+started_d d6; sleep 1.5
+HEAVY_SECOND_SECS=999 HEAVY_OVERDUE_SECS=0 HEAVY_GRACE_SECS=1 HEAVY_WAIT_SECS=30 "$H" test -e "$T/d6.done" 2>"$T/err"; rc=$?
+[ "$rc" = 0 ] || bad "another command took an overdue holder's turn in the middle of its deploy (rc $rc: $(cat "$T/err"))"
+{ wait "$a"; } 2>/dev/null
+
+fresh; hold a; until_true 'running a' || bad "deploy, low memory: the first never started"
+D="$T/d7" "$H" bash -c "$ship" 2>"$T/d7.err" & a=$!
+started_d d7; echo 14 >"$T/pct"; { wait "$a"; rc=$?; } 2>/dev/null
+finished d7 && [ "$rc" = 0 ] || bad "low memory cut a deploy off (rc $rc: $(cat "$T/d7.err"))"
+echo 90 >"$T/pct"; let_go a; ends a 0 || bad "deploy, low memory: the other command failed"
+
+fresh; rm -f "$T/o.rc"
+python3 "$T/claude.py" 0 "D='$T/d8' '$H' bash -c \"$ship; sleep 30\" 2>'$T/d8.err'; echo \$? >'$T/o.rc'" >/dev/null 2>&1 & claude=$!
+started_d d8; session_dies; until_true '[ -s "$T/o.rc" ]' || bad "deploy, orphan: it kept running"
+finished d8 && [ "$(cat "$T/o.rc")" = 80 ] || bad "a dead session's deploy was cut off (rc $(cat "$T/o.rc"): $(cat "$T/d8.err"))"
+
+# What counts as a deploy, and that a live process nothing can be read from is left alone.
+# A command ended by kill -9 (the hard stop, the system's own memory killer) is passed on, not turned into a crash.
+fresh; "$H" bash -c 'kill -9 $$' 2>"$T/d10.err"; rc=$?
+[ "$rc" = 137 ] && ! grep -q Traceback "$T/d10.err" || bad "a command ended by kill -9: rc $rc, $(cat "$T/d10.err")"
+
+cat >"$T/words.py" <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("heavy", sys.argv[1])
+h = importlib.util.module_from_spec(importlib.util.spec_from_loader("heavy", loader))
+loader.exec_module(h)
+YES = ["wrangler pages deploy dist", "node /r/node_modules/wrangler/wrangler-dist/cli.js pages deploy dist",
+       "npm exec wrangler pages deploy dist", "npx wrangler d1 migrations apply DB --remote",
+       "npx wrangler d1 execute DB --remote --file x.sql", "node scripts/deploy/production.mjs",
+       "bash scripts/deploy-production.sh", "bash distribution_scripts/deploy_distribution.sh",
+       "npm run deploy", "npm run deploy:production", "eas submit --platform ios", "xcrun altool --upload-app -f a.ipa",
+       "npm publish"]
+NO = ["npx wrangler d1 execute DB --local --file x.sql", "npx wrangler dev", "npm run ship", "npm run build",
+      "npm run postdeploy:smoke", "node scripts/post_deploy_smoke_test.js",
+      "node /r/node_modules/.bin/vitest run tests/deploy.test.js", "sh -c npm run build && wrangler pages deploy dist",
+      "bash -lc wrangler deploy", "grep -r wrangler deploy", "sleep 30"]
+wrong = [c for c in YES if not h.deploy_words(c.split())] + [c for c in NO if h.deploy_words(c.split())]
+if wrong:
+    sys.exit("read wrongly: %s" % wrong)
+h.argv_of = lambda pid: None
+if not h.deploying([os.getpid()]):
+    sys.exit("a live process whose command line cannot be read was taken as safe to cut")
+EOF
+out="$(python3 "$T/words.py" "$H" 2>&1)" || bad "what counts as a deploy: $out"
+
 [ "$fail" = 0 ] && echo "PASS: heavy and mac-memory behaviour"
 exit "$fail"

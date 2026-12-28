@@ -57,6 +57,13 @@ everything it starts. Over 3 GB (2 GB for the second of two) the whole tree is k
 command: HEAVY_LIMIT_MB=5120 ~/bin/heavy ... (5120 at most). Nothing outside the tree is signalled, except an
 overdue holder's own heavy.
 
+A deploy is never cut: while one of the command's processes is deploying (wrangler deploy, publish or apply, a
+--remote d1 call, vercel, netlify, fly, supabase, eas submit, a fastlane release, an upload to Apple, npm publish,
+npm run deploy, a deploy script), every stop above waits for it to end, then lands. A process whose command line
+cannot be read counts as deploying. Not held: a signal sent straight to the process group (Ctrl-C, or the stop
+mac-window sends a scheduled job), a deploy tool not on the list, and a deploy that hangs keeps its turn until
+someone ends it.
+
 Named stops (each says so on stderr; any other exit code is the command's own):
   75  HEAVY_WAITED_TOO_LONG   no turn within 30 minutes (HEAVY_WAIT_SECS)
   76  HEAVY_STOPPED_FOR_MEMORY  two were running and memory ran out; not a test failure, run it again
@@ -287,6 +294,72 @@ def land_workers(pids):
     return {session_of(int(pid)) for pid, _, command in rows if LAND_WORKER.search(command.strip())} - {None}
 
 
+# ─── a deploy is never cut ──────────────────────────────────────────────────
+# A deploy is known by the program that is running, not by the command line heavy was given: what ships is
+# usually one step inside `npm run ship`. A shell holding a `-c` script is skipped, since its text names every
+# step before any of them has started. Anything not on this list is not seen as a deploy.
+SHELLS = ("sh", "bash", "zsh", "dash")
+LAUNCHERS = SHELLS + ("node", "bun", "npx", "bunx", "env", "ruby", "python", "python3", "xcrun")
+DEPLOY_WORDS = {"wrangler": {"deploy", "publish", "apply", "upload"}, "vercel": {"deploy", "--prod"},
+                "netlify": {"deploy"}, "firebase": {"deploy"}, "fly": {"deploy"}, "flyctl": {"deploy"},
+                "supabase": {"deploy", "push"}, "eas": {"submit", "update"},
+                "fastlane": {"deploy", "release", "beta", "supply", "deliver", "pilot"},
+                "altool": {"--upload-app", "--upload-package"}, "notarytool": {"submit"},
+                "npm": {"publish"}, "pnpm": {"publish"}, "yarn": {"publish"}}
+DEPLOY_SCRIPT = re.compile(r"(^|/)(deploy|publish)[\w-]*\.(sh|mjs|cjs|js|ts|py)$|/deploy/[^/]+\.(sh|mjs|cjs|js|ts|py)$")
+ARGS = ctypes.create_string_buffer(1 << 20)                          # the most a command line can be
+
+
+def argv_of(pid):
+    """A running process's command line as words, or None when it cannot be read. No `ps`: the fence that
+    holds a repair worker does not let it run."""
+    mib, n = (ctypes.c_int * 3)(1, 49, int(pid)), ctypes.c_size_t(len(ARGS))   # CTL_KERN, KERN_PROCARGS2
+    if libc.sysctl(mib, 3, ARGS, ctypes.byref(n), None, ctypes.c_size_t(0)) != 0 or n.value < 4:
+        return None
+    raw = ARGS.raw[:n.value]
+    argc = int.from_bytes(raw[:4], sys.byteorder)
+    rest = raw[4:].partition(b"\0")[2].lstrip(b"\0")                 # past the program's path
+    return b" ".join(rest.split(b"\0")[:argc]).decode("utf-8", "replace").split()
+
+
+def deploy_words(words):
+    """True when this command line is a deploy under way."""
+    while words and os.path.basename(words[0]).lstrip("-") in LAUNCHERS:
+        shell = os.path.basename(words[0]).lstrip("-") in SHELLS
+        words = words[1:]
+        while words and words[0].startswith("-"):
+            if shell and not words[0].startswith("--") and "c" in words[0]:
+                return False
+            words = words[1:]
+    if words[1:2] in (["exec"], ["dlx"]):                            # npm exec wrangler …
+        return deploy_words([w for w in words[2:] if w != "--"])
+    if not words:
+        return False
+    program, rest = words[0], words[1:]
+    name = os.path.basename(program)
+    if DEPLOY_SCRIPT.search(program):
+        return True
+    if name in ("npm", "pnpm", "yarn") and rest[:1] == ["run"]:
+        return bool(re.match(r"(deploy|publish)(:|$)", "".join(rest[1:2])))
+    tool = next((t for t in DEPLOY_WORDS if name == t or "/%s/" % t in program), None)
+    if not tool:
+        return False
+    return bool(DEPLOY_WORDS[tool] & set(rest)) or (tool == "wrangler" and {"execute", "--remote"} <= set(rest))
+
+
+def deploying(pids):
+    """True when one of these processes is deploying, or is alive and cannot be asked: unknown is never cut."""
+    for pid in pids:
+        words = argv_of(pid)
+        if words is None:
+            seen = info(pid)
+            if seen and not seen[3]:
+                return True
+        elif deploy_words(words):
+            return True
+    return False
+
+
 # ─── the queue (mac-window's slot records) ──────────────────────────────────
 def account_home():
     """The real account's home, from the password database. Never $HOME: a repair worker runs with a private one, and
@@ -459,6 +532,8 @@ def stop_overdue(held, asked):
         if left is None or left > -max(num("HEAVY_OVERDUE_SECS", OVERDUE_SECS), 0) or name != MINE + str(rec.get("pid")):
             continue
         pid = int(rec["pid"])
+        if deploying(Tree(pid, False).pids() - {pid}):    # its deploy ends first; the turn waits for it
+            continue
         with contextlib.suppress(OSError):
             if name not in asked:
                 asked[name] = time.time()
@@ -949,7 +1024,10 @@ def start_reaper():
             root, start, own = int(words[0]), int(words[1]), words[2] == b"1"
             now = info(root)
             if own or (now and now[2] == start):
-                Tree(root, own).stop(2)
+                tree = Tree(root, own)
+                while deploying(tree.pids()):
+                    time.sleep(0.5)
+                tree.stop(2)
     finally:
         os._exit(0)
 
@@ -986,13 +1064,24 @@ def run(argv, record, scheduled, capped=None, owner=None):
         tree = Tree(child.pid, own)
         os.write(pipe, ("%d %d %d\n" % (child.pid, (info(child.pid) or (0, 0, 0))[2], own)).encode())
         sent, deadline, readable, blind, begun = 0, None, False, 0, time.monotonic()
+        told_held = []
+
+        def deploy_first():
+            """Asked before every stop: True while a deploy runs, and the stop waits for it."""
+            if not deploying(tree.pids()):
+                return False
+            if not told_held:
+                told_held.append(True)
+                say('"%s" is deploying; nothing of it is stopped until the deploy ends' % describe(argv))
+            return True
+
         while child.poll() is None:
             sizes = [footprint(p) for p in tree.pids()]
             total = sum(s for s in sizes if s)
             peak = max(peak, total)
             if time.monotonic() >= look:
                 look = time.monotonic() + every
-                if orphaned(owner):
+                if orphaned(owner) and not deploy_first():
                     tree.stop(min(num("HEAVY_GRACE_SECS", 10), 2), tree.session_pids)
                     child.wait()
                     orphan_stop(argv, owner, "It did not finish.")
@@ -1001,7 +1090,7 @@ def run(argv, record, scheduled, capped=None, owner=None):
                     pct = free_pct()
                     second_open(pct)
                     which = must_stop(record) if pct is not None and pct < LOW_PCT else None
-                    if which:
+                    if which and not deploy_first():
                         big = tree.sessions_over(SPARE_MB * 1024 ** 2)
                         workers = land_workers(tree.pids())
                         big = set() if workers is None else big - workers    # unknown: leave every detached one
@@ -1016,7 +1105,7 @@ def run(argv, record, scheduled, capped=None, owner=None):
             blind = 0 if readable or not sizes else blind + 1
             if blind == 4:
                 say("cannot measure this command's memory here; it is running without a limit")
-            if total > limit:
+            if total > limit and not deploy_first():
                 tree.kill()
                 child.wait()
                 if record:
@@ -1032,14 +1121,14 @@ def run(argv, record, scheduled, capped=None, owner=None):
                     "Running it again unchanged will be stopped again: run a smaller piece (one test file) or find what keeps growing.%s"
                     % (describe(argv), size(total), size(limit), more))
                 return 79
-            if time.monotonic() - begun >= max_secs:
+            if time.monotonic() - begun >= max_secs and not deploy_first():
                 tree.stop(min(num("HEAVY_GRACE_SECS", 10), 10))
                 child.wait()
                 say("NAMED STOP [HEAVY_RAN_TOO_LONG] stopped \"%s\" for time after %s (limit %s). It never finished: "
                     "this is not a test failure. If it was not hung, give it longer: HEAVY_MAX_SECS=%d ~/bin/heavy <command>."
                     % (describe(argv), age(time.time() - (time.monotonic() - begun)), age(time.time() - max_secs), CEILING_SECS))
                 return 77
-            if len(got) > sent:
+            if len(got) > sent and not deploy_first():
                 sig, sent = got[sent], sent + 1
                 if sent > 1:
                     tree.kill()
@@ -1047,7 +1136,7 @@ def run(argv, record, scheduled, capped=None, owner=None):
                 elif own or sig not in (signal.SIGINT, signal.SIGQUIT):
                     tree.send(sig)
                 deadline = deadline or time.time() + num("HEAVY_GRACE_SECS", 10)
-            if deadline and time.time() >= deadline:
+            if deadline and time.time() >= deadline and not deploy_first():
                 tree.kill()
             try:
                 child.wait(timeout=sample)
@@ -1055,7 +1144,10 @@ def run(argv, record, scheduled, capped=None, owner=None):
                 pass
         if own or got:
             # A stop from outside ends the whole tree; a normal end only the command's own group.
-            left = tree.stop(min(num("HEAVY_GRACE_SECS", 10), 2), None if got else tree.group_pids)
+            find = tree.pids if got else tree.group_pids
+            while deploying(find()):                 # a deploy left running behind the command finishes first
+                time.sleep(sample)
+            left = tree.stop(min(num("HEAVY_GRACE_SECS", 10), 2), find)
             if left:
                 say("stopped %d process(es) the command left running" % left)
         if record and not got:
@@ -1124,7 +1216,8 @@ def main(argv):
 if __name__ == "__main__":
     code = main(sys.argv[1:])
     if code < 0:
-        signal.signal(-code, signal.SIG_DFL)
+        if code != -signal.SIGKILL:                                 # nothing can be set for it, and trying raised
+            signal.signal(-code, signal.SIG_DFL)
         os.kill(os.getpid(), -code)
         code = 128 - code
     sys.exit(code)

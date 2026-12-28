@@ -160,6 +160,7 @@ run_case() {
   TEST_AI_REPLY_FILE="$CASE_HOME/reply.txt" \
   XPC_SERVICE_NAME=0 \
   MAC_WINDOW_NOW=23:00 \
+  MAC_WINDOW_STATE="$CASE_HOME/.local/state/mac-window" \
   PAUSED_JOBS_FILE="$CASE_HOME/no-paused" \
   MAC_RUN_SENDER="$CASE_HOME/sender.js" \
     ${as_launchd[@]+"${as_launchd[@]}"} bash "$JOB"

@@ -57,8 +57,7 @@ case "$1 $2" in
     *) printf '{"state":"%s"}\n' "$(cat "$F/state-$3" 2>/dev/null || echo OPEN)" ;; esac ;;
   "pr list") case "$*" in *--head*) echo '[]' ;; *) cat "$F/open-prs" 2>/dev/null || echo '[]' ;; esac ;;
   "pr create") [ -f "$F/create-down" ] && { echo "gh: create refused" >&2; exit 1; }
-    while ! mkdir "$F/lock" 2>/dev/null; do sleep 0.05; done
-    n=$(( $(cat "$F/n" 2>/dev/null || echo 900) + 1 )); echo $n > "$F/n"; rmdir "$F/lock"
+    n=901; while ! mkdir "$F/pr-$n" 2>/dev/null; do n=$((n + 1)); done   # making the folder claims the number: nothing read back
     cat > "$F/body-$n"; echo "https://github.com/$4/pull/$n" ;;
   api\ *) printf '{"user":{"login":"seq23"},"body":"Post-land check of this PR. Engineering check: FAIL. %s"}\n' "$(cat "$F/comment-${2##*/}")" ;;
 esac

@@ -63,8 +63,12 @@ case_start() { echo "case $1"; echo "$1 $(date +%s)" > "$T/case.now"; }
     read -r n t < "$T/case.now" 2>/dev/null || continue
     if [ $(( $(date +%s) - t )) -gt "$CASE_MAX_SECS" ]; then
       echo "FAIL: case $n still running after ${CASE_MAX_SECS}s (hung): stopped it and everything under it"
-      # shellcheck disable=SC2046 # one pid per word is the point
-      kill -KILL $(descendants "$MAIN_PID") 2>/dev/null; kill -KILL "$MAIN_PID" 2>/dev/null; exit 0
+      # Everything under the file is listed first, and this watchdog leaves itself out: it is one of them, and
+      # killing itself before the file left the file running after its FAIL (28 Dec 2026, seen on Linux).
+      self="$(exec sh -c 'echo "$PPID"')"
+      doomed="$(descendants "$MAIN_PID" | grep -vx "$self")"
+      # shellcheck disable=SC2086 # one pid per word is the point
+      kill -KILL "$MAIN_PID" $doomed 2>/dev/null; exit 0
     fi
   done ) &
 WATCHDOG=$!
@@ -322,7 +326,8 @@ case_start 23
 # 23. (hostile review F5) the share is append only: 40 reads at once in one process group are 40 charges
 #     (the old awk + mv rewrite dropped the lines its siblings appended meanwhile)
 fresh; export GH_SHARE_TTL=0
-for i in $(seq 1 40); do gh api "repos/o/r/x$i" >/dev/null & done; wait
+pids=(); for i in $(seq 1 40); do gh api "repos/o/r/x$i" >/dev/null & pids+=($!); done
+wait "${pids[@]}"   # the reads only: a bare wait also waits for the watchdog, which never ends
 [ "$(cat "$T"/share/callers/* | grep -c .)" = 40 ] || fail "40 reads at once left $(cat "$T"/share/callers/* | grep -c .) charges, want 40"
 pass=$((pass + 1))
 

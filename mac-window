@@ -62,8 +62,11 @@ MAC_WINDOW_AGENTS, MAC_WINDOW_STOP_IN (seconds to the hard stop), MAC_WINDOW_WAI
 MAC_WINDOW_STOP_WHEN (a file: the stop also waits until it exists, so a test stops a job only once it is ready).
 """
 import datetime as dt
+import importlib.machinery
+import importlib.util
 import json
 import os
+import pwd
 import shutil
 import signal
 import subprocess
@@ -135,8 +138,32 @@ def closes_in(cls, m):
     return (end - m) % 1440 or 1440
 
 
+def account_home():
+    """The real account's home, never $HOME: a job run with a private one must count the same slots (heavy too)."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return os.path.expanduser("~")
+
+
+HEAVY = None
+
+
+def record(path):
+    """A slot or queue record, read the one way heavy reads it (the file beside this one): {} for a link, a pipe, a
+    list or a field of the wrong kind. A fenced repair worker can write these names, so one bad file must never fail
+    the next job (28 Dec 2026)."""
+    global HEAVY
+    if HEAVY is None:
+        sys.dont_write_bytecode = True
+        loader = importlib.machinery.SourceFileLoader("heavy", os.path.join(os.path.dirname(os.path.realpath(__file__)), "heavy"))
+        HEAVY = importlib.util.module_from_spec(importlib.util.spec_from_loader("heavy", loader))
+        loader.exec_module(HEAVY)
+    return HEAVY.read(path)
+
+
 def state_dir(*p):
-    base = os.environ.get("MAC_WINDOW_STATE") or os.path.expanduser("~/.local/state/mac-window")
+    base = os.environ.get("MAC_WINDOW_STATE") or os.path.join(account_home(), ".local/state/mac-window")
     d = os.path.join(base, *p)
     os.makedirs(d, exist_ok=True)
     return d
@@ -166,7 +193,7 @@ def alive(pid, start=None):
     """True when that process still runs; with `start`, only if it is the same process (PID reuse)."""
     try:
         os.kill(int(pid), 0)
-    except (OSError, ValueError):
+    except (OSError, ValueError, OverflowError):
         return False
     return start is None or started(pid) == start
 
@@ -192,11 +219,10 @@ def held_slots(skip_label=None):
     d = state_dir("heavy")
     total, holders = 0, []
     for name in os.listdir(d):
-        try:
-            rec = json.load(open(os.path.join(d, name)))
-        except (OSError, ValueError):
+        rec = record(os.path.join(d, name))
+        if not rec.get("pid"):      # not a record: it holds nothing, and it is not ours to delete
             continue
-        if not alive(rec.get("pid", 0), rec.get("start")):
+        if not alive(rec["pid"], rec.get("start")):
             # The guard removes its own record however the job ends, so one left behind was cut off (a restart, a crash).
             if name in RESUME_AFTER_CUT:
                 write_pending(name, "HEAVY", now_central(), "cut off partway")
@@ -219,12 +245,12 @@ def interactive_waiting():
     """A command someone is waiting on stands in heavy's line, so no scheduled work takes a slot ahead of it."""
     d = state_dir("heavy-queue")
     for name in os.listdir(d):
+        path = os.path.join(d, name)
         try:
-            path = os.path.join(d, name)
             fresh = time.time() - os.path.getmtime(path) < 30      # heavy's STALE_TICKET
-            rec = json.load(open(path))
-        except (OSError, ValueError):
+        except OSError:
             continue
+        rec = record(path)
         if fresh and rec.get("class") == "interactive" and alive(rec.get("pid", 0), rec.get("start")):
             return True
     return False
@@ -247,12 +273,8 @@ def take_slot(label, want):
 
 
 def own_slot_alive(label):
-    p = os.path.join(state_dir("heavy"), label)
-    try:
-        rec = json.load(open(p))
-        return alive(rec.get("pid", 0), rec.get("start"))
-    except (OSError, ValueError):
-        return False
+    rec = record(os.path.join(state_dir("heavy"), label))
+    return bool(rec.get("pid")) and alive(rec["pid"], rec.get("start"))
 
 
 def take_step(label, pid, wait):
@@ -269,10 +291,7 @@ def take_step(label, pid, wait):
             return 64
         with locked("heavy"):
             used, holders = held_slots(skip_label=label)
-            try:
-                other = json.load(open(path))
-            except (OSError, ValueError):
-                other = {}
+            other = record(path)
             busy = other.get("pid") != pid and own_slot_alive(label)
             first = interactive_waiting()
             if not busy and not first and used + 1 <= MAX_HEAVY:
@@ -295,9 +314,9 @@ def give_step(label, pid):
     path = os.path.join(state_dir("heavy"), label)
     with locked("heavy"):
         try:
-            if json.load(open(path)).get("pid") == pid:
+            if record(path).get("pid") == pid:
                 os.remove(path)
-        except (OSError, ValueError):
+        except OSError:
             pass
     return 0
 

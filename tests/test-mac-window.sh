@@ -308,6 +308,34 @@ touch "$T/release-busy-b" "$T/release-plc" "$T/release-step"; wait $b $plc
 mkdir -p "$rec"; echo '{"pid": 999999, "start": "gone", "slots": 0}' > "$rec/com.seq.post-land-check"; : > "$T/lctl.log"
 MAC_WINDOW_NOW=23:40 "$MW" catch-up >/dev/null; grep -q 'kickstart.*com.seq.post-land-check' "$T/lctl.log" && ok || no "a cut-off no-slot night was not started again"
 
+# 9a. A step that waits stands in heavy's line (28 Dec 2026: it looked once a minute and never lined up, so later
+# commands went ahead and partner repairs waited up to 57 minutes). A real heavy asks after it and must not pass it.
+mkdir -p "$T/home"; echo 90 > "$T/pct"; echo 10 > "$T/gb"
+line="$T/state/heavy-queue"
+MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.line-a -- sh -c "$(held line-a)" & a=$!
+MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.line-b -- sh -c "$(held line-b)" & b=$!
+until_true test -e "$rec/com.seq.line-a" -a -e "$rec/com.seq.line-b" || no "the two busy jobs never registered"
+MAC_WINDOW_WAIT_POLL=2 "$MW" take com.seq.night-repair-step $$ --wait 60 > "$T/take.out" & tk=$!
+until_true grep -q HEAVY_WAITING "$T/take.out" || no "the waiting step never said it waits"
+[ "$(ls "$line" | wc -l | tr -d ' ')" = 1 ] && ok || no "the waiting step is not in heavy's line"
+env HOME="$T/home" HEAVY_FREE_PCT_FILE="$T/pct" HEAVY_FREE_GB_FILE="$T/gb" HEAVY_POLL_SECS=0.1 HEAVY_WAIT_SECS=60 HEAVY_JOB_SECS=0 \
+  CLAUDE_CODE_SESSION_ATTENDED=0 "$HERE/heavy" sh -c "echo later-ran" > "$T/later.out" 2>&1 & later=$!
+until_true grep -q 'waiting:' "$T/later.out" || no "the later command never got in line: $(cat "$T/later.out")"
+touch "$T/release-line-a"; wait $a; wait $tk; got=$?
+{ [ "$got" = 0 ] && [ -e "$rec/com.seq.night-repair-step" ] && ! grep -q '^later-ran' "$T/later.out"; } && ok || no "a command that asked later went ahead of the waiting step (rc $got): $(cat "$T/later.out")"
+"$MW" give com.seq.night-repair-step $$; wait $later
+grep -q '^later-ran' "$T/later.out" && ok || no "the command behind the step never ran: $(cat "$T/later.out")"
+[ -z "$(ls "$line")" ] && ok || no "a ticket was left in the line: $(ls "$line")"
+# a step that gives up leaves the line, and with no poll set it looks every few seconds, not once a minute
+MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.line-c -- sh -c "$(held line-c)" & c=$!
+until_true test -e "$rec/com.seq.line-c" || no "the third busy job never registered"
+"$MW" take com.seq.night-repair-step $$ --wait 1 > /dev/null; { [ $? = 75 ] && [ -z "$(ls "$line")" ]; } && ok || no "a step that gave up stayed in the line"
+env -u MAC_WINDOW_WAIT_POLL "$MW" take com.seq.night-repair-step $$ --wait 50 > "$T/take.out" & tk=$!
+until_true grep -q HEAVY_WAITING "$T/take.out" || no "the step with no poll set never said it waits"
+freed=$(date +%s); touch "$T/release-line-c"; wait $c; wait $tk; got=$?
+{ [ "$got" = 0 ] && [ $(( $(date +%s) - freed )) -lt 30 ]; } && ok || no "the step did not notice the free slot soon (rc $got)"
+"$MW" give com.seq.night-repair-step $$; touch "$T/release-line-b"; wait $b
+
 # 9b. A command someone is waiting on (heavy's line) goes ahead of scheduled work: with a slot free, neither a
 # job nor a job's step takes it while that command waits. The waiting command is a real heavy, so its ticket is real.
 rm -rf "$T/state"; rm -f "$T/release-"*; mkdir -p "$T/home"; echo 90 > "$T/pct"; echo 10 > "$T/gb"

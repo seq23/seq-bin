@@ -13,6 +13,8 @@ printf 'STATUS: PASS seq23/boss-os#540 abc 2026-11-22\n' > "$T/tasks/ok.md"
 mkdir -p "$T/cards"; : > "$T/cards/sre-jobs.md"; : > "$T/cards/backend.md"; export QG_CARDS_DIR="$T/cards" QG_NO_MODEL=1
 # VIEWS (her plan, 15 Dec 2026): withchat adds one too, and the saved views live in the fixture folder, never ~/.claude.
 export QG_VIEWS_FILE="$T/views.json"
+# The night cap counts real builders, so every case above it runs as daytime on a fixture home.
+export BRIEF_GATE_NIGHT=0 BRIEF_GATE_HOME="$T/home" NIGHT_SHIFT_HOME="$T/night"; mkdir -p "$T/home" "$T/night"
 withchat(){ T="$T" node -e '
 const fs=require("fs");let j;try{j=JSON.parse(fs.readFileSync(0,"utf8"))}catch{process.stdout.write("not json");process.exit(0)}
 const i=j.tool_input||{};if(typeof i.prompt==="string"&&!process.env.NOCARD&&!/CARD:/.test(i.prompt))i.prompt+=" CARD: sre-jobs";
@@ -417,6 +419,27 @@ sed 's/^export const povProblem = (txt) => {$/export const povProblem = (txt) =>
 grep -q 'throw new Error("boom")' "$cr/pov-gates.mjs" || { echo "FAIL fixture: povProblem was not made to crash"; fail=1; }
 out="$(echo "$bare" | NOCARD=1 NOVIEWS=1 NODOCS=1 withchat | TASK_SHEETS_DIR="$T/tasks" node "$cr/brief-gate.mjs" 2>/dev/null)"; [ $? = 0 ] && grep -q 'EXPERT POV could not be checked (boom).*CUSTOMER POV' <<<"$out" || { echo "FAIL a crashed paperwork check is not named, or stops the launch ($out)"; fail=1; }
 echo "$(b x)" | withchat | TASK_SHEETS_DIR="$T/tasks" node "$cr/brief-gate.mjs" >/dev/null 2>&1; [ $? = 2 ] || { echo "FAIL a crashed paperwork check lets an unsafe brief launch"; fail=1; }
+# NIGHT CAP (her words 28 Dec 2026): the sixth builder is refused in night builder mode, counted across seats.
+sub(){ mkdir -p "$T/home/$1/projects/p/s$3/subagents"; : > "$T/home/$1/projects/p/s$3/subagents/agent-$3.jsonl"
+  printf '{"agentType":"%s","toolUseId":"tu%s","finished":%s}' "$2" "$3" "$4" > "$T/home/$1/projects/p/s$3/subagents/agent-$3.meta.json"; }
+good="$(node -e 'const i={subagent_type:"builder",prompt:process.argv[1]};console.log(JSON.stringify({tool_name:"Agent",tool_use_id:process.argv[2],tool_input:i}))' "$POV"'ASKED FOR: "cap the night builders" SCOPE: 1. the cap. REVIEW CLASS: none — a gate fixture only. NEW: no — a repair.' new1)"
+cap(){ echo "$good" | sed "s/new1/$1/" | withchat | BRIEF_GATE_NIGHT="${2:-1}" node brief-gate.mjs 2>&1 >/dev/null; }
+for n in 1 2 3; do sub .claude builder $n false; done; sub .claude-westpeek builder 4 false
+sub .claude builder 5 true; sub .claude helper 6 false; sub .claude builder 7 false; touch -t 202601010000 "$T/home/.claude/projects/p/s7/subagents/agent-7.jsonl"
+out="$(cap a)" || { echo "FAIL the fifth builder is refused (finished, silent and helper agents must not count): $out"; fail=1; }
+out="$(cap b)"; [ $? = 2 ] && grep -q "NIGHT_CAP: 5 builders" <<<"$out" || { echo "FAIL the sixth builder launched, a claim just made must count: $out"; fail=1; }
+[ ! -e "$T/night/launches/b" ] || { echo "FAIL a refused builder kept its place"; fail=1; }
+cap c 0 >/dev/null || { echo "FAIL the cap refused by day"; fail=1; }
+rm -rf "$T/night/launches"; sub .claude builder 8 false; sub .claude builder 5 true
+out="$(cap tu8)" || { echo "FAIL a builder already on disk is counted twice against its own launch: $out"; fail=1; }
+mv "$T/home" "$T/gone"; out="$(echo "$good" | withchat | BRIEF_GATE_NIGHT=1 node brief-gate.mjs)"; [ $? = 0 ] && grep -q "NIGHT_CAP not checked" <<<"$out" || { echo "FAIL a count that fails is silent or stops the night: $out"; fail=1; }; mv "$T/gone" "$T/home"
+env -u BRIEF_GATE_NIGHT node --input-type=module -e '
+import {writeFileSync} from "node:fs"; import {pathToFileURL} from "node:url";
+const {nightBuilderMode:m}=await import(pathToFileURL(process.cwd()+"/brief-gate.mjs").href); const f=process.argv[1]; const d=(day,h,mi=0)=>new Date(2026,11,day,h,mi);
+const bad=[]; const ok=(c,l)=>c||bad.push(l);
+ok(m(d(28,22),f)&&m(d(28,3),f)&&!m(d(28,6,30),f)&&!m(d(28,21),f),"hours 22:00-06:30");
+writeFileSync(f,d(28,20).toISOString()); ok(m(d(28,20,5),f)&&!m(d(28,19),f)&&!m(d(29,7),f)&&!m(d(29,21),f),"typed at 20:00: from then to 06:30 only");
+if(bad.length){console.log("FAIL night mode: "+bad.join("; "));process.exit(1)}process.exit(0)' "$T/flag" </dev/null || fail=1
 # The ask and reply checkpoints of the rules registry run with the brief gate (same CI step).
 "$(dirname "$0")/test-rules-checkpoints.sh" || fail=$((fail+1))
 [ $fail = 0 ] && echo "brief-gate: all ok"; exit $fail

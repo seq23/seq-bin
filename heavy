@@ -334,9 +334,12 @@ def alive(rec):
 def sound(key, value):
     if not isinstance(value, KINDS[key]):
         return False
-    if isinstance(value, NUMBER) and not (math.isfinite(value) and abs(value) < 1e15):
-        return False
-    return key != "pid" or value > 0
+    if key == "pid":
+        return 0 < value < 2**31       # no process has any other number, and os.kill raises on a bigger one
+    if key == "slots":
+        return True                    # read() makes one place of a count nobody writes
+    # Size before isfinite, which raises on a whole number too long for a float.
+    return not isinstance(value, NUMBER) or (abs(value) < 1e15 and math.isfinite(value))
 
 
 def read(path):
@@ -354,6 +357,8 @@ def read(path):
         return {}
     if not isinstance(rec, dict) or not all(sound(k, v) for k, v in rec.items() if k in KINDS):
         return {}
+    if rec.get("slots", 1) not in (0, 1, 2):
+        rec["slots"] = 1       # unknown, so it holds its place: never minus five, which would free a slot
     return rec
 
 

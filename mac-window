@@ -193,7 +193,7 @@ def alive(pid, start=None):
     """True when that process still runs; with `start`, only if it is the same process (PID reuse)."""
     try:
         os.kill(int(pid), 0)
-    except (OSError, ValueError):
+    except (OSError, ValueError, OverflowError):
         return False
     return start is None or started(pid) == start
 

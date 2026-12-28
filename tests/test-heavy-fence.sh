@@ -102,6 +102,8 @@ odd() { # every wrong shape a worker can write under heavy's own names
   printf '{"pid": %s, "slots": 1, "since": "now"}' $$ >"$state/heavy/heavy-cmd.80"
   head -c 200000 /dev/zero | tr '\0' '[' >"$state/heavy/heavy-cmd.81"
   mkfifo "$state/heavy/heavy-cmd.82" "$state/heavy-queue/1-1"
+  echo '{"pid": 99999999999}' >"$state/heavy/heavy-cmd.83"   # too big for os.kill
+  printf '{"pid": %s}' "$(printf '%0400d' 0 | tr 0 9)" >"$state/heavy/heavy-cmd.84"   # too big for a float
   echo '[]' >"$state/heavy-queue/1-2"; }
 odd
 run $PY -B "$H" true; rc=$?; clean "heavy with wrong-shaped records"
@@ -112,6 +114,19 @@ odd; echo '[]' >"$state/heavy/com.example.step"
 run $PY -B "$W" take com.example.step $$; rc=$?; clean "mac-window take over its own broken record"
 odd; echo '[]' >"$state/heavy/com.example.step"
 run $PY -B "$W" give com.example.step $$; rc=$?; clean "mac-window give on a broken record"
+
+# A slot count nobody writes is unknown and holds one place. One real holder beside it: the two places are full.
+odd; sleep 30 & other=$!
+printf '{"pid": %s, "slots": 1}' "$other" >"$state/heavy/com.example.other"
+printf '{"pid": %s, "slots": -5}' "$other" >"$state/heavy/heavy-cmd.85"
+run $PY -B "$W" take com.example.step $$; rc=$?
+[ "$rc" = 75 ] && ! grep -qE "Traceback|HUNG" "$T/out" && [ ! -e "$state/heavy/com.example.step" ] || bad "a turn file saying -5 slots freed a slot (rc $rc: $(tail -3 "$T/out"))"
+kill "$other" 2>/dev/null; wait "$other" 2>/dev/null
+
+# mac-window's own liveness check says no to a number no process can have, wherever it came from.
+run $PY -B -c 'import importlib.machinery as m, importlib.util as u, sys
+l = m.SourceFileLoader("w", sys.argv[1]); w = u.module_from_spec(u.spec_from_loader("w", l)); l.exec_module(w)
+sys.exit(int(w.alive(99999999999)))' "$W"; rc=$?; clean "mac-window asked about a pid too big"
 
 [ "$fail" = 0 ] && echo "PASS: nothing planted in the slot folder reaches her files or stops heavy"
 exit "$fail"

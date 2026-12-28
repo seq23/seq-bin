@@ -1,13 +1,9 @@
 // Agent launch gate (her rulings 21-22 Nov 2026; weekend post-mortem 22 Nov: 59% of Fri-Sun spend was general-purpose
 // agents, which skipped this gate and the builder/reviewer 200K compaction cap and ran to 417K context).
-//  1. Work agents must be `builder`, `helper`, `claude` or `general-purpose` (all carry autoCompactWindow 200K in ~/.claude/agents since 25 Nov 2026; helper added that day for any one-off job). Read-only helpers pass.
-//     Until 1 Jan 2027 no `reviewer` agent is launched for a PR (her ruling 10 Dec 2026: "no separate reviewers needed
-//     going forward, just hand review them yourself and land fast"): the coordinator reads each PR's diff by hand and
-//     lands it with land --owner. From 2 Jan 2027 reviewer agents run again (her words 12 Dec 2026: "lets go back to a
-//     separate review after jan 1"; 17 Dec 2026: "i want reviewer agents back after jan 1 —its just that they are slow
-//     and im doing a lot of stff right now to set up"); REVIEWERS_FROM is that day, midnight her time (Central).
+//  1. Work agents must be `builder`, `helper`, `reviewer`, `claude` or `general-purpose` (all carry autoCompactWindow 200K in ~/.claude/agents since 25 Nov 2026; helper added that day for any one-off job). Read-only helpers pass.
+//     `reviewer` agents run again since 28 Dec 2026 (the owner: "ok then we bring back a helper agent to review", "YES make
+//     this split perma"), ending the 10 Dec pause. What gets a review: rule hand-review in boss-os rules.json.
 //     A reviewer gets the same creation screen as helper (a reviewer reads; it never creates a seat or business).
-//     A pre-build expert panel is not a PR review: a reviewer brief starting "PANEL REVIEW:" that names no PR runs (11 Dec 2026).
 //     The old reviewer-brief checks (POVs, RECHECK OF, review rounds, proven Self-review claims) did not come back; land
 //     itself still refuses a live change whose `## Self-review` is missing (gate_self_review).
 //  2. A builder launch is REFUSED only on safety (her yes 26 Dec 2026 to the gate step of the config audit, after 140 of
@@ -86,10 +82,6 @@ export function nightCapProblem(id, now = new Date()) {
   rmSync(join(dir, mine), { force: true });
   return `NIGHT_CAP: ${ids.size} builders are already at work on this Mac and night builder mode allows ${NIGHT_BUILDERS_MAX} at a time (her words 28 Dec 2026: "no more than 5 builders at a time so this doesnt happen again"). Queue this one and start it when a builder finishes.`;
 }
-
-// Reviewer agents run again from this moment (midnight 2 Jan 2027 Central = 06:00 UTC). The env override is for tests.
-export const REVIEWERS_FROM = process.env.REVIEWERS_FROM || '2027-01-02T06:00:00Z';
-export const reviewersBack = (now = Date.now()) => now >= Date.parse(REVIEWERS_FROM);
 
 // PARKED STAYS PARKED (her words 11 Dec 2026: "i told u that my YT channels were getting an overhaul and those are all
 // parked"): a builder brief whose ASKED FOR, SCOPE or ENTAILS names a business the map marks paused or parked is refused
@@ -213,24 +205,14 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
   let j;try{j=JSON.parse(s)}catch{process.exit(0)}
   if(j.tool_name!=='Agent')process.exit(0);
   const i=j.tool_input||{};const t=i.subagent_type||'general-purpose';
-  // A PRE-BUILD PANEL is not a PR review (her words 11 Dec 2026: "i really dont want to give my opiion i want an expert POV
-  // for all constitutents to tell me"): a reviewer brief that starts "PANEL REVIEW:" and names no pull request runs; the
-  // 10 Dec ban on PR reviewers stays until 1 Jan 2027 (claude and general-purpose run a panel too). From 2 Jan 2027
-  // (REVIEWERS_FROM) every reviewer runs. Both get the same creation screen as helper (a panel or a reviewer
-  // recommends; it never creates a seat or business).
-  const PR_REF=/(?:[\w.-]+\/[\w.-]+#\d+|\/pull\/\d+|\bPRs?\s*#?\d+)/i;
-  const reviewerRuns=t==='reviewer'&&((/^\s*PANEL REVIEW:/.test(i.prompt||'')&&!PR_REF.test(i.prompt||''))||reviewersBack());
+  // A panel or a reviewer recommends; it never creates a seat or business, so it gets the same creation screen as helper.
   // helper, claude and general-purpose carry every tool, so a brief there could build a seat too: the creation screen
   // runs on them (review of #245); the rest of the builder checks do not (they are not code builds).
-  if(['helper','claude','general-purpose'].includes(t)||reviewerRuns){const ask=askFirst(i.prompt||'',{talk:false});
+  if(['helper','claude','general-purpose','reviewer'].includes(t)){const ask=askFirst(i.prompt||'',{talk:false});
     if(ask.length){console.error(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business is HER call, whichever agent type builds it (her yes to the redo plan 4 Dec 2026). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation, reword it.`);process.exit(2);}
     process.exit(0);}
   const READ_ONLY=['Explore','Plan','web-fetch','claude-code-guide','statusline-setup','fork'];
   if(READ_ONLY.includes(t))process.exit(0);
-  if(t==='reviewer'){
-    console.error('AGENT_TYPE_REFUSED: no reviewer agents are launched for PRs until 1 Jan 2027 (her ruling 10 Dec 2026: "no separate reviewers needed going forward, just hand review them yourself and land fast"; they run again from 2 Jan 2027). Read the PR\'s diff by hand (the review class says what to check, with the expert, customer and lawyer reads) and land it with land <pr> --owner="<her words>". A pre-build expert panel is not a PR review: start its brief with "PANEL REVIEW:" and name no PR.');
-    process.exit(2);
-  }
   if(t!=='builder'){
     console.error(`AGENT_TYPE_REFUSED: "${t}" has no 200K compaction cap and skips the brief gate. Use "helper" (any other job, same tools, 200K cap) or "builder" (code build/fix/land).`);
     process.exit(2);

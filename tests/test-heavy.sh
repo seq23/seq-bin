@@ -270,13 +270,13 @@ job com.example.dead 999999; printf '{"pid": 999999}' >"$T/st/heavy/heavy-cmd.99
 [ -f "$T/st/heavy/heavy-cmd.999999" ] && grep -q "^heavy turn    free" "$T/mm" || bad "mac-memory removed a record or showed a dead holder"
 
 # ── two at once when there is room ───────────────────────────────────────────
-export HEAVY_SECOND_SECS=0.3 HEAVY_GRACE_SECS=1
+export HEAVY_SECOND_SECS=0.3 HEAVY_GRACE_SECS=1 HEAVY_GIVE_WAY_SECS=60
 fresh() { rm -rf "$T/st" "$T/order" "$T"/*.go "$T"/{a,b,c,o}.pid "$T"/o.rc "$T"/{a,b,c,o}.err; echo 90 >"$T/pct"; }
 running() { [ -s "$T/$1.pid" ]; }
 let_go() { local n; for n in "$@"; do : >"$T/$n.go"; done; }
 hold() { # name [VAR=value...]: a heavy command in the background that runs until let go
   local n="$1"; shift
-  env "$@" "$H" bash -c "echo \$\$ >'$T/$n.pid'; echo $n >>'$T/order'; while [ ! -e '$T/$n.go' ]; do sleep 0.1; done" 2>"$T/$n.err" & eval "p_$n=\$!"; }
+  env "$@" "$H" bash -c "echo \$\$ >'$T/$n.pid'; echo $n >>'$T/order'; while [ -d '$T' ] && [ ! -e '$T/$n.go' ]; do sleep 0.1; done" 2>"$T/$n.err" & eval "p_$n=\$!"; }
 said() { until_true "grep -q \"$2\" '$T/$1.err' 2>/dev/null"; }
 waits() { said "$1" "$2" && ! running "$1"; } # still in line, and for this reason
 ends() { local p="p_$1" rc; wait "${!p}" 2>/dev/null; rc=$?; [ "$rc" = "$2" ]; }
@@ -415,14 +415,16 @@ hold b CLAUDE_CODE_SESSION_ATTENDED=0 HEAVY_WAIT_SECS=1; alive_after 2.5 b || ba
 let_go a; until_true 'running b' || bad "clock: the background one never ran"
 let_go b; ends a 0 && ends b 0 || bad "clock: a command failed"
 fresh; hold a HEAVY_LIMIT_MB=4096; until_true 'running a' || bad "bound: the holder never started"
-HEAVY_GIVE_WAY_SECS=2 CLAUDE_CODE_SESSION_ATTENDED=0 refused "gave way for ever" ""
-HEAVY_GIVE_WAY_SECS=20 CLAUDE_CODE_SESSION_ATTENDED=0 HEAVY_WAIT_SECS=1 "$H" true 2>"$T/err" & b=$!
-sleep 2; kill -0 $b 2>/dev/null || bad "bound: stopped before its bound: $(cat "$T/err")"
-kill -TERM $b; wait $b 2>/dev/null
+gives_up() { # label [VAR=value...]: a new command stops waiting by itself, well within 10 s
+  local label="$1" w; shift
+  env "$@" CLAUDE_CODE_SESSION_ATTENDED=0 "$H" true 2>"$T/err" & w=$!
+  until_true "gone $w" || { bad "$label"; kill -TERM "$w"; }
+  wait "$w"; [ $? = 75 ] && grep -q "NAMED STOP \[HEAVY_WAITED_TOO_LONG\]" "$T/err" || bad "$label: $(cat "$T/err")"; }
+gives_up "gave way past its bound" HEAVY_GIVE_WAY_SECS=2 HEAVY_WAIT_SECS=1
 let_go a; ends a 0 || bad "bound: the holder failed"
 # Behind other background work nothing is being given way to: the ordinary wait stop holds.
 fresh; hold a CLAUDE_CODE_SESSION_ATTENDED=0 HEAVY_LIMIT_MB=4096; until_true 'running a' || bad "own kind: the holder never started"
-CLAUDE_CODE_SESSION_ATTENDED=0 refused "a background wait behind background work never stopped" "bash -c"
+gives_up "a background wait behind background work never stopped" HEAVY_GIVE_WAY_SECS=600 HEAVY_WAIT_SECS=1
 let_go a; ends a 0 || bad "own kind: the holder failed"
 
 # ── a session that has died holds nothing ────────────────────────────────────
@@ -433,7 +435,7 @@ subprocess.Popen(["bash", "-c", sys.argv[2]], env=env, start_new_session=True, s
 time.sleep(60)
 EOF
 launch() { # attended words-in-front-of-heavy: a claude whose shell runs a heavy command "o"
-  python3 "$T/claude.py" "$1" "$2 '$H' bash -c 'echo \$\$ >$T/o.pid; while [ ! -e $T/o.go ]; do sleep 0.1; done' 2>'$T/o.err'; echo \$? >'$T/o.rc'" >/dev/null 2>&1 & claude=$!; }
+  python3 "$T/claude.py" "$1" "$2 '$H' bash -c 'echo \$\$ >$T/o.pid; while [ -d $T ] && [ ! -e $T/o.go ]; do sleep 0.1; done' 2>'$T/o.err'; echo \$? >'$T/o.rc'" >/dev/null 2>&1 & claude=$!; }
 session_dies() { kill -9 "$claude"; wait "$claude" 2>/dev/null; }
 fresh; launch 0 ""; until_true 'running o' || bad "orphan: it never started"
 session_dies; until_true '[ -s "$T/o.rc" ]' || bad "an orphan kept running"

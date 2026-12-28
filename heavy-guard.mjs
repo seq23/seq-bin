@@ -1,6 +1,6 @@
 // THE HEAVY-COMMAND RULE (22 Dec 2026), the second half of the PreToolUse guard. Her Mac has 8 GB, and many
 // agents run tests and installs on it at once. A heavy local command must go through ~/bin/heavy (one at a
-// time, stopped over 3 GB), and the refusal hands back the exact command to run.
+// time, two while there is memory room, stopped over 3 GB), and the refusal hands back the exact command to run.
 //
 // command-guard.mjs imports this file only AFTER its dangerous-command rules passed, inside a try, so a fault
 // here can never switch those off. This rule only ever refuses what it can plainly read: in any doubt, and
@@ -264,7 +264,7 @@ export function heavyGate(line, { cwd, heavy = join(dirname(fileURLToPath(import
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
-      permissionDecisionReason: `Not run yet: ${what} is heavy, and this 8 GB Mac runs one heavy command at a time (~/bin/heavy waits for the turn and stops anything over 3 GB or 45 minutes). Run exactly this instead:\n\n${fix.fixed}\n\nIt may wait for another session first, so give the call a timeout of 600000 ms or run it in the background.`,
+      permissionDecisionReason: `Not run yet: ${what} is heavy, and this 8 GB Mac runs one heavy command at a time, two only while there is memory room (~/bin/heavy waits for the turn and stops anything over 3 GB or 45 minutes). Run exactly this instead:\n\n${fix.fixed}\n\nIt may wait for another session first, so give the call a timeout of 600000 ms or run it in the background.`,
     },
   };
 }

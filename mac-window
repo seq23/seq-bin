@@ -43,6 +43,8 @@ MAC_WINDOW_SLOTS slots (default 1; the PBS fill's two lanes take 2). A calendar 
 slot until 06:30, then becomes pending for the next night; an interval tick (--no-wait) just says
 HEAVY_SLOTS_BUSY and lets its next tick try. The same label already running passes straight through
 (its own lock decides).
+`heavy` commands count here too (one record each in the same folder, up to two while memory allows). While an
+interactive one waits in heavy's line, no job and no job step takes a slot.
 
 A JOB THAT ONLY WAITS HOLDS NO SLOT (BY_STEP). The post-land check spends its night waiting on models and
 CI, so `run` gives it a record with 0 slots and each heavy step takes one (`take`) and frees it (`give`).

@@ -220,6 +220,9 @@ export async function scrollRun({ browser, browserName, vpName, url, allowedHost
         await scrollBy(dir * step); await stableY(page); now = await page.evaluate(PROBE);
         warn("method", `the ${vpName} gesture did not scroll the page; used scrollBy for the rest of the run`);
       }
+      // a gesture can also stop part way and finish late (a busy desktop WebKit, 27 Dec 2026: 338 of 630 px, called a 292 px jump).
+      // Short of the target: wait once more. A page that truly holds or throws the person back is still off after that, and fails.
+      if ((await moved()) < Math.abs(want - before.y) - LIMITS.jumpPx) { await sleep(LIMITS.lateMs); await stableY(page); }
       await sleep(LIMITS.pauseMs);
       now = await page.evaluate(PROBE);
       takePins(now); pageHeights.push(now.pageH);

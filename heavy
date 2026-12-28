@@ -59,10 +59,10 @@ overdue holder's own heavy.
 
 A deploy is never cut: while one of the command's processes is deploying (wrangler deploy, publish or apply, a
 --remote d1 call, vercel, netlify, fly, supabase, eas submit, a fastlane release, an upload to Apple, npm publish,
-npm run deploy, a deploy script), every stop above waits for it to end, then lands. A process whose command line
-cannot be read counts as deploying. Not held: a signal sent straight to the process group (Ctrl-C, or the stop
-mac-window sends a scheduled job), a deploy tool not on the list, and a deploy that hangs keeps its turn until
-someone ends it.
+npm run deploy, a deploy script), every stop above waits for it to end, then lands, and so does mac-window's
+06:55 stop of a scheduled job. A process whose command line cannot be read counts as deploying. Not held: a signal
+sent straight to the process group (Ctrl-C, launchd's bootout), the Mac's own 07:00 power-off, a deploy tool not
+on the list, and a deploy that hangs keeps its turn until someone ends it.
 
 Named stops (each says so on stderr; any other exit code is the command's own):
   75  HEAVY_WAITED_TOO_LONG   no turn within 30 minutes (HEAVY_WAIT_SECS)

@@ -213,6 +213,19 @@ chmod +x "$T/parent2.sh"
 out=$(MAC_WINDOW_NOW=06:30 MAC_WINDOW_STOP_IN=0 MAC_WINDOW_STOP_WHEN="$T/gc2-ready" MAC_WINDOW_KILL_AFTER=1 "$MW" run HEAVY com.seq.t-group2 -- "$T/parent2.sh"); rc=$?
 echo "$out" | grep -q "NAMED STOP \[KILLED_AT_WINDOW_END\] com.seq.t-group2" && ! echo "$out" | grep -q "stopped cleanly" && [ "$rc" = 75 ] && ok || no "a grandchild KILLed after the grace was reported as a clean stop: rc=$rc $out"
 gc=$(cat "$T/gc2.pid" 2>/dev/null); gone() { ! kill -0 "$gc" 2>/dev/null; }; if [ -n "$gc" ] && until_true gone; then ok; else no "a TERM-ignoring grandchild outlived the stop"; [ -n "$gc" ] && kill -9 "$gc"; fi
+# a deploy is never cut: the stop waits for it, and so does the KILL after the grace (under the job, and left
+# behind by a job that has already exited). The stand-in says it has begun, then takes longer than the grace.
+mkdir -p "$T/dep"; printf '%s\n' ': >"$3.began"; sleep 2; : >"$3.done"' > "$T/dep/wrangler"
+ship() { # name, the file the stop waits for, job script body
+  printf '#!/bin/bash\n%s\nD=%s\nship() { bash %s pages deploy "$D"; }\n%s\n' "$start_delay" "$T/$1" "$T/dep/wrangler" "$3" > "$T/$1.sh"; chmod +x "$T/$1.sh"
+  out=$(MAC_WINDOW_NOW=06:30 MAC_WINDOW_STOP_IN=0 MAC_WINDOW_STOP_WHEN="$T/$1.$2" MAC_WINDOW_KILL_AFTER=1 "$MW" run HEAVY "com.seq.$1" -- "$T/$1.sh"); rc=$?
+}
+ship t-ship began 'ship; sleep 30'
+[ -e "$T/t-ship.done" ] && echo "$out" | grep -q "DEPLOY_HOLDS_THE_STOP com.seq.t-ship" && echo "$out" | grep -q "STOPPING_AT_0655" && ok || no "the window stop cut a deploy off, or never landed: rc=$rc $out"
+ship t-late up 'trap "" TERM; : >"$D.up"; sleep 0.5; ship'
+[ -e "$T/t-late.done" ] && ok || no "the KILL after the grace cut a deploy off: rc=$rc $out"
+ship t-behind up 'trap "exit 0" TERM; bash -c "trap \"\" TERM; : >$D.up; sleep 0.5; bash '"$T"'/dep/wrangler pages deploy $D" & wait'
+[ -e "$T/t-behind.done" ] && ok || no "a deploy left behind by an exited job was cut off: rc=$rc $out"
 # the 06:55 maths itself (no STOP_IN): 06:30:00 stops in 1500 s, 23:00:30 in 28470 s
 MAC_WINDOW_NOW=06:30:00 "$MW" run HEAVY com.seq.t-maths -- true | grep -q "stops at 06:55 (in 1500 s)" && ok || no "06:30 stop maths"
 MAC_WINDOW_NOW=23:00:30 "$MW" run HEAVY com.seq.t-maths -- true | grep -q "stops at 06:55 (in 28470 s)" && ok || no "23:00 stop maths"

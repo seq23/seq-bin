@@ -663,6 +663,14 @@ until_true 'running a' || bad "fence: the outside command never started: $(cat "
 HEAVY_SECOND_SECS=60 HEAVY_WAIT_SECS=1 fenced /usr/bin/python3 -I "$T/acct.py" "$H" true 2>"$T/err"; rc=$?
 [ "$rc" = 75 ] && ! grep -q "cannot write" "$T/err" || bad "a fenced worker's command did not wait its turn (rc $rc: $(cat "$T/err"))"
 let_go a; ends a 0 || bad "fence: the outside command failed"
+# The fence hides the session folders, so a fenced worker cannot tell whether someone is at the Mac: the second slot stays kept.
+fresh; CLAUDE_CODE_SESSION_ATTENDED=0 at one "$H" bash -c "echo \$\$ >'$T/a.pid'; while [ -d '$T' ] && [ ! -e '$T/a.go' ]; do sleep 0.1; done" 2>"$T/a.err" &
+# shellcheck disable=SC2034 # ends a reads p_a through eval
+p_a=$!
+until_true 'running a' || bad "fence, session: the outside command never started: $(cat "$T/a.err")"
+CLAUDE_CODE_SESSION_ATTENDED=0 HEAVY_SECOND_SECS=0 HEAVY_WAIT_SECS=2 HEAVY_GIVE_WAY_SECS=2 fenced /usr/bin/python3 -I "$T/acct.py" "$H" true 2>"$T/err"; rc=$?
+[ "$rc" = 75 ] && grep -q "kept for your interactive session" "$T/err" || bad "a fenced worker took the slot kept for the open session (rc $rc: $(cat "$T/err"))"
+let_go a; ends a 0 || bad "fence, session: the outside command failed"
 for f in heavy/com.example.forged pending/com.example.forged heavy-queue/forged second-slot.other; do
   fenced /bin/sh -c "echo x >'$state/$f'" 2>/dev/null; [ -e "$state/$f" ] && bad "a fenced worker wrote mac-window's $f"
 done

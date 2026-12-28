@@ -549,9 +549,19 @@ def how_started(scheduled):
 
 def session_live():
     """True while a Claude session someone sits at is open. Claude Code keeps a file per session; headless ones
-    (claude -p, Wren's and the repair workers' included) say "sdk"."""
+    (claude -p, Wren's and the repair workers' included) say "sdk". A folder that may not be looked in (the repair
+    fence keeps a worker out of them) is unknown, and unknown counts as open."""
     home = os.environ.get("HEAVY_SESSIONS_HOME") or account_home()
-    for path in glob.glob(os.path.join(home, ".claude*/sessions/*.json")):
+    paths = []
+    for base in glob.glob(os.path.join(home, ".claude*")):
+        folder = os.path.join(base, "sessions")
+        try:
+            paths += [os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".json")]
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+    for path in paths:
         rec = read(path)
         if str(rec.get("entrypoint", "sdk")).startswith("sdk"):
             continue

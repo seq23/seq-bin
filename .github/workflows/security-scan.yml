@@ -10,6 +10,7 @@
 #   alerts: NOT READ (no token)  exit 4, no SECURITY_SCAN_TOKEN: written in the summary as unknown (never a pass); the job is NOT
 #                                red for it (a missing token is not a finding), the other scans still gate
 #   NAMED STOP [READ_NOTHING] / [BELOW_FLOOR]  the scan saw nothing or too little, so it is not clean
+#   NAMED STOP [SCAN_MISSED]     the noon check saw no 03:00 run this week; it scanned instead (security-scan/scan-gate.sh)
 # SECURITY_SCAN_TOKEN (optional, added by her): a fine-grained token on seq23, read-only on all repositories, with
 # Metadata, Administration, Security events, Dependabot alerts and Secret scanning alerts. Without it the job uses the
 # built-in GITHUB_TOKEN, which can clone public repos but cannot read other repos' alerts, so github-alerts says
@@ -17,9 +18,12 @@
 name: security-scan
 on:
   schedule:
-    # 03:00 Central is 09:00 UTC in winter and 08:00 UTC in summer: both fire, the first step lets only the real 03:00 through.
-    - cron: '0 8 * * 0'
-    - cron: '0 9 * * 0'
+    # Central time by GitHub's own timezone key, so clock changes need no second cron and a late start still scans.
+    - cron: '0 3 * * 0'
+      timezone: America/Chicago
+    # Noon the same day: makes up a 03:00 run GitHub dropped (scan-gate.sh reads this exact cron).
+    - cron: '0 12 * * 0'
+      timezone: America/Chicago
   workflow_dispatch:
     inputs:
       all_sites:
@@ -28,6 +32,7 @@ on:
         default: false
 permissions:
   contents: read
+  actions: read # the noon check reads this workflow's own runs
 concurrency:
   group: security-scan
   cancel-in-progress: false
@@ -36,15 +41,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - name: only the real 03:00 Central run goes on (a manual run always does)
-        id: gate
-        run: |
-          hour=$(TZ=America/Chicago date +%H)
-          if [ "${{ github.event_name }}" = "schedule" ] && [ "$hour" != "03" ]; then
-            echo "Chicago hour is $hour, not 03: the other cron fires at the right time"; echo "go=no" >>"$GITHUB_OUTPUT"
-          else echo "go=yes" >>"$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v4
-        if: steps.gate.outputs.go == 'yes'
+      - name: does this run scan (every run does, except a noon check that sees the 03:00 run)
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CRON: ${{ github.event.schedule }}
+          CHECK_CRON: '0 12 * * 0'
+          RUN_ID: ${{ github.run_id }}
+        run: bash security-scan/scan-gate.sh
       - name: clone every public seq23 repo (history deep enough for the key-in-history trap)
         if: steps.gate.outputs.go == 'yes'
         env:
@@ -96,6 +101,7 @@ jobs:
         if: steps.gate.outputs.go == 'yes'
         run: |
           bad=0
+          if [ "${{ steps.gate.outputs.missed }}" = "yes" ]; then echo "NAMED STOP [SCAN_MISSED] no 03:00 Central scan run was seen this week; this run scanned instead"; bad=1; fi
           case "${{ steps.scan.outputs.traps }}" in 0) ;; 1) echo "NAMED STOP [TRAPS_FOUND] trap-scan has hits, see the summary"; bad=1 ;; *) echo "NAMED STOP [TRAPS_UNREAD] trap-scan read nothing or too little (exit ${{ steps.scan.outputs.traps }})"; bad=1 ;; esac
           case "${{ steps.scan.outputs.alerts }}" in 0) ;; 4) echo "NOTE alerts: NOT READ (no token): github-alerts read nothing, so GitHub's alerts are unknown this week; the job is not red for it, the other scans still gate" ;; 1) echo "NAMED STOP [ALERTS_FOUND] github-alerts has findings, see the summary"; bad=1 ;; *) echo "NAMED STOP [ALERTS_UNREAD] github-alerts could not read every feature: add the SECURITY_SCAN_TOKEN secret (exit ${{ steps.scan.outputs.alerts }})"; bad=1 ;; esac
           case "${{ steps.scan.outputs.site }}" in 0) ;; 1) echo "NAMED STOP [SITE_FINDINGS] site-probe has failures, see the summary"; bad=1 ;; *) echo "NAMED STOP [SITE_UNREAD] site-probe could not read the site (exit ${{ steps.scan.outputs.site }})"; bad=1 ;; esac

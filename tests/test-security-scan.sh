@@ -162,6 +162,37 @@ code $rc 3 "a real token that cannot read a feature is still red (exit 3)"
 WF="$ROOT/.github/workflows/security-scan.yml"
 has "$WF" '4\) echo "NOTE alerts: NOT READ \(no token\)' "the workflow's gate does not fail on exit 4 and says NOT READ"
 has "$WF" '"\*\*alerts: NOT READ \(no token\)\.\*\*' "the summary carries the NOT READ cell for exit 4"
+
+echo "== scan gate (a late run still scans; a dropped 03:00 run is made up and red)"
+GATE="$ROOT/security-scan/scan-gate.sh"; mkdir -p "$T/gbin"
+printf '#!/bin/sh\n[ -n "$GH_STUB_FAIL" ] && exit 1\ncat "$GH_STUB_RUNS"\n' >"$T/gbin/gh"; chmod +x "$T/gbin/gh"
+gate() { # $1 the cron that fired  $2 runs JSON -> $T/gout
+  : >"$T/gout"; printf '%s' "$2" >"$T/gruns.json"
+  PATH="$T/gbin:$PATH" GH_STUB_RUNS="$T/gruns.json" GH_STUB_FAIL="${GH_STUB_FAIL:-}" GITHUB_OUTPUT="$T/gout" \
+    CRON="$1" CHECK_CRON='0 12 * * 0' RUN_ID=9 GITHUB_REPOSITORY=o/r bash "$GATE" >"$T/glog" 2>&1
+  tr '\n' ' ' <"$T/gout" >"$T/gres"
+}
+run_row() { # $1 id  $2 age in seconds  $3 status  $4 conclusion
+  jq -nc --argjson id "$1" --argjson age "$2" --arg s "$3" --arg c "$4" '{databaseId: $id, createdAt: ((now - $age) | floor | todate), status: $s, conclusion: $c}'
+}
+is() { [ "$(cat "$T/gres")" = "$1" ] && ok "$2" || { bad "$2 (got: $(cat "$T/gres"))"; sed 's/^/       | /' "$T/glog" | head -5; }; }
+gate '0 3 * * 0' '[]'; is "go=yes " "the 03:00 cron scans whatever hour it starts (the gate reads no clock)"
+gate '' '[]'; is "go=yes " "a manual run scans"
+gate '0 12 * * 0' "[$(run_row 8 32400 completed success)]"; is "go=no " "the noon check stands down when the 03:00 run scanned"
+gate '0 12 * * 0' "[$(run_row 8 32400 completed failure)]"; is "go=no " "...and when it ran red (already visible)"
+gate '0 12 * * 0' "[$(run_row 8 60 in_progress '')]"; is "go=no " "...and while it is still running"
+gate '0 12 * * 0' '[]'; is "go=yes missed=yes " "no 03:00 run: the noon check scans and marks the run red"
+gate '0 12 * * 0' "[$(run_row 9 60 in_progress '')]"; is "go=yes missed=yes " "the noon check never counts itself"
+gate '0 12 * * 0' "[$(run_row 8 604800 completed success)]"; is "go=yes missed=yes " "last week's run does not count"
+gate '0 12 * * 0' "[$(run_row 8 32400 completed cancelled)]"; is "go=yes missed=yes " "a cancelled run scanned nothing"
+GH_STUB_FAIL=1 gate '0 12 * * 0' "[$(run_row 8 32400 completed success)]"; is "go=yes missed=yes " "an unreadable run list is never taken as scanned"
+crons="$(grep -E "^ *- cron:" "$WF" | wc -l | tr -d ' ')"; zones="$(grep -cE "^ *timezone: America/Chicago" "$WF")"
+[ "$crons" = 2 ] && [ "$zones" = 2 ] && ok "both crons are Central time by GitHub's timezone key" || bad "both crons are Central time by GitHub's timezone key (crons $crons, zones $zones)"
+has "$WF" "^ *- cron: '0 12 \* \* 0'" "the noon cron exists"
+has "$WF" "CHECK_CRON: '0 12 \* \* 0'" "...and the gate is told the same one"
+has "$WF" 'run: bash security-scan/scan-gate.sh' "the workflow runs the gate"
+has "$WF" 'outputs\.missed.*SCAN_MISSED.*bad=1' "a made-up run ends red"
+! grep -q '%H' "$WF" && ok "no step reads the clock hour" || bad "no step reads the clock hour"
 printf '' >"$F/repos.tsv"
 GA_FAKE_DIR="$F" bash "$GA" --detail --min-repos 1 >"$T/g4" 2>&1; rc=$?
 code $rc 3 "no repo listed is exit 3, never clean"; has "$T/g4" 'NAMED STOP \[NO_REPO_LIST\]' "...and names NO_REPO_LIST"

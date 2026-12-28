@@ -324,9 +324,9 @@ MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- sh -c 'echo "OWED 2 things"; e
 : > "$SENT"; MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- "$MW" run ANY com.seq.rec -- true >> "$L"
 [ "$(sent_lines)" = 1 ] && ok || no "a wrapper inside a wrapper recorded $(sent_lines) runs"
 # two runs in one day are two records, each from where it began
-: > "$SENT"; printf 'x\n' > "$L"
-for _ in 1 2; do MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- echo run >> "$L"; done
-[ "$(sent_lines)" = 2 ] && [ "$(awk '{print $NF}' "$SENT" | tr '\n' ' ')" = "2 6 " ] && ok || no "the second run did not start where it began: $(cat "$SENT")"
+: > "$SENT"; : > "$T/sizes"; printf 'x\n' > "$L"
+for _ in 1 2; do wc -c < "$L" | tr -d ' ' >> "$T/sizes"; MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- echo run >> "$L"; done
+[ "$(sent_lines)" = 2 ] && [ "$(awk '{print $NF}' "$SENT")" = "$(cat "$T/sizes")" ] && ok || no "the second run did not start where it began: $(cat "$SENT")"
 # a sender that fails, hangs or is missing changes nothing about the job and says so, never as NAMED STOP
 : > "$L"; FAKE_EXIT=4 MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- true >> "$L"; rc=$?
 [ "$rc" = 0 ] && grep -q 'RUN_NOT_RECORDED com.seq.rec: the sender exited 4' "$L" && ok || no "a failed send was not said (rc $rc): $(cat "$L")"
@@ -369,16 +369,34 @@ export XPC_SERVICE_NAME=0
 "$MW" record com.seq.nolog 3 "$L" 7
 EOF
 launchd_runs() {  # label: what launchd does for a job under that label
-  : > "$SENT"; MAC_WINDOW_NOW=23:00 /usr/bin/python3 "$T/launchd.py" "$1" "$MW" run ANY "$1" -- "${@:2}" >/dev/null
+  : > "$SENT"; MAC_WINDOW_NOW=23:00 /usr/bin/python3 "$T/launchd.py" "$1" "$MW" run ANY "$1" -- "${@:2}" > "$T/said"
 }
 launchd_runs com.seq.nolog /bin/bash "$T/nolog.sh"; rc=$?
 [ "$rc" = 0 ] && [ "$(cat "$SENT")" = "--label com.seq.nolog --exit 3 --log $L --from 7" ] && ok || no "a launchd job did not get the record it asked for (rc $rc): $(cat "$SENT")"
 : > "$SENT"; MAC_WINDOW_NOW=23:00 XPC_SERVICE_NAME=0 "$MW" run ANY com.seq.nolog -- /bin/bash "$T/nolog.sh" >/dev/null; rc=$?
 [ "$rc" = 0 ] && [ "$(sent_lines)" = 0 ] && ok || no "a hand run asked for a record and one was sent (rc $rc)"
+MAC_WINDOW_NOW=23:00 XPC_SERVICE_NAME=0 "$MW" run ANY com.seq.nolog -- /bin/bash "$T/nolog.sh" > "$T/said"
+grep -q 'RUN_NOT_RECORDED com.seq.nolog: this is not a launchd run' "$T/said" && ok || no "a declined record gave no reason: $(cat "$T/said")"
 launchd_runs com.seq.other /bin/bash "$T/nolog.sh"; rc=$?
 [ "$rc" = 0 ] && [ "$(sent_lines)" = 0 ] && ok || no "another job's run was recorded under this job's name (rc $rc): $(cat "$SENT")"
+grep -q 'RUN_NOT_RECORDED com.seq.nolog: this is the run of com.seq.other' "$T/said" && ok || no "another job's decline gave no reason: $(cat "$T/said")"
 launchd_runs com.seq.nolog env MAC_WINDOW_RECORDING=1 /bin/bash "$T/nolog.sh"; rc=$?
 [ "$rc" = 0 ] && [ "$(sent_lines)" = 0 ] && ok || no "record sent a second record inside a recorded run (rc $rc)"
+grep -q 'RUN_NOT_SENT_HERE com.seq.nolog: the mac-window run around this job sends its record' "$T/said" && ok || no "an inner record was silent: $(cat "$T/said")"
+# the wrapper says why it sends nothing for a launchd run, and nothing for a hand run
+: > "$L"; MAC_WINDOW_NOW=23:00 /usr/bin/python3 "$T/launchd.py" com.seq.rec "$MW" run ANY com.seq.rec -- true >> "$L"
+grep -q 'RUN_NOT_SENT_BY_WRAPPER' "$L" && no "the wrapper spoke for a run it did not decline: $(cat "$L")" || ok
+launchd_runs com.seq.nolog true
+grep -q 'RUN_NOT_SENT_BY_WRAPPER com.seq.nolog: its plist names no StandardOutPath' "$T/said" && ok || no "the wrapper's decline was silent: $(cat "$T/said")"
+launchd_runs com.seq.rec true
+grep -q "RUN_NOT_SENT_BY_WRAPPER com.seq.rec: this run's output is not the log" "$T/said" && ok || no "a launchd run writing elsewhere was declined silently: $(cat "$T/said")"
+MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- true > "$T/said"; [ ! -s "$T/said" ] && ok || no "a hand run was told about a record: $(cat "$T/said")"
+# a sender that ends 0 without a word is never taken as a kept record
+: > "$L"; MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- true >> "$L"
+grep -q 'RUN_NOT_RECORDED com.seq.rec: the sender said nothing' "$L" && ok || no "a silent sender read as sent: $(cat "$L")"
+printf '%s\n' 'require("fs").appendFileSync(process.env.SENT, "x\n"); console.log("RUN_RECORD_KEPT com.seq.rec");' > "$T/kept.js"
+: > "$L"; MAC_RUN_SENDER="$T/kept.js" MAC_WINDOW_NOW=23:00 "$MW" run ANY com.seq.rec -- true >> "$L"
+grep -q 'RUN_RECORD_KEPT' "$L" && ! grep -q 'RUN_NOT_RECORDED' "$L" && ok || no "a kept record was reported as not kept: $(cat "$L")"
 
 echo "test-mac-window: $pass passed, $fail failed"
 [ "$fail" = 0 ] && [ "$pass" -ge 105 ]

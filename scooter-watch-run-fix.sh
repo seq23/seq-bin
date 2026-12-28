@@ -39,6 +39,7 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) agent exited rc=$RC log=$TAIL_LOG" >> "$REP
 
 ENGINEERING_FILE="${TAIL_LOG%.log}.engineering.json"
 ENGINEERING_REPORT=""
+HANDOFF_REFUSED=""
 if [ "$RC" -eq 0 ] && [ -f "$ENGINEERING_FILE" ]; then
   if HANDOFF="$( "$(dirname "$0")/night-repair" enqueue-partner "$ENGINEERING_FILE" )"; then
     printf '%s\n' "$HANDOFF" >> "$REPORT_LOG"
@@ -50,6 +51,7 @@ if [ "$RC" -eq 0 ] && [ -f "$ENGINEERING_FILE" ]; then
   else
     printf '%s\n' "$HANDOFF" >> "$REPORT_LOG"
     ENGINEERING_REPORT="Engineering: the repair handoff could not be accepted. The original card still needs follow-through."
+    HANDOFF_REFUSED="the code repair handoff was refused"
   fi
 fi
 
@@ -122,35 +124,46 @@ if [ -n "$REPORT_FILE" ]; then
   N="$(grep -oE '^FRICTION_FIXED: *[0-9]+' "$REPORT_FILE" | tail -1 | grep -oE '[0-9]+' || true)"
   SUBJ="Partner tail: ${SUBJECT:-partner email} — ${N:-0} fixed"
   [ -z "${WAIT_STOP:-}" ] || SUBJ="Partner tail: ${SUBJECT:-partner email} — waiting: $WAIT_STOP"
-  # Her words 26 Dec 2026: "i do not want all these emails". What was fixed and a wait for a login stay on the Mac; a run
-  # that was cut off, wrote no report or is stuck still goes out.
-  grep -q "INCOMPLETE" "$REPORT_FILE" && { SUBJ="Partner tail: ${SUBJECT:-partner email} — INCOMPLETE (killed at the 2h cap)"; KIND=""; }
-  # Her ruling 24 Dec 2026: a tail that cannot fix something must read red from the subject. The tail's own STUCK line
-  # (a model's judgement) wins; a run that fixed nothing and left code repairs open is stuck too (fallback).
+  # Her words 26 Dec 2026: "i do not want all these emails". What was fixed and a wait for a login stay on the Mac.
+  # A report that could put something in front of her (a STUCK line, a tail that failed, nothing fixed with repairs
+  # open) is read by a model, which alone says whether it is hers (scooter-watch-decide.mjs, her rule stuck-alarm).
+  # Developer work goes to Wren (her words: "when wren finds issues w/the repos and tech she should just fix them");
+  # the red email goes only for what nobody but her can act on, or when nothing else can take it.
   FINDING_LINE="$(grep -m1 -E '^STUCK: ' "$REPORT_FILE" | cut -c8- | tr -s '[:space:]' ' ')"
-  STUCK_LINE="$(printf '%s' "$FINDING_LINE" | cut -c1-140)"
-  # The tail's own declared kind (a model's judgement): repair, owner, or none written.
-  STUCK_KIND="$(grep -E '^STUCK_KIND:' "$REPORT_FILE" | cut -c12- | tr -d ' \r' | sort -u | paste -sd, -)"
-  # Repairs left open and nothing fixed is code by construction, unless the tail said it needs her.
-  REPAIR=0; [ "$STUCK_KIND" = "repair" ] && REPAIR=1
-  if [ -z "$STUCK_LINE" ] && [ "${N:-0}" = "0" ] && [ -s "${TAIL_LOG%.log}.engineering.json" ]; then
-    STUCK_LINE="${SUBJECT:-partner email}: $(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "${TAIL_LOG%.log}.engineering.json" 2>/dev/null || echo some) code repair(s) not live, nothing fixed"
-    FINDING_LINE="$STUCK_LINE"
-    [ -z "$STUCK_KIND" ] && REPAIR=1
-  fi
-  # A technical fault goes to Wren, not to her inbox (her words 26 Dec 2026: "when wren finds issues w/the repos and tech
-  # she should just fix them"). Never a tail that itself failed. Any answer but a full yes leaves the email as it was.
-  if [ -n "$STUCK_LINE" ] && [ "$REPAIR" -eq 1 ] && [ "$RC" -eq 0 ] && [ -z "${NO_REPORT:-}" ] && ! grep -q "INCOMPLETE" "$REPORT_FILE"; then
-    if HANDED="$(cd "$REPO" && node scripts/vault/vault.mjs run -- node "$HOME/bin/scooter-watch-finding.mjs" "$REPORT_FILE" "$FINDING_LINE" 2>&1)"; then
-      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) handed to Wren: $(printf '%s' "$HANDED" | grep -m1 '^to Wren:')" >> "$REPORT_LOG"
-      STUCK_LINE=""
-    else
-      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) Wren's door did not take it, emailing as before: $(printf '%s' "$HANDED" | tr '\n' ' ' | cut -c1-200)" >> "$REPORT_LOG"
+  FAILED="$HANDOFF_REFUSED"
+  [ -z "${NO_REPORT:-}" ] || FAILED="the tail wrote no report"
+  grep -q "INCOMPLETE" "$REPORT_FILE" && { SUBJ="Partner tail: ${SUBJECT:-partner email} — INCOMPLETE (killed at the 2h cap)"; FAILED="the tail was cut off at its 2h cap"; }
+  OPEN=""; [ "${N:-0}" = "0" ] && [ -s "${TAIL_LOG%.log}.engineering.json" ] && OPEN=1
+  STUCK_SENT=""
+  if [ -z "${WAIT_STOP:-}" ] && [ -n "$FINDING_LINE$FAILED$OPEN" ]; then
+    DECIDED="$(node "$(dirname "$0")/scooter-watch-decide.mjs" "$REPORT_FILE" --state "$STATE_DIR" --ai-run "$AI_RUN" --subject "${SUBJECT:-partner email}" --failed "$FAILED" 2>>"$REPORT_LOG")"
+    VERDICT="$(printf '%s\n' "$DECIDED" | sed -n 1p)"
+    STUCK_LINE="$(printf '%s\n' "$DECIDED" | sed -n 2p)"
+    WHY="$(printf '%s\n' "$DECIDED" | sed -n 3p)"
+    ACT="$(printf '%s\n' "$DECIDED" | sed -n 4p)"
+    case "$VERDICT" in
+      send|wren|wren-emailed|quiet) ;;
+      *) VERDICT=send; STUCK_LINE="$(printf '%s' "${FINDING_LINE:-${SUBJECT:-partner email}: $FAILED}" | cut -c1-140)"; WHY="the decision script failed" ;;
+    esac
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) stuck decision: $VERDICT — $WHY" >> "$REPORT_LOG"
+    case "$VERDICT" in wren|wren-emailed)
+      if HANDED="$(cd "$REPO" && node scripts/vault/vault.mjs run -- node "$HOME/bin/scooter-watch-finding.mjs" "$REPORT_FILE" "${FINDING_LINE:-$STUCK_LINE}" 2>&1)"; then
+        echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) handed to Wren: $(printf '%s' "$HANDED" | grep -m1 '^to Wren:')" >> "$REPORT_LOG"
+      else
+        echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) Wren's door did not take it: $(printf '%s' "$HANDED" | tr '\n' ' ' | cut -c1-200)" >> "$REPORT_LOG"
+        [ "$VERDICT" = wren-emailed ] || VERDICT=send
+      fi ;;
+    esac
+    if [ "$VERDICT" = send ]; then
+      SUBJ="🔴 STUCK — NEEDS YOU: Partner tail: $STUCK_LINE"; KIND=""; STUCK_SENT=1
+      if [ -n "$ACT" ]; then
+        { printf 'Only you can do this: %s\n\n' "$ACT"; cat "$REPORT_FILE"; } > "$REPORT_FILE.act" && mv "$REPORT_FILE.act" "$REPORT_FILE"
+      fi
     fi
   fi
-  [ -n "$STUCK_LINE" ] && { SUBJ="🔴 STUCK — NEEDS YOU: Partner tail: $STUCK_LINE"; KIND=""; }
   if OUT="$(cd "$REPO" && SCOOTER_WATCH_KIND="$KIND" node scripts/vault/vault.mjs run -- node "$HOME/bin/scooter-watch-report.mjs" "$REPORT_FILE" "$SUBJ" 2>&1)"; then
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $OUT" >> "$REPORT_LOG"
+    [ -z "$STUCK_SENT" ] || node "$(dirname "$0")/scooter-watch-decide.mjs" "$REPORT_FILE" --state "$STATE_DIR" --record "$STUCK_LINE" 2>>"$REPORT_LOG"
   else
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) FAILED to send $REPORT_FILE: $OUT" >> "$REPORT_LOG"
     /usr/bin/osascript -e "display notification \"Report email failed — see $REPORT_LOG\" with title \"Partner tail\" subtitle \"needs a look\" sound name \"Basso\"" >/dev/null 2>&1

@@ -10,6 +10,7 @@
 /tests/test-drive-backup-guards.sh
 /tests/test-mac-window.sh
 /tests/test-heavy.sh
+/tests/test-heavy-fence.sh
 /tests/test-launchd-reload.sh
 /tests/test-paused-jobs.sh
 /tests/test-pause-job.sh

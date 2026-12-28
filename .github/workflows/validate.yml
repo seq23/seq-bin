@@ -650,6 +650,9 @@ jobs:
       # 22 Dec 2026 (her words: "my system memory is down again"): heavy work takes turns and a runaway is stopped.
       - name: heavy commands take turns, a tree over its memory limit is stopped, and a killed holder never blocks the next
         run: ./tests/test-heavy.sh
+      # 28 Dec 2026 (review of PR 505): a repair worker could plant a link there and have an ordinary heavy delete her files.
+      - name: nothing planted in the slot folder reaches her files or stops heavy, and a broken record stops nobody
+        run: ./tests/test-heavy-fence.sh
       - name: a reload never unpauses, kills or loses a job, and a failed one keeps the old schedule
         run: ./tests/test-launchd-reload.sh
       # 4 Dec 2026 (her order: make pauses real): one paused list; a paused job stays off through a reboot.

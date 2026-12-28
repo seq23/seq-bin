@@ -428,15 +428,21 @@ def fence(wt, box, common):
     q = lambda paths: " ".join('(subpath "%s")' % os.path.realpath(x) for x in paths)
     # Heavy's turn records, and nothing else of mac-window's: a worker whose test cannot write them takes no turn, so
     # it ran as a third beside two others (28 Dec 2026). A job's record there stays out of its reach.
-    slots = re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", os.path.realpath(os.environ.get("MAC_WINDOW_STATE") or HOME + "/.local/state/mac-window"))
+    state = os.path.realpath(os.environ.get("MAC_WINDOW_STATE") or HOME + "/.local/state/mac-window")
+    for name in ("heavy", "heavy-queue"):   # made here, so no rule lets a worker move a folder or swap it for a link
+        os.makedirs(os.path.join(state, name), exist_ok=True)
+    slots = re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", state)
     turns = " ".join('(regex #"^%s/%s$")' % (slots, x) for x in
-                     (r"heavy", r"heavy/heavy-cmd\.[0-9]+", r"heavy-queue", r"heavy-queue/[0-9]+-[0-9]+", r"heavy\.lock",
-                      r"peaks\.json", r"second-slot", r"\.tmp\.[0-9]+"))
+                     (r"heavy/heavy-cmd\.[0-9]+", r"heavy-queue/[0-9]+-[0-9]+", r"heavy\.lock", r"peaks\.json", r"second-slot",
+                      r"\.tmp\.[0-9]+"))
+    # Those names hold plain files only: a link there would point heavy, unfenced, at her files (28 Dec 2026).
+    turns_plain = '(deny file-write-create (require-all (require-not (vnode-type REGULAR-FILE)) (regex #"^%s/")))' % slots
     rules = "(version 1)(allow default)(deny file-write* %s)(allow file-write* %s %s)(deny file-write* %s)(deny file-read* %s)" % (
         q([HOME]), q([wt, box, common, HOME + "/.gemini", HOME + "/Library/Caches", HOME + "/Library/Keychains"]), turns,
         q([common + "/hooks"]),   # shared by every checkout of the repo: a hook left there would run later with her logins
         q(HOME + x for x in ("/.config", "/.ssh", "/.npmrc", "/.gitconfig", "/.claude", "/.claude-wp", "/.codex", "/.boss-os", "/.west-peek-os", "/Brains", "/Work",
                              "/Library/Preferences/.wrangler", "/Library/Logs/scooter-watch", "/Library/Messages", "/Library/Mail", "/Documents", "/Downloads", "/Desktop")))
+    rules += turns_plain
     for name, real in (("agy", shutil.which("agy") or HOME + "/.local/bin/agy"),
                        ("claude", shutil.which("claude") or "/opt/homebrew/bin/claude")):
         path = os.path.join(box, name)

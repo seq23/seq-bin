@@ -71,14 +71,17 @@ says so and runs without a turn, still watching memory.
 """
 import contextlib
 import ctypes
+import errno
 import fcntl
 import glob
 import hashlib
 import json
+import math
 import os
 import pwd
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -106,6 +109,11 @@ SPARE_MB = 150           # a detached helper holding more than this is stopped w
 OPEN_MEMORY_SECS = 600   # a remembered "open" nobody has confirmed for this long no longer counts
 GIVE_WAY_SECS = CEILING_SECS   # background work giving way to an interactive session still gives up after this
 KEPT = "the second slot is kept for your interactive session"
+READ_MAX = 1 << 20       # no record is near this; a file that is, is not one
+NUMBER = (int, float)
+# What a record's fields are, where it has them. peaks.json is keyed by hashes, so it never meets these names.
+KINDS = dict({k: str for k in ("start", "cmd", "cwd", "class", "under")}, pid=int, slots=int, limit=NUMBER, since=NUMBER,
+             max=NUMBER, awake=NUMBER, beside=bool, alone=(str, type(None)))
 
 libc = ctypes.CDLL(None, use_errno=True)
 
@@ -323,18 +331,47 @@ def alive(rec):
     return True
 
 
+def sound(key, value):
+    if not isinstance(value, KINDS[key]):
+        return False
+    if isinstance(value, NUMBER) and not (math.isfinite(value) and abs(value) < 1e15):
+        return False
+    return key != "pid" or value > 0
+
+
 def read(path):
+    """A record, or {} for anything that is not one. Whoever can write the slot folder chose what is in it: a link is
+    not followed, a pipe is not waited on, and a list, or a field of the wrong kind, never reaches the sums."""
     try:
-        with open(path) as f:
-            rec = json.load(f)
-        return rec if isinstance(rec, dict) else {}
-    except (OSError, ValueError):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return {}
+            rec = json.loads(os.read(fd, READ_MAX).decode())
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, RecursionError):
         return {}
+    if not isinstance(rec, dict) or not all(sound(k, v) for k, v in rec.items() if k in KINDS):
+        return {}
+    return rec
+
+
+def folder(path):
+    """A folder of the slot folder, refused when it is a link: heavy deletes dead records in it, and in a linked folder
+    those are somebody's files (28 Dec 2026)."""
+    if os.path.islink(path):
+        raise OSError(errno.ELOOP, "%s is a link" % path)
+    return path
 
 
 def write(path, rec):
+    """The record is made new and renamed into place: nothing already at either name is followed or written into."""
     tmp = os.path.join(base_dir(), ".tmp.%d" % os.getpid())
-    with open(tmp, "w") as f:
+    if os.path.dirname(path) != base_dir():
+        folder(os.path.dirname(path))
+    remove(tmp)
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666), "w") as f:
         json.dump(rec, f)
     os.replace(tmp, path)
 
@@ -349,7 +386,7 @@ def remove(path):
 def holders():
     """{name: record} of the live slot holders. Our own dead records are removed; mac-window's are left for
     mac-window, which starts a cut-off job again from them."""
-    d, live = os.path.join(base_dir(), "heavy"), {}
+    d, live = folder(os.path.join(base_dir(), "heavy")), {}
     try:
         names = os.listdir(d)
     except FileNotFoundError:
@@ -371,7 +408,7 @@ def holders():
 @contextlib.contextmanager
 def lock(wait=10):
     """mac-window's own lock, taken without blocking for ever."""
-    fd = os.open(os.path.join(base_dir(), "heavy.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    fd = os.open(os.path.join(base_dir(), "heavy.lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         end = time.time() + wait
         while True:
@@ -764,7 +801,7 @@ def take_turn(argv, queue, klass="interactive", owner=None, job=None):
                 try:
                     with lock():
                         if ticket and os.path.exists(ticket):
-                            os.utime(ticket)
+                            os.utime(ticket, follow_symlinks=False)
                         elif ticket:
                             write(ticket, dict(mine, since=start))
                         held = holders()
@@ -772,7 +809,7 @@ def take_turn(argv, queue, klass="interactive", owner=None, job=None):
                         ahead, favoured = 0, 0
                         # Every interactive command ahead of every background one; within a kind, arrival.
                         place = (klass == "background", os.path.basename(ticket or ""))
-                        for name in os.listdir(line_dir) if ticket else ():
+                        for name in os.listdir(folder(line_dir)) if ticket else ():
                             path = os.path.join(line_dir, name)
                             if path == ticket:
                                 continue

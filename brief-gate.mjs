@@ -24,14 +24,69 @@
 //     that crashes says it could not be checked in that same line, and never skips a safety stop.
 //  4. VIEWS (her plan, 15 Dec 2026): the views are saved per kind of job (pov-gates.mjs saveViews) on a launch whose
 //     VIEWS line is sound; a later brief of that kind that drops one is warned.
-// No limit on how many agents run (her words 22 Nov 2026: "i dont want to cap the agents. i just want to make them work efficiently").
-import { readFileSync } from 'node:fs';
+//  5. NIGHT CAP (her words 28 Dec 2026: "we need to come up with a rule for #nightbuildermode that we do no more than 5
+//     builders at a time so this doesnt happen again", after an overloaded Mac restarted overnight): in night builder mode
+//     a sixth builder on this Mac is refused, every session and seat counted. By day there is still no limit (her words
+//     22 Nov 2026: "i dont want to cap the agents. i just want to make them work efficiently").
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { buyerBarProblem, dropWorktreeNames } from './quality-gates.mjs';
 import { askModel, PRIVATE as PRIVATE_TEXT } from './pov-gates.mjs';
 import { povProblem, customerPovProblem, entailsProblem, ENTAILS_FIX, cardProblem, willPayProblems, willPayVague, chatText, chatProblem, CHAT_FIX, panelProblem, PANEL_FIX, docsProblem, viewsProblem, saveViews } from './pov-gates.mjs';
 export { povProblem, customerPovProblem, entailsProblem };
+// NIGHT CAP. Night builder mode is 22:00-06:30 on the Mac's own clock (night-shift's hours), or from the moment she types
+// #nightbuilder in the evening (ask-hook.mjs writes the flag) until the next 06:30.
+export const NIGHT_BUILDERS_MAX = 5;
+const RUNNING_MS = 30 * 60_000; // a builder silent this long is stopped or only waiting, so it loads nothing
+const CLAIM_MS = 2 * 60_000;    // a launch counts from here until its own record appears on disk
+const nightHome = () => process.env.NIGHT_SHIFT_HOME || join(homedir(), 'Work', 'night-shift');
+export const NIGHT_FLAG = () => join(nightHome(), 'nightbuilder');
+export function nightBuilderMode(now = new Date(), flag = NIGHT_FLAG()) {
+  if (process.env.BRIEF_GATE_NIGHT) return process.env.BRIEF_GATE_NIGHT === '1'; // tests only
+  const m = now.getHours() * 60 + now.getMinutes();
+  if (m >= 22 * 60 || m < 6 * 60 + 30) return true;
+  let since; try { since = new Date(readFileSync(flag, 'utf8').trim()); } catch { return false; }
+  if (Number.isNaN(since.getTime()) || since > now) return false;
+  const end = new Date(since); end.setHours(6, 30, 0, 0); if (end <= since) end.setDate(end.getDate() + 1);
+  return now < end;
+}
+// Tool-use ids of every builder at work on this Mac, in every Claude config dir. A folder that cannot be read throws.
+export function runningBuilders(now = Date.now(), home = process.env.BRIEF_GATE_HOME || homedir()) {
+  const ids = new Set();
+  for (const c of readdirSync(home).filter((n) => /^\.claude(-[\w.-]+)?$/.test(n))) {
+    const projects = join(home, c, 'projects'); if (!existsSync(projects)) continue;
+    for (const pr of readdirSync(projects, { withFileTypes: true }).filter((d) => d.isDirectory())) {
+      for (const se of readdirSync(join(projects, pr.name), { withFileTypes: true }).filter((d) => d.isDirectory())) {
+        const dir = join(projects, pr.name, se.name, 'subagents'); if (!existsSync(dir)) continue;
+        for (const f of readdirSync(dir).filter((n) => /^agent-.*\.jsonl$/.test(n))) {
+          let at; try { at = statSync(join(dir, f)).mtimeMs; } catch { continue; }
+          if (now - at > RUNNING_MS) continue;
+          let meta; try { meta = JSON.parse(readFileSync(join(dir, f.replace(/\.jsonl$/, '.meta.json')), 'utf8')); } catch { continue; }
+          if (meta.agentType === 'builder' && meta.finished !== true) ids.add(meta.toolUseId || f);
+        }
+      }
+    }
+  }
+  return ids;
+}
+// null = launch. The launch is claimed before the count, so several builders sent in one message cannot all slip under it.
+export function nightCapProblem(id, now = new Date()) {
+  if (!nightBuilderMode(now)) return null;
+  const dir = join(nightHome(), 'launches'); mkdirSync(dir, { recursive: true });
+  const mine = String(id || `launch-${process.pid}`).replace(/[^\w-]/g, '_');
+  writeFileSync(join(dir, mine), '');
+  const ids = new Set([...runningBuilders(now.getTime())].map((x) => String(x).replace(/[^\w-]/g, '_')));
+  for (const f of readdirSync(dir)) {
+    let age; try { age = now.getTime() - statSync(join(dir, f)).mtimeMs; } catch { continue; }
+    if (age <= CLAIM_MS) ids.add(f); else rmSync(join(dir, f), { force: true });
+  }
+  ids.delete(mine);
+  if (ids.size < NIGHT_BUILDERS_MAX) return null;
+  rmSync(join(dir, mine), { force: true });
+  return `NIGHT_CAP: ${ids.size} builders are already at work on this Mac and night builder mode allows ${NIGHT_BUILDERS_MAX} at a time (her words 28 Dec 2026: "no more than 5 builders at a time so this doesnt happen again"). Queue this one and start it when a builder finishes.`;
+}
+
 // Reviewer agents run again from this moment (midnight 2 Jan 2027 Central = 06:00 UTC). The env override is for tests.
 export const REVIEWERS_FROM = process.env.REVIEWERS_FROM || '2027-01-02T06:00:00Z';
 export const reviewersBack = (now = Date.now()) => now >= Date.parse(REVIEWERS_FROM);
@@ -224,6 +279,9 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
       const msg=stops.length>1?`${stops.length} things to fix, all listed at once:\n- `+stops.join('\n- '):stops[0];
       console.error(thinLine?`${msg}\nAlso, not a stop: ${thinLine.replace(', the launch goes on','')}`:msg);process.exit(2);}
     const warn=thinLine?[thinLine]:[];
+    // Last, so a brief refused above never holds a place. A count that fails is said, and never stops the night's work.
+    try{const full=nightCapProblem(j.tool_use_id);if(full){console.error(full);process.exit(2);}}
+    catch(e){warn.push(`NIGHT_CAP not checked (${e.message}): count the running builders yourself; night builder mode allows ${NIGHT_BUILDERS_MAX}.`);}
     // SHOWN IN CHAT FIRST (item 6) is a WARNING since 16 Dec 2026 (her words above): it was the stop that came last and
     // cost a whole extra launch; the launch goes on and the warning shows in chat.
     const chat=chatProblem(i.prompt||'',j.transcript_path?chatText(j.transcript_path):null);

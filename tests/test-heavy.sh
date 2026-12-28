@@ -273,6 +273,7 @@ job com.example.dead 999999; printf '{"pid": 999999}' >"$T/st/heavy/heavy-cmd.99
 export HEAVY_SECOND_SECS=0.3 HEAVY_GRACE_SECS=1 HEAVY_GIVE_WAY_SECS=60
 fresh() { rm -rf "$T/st" "$T/order" "$T"/*.go "$T"/{a,b,c,o}.pid "$T"/o.rc "$T"/{a,b,c,o}.err; echo 90 >"$T/pct"; }
 running() { [ -s "$T/$1.pid" ]; }
+p_b=""   # hold sets p_a, p_b... through eval, which shellcheck cannot see
 let_go() { local n; for n in "$@"; do : >"$T/$n.go"; done; }
 hold() { # name [VAR=value...]: a heavy command in the background that runs until let go
   local n="$1"; shift
@@ -455,6 +456,40 @@ keeps_running() { # label attended words-in-front: its result is still wanted af
 keeps_running "an attended session's command" 1 ""
 keeps_running "a nohup command" 0 "nohup"
 keeps_running "a command in its own session" 0 "python3 -c 'import os,sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])'"
+
+# ── a helper the command detached with setsid is never taken down with it ────
+cat >"$T/kids.sh" <<'EOF'
+sleep 60 >/dev/null 2>&1 & echo $! >"$1/$2-kid.pid"
+python3 -c 'import os,sys,time; os.setsid(); open(sys.argv[1], "w").write(str(os.getpid())); time.sleep(60)' "$1/$2-help.pid" >/dev/null 2>&1 &
+echo $$ >"$1/$2.pid"
+while [ -d "$1" ] && [ ! -e "$1/$2.go" ]; do sleep 0.1; done
+EOF
+detached_survives() { # label name: the ordinary child is stopped, the setsid helper is not
+  local help; help="$(cat "$T/$2-help.pid")"
+  until_true "gone $(cat "$T/$2-kid.pid")" || bad "$1: an ordinary child was left running"
+  sleep 0.5; gone "$help" && bad "$1 took down a helper that had moved to its own session"
+  kill "$help" 2>/dev/null; }
+fresh; hold a; until_true 'running a' || bad "detached, low: the first never started"
+"$H" bash "$T/kids.sh" "$T" b 2>"$T/b.err" & p_b=$!
+until_true '[ -s "$T/b-help.pid" ] && running b' || bad "detached, low: the second never started: $(cat "$T/b.err")"
+sleep 1.3; echo 14 >"$T/pct"; ends b 76 || bad "detached, low: not stopped: $(cat "$T/b.err")"
+detached_survives "the low-memory stop" b
+let_go a; ends a 0 || bad "detached, low: the older failed"
+fresh; rm -f "$T"/o-{kid,help}.pid
+python3 "$T/claude.py" 0 "'$H' bash '$T/kids.sh' '$T' o 2>'$T/o.err'; echo \$? >'$T/o.rc'" >/dev/null 2>&1 & claude=$!
+until_true '[ -s "$T/o-help.pid" ] && running o' || bad "detached, orphan: it never started: $(cat "$T/o.err")"
+sleep 1.3; session_dies; until_true '[ -s "$T/o.rc" ]' && [ "$(cat "$T/o.rc")" = 80 ] || bad "detached, orphan: not stopped: $(cat "$T/o.err")"
+detached_survives "the orphan stop" o
+
+# What was learnt in one worktree of a repo holds in the next one.
+git init -q "$T/repo" && git -C "$T/repo" -c user.name=t -c user.email=t@invalid commit -q --allow-empty -m x &&
+  git -C "$T/repo" worktree add -q "$T/wt" -b wt && mkdir "$T/wt/sub" || bad "repo peak: could not build the test repo"
+fresh; (cd "$T/repo" && HEAVY_WAIT_SECS=5 "$H" sleep 0.7) 2>"$T/err" || bad "repo peak: the first run failed: $(cat "$T/err")"
+hold a; until_true 'running a' || bad "repo peak: the holder never started"
+(cd "$T/wt" && HEAVY_TOTAL_BYTES=1000 HEAVY_WAIT_SECS=1 "$H" sleep 0.7) 2>"$T/err"; rc=$?
+[ "$rc" = 75 ] && grep -q "last time this command used" "$T/err" || bad "a new worktree did not know what this command used (rc $rc: $(cat "$T/err"))"
+(cd "$T/wt/sub" && HEAVY_TOTAL_BYTES=1000 HEAVY_WAIT_SECS=5 "$H" sleep 0.7) 2>"$T/err" || bad "another folder of the repo was taken for the same command: $(cat "$T/err")"
+let_go a; ends a 0 || bad "repo peak: the holder failed"
 
 [ "$fail" = 0 ] && echo "PASS: heavy and mac-memory behaviour"
 exit "$fail"

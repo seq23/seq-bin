@@ -12,12 +12,13 @@ How many run: one, or two while there is room. Never three. A second starts besi
 scheduled job holds a slot, the first has run 60 s (so its memory shows), neither was given more than the
 usual limit, and free memory is at least 45%. Once open, the second slot shuts under 35% (in between it stays
 as it was). The second is held to 2 GB. A command that used more than fits beside another last time waits to
-run alone. While two run, under 15% free one is stopped: a background command before an interactive one, then
+run alone (remembered per repo, folder in it and command, so a new worktree already knows). While two run, under 15% free one is stopped: a background command before an interactive one, then
 the younger.
 
 Who goes first: a command is background only on positive evidence (an unattended or headless Claude, launchd,
 a scheduled job); everything else is interactive (her session, its agents, her own terminal). Every waiting
-interactive command goes ahead of every background one; within a kind, order of arrival. While an interactive
+interactive command goes ahead of every background one; within a kind, order of arrival. The open session's own
+builders are interactive: their commands and hers go in arrival order. While an interactive
 Claude session is open, background holds at most one slot. A background command already running is never
 stopped to make room (only for memory). Time it waits while giving way does not count toward the 30 minutes,
 with 3 hours in all at most (HEAVY_GIVE_WAY_SECS).
@@ -32,7 +33,9 @@ waits while free memory is under 25%. Under 2 GB of free disk it waits up to 5 m
 
 An orphan neither waits nor runs: when an unattended Claude session (CLAUDE_PID,
 CLAUDE_CODE_SESSION_ATTENDED=0) ends while heavy waits or runs for it, heavy stops. nohup, setsid and
-anything started after the session ended are left alone, as is every attended session.
+anything started after the session ended are left alone, as is every attended session. This stop and the
+low-memory stop also leave alone a helper the command moved to its own session (setsid; Node's detached: true
+does the same).
 
 Its time: 45 minutes, then it is stopped, so one hung command never keeps the turn. A command that needs
 longer says so: HEAVY_MAX_SECS=7200 ~/bin/heavy ... (3 hours at most). A waiter that finds a holder past its
@@ -171,6 +174,13 @@ def ancestors():
     return seen
 
 
+def session_of(pid):
+    try:
+        return os.getsid(pid)
+    except OSError:
+        return None
+
+
 class Tree:
     """The command and everything it started. A process seen once stays in it, so one whose parent died
     (and was handed to launchd) is still counted and still stopped."""
@@ -195,6 +205,12 @@ class Tree:
             self.seen[pid] = i[2]
             todo += children(pid)
         return found
+
+    def session_pids(self):
+        """pids() less any helper that moved to a session of its own (setsid, as land-after does): a deliberate
+        detach, which the orphan stop and the low-memory stop leave alone."""
+        ours = {session_of(os.getpid()), session_of(self.root)} - {None}
+        return {p for p in self.pids() if session_of(p) in ours}
 
     def group_pids(self):
         """Only the command's own process group: a helper that moved to its own session is not in it."""
@@ -525,7 +541,13 @@ def second_open(pct, remember=True):
 
 
 def peak_key(argv):
-    return hashlib.sha1("\0".join([os.getcwd() if os.path.isdir(".") else ""] + argv).encode("utf-8", "replace")).hexdigest()
+    """The repo, the folder inside it and the command: every worktree of a repo shares what was learnt."""
+    where = os.getcwd() if os.path.isdir(".") else ""
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):     # not a repo: the folder
+        common, inside = subprocess.run(["git", "rev-parse", "--git-common-dir", "--show-prefix"], capture_output=True,
+                                        text=True, timeout=5, check=True).stdout.split("\n")[:2]
+        where = os.path.realpath(common) + "\0" + inside
+    return hashlib.sha1("\0".join([where] + argv).encode("utf-8", "replace")).hexdigest()
 
 
 def total_memory():
@@ -827,7 +849,7 @@ def run(argv, record, scheduled, capped=None, owner=None):
             if time.monotonic() >= look:
                 look = time.monotonic() + every
                 if orphaned(owner):
-                    tree.stop(min(num("HEAVY_GRACE_SECS", 10), 2))
+                    tree.stop(min(num("HEAVY_GRACE_SECS", 10), 2), tree.session_pids)
                     child.wait()
                     orphan_stop(argv, owner, "It did not finish.")
                     return 80
@@ -836,7 +858,7 @@ def run(argv, record, scheduled, capped=None, owner=None):
                     second_open(pct)
                     which = must_stop(record) if pct is not None and pct < LOW_PCT else None
                     if which:
-                        tree.stop(min(num("HEAVY_GRACE_SECS", 10), 2))
+                        tree.stop(min(num("HEAVY_GRACE_SECS", 10), 2), tree.session_pids)
                         child.wait()
                         say("NAMED STOP [HEAVY_STOPPED_FOR_MEMORY] stopped \"%s\": only %d%% of memory was free with two "
                             "heavy commands running, and this was %s. This is not a test failure: run it again."

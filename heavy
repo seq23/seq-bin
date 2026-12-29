@@ -1213,7 +1213,13 @@ def run(argv, record, scheduled, capped=None, owner=None):
             """Asked before every stop: True while a deploy runs, and the stop waits for it. True as well once the
             command has ended by itself: a deploy that finished was reported as stopped (28 Dec 2026)."""
             if not deploying(tree.pids()):
-                return child.poll() is not None
+                # A deploy on its way out is no longer deploying and not yet ended: give it a moment to be one or the
+                # other, longer once a deploy was seen, or its finish is reported as a stop (29 Dec 2026).
+                try:
+                    child.wait(1 if told_held else 0.1)
+                except subprocess.TimeoutExpired:
+                    return False
+                return True
             if not told_held:
                 told_held.append(True)
                 say('"%s" is deploying; nothing of it is stopped until the deploy ends' % describe(argv))

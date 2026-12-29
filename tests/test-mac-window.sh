@@ -377,7 +377,8 @@ touch "$T/release-busy-c"; wait $a
 until_true test -e "$rec/com.seq.older" && ok || { no "a job that asked before the steps was held back by them: $(cat "$T/older.out")"; kill -TERM $o; }   # killed, or a broken line waits for ever
 touch "$T/release-older"; wait $o
 out="$(MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.later --no-wait -- true)"
-echo "$out" | grep -q 'HEAVY_SLOTS_BUSY.*a job step that asked first' && ok || no "a later job went ahead of a waiting step: $out"
+# Refused either way: behind the waiting step, or (with #509's second slot) the step already took the freed slot.
+{ echo "$out" | grep -q 'HEAVY_SLOTS_BUSY' && [ ! -e "$rec/com.seq.later" ]; } && ok || no "a later job went ahead of a waiting step: $out"
 wait $s1; got=$?
 { [ "$got" = 0 ] && [ -e "$rec/com.seq.step-1" ] && [ ! -e "$rec/com.seq.step-2" ]; } && ok || no "the first step in line was not served first (rc $got)"
 "$MW" give com.seq.step-1 $$

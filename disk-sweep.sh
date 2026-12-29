@@ -263,8 +263,10 @@ if num "$cur_kb" && below "$(gb "$cur_kb")" "$CRIT_GB"; then
   [ -n "$cmds" ] || cwds_ok=0
 fi
 # The whole path, or something under it: .wt-a never matches .wt-ab.
-cmd_names() { printf '%s\n' "$cmds" | awk -v p="$1" '{ s = $0; while ((i = index(s, p)) > 0) { c = substr(s, i + length(p), 1); if (c !~ /[A-Za-z0-9._-]/) { f = 1; exit } s = substr(s, i + length(p)) } } END { exit !f }'; }
-cwd_inside() { printf '%s\n' "$cwds" | awk -v p="n$1" '$0 == p || index($0, p "/") == 1 { f = 1 } END { exit !f }'; }
+# Here-strings, never `printf | awk|grep -q`: with pipefail an early exit on a match SIGPIPEs printf and the
+# match reads as a miss (28 Dec 2026: a running paid run's worktree was removed at the "Broken pipe" line).
+cmd_names() { awk -v p="$1" '{ s = $0; while ((i = index(s, p)) > 0) { c = substr(s, i + length(p), 1); if (c !~ /[A-Za-z0-9._-]/) { f = 1; exit } s = substr(s, i + length(p)) } } END { exit !f }' <<<"$cmds"; }
+cwd_inside() { awk -v p="n$1" '$0 == p || index($0, p "/") == 1 { f = 1 } END { exit !f }' <<<"$cwds"; }
 # git status lines on stdin -> "LINK <path>" for an untracked node_modules SYMLINK (git's `node_modules/` ignore
 # pattern does not match a link, so it is listed), "DIRTY <line>" for everything else.
 classify() { # worktree path
@@ -294,7 +296,7 @@ for wt in "$GITHUB"/.wt-*; do
   git -C "$wt" fetch -q origin 2>/dev/null || true
   status="$(git -C "$wt" status --short 2>&1)" || { kept+=("$(basename "$wt") (git status failed)"); continue; }
   classed="$(printf '%s\n' "$status" | classify "$wt")"
-  if printf '%s\n' "$classed" | grep -q '^DIRTY '; then kept+=("$(basename "$wt") (uncommitted changes)"); continue; fi
+  if grep -q '^DIRTY ' <<<"$classed"; then kept+=("$(basename "$wt") (uncommitted changes)"); continue; fi
   if ! merged "$wt"; then kept+=("$(basename "$wt") (not merged, or commits not pushed)"); continue; fi
   common="$(cd "$wt" && cd "$(git rev-parse --git-common-dir)" && pwd)"
   k="$(size_kb "$wt")"; k="${k:-0}"

@@ -274,8 +274,8 @@ async function sweep(argv, { list = all, gh = ghApi, deploy = publish, cnames = 
     }
     if (!apply) todo.splice(0).forEach(tally);
     // Planned and published one project at a time, so a plan is never hours old when it is acted on.
-    // One publish at a time: five at once into one project, Cloudflare refused about four in ten
-    // ("Failed to publish your Function ... Unknown internal error", 29 Dec 2026), and a refused
+    // One publish at a time: five at once, Cloudflare refused 23 of 57 and then 11 of 19 (nearly all
+    // "Failed to publish your Function ... Unknown internal error", 29 Dec 2026), and a refused
     // publish still takes one of the free deployment slots counted above.
     for (const r of todo) {
       try {

@@ -213,6 +213,30 @@ test('a publish that fails later is counted, not lost', async () => {
   assert.equal(lines.at(-1), 'OUTPUT 0 old copies redirected');
 });
 
+test('no redirect is published that would push a deployment out of the 100 Cloudflare keeps', async () => {
+  const live = (i) => ({ ...dep(`live${i}`), environment: 'production', aliases: [] });
+  const night = async (argv, total) => {
+    const every = [dep('old1'), dep('old2'), dep('old3'), ...Array.from({ length: total - 3 }, (_, i) => live(i))];
+    const list = async (path) => {
+      if (path === '/pages/projects') return [project];
+      return path.includes('env=preview') ? every.filter((d) => d.environment === 'preview') : every;
+    };
+    const sent = [];
+    const lines = [];
+    assert.equal(await run(argv, { list, cnames, gh: fakeGh(), config: {}, log: (l) => lines.push(l), now: NOW, deploy: (r) => sent.push(r.branch) }), 0);
+    return { sent: sent.length, lines };
+  };
+  for (const [total, fits] of [[97, 3], [98, 2], [99, 1], [100, 0], [478, 0]]) {
+    const out = await night(['--apply'], total);
+    assert.equal(out.sent, fits, `${total} deployments`);
+    assert.equal(out.lines.at(-3), `HELD ${3 - fits} old copies left serving, waiting for her decision`);
+    assert.equal(out.lines.at(-2), `NEEDED ${fits} old copies needing a redirect`);
+  }
+  const read = await night([], 99);
+  assert.equal(read.sent, 0);
+  assert.ok(read.lines.some((l) => l.includes('redirect=1 ') && l.includes('held=2 ')), read.lines.join('\n'));
+});
+
 /** The nightly wrapper against stubs: a sweep that exits `rc`, a vault that runs its command, a poster that records. */
 function night(rc, env = {}, said = 'NEEDED 2 old copies needing a redirect') {
   const dir = mkdtempSync(join(tmpdir(), 'old-copies-sh-'));
@@ -248,6 +272,8 @@ test('the nightly wrapper puts a failed run on Open Loops, closes it after a cle
   // What Boss OS reads as the night's owed work: a sweep that did not say is unknown, never 0.
   assert.deepEqual(good.out.filter((l) => /OWED/.test(l)), ['OWED 2 old copies needing a redirect']);
   assert.deepEqual(night(0, {}, 'NEEDED 0 old copies needing a redirect').out.filter((l) => /OWED/.test(l)), ['OWED 0 old copies needing a redirect', 'NOTHING OWED because no closed branch had a copy left to redirect']);
+  assert.deepEqual(night(0, {}, 'HELD 7 old copies left serving\nNEEDED 0 old copies needing a redirect').out.filter((l) => /OWED/.test(l)).at(-1),
+    'NOTHING OWED because the 7 old copies left are held: publishing over them would let Cloudflare delete older deployments');
   for (const said of ['NEEDED unknown old copies needing a redirect', 'the sweep died first']) {
     assert.deepEqual(night(1, {}, said).out.filter((l) => /OWED/.test(l)), ['OWED unknown old copies needing a redirect']);
   }

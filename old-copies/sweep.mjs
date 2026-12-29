@@ -208,12 +208,17 @@ async function publish(row) {
     '--commit-dirty=true', `--commit-message=${MARK} to ${row.host}`], { cwd: dir, timeout: 180000, maxBuffer: 16 * 1024 * 1024 });
 }
 
+// Cloudflare deletes a deployment older than 30 days unless it is among the project's 100 most recent
+// (production and preview together) or is the live one. Each redirect is a new deployment, so only as
+// many are published as still fit inside that 100; the rest are held and counted, never forced.
+export const KEPT = 100;
+
 export async function run(argv, { list = all, gh = ghApi, deploy = publish, cnames = cnameReader(), config, log = console.log, now = Date.now() }) {
   const apply = argv.includes('--apply');
   const only = argv.find((a) => a.startsWith('--only='))?.slice(7);
   const projects = await list('/pages/projects', 10);
   if (!projects.length) throw new Error('no Pages projects read');
-  const counts = { redirect: 0, redirected: 0, done: 0, keep: 0, skip: 0, unknown: 0, failed: 0 };
+  const counts = { redirect: 0, redirected: 0, held: 0, done: 0, keep: 0, skip: 0, unknown: 0, failed: 0 };
   const seen = new Map();
   const tally = (r) => {
     counts[r.action] += 1;
@@ -222,9 +227,11 @@ export async function run(argv, { list = all, gh = ghApi, deploy = publish, cnam
   for (const project of projects) {
     if (only && !only.startsWith(`${project.name}/`)) continue;
     let rows;
+    let deployments = [];
     try {
       const skipped = config.skip?.[project.name];
-      const deployments = skipped ? [] : await list(`/pages/projects/${project.name}/deployments?env=preview`, 25);
+      // Production and preview together: both count towards the 100 Cloudflare keeps.
+      deployments = skipped ? [] : await list(`/pages/projects/${project.name}/deployments`, 25);
       const pins = new Set();
       for (const d of skipped ? [] : project.domains || []) {
         if (d.endsWith('.pages.dev')) continue;
@@ -237,9 +244,15 @@ export async function run(argv, { list = all, gh = ghApi, deploy = publish, cnam
     const todo = [];
     for (const r of rows) {
       if (only && r.action !== 'unknown' && `${r.project}/${r.branch}` !== only) continue;
-      if (r.action === 'redirect' && apply) todo.push(r);
+      if (r.action === 'redirect') todo.push(r);
       else tally(r);
     }
+    const held = todo.splice(Math.max(0, KEPT - deployments.length));
+    if (held.length) {
+      counts.held += held.length;
+      log(`held ${project.name} ${held.length} old copies: publishing would let Cloudflare delete older deployments (${deployments.length} there, ${KEPT} kept)`);
+    }
+    if (!apply) todo.splice(0).forEach(tally);
     // Planned and published one project at a time, so a plan is never hours old when it is acted on.
     await Promise.all(Array.from({ length: POOL }, async () => {
       for (let r = todo.shift(); r; r = todo.shift()) {
@@ -256,6 +269,7 @@ export async function run(argv, { list = all, gh = ghApi, deploy = publish, cnam
   }
   log(`${projects.length} projects; ${Object.entries(counts).map(([k, v]) => `${k}=${v}`).join(' ')}${apply ? '' : ' (read only)'}`);
   // Floor 0: a day with no newly closed branch has nothing to redirect; anything unread exits 1.
+  if (apply) log(`HELD ${counts.held} old copies left serving, waiting for her decision`);
   if (apply) log(`NEEDED ${counts.unknown ? 'unknown' : counts.redirected + counts.failed} old copies needing a redirect`);
   if (apply) log(`OUTPUT ${counts.redirected} old copies redirected`);
   return counts.unknown || counts.failed ? 1 : 0;

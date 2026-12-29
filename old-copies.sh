@@ -32,7 +32,10 @@ rc=${PIPESTATUS[0]}
 # What the night owed (Boss OS reads it beside the OUTPUT line): a run that did not say is unknown, never 0.
 needed="$(sed -n 's/^NEEDED \([0-9][0-9]*\) .*/\1/p' "$said" | tail -1)"
 echo "OWED ${needed:-unknown} old copies needing a redirect"
-[ "$needed" = 0 ] && echo "NOTHING OWED because no closed branch had a copy left to redirect"
+held="$(sed -n 's/^HELD \([0-9][0-9]*\) .*/\1/p' "$said" | tail -1)"
+why="no closed branch had a copy left to redirect"
+[ "${held:-0}" = 0 ] || why="the $held old copies left are held: publishing over them would let Cloudflare delete older deployments"
+[ "$needed" = 0 ] && echo "NOTHING OWED because $why"
 ROW='"repo":"seq23/seq-bin","owner":"claude","business":"personal","stop":"OLD_COPIES_INCOMPLETE"'
 if [ "$rc" -eq 0 ]; then
   vaulted node "$BIN/open-loops.mjs" "{$ROW,\"cleared\":true}" || echo "NAMED STOP [OPEN_LOOPS_POST_FAILED] the run was clean; an earlier row may still be open." >&2

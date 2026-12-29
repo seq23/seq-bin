@@ -83,7 +83,9 @@ export async function run(argv, { list = all, gh = ghApi, cnames = cnameReader()
   const release = apply ? takeLock(lock) : () => {};
   try {
     const until = clock() + minutes * 60000;
-    const names = (await list('/pages/projects', 10)).map((p) => p.name).filter((n) => !only || n === only);
+    const first = config.first || [];
+    const rank = (n) => (first.includes(n) ? first.indexOf(n) : first.length);
+    const names = (await list('/pages/projects', 10)).map((p) => p.name).filter((n) => !only || n === only).sort((x, y) => rank(x) - rank(y));
     if (!names.length) throw new Error('no Pages projects read');
     const n = { deleted: 0, failed: 0, unread: 0, later: 0, would: 0 };
     let straight = 0;

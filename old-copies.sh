@@ -27,8 +27,12 @@ fi
 npx --yes wrangler@4 --version >/dev/null || echo "old-copies: wrangler did not start; the publishes below say why." >&2
 said="$(mktemp -t old-copies.XXXXXX)" || said=/dev/null
 [ "$said" = /dev/null ] || trap 'rm -f "$said"' EXIT
-vaulted node "$BIN/old-copies/sweep.mjs" --apply --minutes="${OLD_COPIES_MINUTES:-140}" | tee "$said"
+vaulted node "$BIN/old-copies/sweep.mjs" --apply --minutes="${OLD_COPIES_MINUTES:-100}" | tee "$said"
 rc=${PIPESTATUS[0]}
+# Then the frozen copies nothing can redirect are deleted (her words 29 Dec 2026: "delete them"; old-copies/clear.mjs).
+vaulted node "$BIN/old-copies/clear.mjs" --apply --minutes="${OLD_COPIES_CLEAR_MINUTES:-40}"
+cleared=$?
+[ "$rc" -ne 0 ] || rc=$cleared
 # What the night owed (Boss OS reads it beside the OUTPUT line): a run that did not say is unknown, never 0.
 needed="$(sed -n 's/^NEEDED \([0-9][0-9]*\) .*/\1/p' "$said" | tail -1)"
 echo "OWED ${needed:-unknown} old copies needing a redirect"

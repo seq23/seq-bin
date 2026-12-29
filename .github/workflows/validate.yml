@@ -519,7 +519,7 @@ jobs:
       # 29 Dec 2026: a merged branch's preview kept taking sign-ups. Old copies redirect to the live
       # site; open work, production and anything GitHub could not answer are never redirected.
       - name: old-copies redirects only stale preview addresses
-        run: node --test tests/test-old-copies.mjs
+        run: node --test tests/test-old-copies.mjs tests/test-old-copies-clear.mjs
 
       # 23 Nov 2026 (d10-scan-protect): the Divine 10 repos' code-scanning, secret-scanning and
       # Dependabot alerts are sweep lanes; an unread list (403/404/rate limit/5xx/no CodeQL

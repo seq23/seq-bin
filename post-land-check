@@ -129,6 +129,10 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# TODAY (Central) IS TAKEN ONCE, HERE, at the start of the run, and every by-day, comment, sheet and Notices line uses
+# it. The nightly run starts at 23:15 and its form proofs and engineering checks can pass midnight: the date used to be
+# read after them, so a check due "tomorrow" got its final verdict before that day had started (26 Dec 2026).
+TODAY="${POST_LAND_TODAY:-$(TZ=America/Chicago date +%F)}"
 mkdir -p "$(dirname "$LOG")" 2>/dev/null
 # THE REPAIR FOLLOWS THE CHECK (her words 13 Dec 2026: "the checks and sweep should happen overnight and it should all be
 # fixed"): however this nightly run ends, night-repair starts next, told how the check went, and works the fix sheets.
@@ -457,7 +461,7 @@ notice() { # $1 key  $2 text -> rc 0 written (or already written)
 lessons_on_exit() {
   [ -n "$NOW_KEY$DRY$SAME_KEY$OUTCOMES_ONLY" ] && return 0
   "${POST_LAND_LESSONS:-$HOME/bin/lessons-pass}" >> "$LOG" 2>&1
-  local rc=$? day="${TODAY:-${POST_LAND_TODAY:-$(TZ=America/Chicago date +%F)}}"
+  local rc=$? day="$TODAY"
   [ "$rc" -eq 0 ] && return 0
   say "NAMED STOP [LESSONS_NOT_WRITTEN] lessons-pass did not finish (exit $rc); see ~/Work/tasks/lessons"
   notify "Lessons pass did not finish (exit $rc): see ~/Work/tasks/lessons"
@@ -640,7 +644,6 @@ fi
 #    `Outcome check (live): PASS|FAIL|COULDNT-CHECK — <what it saw, with counts>`. Its FAIL stands; its PASS counts
 #    only with the floor met. No verdict line, a model outage or a usage limit is COULDNT-CHECK: the line stays DUE,
 #    the Notices line says NOT CHECKED, the exit is 1.
-TODAY="${POST_LAND_TODAY:-$(TZ=America/Chicago date +%F)}"
 outcome_lines() { # key <TAB> sha <TAB> task <TAB> by <TAB> expect <TAB> outcome <TAB> check
   sed -nE 's/^- OUTCOME-CHECK DUE ([^ ]+#[0-9]+) ([^ ]+) — task:([^ ]*) by:([0-9]{4}-[0-9]{2}-[0-9]{2}) expect:(>=[0-9]+|count:>=[0-9]+|infer|none) — outcome: (.*) — check: (.*)$/\1\t\2\t\3\t\4\t\5\t\6\t\7/p' "$DUE_FILE" \
     | sed -E 's/[[:space:]]+$//'

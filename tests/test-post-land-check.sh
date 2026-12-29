@@ -664,6 +664,27 @@ check "a lessons-pass that finishes writes no lessons line" eval '! grep -q "les
 
 unset POST_LAND_TASKS POST_LAND_NOTICE POST_LAND_TODAY
 
+echo "=== the date is taken once, at the start: a run that passes midnight keeps its day (26 Dec 2026) ==="
+# A stand-in clock: only the two date-only reads answer from $W/clock; every other call goes to the real date.
+mkdir -p "$W/clockbin"
+printf '#!/bin/bash\ncase "$*" in +%%F|+%%Y-%%m-%%d) cat "%s/clock" ;; *) exec %s "$@" ;; esac\n' "$W" "$(command -v date)" > "$W/clockbin/date"
+# The long step (the form proof, then the lessons pass) is where midnight goes by.
+printf '#!/bin/bash\necho 2026-11-25 > "%s/clock"\nexec "%s/bin/ai-run" "$@"\n' "$W" "$W" > "$W/clockbin/ai-run"
+printf '#!/bin/bash\necho 2026-11-25 > "%s/clock"\nexit 3\n' "$W" > "$W/clockbin/lessons"
+printf '#!/bin/bash\necho 0\n' > "$W/clockbin/zero-reader"
+chmod +x "$W/clockbin/"*
+late_run() { PATH="$W/clockbin:$PATH" POST_LAND_AI_RUN="$W/clockbin/ai-run" POST_LAND_OUTCOME_READ="$W/clockbin/zero-reader" orun; }
+export POST_LAND_NOTICE="$W/bin/notice"
+reset; osheet; due_list "$F1
+$(oline "$FOUR" '>=3' 2026-11-25)"; export VERDICT_1="Form proof (production): PASS — ok"; echo 2026-11-24 > "$W/clock"
+check "started the evening before the by-day, past midnight by the outcome step: exit 0" [ "$(late_run)" = 0 ]
+check "…the clock really moved during the run" grep -qx 2026-11-25 "$W/clock"
+check "…the check due the next day stays DUE: no comment, no Notices line, no fix sheet" eval 'grep -q "^- OUTCOME-CHECK DUE o/app#5 " "$W/post-land-checks.md" && [ "$(comments)" = 0 ] && [ "$(notices)" = 0 ] && [ ! -e "$POST_LAND_TASKS/livefix-app-5.md" ]'
+reset; due_list ""; echo 2026-11-24 > "$W/clock"
+POST_LAND_LESSONS="$W/clockbin/lessons" late_run >/dev/null
+check "…a lessons pass that stops after midnight is named for the day the run started" grep -qE '^outcome:seq23/seq-bin#[0-9]+:not-checked:2026-11-24'$'\t' "$W/store/notices"
+unset POST_LAND_NOTICE POST_LAND_TASKS
+
 echo "=== no desktop pop-up (her ruling 5 Dec 2026) ==="
 check "post-land-check never calls osascript; alerts go to a file" eval '! grep -q osascript "$(dirname "$0")/../post-land-check" && grep -q "post-land-alerts.md" "$(dirname "$0")/../post-land-check"'
 

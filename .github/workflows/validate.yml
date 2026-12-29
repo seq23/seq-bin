@@ -629,7 +629,7 @@ jobs:
     needs: [mac-needed]
     if: ${{ needs.mac-needed.outputs.needed != 'false' }}
     runs-on: macos-15-intel
-    timeout-minutes: 10
+    timeout-minutes: 20 # 29 Dec 2026: the suite reached 9m50s, then ran past 10 twice; 20 keeps a 2x cushion
     steps:
       - uses: actions/checkout@v4
       - name: keep only the files tests/mac-reads.txt names, so the list cannot fall behind the tests

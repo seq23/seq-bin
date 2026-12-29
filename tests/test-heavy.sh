@@ -389,6 +389,151 @@ HEAVY_TOTAL_BYTES=1000 HEAVY_WAIT_SECS=1 "$H" sleep 0.7 2>"$T/err"; rc=$?
 HEAVY_TOTAL_BYTES=1000 HEAVY_WAIT_SECS=5 "$H" true 2>"$T/err" || bad "a command with nothing recorded was held back: $(cat "$T/err")"
 let_go a; ends a 0 || bad "peak: the holder failed"
 
+# ── one that has to run alone does not hold the empty slot (28 Dec 2026) ─────────────────────────────────────────
+# 16:37 that day: two slots open, 62% free, one command running, `npm run -s typecheck` (2.09 GB last time) first in
+# line and six behind it, the second slot empty. These run in $T, so a command reads as `bash w.sh . name`.
+export HEAVY_TOTAL_BYTES=8589934592
+TYPECHECK=2244120576
+cat >"$T/w.sh" <<'EOF'
+# w.sh folder name: runs until let go, and notes how many of these ran at once
+mkdir -p "$1/on"; : >"$1/on/$2.$$"; find "$1/on" -type f | wc -l >>"$1/most"
+echo $$ >"$1/$2.pid"; echo "$2" >>"$1/order"
+while [ -d "$1" ] && [ ! -e "$1/$2.go" ]; do sleep 0.1; done
+rm -f "$1/on/$2.$$"
+EOF
+cat >"$T/s.sh" <<'EOF'
+# one of a stream of small ones: a second long, and the same command every time
+mkdir -p "$1/on"; : >"$1/on/s.$$"; find "$1/on" -type f | wc -l >>"$1/most"
+echo s >>"$1/order"; sleep 1; rm -f "$1/on/s.$$"
+EOF
+cat >"$T/learn.py" <<'EOF'
+# what heavy would have written down about a command: learn.py heavy peak-bytes seconds command...
+import importlib.machinery, importlib.util, os, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("heavy", sys.argv[1])
+h = importlib.util.module_from_spec(importlib.util.spec_from_loader("heavy", loader))
+loader.exec_module(h)
+os.makedirs(h.base_dir(), exist_ok=True)
+h.remember_peak(h.peak_key(sys.argv[4:]), int(sys.argv[2]))
+h.remember_time(h.peak_key(sys.argv[4:]), float(sys.argv[3]))
+EOF
+line_up() { local n="$1"; shift; (cd "$T" && exec env "$@" "$H" bash w.sh . "$n") 2>"$T/$n.err" & eval "p_$n=\$!"; }
+learn() { (cd "$T" && python3 learn.py "$H" "$2" "$3" bash w.sh . "$1") || bad "could not write down what $1 used"; }
+measured() { # the real path: run it once, and heavy writes down what it used and how long it took
+  local n; for n in "$@"; do
+    line_up "$n"; until_true "running $n" || bad "$n: the measuring run never started: $(cat "$T/$n.err")"
+    sleep 0.5; let_go "$n"; ends "$n" 0 || bad "$n: the measuring run failed: $(cat "$T/$n.err")"; rm -f "$T/$n".{pid,go,err}
+  done; : >"$T/order"; }
+anew() { fresh; rm -rf "$T/on" "$T/most" "$T/stop"; rm -f "$T"/{h,big,q,n,r,slow}.{pid,err}; echo 62 >"$T/pct"; }
+occupy() { learn big "$TYPECHECK" 30; line_up h; until_true 'running h' || bad "$1: the holder never started"; sleep 0.5
+  line_up big; said big "no second slot: last time this command used 2.1 GB" || bad "$1: the big one is not held to run alone: $(cat "$T/big.err")"; }
+waiting() { (cd "$T" && "$H" --status 2>&1); }
+shows() { until_true "waiting | grep -q \"$1\""; }
+at_most_two() { [ "$(sort -n "$T/most" | tail -1 | tr -d ' ')" -le 2 ] || bad "$1: more than two ran at once: $(tr '\n' ' ' <"$T/most")"; }
+
+anew; measured q r; occupy replay
+line_up n; shows "it has no measured run that ended well" || bad "replay: an unmeasured one was not held back: $(waiting)"
+out="$(waiting)"
+grep -A1 '^  1\. "bash w.sh . big"' <<<"$out" | grep -q "waits: .*no second slot: last time this command used 2.1 GB" || bad "replay: --status does not say why the first in line waits: $out"
+grep -A1 '^  2\. "bash w.sh . n"' <<<"$out" | grep -q "waits: 1 other heavy command(s) asked first; it cannot go ahead of the one that has to run alone: it has no measured run that ended well" || bad "replay: --status does not say why the second in line waits: $out"
+line_up q; until_true 'running q' || bad "replay: the second slot stayed empty behind the one that has to run alone: $(cat "$T/q.err")"
+grep -q "starting as the second heavy command, held to 2.0 GB, ahead of one that has to run alone" "$T/q.err" || bad "replay: it did not say it went ahead: $(cat "$T/q.err")"
+# A command is "running" a moment before it writes its name down: wait for the line, then read the order.
+until_true 'grep -qx q "$T/order"' || true
+! running big && ! running n && [ "$(tr '\n' ' ' <"$T/order")" = "h q " ] || bad "replay: who ran: $(tr '\n' ' ' <"$T/order")"
+line_up r; waits r "no second slot: two heavy commands already run" || bad "replay: a third was not held back: $(waiting)"
+# --status: at once, without a turn or a place in line, with each waiter's own reason.
+before="$(records)"
+out="$(cd "$T" && HEAVY_WAIT_SECS=2 "$H" --status 2>"$T/err")"; rc=$?
+[ "$rc" = 0 ] && [ ! -s "$T/err" ] && [ "$(records)" = "$before" ] || bad "--status waited for a turn or took a place (rc $rc, records $before then $(records): $(cat "$T/err"))"
+for want in '^heavy: running: 2$' '"bash w.sh . h" (.*interactive, pid [0-9]*) for ' '^heavy: waiting, in line order: 3$' \
+  '^  1\. "bash w.sh . big"' '^  2\. "bash w.sh . n"' '^  3\. "bash w.sh . r"' '^     waits: .*no second slot: two heavy commands already run$' \
+  'small, short commands may go ahead of it for another [0-9]*s$' '^heavy: slots open now: [012] ('; do
+  grep -q "$want" <<<"$out" || bad "--status lacks '$want': $out"
+done
+let_go h; until_true 'gone "$p_h"' || bad "replay: the holder did not end"
+# The freed slot goes to the next one known to fit, past the big one and past one never measured.
+until_true 'running r' || bad "replay: the freed second slot was not filled again: $(waiting)"
+! running big && ! running n || bad "replay: the big one or an unmeasured one started beside another"
+let_go q r; until_true 'running big' || bad "replay: the big one did not start once the Mac was its own: $(cat "$T/big.err")"
+! running n || bad "replay: something joined the one that runs alone"
+let_go big n r; ends h 0 && ends q 0 && ends big 0 && ends n 0 && ends r 0 || bad "replay: a command failed"
+at_most_two replay; [ "$(records)" = 0 ] || bad "replay: a record or ticket was left behind"
+
+# The one that has to run alone still gets its turn under a stream of small ones that never lets up.
+anew; (cd "$T" && "$H" bash s.sh . 2>"$T/s.err") || bad "stream: the measuring run failed: $(cat "$T/s.err")"
+: >"$T/order"; export HEAVY_PASS_SECS=3
+occupy stream
+(cd "$T" && n=0; while [ ! -e stop ] && [ "$n" -lt 70 ]; do "$H" bash s.sh . 2>>s.err & n=$((n+1)); sleep 0.4; done; wait) & stream=$!
+until_true "grep -qx s '$T/order'" || bad "stream: no small one went ahead: $(cat "$T/s.err")"
+let_go h
+until_true 'running big' || bad "stream: the one that has to run alone was starved: $(waiting | head -12)"
+[ ! -e "$T/stop" ] && kill -0 "$stream" 2>/dev/null || bad "stream: the stream had ended, so this proved nothing"
+until_true 'grep -qx big "$T/order"' || bad "stream: the big one never wrote its name down"
+[ "$(grep -n -m1 -x s "$T/order" | cut -d: -f1)" -lt "$(grep -n -x big "$T/order" | cut -d: -f1)" ] || bad "stream: nothing went ahead first: $(tr '\n' ' ' <"$T/order")"
+: >"$T/stop"; let_go big; ends h 0 && ends big 0 || bad "stream: a command failed"
+wait "$stream"; at_most_two stream; [ "$(records)" = 0 ] || bad "stream: a record or ticket was left behind"
+unset HEAVY_PASS_SECS
+
+# An earlier one that could go takes the free slot first.
+anew; measured q r; occupy order
+line_up q HEAVY_SECOND_SECS=999; waits q "the running one started under 999s ago" || bad "order: the earlier one is not waiting: $(cat "$T/q.err")"
+line_up r; said r "waiting:" || bad "order: the later one is not waiting"
+grep -q "2 other heavy command(s) asked first; an earlier one takes the free slot" "$T/r.err" && ! running r || bad "order: a later one went ahead of an earlier one that could go: $(cat "$T/r.err")"
+let_go h q big r; ends h 0 && ends q 0 && ends big 0 && ends r 0 || bad "order: a command failed"
+
+# A background command never goes ahead of an interactive one.
+anew; measured q; occupy background
+line_up q CLAUDE_CODE_SESSION_ATTENDED=0; said q "waiting:" || bad "background: it is not waiting"
+grep -q "a background command never goes ahead of an interactive one" "$T/q.err" && ! running q || bad "background: it went ahead of an interactive one: $(cat "$T/q.err")"
+let_go h big q; ends h 0 && ends big 0 && ends q 0 || bad "background: a command failed"
+
+# One whose last run was long does not go ahead, and none does once the time is up.
+anew; measured q; learn slow 1000000 301; occupy long
+line_up slow; said slow "waiting:" || bad "long: it is not waiting"
+grep -q "it cannot go ahead of the one that has to run alone: its last run took over 300s" "$T/slow.err" && ! running slow || bad "long: a long one went ahead: $(cat "$T/slow.err")"
+line_up q HEAVY_PASS_SECS=0; said q "waiting:" || bad "spent: it is not waiting"
+grep -q "the first in line has been passed for long enough, so nothing more goes ahead of it" "$T/q.err" && ! running q || bad "spent: it went ahead after the time was up: $(cat "$T/q.err")"
+let_go h big slow q; ends h 0 && ends big 0 && ends slow 0 && ends q 0 || bad "long: a command failed"
+
+# The copy installed before this one writes no such mark on its ticket: nothing goes ahead of it.
+anew; measured q; line_up h; until_true 'running h' || bad "old line: the holder never started"; sleep 0.5
+bystander old; mkdir -p "$T/st/heavy-queue"
+printf '{"pid": %s, "class": "interactive", "cmd": "old heavy", "since": 0}' "$(cat "$T/old.pid")" >"$T/st/heavy-queue/00000000000000000000-1"
+line_up q; said q "waiting:" || bad "old line: it is not waiting"
+sleep 0.5; grep -q "waiting: 1 other heavy command(s) asked first\. " "$T/q.err" && ! running q || bad "old line: it went ahead of an older heavy's ticket: $(cat "$T/q.err")"
+kill "$(cat "$T/old.pid")"; until_true 'running q' || bad "old line: it did not start once the ticket was gone: $(cat "$T/q.err")"
+let_go h q; ends h 0 && ends q 0 || bad "old line: a command failed"
+
+# What may go ahead is learnt from real runs: a good one, a long one that failed, one stopped for time. A quick
+# failure says nothing.
+times() { python3 -c 'import json,sys; print(sorted(int(v) for v in json.load(open(sys.argv[1])).values()))' "$T/st/runtimes.json" 2>/dev/null; }
+fresh; "$H" sleep 0.2 || bad "times: the good run failed"
+[ "$(times)" = "[0]" ] || bad "a good run's time was not written down: $(times)"
+"$H" bash -c 'exit 1'; [ "$(times)" = "[0]" ] || bad "a quick failure was taken as a measured run: $(times)"
+HEAVY_PASS_RUN_SECS=0.5 "$H" bash -c 'sleep 1.2; exit 1'; [ "$(times)" = "[0, 1]" ] || bad "a long run that failed still counts as quick: $(times)"
+HEAVY_MAX_SECS=1 "$H" sleep 9 2>"$T/err"; rc=$?
+[ "$rc" = 77 ] && [ "$(times)" = "[0, 1, 10800]" ] || bad "a command stopped for time still counts as quick (rc $rc: $(times))"
+
+# --status on an idle Mac, with a job's command standing aside, and with records nobody can read.
+fresh; out="$("$H" --status 2>&1)"; rc=$?
+[ "$rc" = 0 ] && grep -qx "heavy: running: 0" <<<"$out" && grep -qx "heavy: waiting, in line order: 0" <<<"$out" || bad "--status on an idle Mac (rc $rc): $out"
+bystander aside; mkdir -p "$T/st/heavy-queue"
+printf '{"pid": %s, "class": "background", "under": "com.seq.x"}' "$(cat "$T/aside.pid")" >"$T/st/heavy-queue/00000000000000000000-2"
+"$H" --status 2>&1 | grep -q "the scheduled job com.seq.x's next command stands aside" || bad "--status hid a job's command standing aside"
+fresh; mkdir -p "$T/st" "$T/elsewhere"; ln -s "$T/elsewhere" "$T/st/heavy-queue"
+out="$("$H" --status 2>&1)"; rc=$?
+[ "$rc" = 1 ] && grep -q "the slot records cannot be read .*unknown" <<<"$out" || bad "--status on unreadable records (rc $rc): $out"
+
+# Help answers, and any other leading option is refused by name instead of queued as a command.
+fresh; "$H" --help | grep -q "heavy --status  " || bad "--help does not name --status"
+for opt in --stauts -n --version; do
+  HEAVY_WAIT_SECS=2 "$H" "$opt" >"$T/out" 2>"$T/err"; rc=$?
+  [ "$rc" = 2 ] && grep -q "unknown option $opt: nothing ran" "$T/err" && [ ! -s "$T/out" ] && [ "$(records)" = 0 ] || bad "$opt was not refused by name (rc $rc: $(cat "$T/err"))"
+done
+"$H" -- true 2>"$T/err" || bad "a command after -- did not run: $(cat "$T/err")"
+unset HEAVY_TOTAL_BYTES; echo 90 >"$T/pct"
+
 # ── interactive or background ────────────────────────────────────────────────
 class_of() { env -u CLAUDE_CODE_SESSION_ATTENDED "$@" "$H" bash -c "cat '$T/st/heavy/'heavy-cmd.*" 2>&1 | sed -n 's/.*"class": "\([a-z]*\)".*/\1/p'; }
 fresh

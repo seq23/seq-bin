@@ -177,7 +177,7 @@ function night(rc, env = {}) {
   put('path/npx', '#!/bin/sh\nexit 0\n');
   chmodSync(join(dir, 'path/npx'), 0o755);
   const run = spawnSync('bash', [join(dir, 'old-copies.sh')], { encoding: 'utf8',
-    env: { ...process.env, ...env, BOSS_OS_REPO: join(dir, 'repo'), PATH: `${join(dir, 'path')}:${process.env.PATH}` } });
+    env: { ...process.env, BOSS_OS_REPO: join(dir, 'repo'), ...env, PATH: `${join(dir, 'path')}:${process.env.PATH}` } });
   const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
   return { code: run.status, err: run.stderr, sweeps: read('sweep.log'), posts: read('posts.log').map((a) => JSON.parse(a[0])) };
 }
@@ -196,4 +196,8 @@ test('the nightly wrapper puts a failed run on Open Loops, closes it after a cle
   const dry = night(0, { OLD_COPIES_DRY_RUN: '1' });
   assert.equal(dry.code, 0);
   assert.deepEqual([dry.sweeps, dry.posts], [[[]], []]);
+  const blind = night(0, { BOSS_OS_REPO: '/nonexistent', HOME: '/nonexistent' });
+  assert.equal(blind.code, 3);
+  assert.match(blind.err, /NAMED STOP \[NO_VAULT_RUNNER\]/);
+  assert.deepEqual([blind.sweeps, blind.posts], [[], []]);
 });

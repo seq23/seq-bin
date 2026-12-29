@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { plan, run, targetHost, workerSource, repoState, cnameReader, all, MARK, POOL } from '../old-copies/sweep.mjs';
 
 const cnames = async () => [];
+const LOCK = join(mkdtempSync(join(tmpdir(), 'old-copies-lock-')), 'lock');
 const project = {
   name: 'site', subdomain: 'site.pages.dev', production_branch: 'main',
   domains: ['site.pages.dev', 'example.org'], canonical_deployment: { id: 'p' },
@@ -123,7 +124,7 @@ const list = async (path) => (path === '/pages/projects' ? [project] : [dep('old
 
 test('a run changes nothing without --apply, publishes with it, and fails on anything unread or unpublished', async () => {
   const sent = [];
-  const base = { list, cnames, gh: fakeGh(), deploy: (r) => sent.push(r.branch), config: {}, log: () => {}, now: NOW };
+  const base = { lock: LOCK, list, cnames, gh: fakeGh(), deploy: (r) => sent.push(r.branch), config: {}, log: () => {}, now: NOW };
   assert.equal(await run([], base), 0);
   assert.deepEqual(sent, []);
   assert.equal(await run(['--apply', '--only=site/other'], base), 0);
@@ -141,7 +142,7 @@ test('a run changes nothing without --apply, publishes with it, and fails on any
 
 test('a branch a custom domain points at is kept, and DNS that cannot be read redirects nothing', async () => {
   const sent = [];
-  const base = { list, gh: fakeGh(), deploy: (r) => sent.push(r.branch), config: {}, log: () => {}, now: NOW };
+  const base = { lock: LOCK, list, gh: fakeGh(), deploy: (r) => sent.push(r.branch), config: {}, log: () => {}, now: NOW };
   assert.equal(await run(['--apply'], { ...base, cnames: async () => ['Old.site.pages.dev.'] }), 0);
   assert.deepEqual(sent, []);
   assert.equal(await run(['--apply'], { ...base, cnames: async () => { throw new Error('403'); } }), 1);
@@ -187,7 +188,7 @@ test('publishing runs several at once, never more than the pool, and waits for e
   let most = 0;
   const done = [];
   const lines = [];
-  const code = await run(['--apply'], { list: many, cnames, gh: fakeGh(), config: {}, log: (l) => lines.push(l), now: NOW,
+  const code = await run(['--apply'], { lock: LOCK, list: many, cnames, gh: fakeGh(), config: {}, log: (l) => lines.push(l), now: NOW,
     deploy: async (r) => {
       most = Math.max(most, ++running);
       await new Promise((ok) => setTimeout(ok, 5));
@@ -203,7 +204,7 @@ test('publishing runs several at once, never more than the pool, and waits for e
 
 test('a publish that fails later is counted, not lost', async () => {
   const lines = [];
-  const code = await run(['--apply'], { list, cnames, gh: fakeGh(), config: {}, log: (l) => lines.push(l), now: NOW,
+  const code = await run(['--apply'], { lock: LOCK, list, cnames, gh: fakeGh(), config: {}, log: (l) => lines.push(l), now: NOW,
     deploy: async () => { await new Promise((ok) => setTimeout(ok, 1)); throw new Error('wrangler 1\nrate limited'); } });
   assert.equal(code, 1);
   assert.ok(lines.some((l) => l.startsWith('failed site') && l.endsWith('rate limited')), lines.join('\n'));
@@ -223,16 +224,16 @@ test('no redirect is published that would push a deployment out of the 100 Cloud
     };
     const sent = [];
     const lines = [];
-    assert.equal(await run(argv, { list, cnames, gh: fakeGh(), config: {}, log: (l) => lines.push(l), now: NOW, deploy: (r) => sent.push(r.branch) }), 0);
+    assert.equal(await run(argv, { lock: LOCK, list, cnames, gh: fakeGh(), config: {}, log: (l) => lines.push(l), now: NOW, deploy: (r) => sent.push(r.branch) }), 0);
     return { sent: sent.length, lines };
   };
-  for (const [total, fits] of [[97, 3], [98, 2], [99, 1], [100, 0], [478, 0]]) {
+  for (const [total, fits] of [[87, 3], [88, 2], [89, 1], [90, 0], [100, 0], [478, 0]]) {
     const out = await night(['--apply'], total);
     assert.equal(out.sent, fits, `${total} deployments`);
     assert.equal(out.lines.at(-3), `HELD ${3 - fits} old copies left serving, waiting for her decision`);
     assert.equal(out.lines.at(-2), `NEEDED ${fits} old copies needing a redirect`);
   }
-  const read = await night([], 99);
+  const read = await night([], 89);
   assert.equal(read.sent, 0);
   assert.ok(read.lines.some((l) => l.includes('redirect=1 ') && l.includes('held=2 ')), read.lines.join('\n'));
 });
@@ -282,4 +283,18 @@ test('the nightly wrapper puts a failed run on Open Loops, closes it after a cle
   assert.equal(blind.code, 3);
   assert.match(blind.err, /NAMED STOP \[NO_VAULT_RUNNER\]/);
   assert.deepEqual([blind.sweeps, blind.posts], [[], []]);
+});
+
+test('two publishing runs never overlap: a live owner refuses, a dead one is taken over', async () => {
+  const sent = [];
+  const opts = { lock: LOCK, list, cnames, gh: fakeGh(), config: {}, log: () => {}, now: NOW, deploy: (r) => sent.push(r.branch) };
+  writeFileSync(LOCK, String(process.pid));
+  await assert.rejects(run(['--apply'], opts), { stop: 'OLD_COPIES_ALREADY_RUNNING' });
+  assert.equal(sent.length, 0);
+  assert.equal(await run([], opts), 0); // reading publishes nothing, so it needs no lock
+  assert.equal(readFileSync(LOCK, 'utf8'), String(process.pid));
+  writeFileSync(LOCK, String(spawnSync(process.execPath, ['--version']).pid));
+  assert.equal(await run(['--apply'], opts), 0);
+  assert.equal(sent.length, 1);
+  assert.equal(existsSync(LOCK), false);
 });

@@ -13,8 +13,8 @@
 // Anything it cannot read is "unknown": left serving, named, and the run exits 1.
 import { execFile, execFileSync } from 'node:child_process';
 import { promises as dns } from 'node:dns';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -211,9 +211,31 @@ async function publish(row) {
 // Cloudflare deletes a deployment older than 30 days unless it is among the project's 100 most recent
 // (production and preview together) or is the live one. Each redirect is a new deployment, so only as
 // many are published as still fit inside that 100; the rest are held and counted, never forced.
+// SPARE slots stay free, so the site's own next deploys do not push an old one out because of us.
 export const KEPT = 100;
+export const SPARE = 10;
 
-export async function run(argv, { list = all, gh = ghApi, deploy = publish, cnames = cnameReader(), config, log = console.log, now = Date.now() }) {
+const alive = (pid) => {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+};
+
+// One publishing run at a time: two would each count the same free slots and fill them twice.
+export function takeLock(path) {
+  try { writeFileSync(path, String(process.pid), { flag: 'wx' }); } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    const owner = Number(readFileSync(path, 'utf8'));
+    if (alive(owner)) throw Object.assign(new Error(`another run (process ${owner}) is publishing; nothing was read or published (lock: ${path})`), { stop: 'OLD_COPIES_ALREADY_RUNNING' });
+    writeFileSync(path, String(process.pid)); // left by a run that died
+  }
+  return () => rmSync(path, { force: true });
+}
+
+export async function run(argv, { lock = join(homedir(), '.old-copies.lock'), ...opts }) {
+  const release = argv.includes('--apply') ? takeLock(lock) : () => {};
+  try { return await sweep(argv, opts); } finally { release(); }
+}
+
+async function sweep(argv, { list = all, gh = ghApi, deploy = publish, cnames = cnameReader(), config, log = console.log, now = Date.now() }) {
   const apply = argv.includes('--apply');
   const only = argv.find((a) => a.startsWith('--only='))?.slice(7);
   const projects = await list('/pages/projects', 10);
@@ -247,10 +269,10 @@ export async function run(argv, { list = all, gh = ghApi, deploy = publish, cnam
       if (r.action === 'redirect') todo.push(r);
       else tally(r);
     }
-    const held = todo.splice(Math.max(0, KEPT - deployments.length));
+    const held = todo.splice(Math.max(0, KEPT - SPARE - deployments.length));
     if (held.length) {
       counts.held += held.length;
-      log(`held ${project.name} ${held.length} old copies: publishing would let Cloudflare delete older deployments (${deployments.length} there, ${KEPT} kept)`);
+      log(`held ${project.name} ${held.length} old copies: publishing would let Cloudflare delete older deployments (${deployments.length} there, ${KEPT} kept, ${SPARE} left free)`);
     }
     if (!apply) todo.splice(0).forEach(tally);
     // Planned and published one project at a time, so a plan is never hours old when it is acted on.
@@ -277,5 +299,5 @@ export async function run(argv, { list = all, gh = ghApi, deploy = publish, cnam
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url), 'utf8'));
-  run(process.argv.slice(2), { config }).then((code) => process.stdout.write('', () => process.exit(code)), (e) => { console.error(`NAMED STOP [OLD_COPIES_UNREAD] ${e.message}`); process.exit(1); });
+  run(process.argv.slice(2), { config }).then((code) => process.stdout.write('', () => process.exit(code)), (e) => { console.error(`NAMED STOP [${e.stop ?? 'OLD_COPIES_UNREAD'}] ${e.message}`); process.exit(1); });
 }

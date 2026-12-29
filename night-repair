@@ -550,6 +550,9 @@ def take_slot(seconds):
                 stops = [x[x.index("NAMED STOP ["):] for x in out.splitlines() if "NAMED STOP [" in x]   # say() puts the time first
                 return clean(stops[-1], 240) if stops else (
                     "NAMED STOP [HEAVY_STEP_UNREAD] mac-window take exited %d; the worker did not start" % asked.returncode)
+            for line in out.splitlines():   # a step that waited and got its turn says so; keep that in the night log
+                if "HEAVY_STEP_STARTED" in line:
+                    say(clean(line[line.index("HEAVY_STEP_STARTED"):], 240))
         SLOT_USERS += 1
     return ""
 

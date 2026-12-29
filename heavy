@@ -167,6 +167,17 @@ def say(line):
         pass
 
 
+def note_stood_aside(job):
+    """One line each time a scheduled job's command stands aside: its stderr is rarely kept, so this is what shows on
+    the Mac that an interactive command really went first. A log that cannot be written stops nothing."""
+    try:
+        with open(os.path.expanduser("~/Library/Logs/heavy.log"), "a") as f:
+            f.write("%s the scheduled job %s stood aside: an interactive command goes first\n"
+                    % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "".join(c if c.isprintable() else "?" for c in str(job))))
+    except OSError:
+        pass
+
+
 # ─── processes (libproc) ────────────────────────────────────────────────────
 def footprint(pid):
     """Physical footprint in bytes, compressed memory included; None when it cannot be read."""
@@ -1089,6 +1100,8 @@ def take_turn(argv, queue, klass="interactive", owner=None, job=None):
                         why = got["why"] or no_room()
                         yielding = klass == "background" and bool(why) and got["gives_way"]
                         if first:
+                            if not aside:
+                                note_stood_aside(job)
                             aside = aside or os.path.join(line_dir, "%020d-%d" % (time.time_ns(), os.getpid()))
                             write(aside, dict(mine, under=job, since=start))
                         elif aside:

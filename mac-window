@@ -354,6 +354,11 @@ def take_step(label, pid, wait):
                 if not busy and not first and not earlier and used + 1 <= MAX_HEAVY:
                     with open(path, "w") as f:
                         json.dump({"pid": pid, "start": begun, "slots": 1, "beside": True}, f)
+                    if waiting:   # the night log's proof that a step kept its place; later tickets are still behind it
+                        later = [r for r in queued("~") if r.get("class") == "background"
+                                 and (r.get("since") or 0) > mine["since"] and r.get("step") != label]
+                        say("HEAVY_STEP_STARTED %s after %ds in line, ahead of %d background command(s) that asked later"
+                            % (label, time.time() - mine["since"], len(later)))
                     return 0
                 lost = ""
                 if busy:   # it waits on its own label, not on the line: it must hold nobody else up

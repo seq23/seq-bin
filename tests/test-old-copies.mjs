@@ -264,6 +264,7 @@ function night(rc, env = {}, said = 'NEEDED 2 old copies needing a redirect') {
   const record = (file) => `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(join(dir, file))}, JSON.stringify(process.argv.slice(2)) + '\\n');\n`;
   copyFileSync(fileURLToPath(new URL('../old-copies.sh', import.meta.url)), join(dir, 'old-copies.sh'));
   put('old-copies/sweep.mjs', `${record('sweep.log')}console.log(${JSON.stringify(said)});\nprocess.exit(${rc});\n`);
+  put('old-copies/clear.mjs', `${record('clear.log')}process.exit(Number(process.env.CLEAR_RC || 0));\n`);
   put('open-loops.mjs', record('posts.log'));
   put('repo/package.json', '{"scripts":{"vault:run":"node scripts/vault/vault.mjs"}}');
   put('repo/scripts/vault/vault.mjs', "import { spawnSync } from 'node:child_process';\nconst [c, ...a] = process.argv.slice(2);\nprocess.exit(spawnSync(c, a, { stdio: 'inherit' }).status);\n");
@@ -272,21 +273,25 @@ function night(rc, env = {}, said = 'NEEDED 2 old copies needing a redirect') {
   const run = spawnSync('bash', [join(dir, 'old-copies.sh')], { encoding: 'utf8',
     env: { ...process.env, BOSS_OS_REPO: join(dir, 'repo'), ...env, PATH: `${join(dir, 'path')}:${process.env.PATH}` } });
   const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
-  return { code: run.status, err: run.stderr, out: run.stdout.split('\n').filter((l) => /OWED|NEEDED/.test(l)), sweeps: read('sweep.log'), posts: read('posts.log').map((a) => JSON.parse(a[0])) };
+  return { code: run.status, err: run.stderr, out: run.stdout.split('\n').filter((l) => /OWED|NEEDED/.test(l)), sweeps: read('sweep.log'), clears: read('clear.log'), posts: read('posts.log').map((a) => JSON.parse(a[0])) };
 }
 
 test('the nightly wrapper puts a failed run on Open Loops, closes it after a clean one, and a dry run does neither', () => {
   const bad = night(1);
   assert.equal(bad.code, 1);
   assert.match(bad.err, /NAMED STOP \[OLD_COPIES_INCOMPLETE\]/);
-  assert.deepEqual(bad.sweeps, [['--apply', '--minutes=140']]);
+  assert.deepEqual(bad.sweeps, [['--apply', '--minutes=100']]);
   assert.equal(bad.posts.length, 1);
   assert.equal(bad.posts[0].stop, 'OLD_COPIES_INCOMPLETE');
   assert.ok(bad.posts[0].title && !bad.posts[0].cleared);
   const good = night(0);
   assert.equal(good.code, 0);
   assert.deepEqual(good.posts.map((r) => [r.stop, r.cleared]), [['OLD_COPIES_INCOMPLETE', true]]);
+  assert.deepEqual(good.clears, [['--apply', '--minutes=40']]);
+  const unclear = night(0, { CLEAR_RC: '1' });
+  assert.deepEqual([unclear.code, unclear.posts[0].cleared], [1, undefined], 'a delete that failed is a failed night');
   const dry = night(0, { OLD_COPIES_DRY_RUN: '1' });
+  assert.deepEqual(dry.clears, []);
   assert.equal(dry.code, 0);
   assert.deepEqual([dry.sweeps, dry.posts], [[[]], []]);
   // What Boss OS reads as the night's owed work: a sweep that did not say is unknown, never 0.

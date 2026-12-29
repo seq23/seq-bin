@@ -2,7 +2,7 @@
 // Deletes old frozen copies of a Cloudflare Pages site (her words 29 Dec 2026: "delete them").
 // Every build keeps its own address (<hash>.<project>.pages.dev) and nothing can redirect it: a visitor's
 // form there is lost. Kept: the live build, the newest build, the ROLLBACKS live builds before it, everything
-// for open work, any build a branch address still serves (sweep.mjs turns those into redirects), and any
+// for open work, any build named in config.keep or not held in GitHub, any build a branch address still serves (sweep.mjs turns those into redirects), and any
 // preview younger than GRACE_DAYS. Parked and retired sites, and any project not fully read, lose nothing.
 // Never uses Cloudflare's `force`. Each deletion is written to a record with its commit, so it can be rebuilt.
 //
@@ -18,6 +18,11 @@ export const ROLLBACKS = 10;
 export const GRACE_DAYS = 3;
 const PER_SECOND = 3; // Cloudflare allows 1,200 calls in 5 minutes for everything this account runs
 const DAY = 864e5;
+
+// A copy may go only when GitHub holds what built it. Uploaded with no commit: kept. Uploaded with unsaved changes: kept,
+// unless its label is one only our own workflows write.
+const BY_WORKFLOW = /^(deploy [0-9a-f]{7}|preview \S+$|STAGING_[A-Z]+:|Merge [0-9a-f]{40} into )/;
+const inGit = ({ commit_hash: hash, commit_dirty: dirty, commit_message: message = '' } = {}) => Boolean(hash) && (!dirty || BY_WORKFLOW.test(message));
 
 const branchOf = (d) => d.deployment_trigger?.metadata?.branch || '';
 
@@ -39,11 +44,14 @@ export function clearable(project, deployments, config, gh, now, pins = new Set(
   for (const p of state.prs) if (p.state === 'open') kept.add(aliasSlug(p.head.ref));
   for (const r of rows) if (r.action === 'keep') kept.add(aliasSlug(r.branch));
   const newest = [...deployments].sort((a, b) => Date.parse(b.created_on) - Date.parse(a.created_on));
+  const named = config.keep?.[project.name] || {};
   let rollbacks = 0;
   return newest.filter((d) => {
     if (d.id === live || d.id === project.latest_deployment?.id) return false;
     if (d.latest_stage?.name !== 'deploy' || d.latest_stage?.status !== 'success') return false; // serves nothing
-    if (d.environment === 'production') return ++rollbacks > ROLLBACKS;
+    const mayGo = inGit(d.deployment_trigger?.metadata) && !Object.keys(named).some((id) => d.id.startsWith(id));
+    if (d.environment === 'production') return ++rollbacks > ROLLBACKS && mayGo;
+    if (!mayGo) return false;
     if (d.environment !== 'preview' || d.aliases?.length) return false;
     const branch = branchOf(d);
     if (!branch || kept.has(aliasSlug(branch))) return false;
@@ -102,6 +110,7 @@ export async function run(argv, { list = all, gh = ghApi, cnames = cnameReader()
       if (!apply) { n.would += gone.length; continue; }
       for (const [i, d] of gone.entries()) {
         if (clock() >= until || straight >= 20) { n.later += gone.length - i; break; }
+        const began = Date.now();
         try {
           await remove(name, d.id);
           record({ at: new Date(clock()).toISOString(), project: name, id: d.id, environment: d.environment, branch: branchOf(d), commit: d.deployment_trigger?.metadata?.commit_hash || '', built: d.created_on });
@@ -112,7 +121,7 @@ export async function run(argv, { list = all, gh = ghApi, cnames = cnameReader()
           straight += 1;
           log(`failed ${name} ${d.id}: ${String(e.message).slice(0, 160)}`);
         }
-        await sleep(pace);
+        await sleep(Math.max(0, pace - (Date.now() - began)));
       }
     }
     log(apply ? `CLEARED ${n.deleted} old frozen copies deleted; failed=${n.failed} unread=${n.unread} left for the next run=${n.later}` : `WOULD CLEAR ${n.would} old frozen copies; unread=${n.unread} (read only)`);

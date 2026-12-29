@@ -57,6 +57,14 @@ test('a site that is parked, has nothing live, or cannot be read loses nothing',
   assert.throws(() => ids(all, { api: () => { throw new Error('HTTP 502'); } }), /502/);
 });
 
+test('a copy GitHub does not hold, or one named to keep, is never deleted', () => {
+  const meta = (m) => ({ deployment_trigger: { metadata: { branch: 'done', commit_hash: 'c', commit_message: 'work', ...m } } });
+  const all = [live('live', 1), build('by-hand', 'done', 9, meta({ commit_hash: '' })), build('unsaved', 'done', 9, meta({ commit_dirty: true })),
+    build('workflow', 'done', 9, meta({ commit_dirty: true, commit_message: 'deploy 6678bf8' })), build('abcd1234-x', 'done', 9)];
+  assert.deepEqual(ids(all), ['workflow', 'abcd1234-x']);
+  assert.deepEqual(ids(all, { config: { keep: { site: { abcd1234: 'the approved design' } } } }), ['workflow']);
+});
+
 const go = async (argv, over = {}) => {
   const lines = []; const records = []; const removed = [];
   const deployments = [live('live', 1), build('a', 'done', 5), build('b', 'done', 6), build('c', 'done', 7)];

@@ -59,5 +59,11 @@
     "sheila-creator-dashboard": "retired repo",
     "the-hairstylista": "parked repo",
     "william-hurley": "parked repo"
+  },
+  "keep": {
+    "wkys": {
+      "ae898325": "the approved design every WKYS deploy is compared with (WKYS data/live-parity.json)",
+      "497f15ee": "her last hand upload, named there as the design and copy target"
+    }
   }
 }

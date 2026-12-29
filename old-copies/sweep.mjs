@@ -22,8 +22,6 @@ import { promisify } from 'node:util';
 export const MARK = 'old-copy-redirect';
 // A branch GitHub has never seen (a hand-made preview someone is testing) is left serving this long.
 export const UNPUSHED_DAYS = 3;
-// Publishes at once: one takes about 30s, and each is a node process on an 8 GB Mac.
-export const POOL = 5;
 
 export function workerSource(host) {
   return `export default { fetch(request) {
@@ -276,18 +274,19 @@ async function sweep(argv, { list = all, gh = ghApi, deploy = publish, cnames = 
     }
     if (!apply) todo.splice(0).forEach(tally);
     // Planned and published one project at a time, so a plan is never hours old when it is acted on.
-    await Promise.all(Array.from({ length: POOL }, async () => {
-      for (let r = todo.shift(); r; r = todo.shift()) {
-        try {
-          await deploy(r);
-          r.action = 'redirected';
-        } catch (e) {
-          r.action = 'failed';
-          r.why = String(e.stderr || e.message).trim().split('\n').slice(-3).join(' ').slice(0, 200);
-        }
-        tally(r);
+    // One publish at a time: five at once into one project, Cloudflare refused about four in ten
+    // ("Failed to publish your Function ... Unknown internal error", 29 Dec 2026), and a refused
+    // publish still takes one of the free deployment slots counted above.
+    for (const r of todo) {
+      try {
+        await deploy(r);
+        r.action = 'redirected';
+      } catch (e) {
+        r.action = 'failed';
+        r.why = String(e.stderr || e.message).trim().split('\n').slice(-3).join(' ').slice(0, 200);
       }
-    }));
+      tally(r);
+    }
   }
   log(`${projects.length} projects; ${Object.entries(counts).map(([k, v]) => `${k}=${v}`).join(' ')}${apply ? '' : ' (read only)'}`);
   // Floor 0: a day with no newly closed branch has nothing to redirect; anything unread exits 1.

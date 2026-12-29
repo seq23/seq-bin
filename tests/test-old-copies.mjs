@@ -6,7 +6,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { plan, run, targetHost, workerSource, repoState, cnameReader, all, MARK, POOL } from '../old-copies/sweep.mjs';
+import { plan, run, targetHost, workerSource, repoState, cnameReader, all, MARK } from '../old-copies/sweep.mjs';
 
 const cnames = async () => [];
 const LOCK = join(mkdtempSync(join(tmpdir(), 'old-copies-lock-')), 'lock');
@@ -181,8 +181,8 @@ test('a list whose pages shift is read again, and part of a list is never taken 
   assert.deepEqual(await all('/x', 2, '', async () => ({ result: [], result_info: { total_pages: 0, total_count: 0 } })), []);
 });
 
-test('publishing runs several at once, never more than the pool, and waits for every one', async () => {
-  const branches = Array.from({ length: POOL * 2 + 1 }, (_, i) => `old${i}`);
+test('publishing goes one at a time, as Cloudflare refuses publishes that overlap, and waits for every one', async () => {
+  const branches = Array.from({ length: 11 }, (_, i) => `old${i}`);
   const many = async (path) => (path === '/pages/projects' ? [project] : branches.map((b) => dep(b)));
   let running = 0;
   let most = 0;
@@ -196,7 +196,7 @@ test('publishing runs several at once, never more than the pool, and waits for e
       done.push(r.branch);
     } });
   assert.equal(code, 0);
-  assert.equal(most, POOL);
+  assert.equal(most, 1);
   assert.deepEqual(done.sort(), [...branches].sort());
   assert.equal(lines.at(-2), `NEEDED ${branches.length} old copies needing a redirect`);
   assert.equal(lines.at(-1), `OUTPUT ${branches.length} old copies redirected`);

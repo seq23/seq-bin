@@ -224,7 +224,7 @@ export function takeLock(path) {
   try { writeFileSync(path, String(process.pid), { flag: 'wx' }); } catch (e) {
     if (e.code !== 'EEXIST') throw e;
     const owner = Number(readFileSync(path, 'utf8'));
-    if (alive(owner)) throw Object.assign(new Error(`another run (process ${owner}) is publishing; nothing was read or published (lock: ${path})`), { stop: 'OLD_COPIES_ALREADY_RUNNING' });
+    if (owner > 0 && alive(owner)) throw Object.assign(new Error(`another run (process ${owner}) is publishing; nothing was read or published (lock: ${path})`), { stop: 'OLD_COPIES_ALREADY_RUNNING' });
     writeFileSync(path, String(process.pid)); // left by a run that died
   }
   return () => rmSync(path, { force: true });

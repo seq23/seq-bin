@@ -293,6 +293,9 @@ test('two publishing runs never overlap: a live owner refuses, a dead one is tak
   assert.equal(sent.length, 0);
   assert.equal(await run([], opts), 0); // reading publishes nothing, so it needs no lock
   assert.equal(readFileSync(LOCK, 'utf8'), String(process.pid));
+  writeFileSync(LOCK, ''); // an empty lock names no owner, so it must not refuse every night
+  assert.equal(await run(['--apply'], opts), 0);
+  sent.length = 0;
   writeFileSync(LOCK, String(spawnSync(process.execPath, ['--version']).pid));
   assert.equal(await run(['--apply'], opts), 0);
   assert.equal(sent.length, 1);

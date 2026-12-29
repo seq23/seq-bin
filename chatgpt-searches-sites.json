@@ -19,7 +19,7 @@
       "id": "dream-wedding", "label": "Dream Wedding", "night": 2,
       "about": "free wedding planning tools and a planning app: a dated wedding checklist, budget spreadsheet, seating chart maker and day-of timeline, plus paid planning kits",
       "brain": "dream-wedding", "brain_headings": ["Dream Wedding"],
-      "domains": ["weddingchecklistpdf.com", "weddingbudgetspreadsheet.com", "weddingseatingchartmaker.com", "weddingtimelinetemplate.com"],
+      "domains": ["weddingplannerfree.com", "weddingchecklistpdf.com", "weddingbudgetspreadsheet.com", "weddingseatingchartmaker.com", "weddingtimelinetemplate.com"],
       "names": ["Dream Wedding", "Dream Wedding Builder"],
       "seeds": { "repo": "seq23/dream-wedding-builder", "config": "search-loop.config.json" }
     },
@@ -49,8 +49,7 @@
       "about": "an AI executive team app (an AI chief of staff) that plans and runs your day, for founders and busy parents, on subscription",
       "brain": "a-player-mode", "brain_headings": ["A Player Mode"],
       "domains": ["aplayermode.com"], "names": ["A Player Mode", "APlayerMode"],
-      "seeds": null,
-      "seeds_why": "aplayermode.com has no search-loop config yet (sprylabs-hpc-site serves it; the engine there runs on billionairehighperformancecoach.com)"
+      "seeds": { "repo": "seq23/sprylabs-hpc-site", "config": "search-loop.aplayermode.config.json" }
     },
     {
       "id": "hormonesivhair", "label": "Hormones, IV and hair guide (Industry Guides)", "night": 4,
@@ -88,11 +87,12 @@
       "seeds": { "repo": "seq23/sprylabs-hpc-site", "config": "search-loop.config.json" }
     },
     {
-      "id": "wpp-llm", "label": "VirtualAgency OS (WPP-llm)", "night": 6,
-      "about": "an answer library for companies choosing a virtual, hybrid or live-stream event production company (webinars, summits, town halls) or a community management agency; inquiries go to West Peek Productions",
+      "id": "wpp-llm", "label": "West Peek Live and Productions (VirtualAgency OS)", "night": 6,
+      "about": "the West Peek Live virtual-event platform and production answer library at westpeek.live/guides for companies choosing virtual, hybrid or live-stream event production (webinars, summits, town halls) or a community management agency; production inquiries go to West Peek Productions",
       "brain": "west-peek", "brain_headings": ["WPP-llm"],
-      "domains": ["virtualagency-os.com", "westpeekproductions.com"], "names": ["VirtualAgency OS", "Virtual Agency OS", "West Peek Productions", "West Peek"],
-      "seeds": { "repo": "seq23/WPP-llm", "config": "search-loop.config.json" }
+      "domains": ["westpeek.live", "virtualagency-os.com", "westpeekproductions.com", "productions.joinwestpeek.com"], "names": ["West Peek Live", "WestPeek Live", "VirtualAgency OS", "Virtual Agency OS", "West Peek Productions", "West Peek"],
+      "seeds": null,
+      "seeds_why": "virtualagency-os.com folded into westpeek.live; its WPP-llm search-loop is retired (mode off). West Peek Live guides live at westpeek.live/guides and there is no replacement search-loop config, so gaps remain report-only."
     },
     {
       "id": "peace-be-still", "label": "Peace Be Still", "night": 7,

@@ -23,7 +23,7 @@ if [ "${OLD_COPIES_DRY_RUN:-}" = 1 ]; then
   vaulted node "$BIN/old-copies/sweep.mjs"
   exit $?
 fi
-# Fetch wrangler once before the sweep publishes several at once, so they never install it together.
+# Fetch wrangler once so a first publish never spends its time limit installing it.
 npx --yes wrangler@4 --version >/dev/null || echo "old-copies: wrangler did not start; the publishes below say why." >&2
 said="$(mktemp -t old-copies.XXXXXX)" || said=/dev/null
 [ "$said" = /dev/null ] || trap 'rm -f "$said"' EXIT

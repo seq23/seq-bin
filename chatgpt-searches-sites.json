@@ -90,7 +90,7 @@
       "id": "wpp-llm", "label": "West Peek Live and Productions (VirtualAgency OS)", "night": 6,
       "about": "the West Peek Live virtual-event platform and production answer library at westpeek.live/guides for companies choosing virtual, hybrid or live-stream event production (webinars, summits, town halls) or a community management agency; production inquiries go to West Peek Productions",
       "brain": "west-peek", "brain_headings": ["WPP-llm"],
-      "domains": ["westpeek.live", "virtualagency-os.com", "westpeekproductions.com", "productions.joinwestpeek.com"], "names": ["West Peek Live", "WestPeek Live", "VirtualAgency OS", "Virtual Agency OS", "West Peek Productions", "West Peek"],
+      "domains": ["westpeek.live", "virtualagency-os.com", "westpeekproductions.com"], "names": ["West Peek Live", "WestPeek Live", "VirtualAgency OS", "Virtual Agency OS", "West Peek Productions", "West Peek"],
       "seeds": null,
       "seeds_why": "virtualagency-os.com folded into westpeek.live; its WPP-llm search-loop is retired (mode off). West Peek Live guides live at westpeek.live/guides and there is no replacement search-loop config, so gaps remain report-only."
     },

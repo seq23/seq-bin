@@ -4,13 +4,15 @@
 // merged, with no production secrets: a visitor's form there is lost. This publishes a redirect-only
 // preview deployment over every such address: 308, same path and query, to the live domain.
 // Nothing is deleted. Pushing the branch again rebuilds the preview over the redirect.
+// A branch that a custom domain points at by CNAME is a site someone uses: it is kept.
 //
 //   node sweep.mjs                    read only: what it would do
 //   node sweep.mjs --apply            publish the redirects
 //   node sweep.mjs --apply --only=<project>/<branch>
-// Needs CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (Pages edit) and a signed-in `gh`.
+// Needs CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (Pages edit, DNS read) and a signed-in `gh`.
 // Anything it cannot read is "unknown": left serving, named, and the run exits 1.
 import { execFile, execFileSync } from 'node:child_process';
+import { promises as dns } from 'node:dns';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -99,7 +101,7 @@ function branchState(state, branch) {
 }
 
 /** What to do with every branch address of one project. Pure but for `gh`. */
-export function plan(project, deployments, config, gh, now = Date.now(), seen = new Map()) {
+export function plan(project, deployments, config, gh, now = Date.now(), seen = new Map(), pins = new Set()) {
   const rows = [];
   const row = (action, extra) => rows.push({ project: project.name, action, ...extra });
   if (config.skip?.[project.name]) return row('skip', { why: config.skip[project.name] }), rows;
@@ -125,7 +127,7 @@ export function plan(project, deployments, config, gh, now = Date.now(), seen = 
     if (g.done) row('done', at);
     else if (!g.branch) row('unknown', { ...at, why: 'deployment carries no branch' });
     else if ([project.production_branch, 'main', 'master', 'production'].includes(g.branch)) row('keep', { ...at, why: 'production branch name' });
-    else if (g.aliases.some((a) => !new URL(a).hostname.endsWith('.pages.dev'))) row('keep', { ...at, why: 'a custom domain is attached' });
+    else if (g.aliases.some((a) => !new URL(a).hostname.endsWith('.pages.dev') || pins.has(new URL(a).hostname))) row('keep', { ...at, why: 'a custom domain points here' });
     else if (names.some((b) => openHeads.has(aliasSlug(b)))) row('keep', { ...at, why: 'open pull request' });
     else {
       const states = names.map((b) => branchState(state, b));
@@ -146,8 +148,8 @@ export function ghApi(path) {
   }
 }
 
-async function cf(path) {
-  const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}${path}`, {
+async function cf(path, root = `/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}`) {
+  const res = await fetch(`https://api.cloudflare.com/client/v4${root}${path}`, {
     headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` },
     signal: AbortSignal.timeout(30000),
   });
@@ -156,13 +158,47 @@ async function cf(path) {
   return body;
 }
 
-async function all(path, perPage) {
-  const out = [];
-  for (let page = 1; ; page += 1) {
-    const body = await cf(`${path}${path.includes('?') ? '&' : '?'}page=${page}&per_page=${perPage}`);
-    out.push(...body.result);
-    if (page >= (body.result_info?.total_pages || 1)) return out;
+/**
+ * Every row of a paged Cloudflare list, each once. Pages can shift between two reads (one row repeats and
+ * another is never listed), so the rows are counted against Cloudflare's total and read again when they differ.
+ * A list still not whole after three reads, or one with no total, throws: part of a list is not the list.
+ */
+export async function all(path, perPage, root, read = cf) {
+  let short;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const rows = new Map();
+    let info;
+    for (let page = 1; ; page += 1) {
+      const body = await read(`${path}${path.includes('?') ? '&' : '?'}page=${page}&per_page=${perPage}`, root);
+      for (const r of body.result) rows.set(r.id, r);
+      info = body.result_info || {};
+      if (page >= info.total_pages || !body.result.length) break;
+    }
+    if (rows.size === info.total_count) return [...rows.values()];
+    short = `${rows.size} of ${info.total_count ?? 'an unknown total'}`;
   }
+  throw new Error(`Cloudflare list is not whole (${short}): ${path}`);
+}
+
+/**
+ * The CNAME targets of a custom domain. The record in its zone is the truth (a proxied record is invisible
+ * to public DNS); a zone this token cannot see is read from public DNS. Throws when neither can say.
+ */
+export function cnameReader({ read = all, resolveCname = dns.resolveCname, resolve4 = dns.resolve4 } = {}) {
+  let zones;
+  const none = (e) => {
+    if (e.code === 'ENODATA' || e.code === 'ENOTFOUND') return [];
+    throw e;
+  };
+  return async (domain) => {
+    zones ||= (await read('/zones', 50, '')).filter((z) => z.status === 'active').sort((a, b) => b.name.length - a.name.length);
+    const zone = zones.find((z) => domain === z.name || domain.endsWith(`.${z.name}`));
+    if (zone) return (await read(`/zones/${zone.id}/dns_records?type=CNAME&name=${domain}`, 100, '')).map((r) => r.content);
+    const targets = await resolveCname(domain).catch(none);
+    if (targets.length) return targets;
+    if ((await resolve4(domain).catch(none)).length) throw new Error(`cannot see what ${domain} points at`);
+    return [];
+  };
 }
 
 async function publish(row) {
@@ -172,7 +208,7 @@ async function publish(row) {
     '--commit-dirty=true', `--commit-message=${MARK} to ${row.host}`], { cwd: dir, timeout: 180000, maxBuffer: 16 * 1024 * 1024 });
 }
 
-export async function run(argv, { list = all, gh = ghApi, deploy = publish, config, log = console.log, now = Date.now() }) {
+export async function run(argv, { list = all, gh = ghApi, deploy = publish, cnames = cnameReader(), config, log = console.log, now = Date.now() }) {
   const apply = argv.includes('--apply');
   const only = argv.find((a) => a.startsWith('--only='))?.slice(7);
   const projects = await list('/pages/projects', 10);
@@ -187,7 +223,14 @@ export async function run(argv, { list = all, gh = ghApi, deploy = publish, conf
     if (only && !only.startsWith(`${project.name}/`)) continue;
     let rows;
     try {
-      rows = plan(project, config.skip?.[project.name] ? [] : await list(`/pages/projects/${project.name}/deployments?env=preview`, 25), config, gh, now, seen);
+      const skipped = config.skip?.[project.name];
+      const deployments = skipped ? [] : await list(`/pages/projects/${project.name}/deployments?env=preview`, 25);
+      const pins = new Set();
+      for (const d of skipped ? [] : project.domains || []) {
+        if (d.endsWith('.pages.dev')) continue;
+        for (const target of await cnames(d)) pins.add(target.toLowerCase().replace(/\.$/, ''));
+      }
+      rows = plan(project, deployments, config, gh, now, seen, pins);
     } catch (e) {
       rows = [{ project: project.name, action: 'unknown', why: e.message }];
     }
@@ -219,5 +262,5 @@ export async function run(argv, { list = all, gh = ghApi, deploy = publish, conf
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url), 'utf8'));
-  run(process.argv.slice(2), { config }).then((code) => process.exit(code), (e) => { console.error(`STOP: ${e.message}`); process.exit(1); });
+  run(process.argv.slice(2), { config }).then((code) => process.exit(code), (e) => { console.error(`NAMED STOP [OLD_COPIES_UNREAD] ${e.message}`); process.exit(1); });
 }

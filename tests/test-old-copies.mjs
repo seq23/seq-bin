@@ -6,8 +6,9 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { plan, run, targetHost, workerSource, repoState, MARK, POOL } from '../old-copies/sweep.mjs';
+import { plan, run, targetHost, workerSource, repoState, cnameReader, all, MARK, POOL } from '../old-copies/sweep.mjs';
 
+const cnames = async () => [];
 const project = {
   name: 'site', subdomain: 'site.pages.dev', production_branch: 'main',
   domains: ['site.pages.dev', 'example.org'], canonical_deployment: { id: 'p' },
@@ -122,7 +123,7 @@ const list = async (path) => (path === '/pages/projects' ? [project] : [dep('old
 
 test('a run changes nothing without --apply, publishes with it, and fails on anything unread or unpublished', async () => {
   const sent = [];
-  const base = { list, gh: fakeGh(), deploy: (r) => sent.push(r.branch), config: {}, log: () => {}, now: NOW };
+  const base = { list, cnames, gh: fakeGh(), deploy: (r) => sent.push(r.branch), config: {}, log: () => {}, now: NOW };
   assert.equal(await run([], base), 0);
   assert.deepEqual(sent, []);
   assert.equal(await run(['--apply', '--only=site/other'], base), 0);
@@ -135,6 +136,47 @@ test('a run changes nothing without --apply, publishes with it, and fails on any
   await assert.rejects(run([], { ...base, list: async () => [] }));
 });
 
+test('a branch a custom domain points at is kept, and DNS that cannot be read redirects nothing', async () => {
+  const sent = [];
+  const base = { list, gh: fakeGh(), deploy: (r) => sent.push(r.branch), config: {}, log: () => {}, now: NOW };
+  assert.equal(await run(['--apply'], { ...base, cnames: async () => ['Old.site.pages.dev.'] }), 0);
+  assert.deepEqual(sent, []);
+  assert.equal(await run(['--apply'], { ...base, cnames: async () => { throw new Error('403'); } }), 1);
+  assert.deepEqual(sent, []);
+  assert.equal(await run(['--apply'], { ...base, cnames: async () => ['site.pages.dev'] }), 0);
+  assert.deepEqual(sent, ['old']);
+});
+
+test('the DNS reader takes the zone record, else public DNS, and refuses to guess', async () => {
+  const read = async (path) => (path === '/zones' ? [{ id: 'z', name: 'example.org', status: 'active' }] : [{ content: 'old.site.pages.dev' }]);
+  const fail = (code) => async () => { throw Object.assign(new Error(code), { code }); };
+  assert.deepEqual(await cnameReader({ read })('staging.example.org'), ['old.site.pages.dev']);
+  assert.deepEqual(await cnameReader({ read, resolveCname: async () => ['x.pages.dev'] })('a.other.test'), ['x.pages.dev']);
+  assert.deepEqual(await cnameReader({ read, resolveCname: fail('ENOTFOUND'), resolve4: fail('ENOTFOUND') })('a.other.test'), []);
+  await assert.rejects(cnameReader({ read, resolveCname: fail('ENODATA'), resolve4: async () => ['192.0.2.1'] })('a.other.test'), /cannot see/);
+  await assert.rejects(cnameReader({ read, resolveCname: fail('ESERVFAIL') })('a.other.test'), /ESERVFAIL/);
+});
+
+test('a list whose pages shift is read again, and part of a list is never taken for the list', async () => {
+  // one [rows per page, total] for each read in turn; the last repeats
+  const pages = (...reads) => {
+    let read = -1;
+    return async (path) => {
+      const page = Number(/&?page=(\d+)/.exec(path)[1]);
+      if (page === 1) read += 1;
+      const [rows, total] = reads[Math.min(read, reads.length - 1)];
+      return { result: rows[page - 1] || [], result_info: { total_pages: rows.length, total_count: total } };
+    };
+  };
+  const [a, b, c] = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  const shifted = [[[a, b], [b]], 3];
+  const whole = [[[a, b], [c]], 3];
+  await assert.rejects(all('/x', 2, '', pages(shifted)), /not whole \(2 of 3\)/);
+  assert.deepEqual(await all('/x', 2, '', pages(shifted, whole)), [a, b, c]);
+  await assert.rejects(all('/x', 2, '', async (path) => ({ result: path.includes('page=1') ? [a] : [] })), /unknown total/);
+  assert.deepEqual(await all('/x', 2, '', async () => ({ result: [], result_info: { total_pages: 0, total_count: 0 } })), []);
+});
+
 test('publishing runs several at once, never more than the pool, and waits for every one', async () => {
   const branches = Array.from({ length: POOL * 2 + 1 }, (_, i) => `old${i}`);
   const many = async (path) => (path === '/pages/projects' ? [project] : branches.map((b) => dep(b)));
@@ -142,7 +184,7 @@ test('publishing runs several at once, never more than the pool, and waits for e
   let most = 0;
   const done = [];
   const lines = [];
-  const code = await run(['--apply'], { list: many, gh: fakeGh(), config: {}, log: (l) => lines.push(l), now: NOW,
+  const code = await run(['--apply'], { list: many, cnames, gh: fakeGh(), config: {}, log: (l) => lines.push(l), now: NOW,
     deploy: async (r) => {
       most = Math.max(most, ++running);
       await new Promise((ok) => setTimeout(ok, 5));
@@ -157,7 +199,7 @@ test('publishing runs several at once, never more than the pool, and waits for e
 
 test('a publish that fails later is counted, not lost', async () => {
   const lines = [];
-  const code = await run(['--apply'], { list, gh: fakeGh(), config: {}, log: (l) => lines.push(l), now: NOW,
+  const code = await run(['--apply'], { list, cnames, gh: fakeGh(), config: {}, log: (l) => lines.push(l), now: NOW,
     deploy: async () => { await new Promise((ok) => setTimeout(ok, 1)); throw new Error('wrangler 1\nrate limited'); } });
   assert.equal(code, 1);
   assert.ok(lines.some((l) => l.startsWith('failed site') && l.endsWith('rate limited')), lines.join('\n'));

@@ -256,11 +256,12 @@ export async function run(argv, { list = all, gh = ghApi, deploy = publish, cnam
   }
   log(`${projects.length} projects; ${Object.entries(counts).map(([k, v]) => `${k}=${v}`).join(' ')}${apply ? '' : ' (read only)'}`);
   // Floor 0: a day with no newly closed branch has nothing to redirect; anything unread exits 1.
+  if (apply) log(`NEEDED ${counts.unknown ? 'unknown' : counts.redirected + counts.failed} old copies needing a redirect`);
   if (apply) log(`OUTPUT ${counts.redirected} old copies redirected`);
   return counts.unknown || counts.failed ? 1 : 0;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url), 'utf8'));
-  run(process.argv.slice(2), { config }).then((code) => process.exit(code), (e) => { console.error(`NAMED STOP [OLD_COPIES_UNREAD] ${e.message}`); process.exit(1); });
+  run(process.argv.slice(2), { config }).then((code) => process.stdout.write('', () => process.exit(code)), (e) => { console.error(`NAMED STOP [OLD_COPIES_UNREAD] ${e.message}`); process.exit(1); });
 }

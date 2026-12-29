@@ -25,8 +25,14 @@ if [ "${OLD_COPIES_DRY_RUN:-}" = 1 ]; then
 fi
 # Fetch wrangler once before the sweep publishes several at once, so they never install it together.
 npx --yes wrangler@4 --version >/dev/null || echo "old-copies: wrangler did not start; the publishes below say why." >&2
-vaulted node "$BIN/old-copies/sweep.mjs" --apply
-rc=$?
+said="$(mktemp -t old-copies.XXXXXX)" || said=/dev/null
+[ "$said" = /dev/null ] || trap 'rm -f "$said"' EXIT
+vaulted node "$BIN/old-copies/sweep.mjs" --apply | tee "$said"
+rc=${PIPESTATUS[0]}
+# What the night owed (Boss OS reads it beside the OUTPUT line): a run that did not say is unknown, never 0.
+needed="$(sed -n 's/^NEEDED \([0-9][0-9]*\) .*/\1/p' "$said" | tail -1)"
+echo "OWED ${needed:-unknown} old copies needing a redirect"
+[ "$needed" = 0 ] && echo "NOTHING OWED because no closed branch had a copy left to redirect"
 ROW='"repo":"seq23/seq-bin","owner":"claude","business":"personal","stop":"OLD_COPIES_INCOMPLETE"'
 if [ "$rc" -eq 0 ]; then
   vaulted node "$BIN/open-loops.mjs" "{$ROW,\"cleared\":true}" || echo "NAMED STOP [OPEN_LOOPS_POST_FAILED] the run was clean; an earlier row may still be open." >&2

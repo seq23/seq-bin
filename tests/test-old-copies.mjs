@@ -131,6 +131,9 @@ test('a run changes nothing without --apply, publishes with it, and fails on any
   assert.equal(await run(['--apply'], base), 0);
   assert.deepEqual(sent, ['old']);
   assert.equal(await run(['--apply'], { ...base, deploy: () => { throw new Error('boom'); } }), 1);
+  const blind = [];
+  assert.equal(await run(['--apply'], { ...base, gh: fakeGh({ repo: false }), log: (l) => blind.push(l) }), 1);
+  assert.equal(blind.at(-2), 'NEEDED unknown old copies needing a redirect');
   assert.equal(await run([], { ...base, gh: fakeGh({ repo: false }) }), 1);
   assert.equal(await run([], { ...base, list: async (p) => { if (p === '/pages/projects') return [project]; throw new Error('403'); } }), 1);
   await assert.rejects(run([], { ...base, list: async () => [] }));
@@ -194,6 +197,7 @@ test('publishing runs several at once, never more than the pool, and waits for e
   assert.equal(code, 0);
   assert.equal(most, POOL);
   assert.deepEqual(done.sort(), [...branches].sort());
+  assert.equal(lines.at(-2), `NEEDED ${branches.length} old copies needing a redirect`);
   assert.equal(lines.at(-1), `OUTPUT ${branches.length} old copies redirected`);
 });
 
@@ -203,16 +207,19 @@ test('a publish that fails later is counted, not lost', async () => {
     deploy: async () => { await new Promise((ok) => setTimeout(ok, 1)); throw new Error('wrangler 1\nrate limited'); } });
   assert.equal(code, 1);
   assert.ok(lines.some((l) => l.startsWith('failed site') && l.endsWith('rate limited')), lines.join('\n'));
+  const unpublished = lines.filter((l) => l.startsWith('failed ')).length;
+  assert.ok(unpublished > 0);
+  assert.equal(lines.at(-2), `NEEDED ${unpublished} old copies needing a redirect`);
   assert.equal(lines.at(-1), 'OUTPUT 0 old copies redirected');
 });
 
 /** The nightly wrapper against stubs: a sweep that exits `rc`, a vault that runs its command, a poster that records. */
-function night(rc, env = {}) {
+function night(rc, env = {}, said = 'NEEDED 2 old copies needing a redirect') {
   const dir = mkdtempSync(join(tmpdir(), 'old-copies-sh-'));
   const put = (rel, text) => { mkdirSync(join(dir, rel, '..'), { recursive: true }); writeFileSync(join(dir, rel), text); };
   const record = (file) => `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(join(dir, file))}, JSON.stringify(process.argv.slice(2)) + '\\n');\n`;
   copyFileSync(fileURLToPath(new URL('../old-copies.sh', import.meta.url)), join(dir, 'old-copies.sh'));
-  put('old-copies/sweep.mjs', `${record('sweep.log')}process.exit(${rc});\n`);
+  put('old-copies/sweep.mjs', `${record('sweep.log')}console.log(${JSON.stringify(said)});\nprocess.exit(${rc});\n`);
   put('open-loops.mjs', record('posts.log'));
   put('repo/package.json', '{"scripts":{"vault:run":"node scripts/vault/vault.mjs"}}');
   put('repo/scripts/vault/vault.mjs', "import { spawnSync } from 'node:child_process';\nconst [c, ...a] = process.argv.slice(2);\nprocess.exit(spawnSync(c, a, { stdio: 'inherit' }).status);\n");
@@ -221,7 +228,7 @@ function night(rc, env = {}) {
   const run = spawnSync('bash', [join(dir, 'old-copies.sh')], { encoding: 'utf8',
     env: { ...process.env, BOSS_OS_REPO: join(dir, 'repo'), ...env, PATH: `${join(dir, 'path')}:${process.env.PATH}` } });
   const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
-  return { code: run.status, err: run.stderr, sweeps: read('sweep.log'), posts: read('posts.log').map((a) => JSON.parse(a[0])) };
+  return { code: run.status, err: run.stderr, out: run.stdout.split('\n').filter((l) => /OWED|NEEDED/.test(l)), sweeps: read('sweep.log'), posts: read('posts.log').map((a) => JSON.parse(a[0])) };
 }
 
 test('the nightly wrapper puts a failed run on Open Loops, closes it after a clean one, and a dry run does neither', () => {
@@ -238,6 +245,13 @@ test('the nightly wrapper puts a failed run on Open Loops, closes it after a cle
   const dry = night(0, { OLD_COPIES_DRY_RUN: '1' });
   assert.equal(dry.code, 0);
   assert.deepEqual([dry.sweeps, dry.posts], [[[]], []]);
+  // What Boss OS reads as the night's owed work: a sweep that did not say is unknown, never 0.
+  assert.deepEqual(good.out.filter((l) => /OWED/.test(l)), ['OWED 2 old copies needing a redirect']);
+  assert.deepEqual(night(0, {}, 'NEEDED 0 old copies needing a redirect').out.filter((l) => /OWED/.test(l)), ['OWED 0 old copies needing a redirect', 'NOTHING OWED because no closed branch had a copy left to redirect']);
+  for (const said of ['NEEDED unknown old copies needing a redirect', 'the sweep died first']) {
+    assert.deepEqual(night(1, {}, said).out.filter((l) => /OWED/.test(l)), ['OWED unknown old copies needing a redirect']);
+  }
+  assert.deepEqual(dry.out.filter((l) => /OWED/.test(l)), []);
   const blind = night(0, { BOSS_OS_REPO: '/nonexistent', HOME: '/nonexistent' });
   assert.equal(blind.code, 3);
   assert.match(blind.err, /NAMED STOP \[NO_VAULT_RUNNER\]/);

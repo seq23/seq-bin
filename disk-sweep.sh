@@ -190,8 +190,8 @@ if [ -d "$CLONES" ]; then
     else
       real="$(cd "$CLONES" && pwd -P)" # lsof prints real paths (/var is a link to /private/var)
       while IFS= read -r d; do
-        # A here-string, not a pipe: with pipefail an early `grep -q` hit would read as "not open".
-        if grep -qF -e "n$real/${d##*/}/" -e "n$d/" <<<"$open_files"; then kept+=("${d##*/} (a process has it open)")
+        # The whole pipe is read (no grep -q): an early hit would SIGPIPE printf and, under pipefail, read as "not open".
+        if printf '%s\n' "$open_files" | grep -F -e "n$real/${d##*/}/" -e "n$d/" >/dev/null; then kept+=("${d##*/} (a process has it open)")
         elif of_running_chrome "$d" "$ages"; then kept+=("${d##*/} (a running Chrome made it)")
         elif why="$(not_a_chrome_copy "$d")" && [ -n "$why" ]; then kept+=("${d##*/} ($why)")
         else remove "$d" "Chrome clone" && n_clones=$((n_clones + 1)); fi
@@ -220,10 +220,10 @@ if [ -n "$left" ]; then
     kept+=("test leftovers (could not check which are in use)")
   else
     real="$(cd "$TEMP" && pwd -P)"
-    open_files="$(grep -F -e "n$real/" -e "n$TEMP/" <<<"$open_files" || true)"
+    open_files="$(printf '%s\n' "$open_files" | grep -F -e "n$real/" -e "n$TEMP/" || true)"
     while IFS= read -r d; do
       [ -n "$d" ] || continue
-      if grep -qF -e "n$real/${d##*/}/" -e "n$d/" <<<"$open_files"; then kept+=("${d##*/} (a process has it open)"); continue; fi
+      if printf '%s\n' "$open_files" | grep -F -e "n$real/${d##*/}/" -e "n$d/" >/dev/null; then kept+=("${d##*/} (a process has it open)"); continue; fi
       remove "$d" "test leftover" && n_left=$((n_left + 1))
     done <<<"$left"
   fi
@@ -236,7 +236,7 @@ if num "$now_kb" && below "$(gb "$now_kb")" "$LOW_GB"; then
     [ -d "$d" ] && [ ! -L "$d" ] || continue
     real="$(cd "$d" && pwd -P)"
     if ! open_files="$(lsof_bounded -n -P -Fn 2>/dev/null)" || [ -z "$open_files" ]; then kept+=("Chrome's AI model (could not check if it is in use)")
-    elif grep -qF -e "n$real/" -e "n$d/" <<<"$open_files"; then kept+=("Chrome's AI model (a process has it open)")
+    elif printf '%s\n' "$open_files" | grep -F -e "n$real/" -e "n$d/" >/dev/null; then kept+=("Chrome's AI model (a process has it open)")
     else remove "$d" "Chrome's downloaded AI model"; fi
   done
 fi
@@ -263,7 +263,10 @@ if num "$cur_kb" && below "$(gb "$cur_kb")" "$CRIT_GB"; then
   [ -n "$cmds" ] || cwds_ok=0
 fi
 # The whole path, or something under it: .wt-a never matches .wt-ab.
-cmd_names() { printf '%s\n' "$cmds" | awk -v p="$1" '{ s = $0; while ((i = index(s, p)) > 0) { c = substr(s, i + length(p), 1); if (c !~ /[A-Za-z0-9._-]/) { f = 1; exit } s = substr(s, i + length(p)) } } END { exit !f }'; }
+# Read the whole pipe: never awk `exit` or `grep -q` on a match. With pipefail an early exit SIGPIPEs printf and
+# the match reads as a miss (28 Dec 2026: a running paid run's worktree was removed at the "Broken pipe" line).
+# Not a here-string either: bash 3.2 writes it to a temp file, which fails on the full disk this mode runs on.
+cmd_names() { printf '%s\n' "$cmds" | awk -v p="$1" 'f { next } { s = $0; while ((i = index(s, p)) > 0) { c = substr(s, i + length(p), 1); if (c !~ /[A-Za-z0-9._-]/) { f = 1; break } s = substr(s, i + length(p)) } } END { exit !f }'; }
 cwd_inside() { printf '%s\n' "$cwds" | awk -v p="n$1" '$0 == p || index($0, p "/") == 1 { f = 1 } END { exit !f }'; }
 # git status lines on stdin -> "LINK <path>" for an untracked node_modules SYMLINK (git's `node_modules/` ignore
 # pattern does not match a link, so it is listed), "DIRTY <line>" for everything else.
@@ -294,7 +297,7 @@ for wt in "$GITHUB"/.wt-*; do
   git -C "$wt" fetch -q origin 2>/dev/null || true
   status="$(git -C "$wt" status --short 2>&1)" || { kept+=("$(basename "$wt") (git status failed)"); continue; }
   classed="$(printf '%s\n' "$status" | classify "$wt")"
-  if printf '%s\n' "$classed" | grep -q '^DIRTY '; then kept+=("$(basename "$wt") (uncommitted changes)"); continue; fi
+  if printf '%s\n' "$classed" | grep '^DIRTY ' >/dev/null; then kept+=("$(basename "$wt") (uncommitted changes)"); continue; fi
   if ! merged "$wt"; then kept+=("$(basename "$wt") (not merged, or commits not pushed)"); continue; fi
   common="$(cd "$wt" && cd "$(git rev-parse --git-common-dir)" && pwd)"
   k="$(size_kb "$wt")"; k="${k:-0}"

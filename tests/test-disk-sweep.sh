@@ -184,6 +184,11 @@ alive merged && grep -q "could not check running processes" "$T/out" || bad "cri
 psline() { printf '#!/bin/sh\necho "node %s --out x"\n' "$1" >"$T/w/ps-names"; chmod +x "$T/w/ps-names"; }
 setup; recent; psline "$T/w/gh/.wt-merged/scripts/run.mjs"; PS_STUB="$T/w/ps-names" DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
 alive merged && grep -q "left alone: .wt-merged (a running command names it)" "$T/out" || bad "critical run removed a worktree a running command names"
+# ...and still when the list is long: the match comes first, then 200 KB more (a pipe would break on the early
+# exit and, under pipefail, read the match as a miss; 28 Dec 2026)...
+bigps() { psline "$1"; awk 'BEGIN { for (i = 0; i < 4000; i++) printf "filler process %0200d\n", i }' >"$T/w/ps-filler"; printf 'cat "%s"\n' "$T/w/ps-filler" >>"$T/w/ps-names"; }
+setup; recent; bigps "$T/w/gh/.wt-merged/scripts/run.mjs"; PS_STUB="$T/w/ps-names" DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
+alive merged && grep -q "left alone: .wt-merged (a running command names it)" "$T/out" || bad "critical run removed a worktree a running command names when the process list is long"
 # ...but a command naming a worktree with a longer name does not...
 setup; recent; psline "$T/w/gh/.wt-merged-two/scripts/run.mjs"; PS_STUB="$T/w/ps-names" DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
 ! alive merged || bad "a command naming .wt-merged-two kept .wt-merged"

@@ -46,7 +46,7 @@ export function repoOf(project, config) {
   return config.repos?.[project.name] || null;
 }
 
-const aliasSlug = (branch) => branch.toLowerCase().replace(/[^a-z0-9]/g, '-').slice(0, 28).replace(/^-+|-+$/g, '');
+export const aliasSlug = (branch) => branch.toLowerCase().replace(/[^a-z0-9]/g, '-').slice(0, 28).replace(/^-+|-+$/g, '');
 
 /** Preview deployments, newest first, grouped by the branch address they serve. */
 export function aliasGroups(deployments) {
@@ -91,7 +91,7 @@ export function repoState(gh, repo) {
  * 'stale' = the branch is gone, or every commit on it went through a PR that is now closed.
  * 'gone'  = no such branch and no pull request ever named it: deleted, or never pushed.
  */
-function branchState(state, branch) {
+export function branchState(state, branch) {
   const mine = state.prs.filter((p) => p.head?.label === `${state.owner}:${branch}`);
   const head = state.heads.get(branch);
   if (!head) return mine.length ? 'stale' : 'gone';

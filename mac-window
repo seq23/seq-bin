@@ -44,7 +44,9 @@ slot until 06:30, then becomes pending for the next night; an interval tick (--n
 HEAVY_SLOTS_BUSY and lets its next tick try. The same label already running passes straight through
 (its own lock decides).
 `heavy` commands count here too (one record each in the same folder, up to two while memory allows). While an
-interactive one waits in heavy's line, no job and no job step takes a slot.
+interactive one waits in heavy's line, no job and no job step takes a slot. A waiting `take` stands in that
+same line (as background, in arrival order) until it has its slot, gives up or is killed; a job that asks for
+its slot after it does not go ahead of it. While the same label's slot is another process's, it holds no place.
 
 A JOB THAT ONLY WAITS HOLDS NO SLOT (BY_STEP). The post-land check spends its night waiting on models and
 CI, so `run` gives it a record with 0 slots and each heavy step takes one (`take`) and frees it (`give`).
@@ -52,7 +54,7 @@ The step's record names the process that took it, so a crash frees it like any o
 
   mac-window check <CLASS> [HH:MM]                 exit 0 inside, 1 outside (pure; tests)
   mac-window run <CLASS> <label> [--no-wait] -- <command...>
-  mac-window take <label> <pid> [--wait SECS]   one slot for one heavy step of process <pid> (75: none came free)
+  mac-window take <label> <pid> [--wait SECS]   one slot for one heavy step of process <pid>, in heavy's line while it waits (75: none came free)
   mac-window give <label> <pid>                 free it again
   mac-window catch-up [--dry-run]
   mac-window --self-test
@@ -262,16 +264,57 @@ def interactive_waiting():
 
 
 WAITER = "an interactive command waiting its turn"
+EARLIER = "a command that asked first"
+STEP_EARLIER = "a job step that asked first"
 
 
-def take_slot(label, want):
-    """Atomically take `want` slots for label. Returns (ok, holders)."""
+def ticket_name(arrived):
+    """heavy's own ticket name: its line goes in name order, which is arrival order."""
+    return "%020d-%d" % (arrived, os.getpid())
+
+
+def queued(before):
+    """The tickets in heavy's line named ahead of `before` whose owner is still waiting. A file that names no live
+    process is not a waiter."""
+    d = state_dir("heavy-queue")
+    found = []
+    for name in os.listdir(d):
+        if name >= before:
+            continue
+        path = os.path.join(d, name)
+        try:
+            fresh = time.time() - os.path.getmtime(path) < loaded_heavy().STALE_TICKET
+        except OSError:
+            continue
+        rec = record(path)
+        if fresh and not rec.get("under") and loaded_heavy().alive(rec):
+            found.append(rec)
+    return found
+
+
+def stand_in_line(ticket, rec):
+    """Write the ticket, or show it is still waited on. "" when it stands, else why the line could not be written."""
+    try:
+        if os.path.exists(ticket):
+            os.utime(ticket, follow_symlinks=False)
+        else:
+            loaded_heavy().write(ticket, rec)
+        return ""
+    except OSError as e:
+        return e.strerror or type(e).__name__
+
+
+def take_slot(label, want, arrived):
+    """Atomically take `want` slots for label. Returns (ok, holders). `arrived` is when the job first asked: a job step
+    already waiting then goes first."""
     with locked("heavy"):
         used, holders = held_slots(skip_label=label)
         if used + want > MAX_HEAVY:
             return False, holders
         if want and interactive_waiting():
             return False, holders + [WAITER]
+        if want and any(r.get("step") for r in queued(ticket_name(arrived))):
+            return False, holders + [STEP_EARLIER]
         with open(os.path.join(state_dir("heavy"), label), "w") as f:
             json.dump({**me(), "slots": want}, f)
         return True, holders
@@ -284,34 +327,53 @@ def own_slot_alive(label):
 
 def take_step(label, pid, wait):
     """One slot for one heavy step of process `pid`, waiting up to `wait` seconds. `beside` tells heavy that one
-    command may run next to it at once. 0 taken, 75 none came free, 64 the process is not there."""
+    command may run next to it at once. A step that waits stands in heavy's line, so nothing that asked after it starts
+    ahead of it. 0 taken, 75 none came free, 64 the process is not there."""
     until = time.time() + wait
-    poll = float(os.environ.get("MAC_WINDOW_WAIT_POLL", "60"))
+    # Well inside heavy's STALE_TICKET, or the ticket stops counting between looks.
+    poll = min(float(os.environ.get("MAC_WINDOW_WAIT_POLL", "5")), 10)
+    ticket = os.path.join(state_dir("heavy-queue"), ticket_name(time.time_ns()))
+    mine = {**me(), "class": "background", "cmd": "the step %s" % label, "step": label, "since": time.time()}
     path = os.path.join(state_dir("heavy"), label)
-    waiting = False
-    while True:
-        begun = started(pid)
-        if not begun or not alive(pid, begun):
-            say("NAMED STOP [HEAVY_STEP_NO_CALLER] %s: process %d is not running; no slot taken" % (label, pid))
-            return 64
-        with locked("heavy"):
-            used, holders = held_slots(skip_label=label)
-            other = record(path)
-            busy = other.get("pid") != pid and own_slot_alive(label)
-            first = interactive_waiting()
-            if not busy and not first and used + 1 <= MAX_HEAVY:
-                with open(path, "w") as f:
-                    json.dump({"pid": pid, "start": begun, "slots": 1, "beside": True}, f)
-                return 0
-        held_by = ", ".join(holders + ([label] if busy else []) + ([WAITER] if first else []))
-        if time.time() >= until:
-            say("NAMED STOP [HEAVY_STEP_NO_SLOT] %s: no heavy slot came free (held by %s); the step did not start"
-                % (label, held_by))
-            return 75
-        if not waiting:
-            waiting = True
-            say("HEAVY_WAITING %s: slots held by %s; it starts when one frees" % (label, held_by))
-        time.sleep(min(poll, max(0.05, until - time.time())))
+    waiting = unwritable = False
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):   # a cut wait leaves the line on its way out
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, lambda n, _frame: sys.exit(128 + n))
+    try:
+        while True:
+            begun = started(pid)
+            if not begun or not alive(pid, begun):
+                say("NAMED STOP [HEAVY_STEP_NO_CALLER] %s: process %d is not running; no slot taken" % (label, pid))
+                return 64
+            with locked("heavy"):
+                used, holders = held_slots(skip_label=label)
+                other = record(path)
+                busy = other.get("pid") != pid and own_slot_alive(label)
+                first = interactive_waiting()
+                earlier = queued(os.path.basename(ticket))
+                if not busy and not first and not earlier and used + 1 <= MAX_HEAVY:
+                    with open(path, "w") as f:
+                        json.dump({"pid": pid, "start": begun, "slots": 1, "beside": True}, f)
+                    return 0
+                lost = ""
+                if busy:   # it waits on its own label, not on the line: it must hold nobody else up
+                    loaded_heavy().remove(ticket)
+                elif time.time() < until:
+                    lost = stand_in_line(ticket, mine)
+            if lost and not unwritable:
+                unwritable = True
+                say("cannot write the turn queue (%s); %s waits without a place in line" % (lost, label))
+            held_by = ", ".join(holders + ([label] if busy else []) + ([WAITER] if first else []) + ([EARLIER] if earlier else []))
+            if time.time() >= until:
+                say("NAMED STOP [HEAVY_STEP_NO_SLOT] %s: no heavy slot came free (held by %s); the step did not start"
+                    % (label, held_by))
+                return 75
+            if not waiting:
+                waiting = True
+                say("HEAVY_WAITING %s: slots held by %s; it starts when one frees" % (label, held_by))
+            time.sleep(min(poll, max(0.05, until - time.time())))
+    finally:
+        loaded_heavy().remove(ticket)
 
 
 def give_step(label, pid):
@@ -547,8 +609,9 @@ def run(cls, label, cmd, no_wait):
             say("HEAVY_NO_SLOT %s: it only waits; each heavy step takes its own slot" % label)
         poll = float(os.environ.get("MAC_WINDOW_WAIT_POLL", "60"))
         waiting = False
+        arrived = time.time_ns()
         while True:
-            ok, holders = take_slot(label, want)
+            ok, holders = take_slot(label, want, arrived)
             if ok:
                 break
             if no_wait:

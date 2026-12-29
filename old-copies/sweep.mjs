@@ -207,11 +207,21 @@ async function publish(row) {
 }
 
 // Cloudflare deletes a deployment older than 30 days unless it is among the project's 100 most recent
-// (production and preview together) or is the live one. Each redirect is a new deployment, so only as
-// many are published as still fit inside that 100; the rest are held and counted, never forced.
-// SPARE slots stay free, so the site's own next deploys do not push an old one out because of us.
+// (production and preview together) or is the live one. Each redirect is a new deployment and takes one
+// of those 100 places. That only costs something when a place holds a deployment already past 30 days:
+// it survives because of its place. A younger one keeps its own 30 days either way. So copies are held
+// only on such a project, with SPARE places left for the site's own deploys (her go, 29 Dec 2026).
 export const KEPT = 100;
 export const SPARE = 10;
+export const KEEP_DAYS = 30;
+
+/** How many redirects this project can take before one costs it a deployment Cloudflare would have kept. */
+export function room(deployments, now) {
+  const newest = deployments.map((d) => Date.parse(d.created_on)).sort((x, y) => y - x).slice(0, KEPT);
+  if (newest.some(Number.isNaN)) throw new Error('a deployment has no readable date');
+  const saved = newest.some((at) => now - at > KEEP_DAYS * 864e5);
+  return saved ? Math.max(0, KEPT - SPARE - deployments.length) : Infinity;
+}
 
 const alive = (pid) => {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
@@ -233,12 +243,19 @@ export async function run(argv, { lock = join(homedir(), '.old-copies.lock'), ..
   try { return await sweep(argv, opts); } finally { release(); }
 }
 
-async function sweep(argv, { list = all, gh = ghApi, deploy = publish, cnames = cnameReader(), config, log = console.log, now = Date.now() }) {
+async function sweep(argv, { list = all, gh = ghApi, deploy = publish, cnames = cnameReader(), config, log = console.log, now = Date.now(), clock = Date.now }) {
   const apply = argv.includes('--apply');
+  // A night publishes for this long, then stops cleanly; what is left is counted and taken next run.
+  const minutes = Number(argv.find((a) => a.startsWith('--minutes='))?.slice(10) ?? Infinity);
+  if (!(minutes > 0)) throw new Error('--minutes needs a number above 0');
+  const until = clock() + minutes * 60000;
   const only = argv.find((a) => a.startsWith('--only='))?.slice(7);
-  const projects = await list('/pages/projects', 10);
+  const first = config.first || [];
+  const rank = (p) => (first.includes(p.name) ? first.indexOf(p.name) : first.length);
+  // Sites that take sign-ups or money go first (config.first).
+  const projects = (await list('/pages/projects', 10)).sort((x, y) => rank(x) - rank(y));
   if (!projects.length) throw new Error('no Pages projects read');
-  const counts = { redirect: 0, redirected: 0, held: 0, done: 0, keep: 0, skip: 0, unknown: 0, failed: 0 };
+  const counts = { redirect: 0, redirected: 0, held: 0, later: 0, done: 0, keep: 0, skip: 0, unknown: 0, failed: 0 };
   const seen = new Map();
   const tally = (r) => {
     counts[r.action] += 1;
@@ -267,17 +284,26 @@ async function sweep(argv, { list = all, gh = ghApi, deploy = publish, cnames = 
       if (r.action === 'redirect') todo.push(r);
       else tally(r);
     }
-    const held = todo.splice(Math.max(0, KEPT - SPARE - deployments.length));
+    let fits = 0;
+    if (todo.length) {
+      try { fits = room(deployments, now); } catch (e) { todo.length = 0; tally({ project: project.name, action: 'unknown', why: e.message }); }
+    }
+    const held = todo.splice(fits);
     if (held.length) {
       counts.held += held.length;
-      log(`held ${project.name} ${held.length} old copies: publishing would let Cloudflare delete older deployments (${deployments.length} there, ${KEPT} kept, ${SPARE} left free)`);
+      log(`held ${project.name} ${held.length} old copies: publishing would push out deployments older than ${KEEP_DAYS} days that Cloudflare still keeps (${deployments.length} there, ${KEPT} kept, ${SPARE} left free)`);
     }
     if (!apply) todo.splice(0).forEach(tally);
     // Planned and published one project at a time, so a plan is never hours old when it is acted on.
     // One publish at a time: five at once, Cloudflare refused 23 of 57 and then 11 of 19 (nearly all
     // "Failed to publish your Function ... Unknown internal error", 29 Dec 2026), and a refused
     // publish still takes one of the free deployment slots counted above.
-    for (const r of todo) {
+    for (const [i, r] of todo.entries()) {
+      if (clock() >= until) {
+        counts.later += todo.length - i;
+        log(`later ${project.name} ${todo.length - i} old copies: the time for this run is up`);
+        break;
+      }
       try {
         await deploy(r);
         r.action = 'redirected';
@@ -290,7 +316,8 @@ async function sweep(argv, { list = all, gh = ghApi, deploy = publish, cnames = 
   }
   log(`${projects.length} projects; ${Object.entries(counts).map(([k, v]) => `${k}=${v}`).join(' ')}${apply ? '' : ' (read only)'}`);
   // Floor 0: a day with no newly closed branch has nothing to redirect; anything unread exits 1.
-  if (apply) log(`HELD ${counts.held} old copies left serving, waiting for her decision`);
+  if (apply) log(`HELD ${counts.held} old copies left serving, so no older deployment is lost`);
+  if (apply) log(`LATER ${counts.later} old copies left for the next run`);
   if (apply) log(`NEEDED ${counts.unknown ? 'unknown' : counts.redirected + counts.failed} old copies needing a redirect`);
   if (apply) log(`OUTPUT ${counts.redirected} old copies redirected`);
   return counts.unknown || counts.failed ? 1 : 0;

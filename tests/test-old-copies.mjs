@@ -6,7 +6,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { plan, run, targetHost, workerSource, repoState, cnameReader, all, MARK } from '../old-copies/sweep.mjs';
+import { plan, run, targetHost, workerSource, repoState, cnameReader, all, room, MARK } from '../old-copies/sweep.mjs';
 
 const cnames = async () => [];
 const LOCK = join(mkdtempSync(join(tmpdir(), 'old-copies-lock-')), 'lock');
@@ -214,28 +214,47 @@ test('a publish that fails later is counted, not lost', async () => {
   assert.equal(lines.at(-1), 'OUTPUT 0 old copies redirected');
 });
 
-test('no redirect is published that would push a deployment out of the 100 Cloudflare keeps', async () => {
-  const live = (i) => ({ ...dep(`live${i}`), environment: 'production', aliases: [] });
-  const night = async (argv, total) => {
-    const every = [dep('old1'), dep('old2'), dep('old3'), ...Array.from({ length: total - 3 }, (_, i) => live(i))];
-    const list = async (path) => {
-      if (path === '/pages/projects') return [project];
-      return path.includes('env=preview') ? every.filter((d) => d.environment === 'preview') : every;
-    };
+test('copies are held only where a redirect would cost a deployment past 30 days that Cloudflare still keeps', async () => {
+  const live = (i, at) => ({ ...dep(`live${i}`, { at }), environment: 'production', aliases: [] });
+  const night = async (argv, total, oldest) => {
+    const every = [dep('old1'), dep('old2'), dep('old3'), ...Array.from({ length: total - 3 }, (_, i) => live(i, i >= total - 3 - oldest.count ? oldest.at : undefined))];
+    const list = async (path) => (path === '/pages/projects' ? [project] : every);
     const sent = [];
     const lines = [];
     assert.equal(await run(argv, { lock: LOCK, list, cnames, gh: fakeGh(), config: {}, log: (l) => lines.push(l), now: NOW, deploy: (r) => sent.push(r.branch) }), 0);
     return { sent: sent.length, lines };
   };
-  for (const [total, fits] of [[87, 3], [88, 2], [89, 1], [90, 0], [100, 0], [478, 0]]) {
-    const out = await night(['--apply'], total);
+  const past = (count) => ({ count, at: '2026-10-01T00:00:00Z' });
+  // One old deployment inside the 100: only as many redirects as leave its place alone.
+  for (const [total, fits] of [[87, 3], [88, 2], [89, 1], [90, 0], [100, 0]]) {
+    const out = await night(['--apply'], total, past(1));
     assert.equal(out.sent, fits, `${total} deployments`);
-    assert.equal(out.lines.at(-3), `HELD ${3 - fits} old copies left serving, waiting for her decision`);
+    assert.ok(out.lines.includes(`HELD ${3 - fits} old copies left serving, so no older deployment is lost`), out.lines.join('\n'));
     assert.equal(out.lines.at(-2), `NEEDED ${fits} old copies needing a redirect`);
   }
-  const read = await night([], 89);
+  // Nothing old inside the 100 (a busy site): every copy is redirected, also when older ones wait outside it.
+  for (const [total, old] of [[90, 0], [478, 0], [478, 378]]) assert.equal((await night(['--apply'], total, past(old))).sent, 3, `${total}/${old}`);
+  assert.equal((await night(['--apply'], 478, past(379))).sent, 0, 'the 100th newest is itself old');
+  const read = await night([], 89, past(1));
   assert.equal(read.sent, 0);
   assert.ok(read.lines.some((l) => l.includes('redirect=1 ') && l.includes('held=2 ')), read.lines.join('\n'));
+  assert.throws(() => room([{ created_on: 'x' }], NOW), /no readable date/);
+});
+
+test('a run stops when its time is up, counts what is left, and starts with the sites named first', async () => {
+  const site = (name) => ({ ...project, name, subdomain: `${name}.pages.dev`, domains: [`${name}.pages.dev`, `${name}.org`] });
+  const list = async (path) => (path === '/pages/projects' ? [site('quiet'), site('shop')]
+    : ['a', 'b'].map((x) => dep(x, { aliases: [`https://${x}.${path.split('/')[3]}.pages.dev`] })));
+  const sent = [];
+  const lines = [];
+  let t = 0;
+  const base = { lock: LOCK, list, cnames, gh: fakeGh(), config: { first: ['shop'] }, log: (l) => lines.push(l), now: NOW, clock: () => t };
+  const code = await run(['--apply', '--minutes=2'], { ...base, deploy: (r) => { sent.push(`${r.project}/${r.branch}`); t += 50000; } });
+  assert.equal(code, 0);
+  assert.deepEqual(sent, ['shop/a', 'shop/b', 'quiet/a']);
+  assert.ok(lines.includes('LATER 1 old copies left for the next run'), lines.join('\n'));
+  assert.equal(lines.at(-1), 'OUTPUT 3 old copies redirected');
+  await assert.rejects(run(['--apply', '--minutes=x'], { ...base, deploy: () => {} }), /--minutes/);
 });
 
 /** The nightly wrapper against stubs: a sweep that exits `rc`, a vault that runs its command, a poster that records. */
@@ -260,7 +279,7 @@ test('the nightly wrapper puts a failed run on Open Loops, closes it after a cle
   const bad = night(1);
   assert.equal(bad.code, 1);
   assert.match(bad.err, /NAMED STOP \[OLD_COPIES_INCOMPLETE\]/);
-  assert.deepEqual(bad.sweeps, [['--apply']]);
+  assert.deepEqual(bad.sweeps, [['--apply', '--minutes=140']]);
   assert.equal(bad.posts.length, 1);
   assert.equal(bad.posts[0].stop, 'OLD_COPIES_INCOMPLETE');
   assert.ok(bad.posts[0].title && !bad.posts[0].cleared);
@@ -274,7 +293,7 @@ test('the nightly wrapper puts a failed run on Open Loops, closes it after a cle
   assert.deepEqual(good.out.filter((l) => /OWED/.test(l)), ['OWED 2 old copies needing a redirect']);
   assert.deepEqual(night(0, {}, 'NEEDED 0 old copies needing a redirect').out.filter((l) => /OWED/.test(l)), ['OWED 0 old copies needing a redirect', 'NOTHING OWED because no closed branch had a copy left to redirect']);
   assert.deepEqual(night(0, {}, 'HELD 7 old copies left serving\nNEEDED 0 old copies needing a redirect').out.filter((l) => /OWED/.test(l)).at(-1),
-    'NOTHING OWED because the 7 old copies left are held: publishing over them would let Cloudflare delete older deployments');
+    'NOTHING OWED because the 7 old copies left are held: publishing over them would push out older deployments Cloudflare still keeps');
   for (const said of ['NEEDED unknown old copies needing a redirect', 'the sweep died first']) {
     assert.deepEqual(night(1, {}, said).out.filter((l) => /OWED/.test(l)), ['OWED unknown old copies needing a redirect']);
   }

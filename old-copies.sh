@@ -27,14 +27,14 @@ fi
 npx --yes wrangler@4 --version >/dev/null || echo "old-copies: wrangler did not start; the publishes below say why." >&2
 said="$(mktemp -t old-copies.XXXXXX)" || said=/dev/null
 [ "$said" = /dev/null ] || trap 'rm -f "$said"' EXIT
-vaulted node "$BIN/old-copies/sweep.mjs" --apply | tee "$said"
+vaulted node "$BIN/old-copies/sweep.mjs" --apply --minutes="${OLD_COPIES_MINUTES:-140}" | tee "$said"
 rc=${PIPESTATUS[0]}
 # What the night owed (Boss OS reads it beside the OUTPUT line): a run that did not say is unknown, never 0.
 needed="$(sed -n 's/^NEEDED \([0-9][0-9]*\) .*/\1/p' "$said" | tail -1)"
 echo "OWED ${needed:-unknown} old copies needing a redirect"
 held="$(sed -n 's/^HELD \([0-9][0-9]*\) .*/\1/p' "$said" | tail -1)"
 why="no closed branch had a copy left to redirect"
-[ "${held:-0}" = 0 ] || why="the $held old copies left are held: publishing over them would let Cloudflare delete older deployments"
+[ "${held:-0}" = 0 ] || why="the $held old copies left are held: publishing over them would push out older deployments Cloudflare still keeps"
 [ "$needed" = 0 ] && echo "NOTHING OWED because $why"
 ROW='"repo":"seq23/seq-bin","owner":"claude","business":"personal","stop":"OLD_COPIES_INCOMPLETE"'
 if [ "$rc" -eq 0 ]; then

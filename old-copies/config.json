@@ -1,4 +1,18 @@
 {
+  "first": [
+    "join-west-peek-main",
+    "west-peek-community",
+    "p-n-p",
+    "wkys",
+    "approvalprep",
+    "west-peek-ventures",
+    "west-peek-productions",
+    "west-peek-pitch-lab",
+    "topbarz-booth",
+    "topbarz-voting",
+    "sprylabs-hpc-site",
+    "keepmyproof"
+  ],
   "targets": {
     "approvalprep": "approvalprep.com",
     "dianne-place-recovery-services": "detoxdenver.org",

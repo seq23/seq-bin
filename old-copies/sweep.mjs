@@ -1,0 +1,223 @@
+#!/usr/bin/env node
+// Old copies of a Cloudflare Pages site redirect to the live one (her ask 29 Dec 2026).
+// A branch preview address (<branch>.<project>.pages.dev) keeps serving after its pull request is
+// merged, with no production secrets: a visitor's form there is lost. This publishes a redirect-only
+// preview deployment over every such address: 308, same path and query, to the live domain.
+// Nothing is deleted. Pushing the branch again rebuilds the preview over the redirect.
+//
+//   node sweep.mjs                    read only: what it would do
+//   node sweep.mjs --apply            publish the redirects
+//   node sweep.mjs --apply --only=<project>/<branch>
+// Needs CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (Pages edit) and a signed-in `gh`.
+// Anything it cannot read is "unknown": left serving, named, and the run exits 1.
+import { execFile, execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+export const MARK = 'old-copy-redirect';
+// A branch GitHub has never seen (a hand-made preview someone is testing) is left serving this long.
+export const UNPUSHED_DAYS = 3;
+// Publishes at once: one takes about 30s, and each is a node process on an 8 GB Mac.
+export const POOL = 5;
+
+export function workerSource(host) {
+  return `export default { fetch(request) {
+  const url = new URL(request.url);
+  return new Response(null, { status: 308, headers: { location: 'https://${host}' + url.pathname + url.search, 'cache-control': 'no-store' } });
+} };
+`;
+}
+
+/** The one live host: the configured one, else the only custom domain, else the project's own pages.dev. */
+export function targetHost(project, config) {
+  const set = config.targets?.[project.name];
+  if (set) return set;
+  const custom = (project.domains || []).filter((d) => !d.endsWith('.pages.dev'));
+  if (custom.length === 1) return custom[0];
+  return custom.length === 0 ? project.subdomain : null;
+}
+
+export function repoOf(project, config) {
+  const c = project.source?.config;
+  if (c?.owner && c?.repo_name) return `${c.owner}/${c.repo_name}`;
+  return config.repos?.[project.name] || null;
+}
+
+const aliasSlug = (branch) => branch.toLowerCase().replace(/[^a-z0-9]/g, '-').slice(0, 28).replace(/^-+|-+$/g, '');
+
+/** Preview deployments, newest first, grouped by the branch address they serve. */
+export function aliasGroups(deployments) {
+  const groups = new Map();
+  const sorted = [...deployments].sort((a, b) => String(b.created_on).localeCompare(String(a.created_on)));
+  for (const d of sorted) {
+    if (d.environment !== 'preview' || !d.aliases?.length) continue;
+    const branch = d.deployment_trigger?.metadata?.branch || '';
+    const key = [...d.aliases].sort().join(' ');
+    if (!groups.has(key)) {
+      const message = d.deployment_trigger?.metadata?.commit_message || '';
+      groups.set(key, { aliases: d.aliases, branch, at: d.created_on, done: message.startsWith(MARK), branches: new Set() });
+    }
+    if (branch) groups.get(key).branches.add(branch);
+  }
+  return [...groups.values()];
+}
+
+/** Every page of a GitHub list; null when the repo answers 404. */
+function readAll(gh, path) {
+  const out = [];
+  for (let page = 1; ; page += 1) {
+    const got = gh(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+    if (got === null) return null;
+    out.push(...got);
+    if (got.length < 100) return out;
+  }
+}
+
+/** All pull requests and branch heads of one repo, in a few calls (the GitHub budget is shared). Throws when unread. */
+export function repoState(gh, repo) {
+  const prs = readAll(gh, `repos/${repo}/pulls?state=all`);
+  const branches = readAll(gh, `repos/${repo}/branches`);
+  // A repo we cannot see answers 404 (or nothing), which would read as "every branch deleted".
+  if (prs === null || !branches?.length) throw new Error('repo not readable');
+  return { owner: repo.split('/')[0], prs, heads: new Map(branches.map((b) => [b.name, b.commit.sha])) };
+}
+
+/**
+ * Asked only about branches no open pull request names (plan() keeps those first).
+ * 'open'  = work still in progress: a branch with commits no pull request holds.
+ * 'stale' = the branch is gone, or every commit on it went through a PR that is now closed.
+ * 'gone'  = no such branch and no pull request ever named it: deleted, or never pushed.
+ */
+function branchState(state, branch) {
+  const mine = state.prs.filter((p) => p.head?.label === `${state.owner}:${branch}`);
+  const head = state.heads.get(branch);
+  if (!head) return mine.length ? 'stale' : 'gone';
+  return mine.some((p) => p.head.sha === head) ? 'stale' : 'open';
+}
+
+/** What to do with every branch address of one project. Pure but for `gh`. */
+export function plan(project, deployments, config, gh, now = Date.now(), seen = new Map()) {
+  const rows = [];
+  const row = (action, extra) => rows.push({ project: project.name, action, ...extra });
+  if (config.skip?.[project.name]) return row('skip', { why: config.skip[project.name] }), rows;
+  const groups = aliasGroups(deployments);
+  if (!groups.length) return rows;
+  const host = targetHost(project, config);
+  const repo = repoOf(project, config);
+  if (!host) return row('unknown', { why: 'several custom domains: name the live one in config.targets' }), rows;
+  if (!repo) return row('unknown', { why: 'source repo not known: name it in config.repos' }), rows;
+  if (!project.canonical_deployment) return row('skip', { why: 'no production deployment to send people to' }), rows;
+  let state;
+  try {
+    if (!seen.has(repo)) seen.set(repo, repoState(gh, repo));
+    state = seen.get(repo);
+  } catch (e) {
+    return row('unknown', { why: e.message }), rows;
+  }
+  const openHeads = new Set(state.prs.filter((p) => p.state === 'open').map((p) => aliasSlug(p.head.ref)));
+  for (const g of groups) {
+    const url = g.aliases[0];
+    const at = { url, branch: g.branch, host };
+    const names = [...g.branches];
+    if (g.done) row('done', at);
+    else if (!g.branch) row('unknown', { ...at, why: 'deployment carries no branch' });
+    else if ([project.production_branch, 'main', 'master', 'production'].includes(g.branch)) row('keep', { ...at, why: 'production branch name' });
+    else if (g.aliases.some((a) => !new URL(a).hostname.endsWith('.pages.dev'))) row('keep', { ...at, why: 'a custom domain is attached' });
+    else if (names.some((b) => openHeads.has(aliasSlug(b)))) row('keep', { ...at, why: 'open pull request' });
+    else {
+      const states = names.map((b) => branchState(state, b));
+      if (states.includes('open')) row('keep', { ...at, why: 'unmerged work on the branch' });
+      else if (states.includes('gone') && !(now - Date.parse(g.at) >= UNPUSHED_DAYS * 86400000)) row('keep', { ...at, why: 'branch not on GitHub, built in the last days' });
+      else row('redirect', at);
+    }
+  }
+  return rows;
+}
+
+export function ghApi(path) {
+  try {
+    return JSON.parse(execFileSync('gh', ['api', path], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }));
+  } catch (e) {
+    if (/HTTP 404/.test(String(e.stderr))) return null;
+    throw new Error(`GitHub read failed: ${String(e.stderr || e.message).trim().slice(0, 120)}`);
+  }
+}
+
+async function cf(path) {
+  const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}${path}`, {
+    headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` },
+    signal: AbortSignal.timeout(30000),
+  });
+  const body = await res.json();
+  if (!body.success) throw new Error(`Cloudflare read failed (${res.status} ${body.errors?.[0]?.message || ''})`);
+  return body;
+}
+
+async function all(path, perPage) {
+  const out = [];
+  for (let page = 1; ; page += 1) {
+    const body = await cf(`${path}${path.includes('?') ? '&' : '?'}page=${page}&per_page=${perPage}`);
+    out.push(...body.result);
+    if (page >= (body.result_info?.total_pages || 1)) return out;
+  }
+}
+
+async function publish(row) {
+  const dir = mkdtempSync(join(tmpdir(), 'old-copy-'));
+  writeFileSync(join(dir, '_worker.js'), workerSource(row.host));
+  await promisify(execFile)('npx', ['--yes', 'wrangler@4', 'pages', 'deploy', dir, `--project-name=${row.project}`, `--branch=${row.branch}`,
+    '--commit-dirty=true', `--commit-message=${MARK} to ${row.host}`], { cwd: dir, timeout: 180000, maxBuffer: 16 * 1024 * 1024 });
+}
+
+export async function run(argv, { list = all, gh = ghApi, deploy = publish, config, log = console.log, now = Date.now() }) {
+  const apply = argv.includes('--apply');
+  const only = argv.find((a) => a.startsWith('--only='))?.slice(7);
+  const projects = await list('/pages/projects', 10);
+  if (!projects.length) throw new Error('no Pages projects read');
+  const counts = { redirect: 0, redirected: 0, done: 0, keep: 0, skip: 0, unknown: 0, failed: 0 };
+  const seen = new Map();
+  const tally = (r) => {
+    counts[r.action] += 1;
+    if (r.action !== 'done' && r.action !== 'keep') log([r.action, r.project, r.url || '', r.why || (r.host ? `-> ${r.host}` : '')].join(' '));
+  };
+  for (const project of projects) {
+    if (only && !only.startsWith(`${project.name}/`)) continue;
+    let rows;
+    try {
+      rows = plan(project, config.skip?.[project.name] ? [] : await list(`/pages/projects/${project.name}/deployments?env=preview`, 25), config, gh, now, seen);
+    } catch (e) {
+      rows = [{ project: project.name, action: 'unknown', why: e.message }];
+    }
+    const todo = [];
+    for (const r of rows) {
+      if (only && r.action !== 'unknown' && `${r.project}/${r.branch}` !== only) continue;
+      if (r.action === 'redirect' && apply) todo.push(r);
+      else tally(r);
+    }
+    // Planned and published one project at a time, so a plan is never hours old when it is acted on.
+    await Promise.all(Array.from({ length: POOL }, async () => {
+      for (let r = todo.shift(); r; r = todo.shift()) {
+        try {
+          await deploy(r);
+          r.action = 'redirected';
+        } catch (e) {
+          r.action = 'failed';
+          r.why = String(e.stderr || e.message).trim().split('\n').slice(-3).join(' ').slice(0, 200);
+        }
+        tally(r);
+      }
+    }));
+  }
+  log(`${projects.length} projects; ${Object.entries(counts).map(([k, v]) => `${k}=${v}`).join(' ')}${apply ? '' : ' (read only)'}`);
+  // Floor 0: a day with no newly closed branch has nothing to redirect; anything unread exits 1.
+  if (apply) log(`OUTPUT ${counts.redirected} old copies redirected`);
+  return counts.unknown || counts.failed ? 1 : 0;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url), 'utf8'));
+  run(process.argv.slice(2), { config }).then((code) => process.exit(code), (e) => { console.error(`STOP: ${e.message}`); process.exit(1); });
+}

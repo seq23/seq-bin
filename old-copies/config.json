@@ -1,0 +1,49 @@
+{
+  "targets": {
+    "approvalprep": "approvalprep.com",
+    "dianne-place-recovery-services": "detoxdenver.org",
+    "horse-legal-guide-velocity": "horselegalguide.com",
+    "how-we-know": "howweknowdeep.com",
+    "join-west-peek-main": "joinwestpeek.com",
+    "justbeingmercedes": "justbeingmercedes.com",
+    "local-guides-generator-dentistry": "dentistryguides.com",
+    "local-guides-generator-senior-living": "memphisseniorcarehomes.com",
+    "local-guides-generator-uscis-medical": "uscisexam.com",
+    "spry-vc": "spryvc.com",
+    "sprylabs-hpc-site": "billionairehighperformancecoach.com",
+    "topbarz-site": "topbarz.com",
+    "topbarz-voting": "voting.topbarz.com",
+    "west-peek-pitch-lab": "pitchlab.joinwestpeek.com",
+    "west-peek-productions": "westpeekproductions.com",
+    "west-peek-ventures": "westpeek.ventures",
+    "wkys": "wekeepyouspry.com"
+  },
+  "repos": {
+    "aplayer-mode-app-preview": "seq23/aplayer-mode",
+    "approvalprep-app-preview": "seq23/approvalprep",
+    "dream-wedding-app-preview": "seq23/dream-wedding-builder",
+    "how-we-know": "seq23/how-we-know",
+    "justbeingmercedes": "seq23/justbeingmercedes",
+    "keepmyproof-app-preview": "seq23/keepmyproof",
+    "peace-be-still-app-preview": "seq23/peace-be-still",
+    "peace-be-still-site-preview": "seq23/peace-be-still",
+    "time-2-read-guides": "seq23/dailystory",
+    "topbarz-booth": "seq23/topbarz-voting",
+    "topbarz-site": "seq23/topbarz-site",
+    "topbarz-voting": "seq23/topbarz-voting",
+    "wkys": "seq23/WKYS"
+  },
+  "skip": {
+    "901johnsons-site": "parked repo",
+    "charm-nest": "parked repo",
+    "courtscope": "parked repo",
+    "hey-scooter-taylor": "parked repo",
+    "heygetonmylevel-learn": "parked app",
+    "mercedes-creator-dashboard": "retired repo",
+    "sequoiataylor": "parked repo",
+    "shannon-armstrong-bail-network": "parked repo",
+    "sheila-creator-dashboard": "retired repo",
+    "the-hairstylista": "parked repo",
+    "william-hurley": "parked repo"
+  }
+}

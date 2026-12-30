@@ -1,0 +1,23 @@
+{
+  "_note": "Settings of morning-lander. held: PRs left alone on purpose, with why; delete a row when its reason ends.",
+  "owner": "seq23",
+  "authors": ["seq23", "app/dependabot", "dependabot[bot]"],
+  "hold_labels": ["hold", "do-not-merge", "blocked"],
+  "quiet_minutes": 30,
+  "max_diff_bytes": 200000,
+  "review_seconds": 900,
+  "parallel_reviews": 2,
+  "land_seconds": 1200,
+  "review_start_minutes": 60,
+  "land_start_minutes": 75,
+  "finish_minutes": 90,
+  "held": {
+    "seq23/peace-be-still#370": "held on 30 Dec 2026, not to be merged yet",
+    "seq23/peace-be-still#267": "held on 30 Dec 2026, not to be merged yet",
+    "seq23/aplayer-mode#237": "held on 30 Dec 2026, not to be merged yet",
+    "seq23/sprylabs-hpc-site#348": "held on 30 Dec 2026, not to be merged yet",
+    "seq23/302-studios#93": "held by name in the job that asked for this lander",
+    "seq23/dailystory#228": "held on 30 Dec 2026, not to be merged yet",
+    "seq23/join-west-peek-main#70": "held on 30 Dec 2026, not to be merged yet"
+  }
+}

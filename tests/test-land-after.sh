@@ -537,11 +537,19 @@ check "an Outcome with a live check: line 1 LANDED-UNCHECKED with the due day, t
   eval 'line1 "$T/outjob.md" | grep -q "^STATUS: LANDED-UNCHECKED t/fixture#40 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb .* outcome check due 2026-11-25" && [ ! -e "$T/done/outjob.md" ]'
 check "…land ran with the sheet's slug in LAND_TASK (the DUE line carries it)" grep -qx 'task=outjob' "$FAKE/land-task"
 check "…its Open Loops row is synced at once, from the post-land-check list" eval '[ "$(cat "$W/sync-calls")" = "$T/post-land-checks.md" ] && grep -q "OPEN_LOOPS SYNC 1 due" "$T/logs/outjob-40.log"' 
-check "…the PR's Not built is copied under line 1, word for word, the rest of the sheet kept" \
-  eval '[ "$(sed -n 2,5p "$T/outjob.md")" = "$(printf "## Not built (PR #40, from land)\n- the job-target lever (G1)\n- G19, the sales reader\n## End Not built")" ] && grep -q "^- built (abc123)$" "$T/outjob.md"'
+# shellcheck disable=SC2034 # read by the eval in the check below
+NBLINE="Not built (PR t/fixture#40 bbbbbbbb, at land LANDED-UNCHECKED): 2 items, word for word in $T/logs/outjob-40.log"
+check "…one short line under line 1 names the PR, sha, verdict, count and log, the rest of the sheet kept" \
+  eval '[ "$(sed -n 2p "$T/outjob.md")" = "$NBLINE" ] && grep -q "^- built (abc123)$" "$T/outjob.md"'
+check "…the PR's text is never copied onto the sheet; the log holds it word for word" \
+  eval '! grep -qE "job-target lever|sales reader|Not built \(PR #|End Not built" "$T/outjob.md" && grep -qx -- "- the job-target lever (G1)" "$T/logs/outjob-40.log" && grep -qx -- "- G19, the sales reader" "$T/logs/outjob-40.log"'
 sed -i.bak '1s/.*/STATUS: review t\/fixture#40 x 2026-11-24/' "$T/outjob.md"; rm -f "$T/outjob.md.bak"; : > "$W/api/posts.jsonl"
+# what the writer before 30 Dec 2026 left behind: its block is taken out when the sheet is next landed
+printf '## Not built (PR #40, from land)\n- an old copied item\n## End Not built\nNext: keep me\n' >> "$T/outjob.md"
 la 40 --task outjob; lockgone
-check "…a second land of the same sheet keeps ONE Not built block" eval '[ "$(grep -c "^## Not built (PR #40" "$T/outjob.md")" -eq 1 ]'
+check "…a second land keeps ONE Not built line, and takes out an old copied block" \
+  eval '[ "$(grep -c "Not built (PR " "$T/outjob.md")" -eq 1 ] && ! grep -qE "an old copied item|End Not built" "$T/outjob.md" && grep -q "^Next: keep me$" "$T/outjob.md"'
+reset; echo outcome > "$FAKE/land-mode"
 sed -i.bak '1s/.*/STATUS: review t\/fixture#40 x 2026-11-24/' "$T/outjob.md"; rm -f "$T/outjob.md.bak"; : > "$W/api/posts.jsonl"
 SYNC_DOWN=1 la 40 --task outjob; lockgone
 check "a failed Open Loops sync never fails the land: still LANDED-UNCHECKED, the log names the stop" \
@@ -568,8 +576,8 @@ check "open sheets (building, FAIL, LANDED_NOT_YET_PROVEN) listed" eval 'grep -q
 rm -f "$T/outjob.md" "$T/donejob.md"
 reset; printf 'STATUS: review\nGoal: g\n' > "$T/nonejob.md"; echo nonecut > "$FAKE/land-mode"
 la 42 --task nonejob; lockgone
-check "Outcome none: PASS, to done/, with 'Nothing cut.' under line 1" \
-  eval 'line1 "$T/done/nonejob.md" | grep -q "^STATUS: PASS t/fixture#42 " && sed -n 3p "$T/done/nonejob.md" | grep -qx "Nothing cut."'
+check "Outcome none: PASS, to done/, one short 'nothing cut' line under line 1, never the copied text" \
+  eval 'line1 "$T/done/nonejob.md" | grep -q "^STATUS: PASS t/fixture#42 " && [ "$(sed -n 2p "$T/done/nonejob.md")" = "Not built (PR t/fixture#42 bbbbbbbb, at land PASS): nothing cut; full text in $T/logs/nonejob-42.log" ] && ! grep -qx "Nothing cut." "$T/done/nonejob.md"'
 
 echo "=== v1vh3k: a re-run on an already-merged PR ==="
 cp "$T/done/nonejob.md" "$W/done-before"; echo remerged > "$FAKE/land-mode"

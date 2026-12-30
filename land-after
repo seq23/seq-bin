@@ -18,8 +18,9 @@
 #                               DONE MEANS CHECKED (her order 24 Nov 2026): a land whose PR declared a real Outcome
 #                               is `STATUS: LANDED-UNCHECKED … — landed, not yet proven: outcome check due <day>`
 #                               and stays open; post-land-check turns it DONE (moved to done/) only on the live
-#                               outcome PASS, or FAIL ("outcome NOT WORKING"). The PR's `## Not built` is copied
-#                               word for word under line 1 on every land, so nothing cut is hidden.
+#                               outcome PASS, or FAIL ("outcome NOT WORKING"). The PR's `## Not built` gets ONE
+#                               line under line 1 (PR, sha, verdict, item count, log path); the word-for-word text
+#                               stays in that log and on the PR, so the sheet keeps to its 40 lines.
 #                               A LANDED-UNCHECKED land then runs open-loops-proof.mjs --sync (env LAND_AFTER_LOOPS_SYNC,
 #                               tests), so the PR's "Landed, not yet proven" row exists at once (28 Nov 2026). That is
 #                               a row on HER list's proving section only, never the main list; a failed sync never
@@ -149,18 +150,32 @@ set_status() { # $1 slug  $2 full status line. A missing sheet is recreated, nev
   else new_sheet "$tmp" "$2"; fi
   mv -f "$tmp" "$f"
 }
-add_not_built() { # $1 slug $2 pr $3 the PR's "## Not built" text from land. Under line 1; a re-run replaces its own block.
+# The sheet has a 40-line limit, so it gets ONE line under line 1, never the PR's text (30 Dec 2026: sheets reached
+# 108 lines). The word-for-word "## Not built" block is already in the log (step 4 tees land's whole output there),
+# and an open sheet naming that log keeps it from the 14-day sweep. A re-run replaces its own line, and an old
+# copied block is taken off.
+add_not_built() { # $1 slug $2 pr $3 land's Not built text $4 merge sha $5 verdict at land $6 the log holding the text
   [ -n "$3" ] || return 0
   local f="$TASKS/$1.md" tmp
   [ -f "$f" ] || return 0
   tmp="$(mktemp "$TASKS/.$1.XXXXXX")" || return 1
-  if NB="$3" PRN="$2" python3 -c '
+  if NB="$3" REF="$REPO#$2" SHA="$4" VERDICT="$5" FULL="$6" python3 -c '
 import os, re, sys
+e = os.environ
 lines = open(sys.argv[1]).read().split("\n")
 head, rest = lines[:1], "\n".join(lines[1:])
-rest = re.sub(r"(?s)^## Not built \(PR #\d+, from land\)\n.*?\n## End Not built\n", "", rest)
-block = "## Not built (PR #%s, from land)\n%s\n## End Not built\n" % (os.environ["PRN"], os.environ["NB"].rstrip("\n"))
-sys.stdout.write("\n".join(head) + "\n" + block + rest)
+rest = re.sub(r"(?ms)^## Not built \(PR #\d+, from land\)\n.*?\n## End Not built(\n|\Z)", "", rest)
+rest = re.sub(r"(?m)^Not built \(PR %s .*(\n|\Z)" % re.escape(e["REF"]), "", rest)
+nb = e["NB"].strip()
+items = len(re.findall(r"(?m)^(?:[-*+]|\d+[.)]) ", nb))
+if items:
+    what = "%d item%s, word for word in" % (items, "" if items == 1 else "s")
+elif re.match(r"(?i)nothing cut\.?[ \t]*(\n|\Z)", nb):
+    what = "nothing cut; full text in"
+else:
+    what = "full text in"
+line = "Not built (PR %s %s, at land %s): %s %s" % (e["REF"], e["SHA"][:8], e["VERDICT"], what, e["FULL"])
+sys.stdout.write("\n".join(head + [line]) + "\n" + rest)
 ' "$f" > "$tmp"; then mv -f "$tmp" "$f"; else rm -f "$tmp"; return 1; fi
 }
 # A JOB IS NEVER FINISHED WHILE A STEP IS OPEN (her yes 24 Dec 2026), and a "next" item under Not built becomes a step.
@@ -398,8 +413,8 @@ worker() {
     [ "$rc" -eq 0 ] || fail "then failed (exit $rc): $cmd"
   done
 
-  # 5. Landed. land's "## Not built" goes on the sheet under line 1, word for word (her order 24 Nov 2026:
-  # nothing cut is hidden). A PR whose Outcome is a live check is LANDED-UNCHECKED and stays open: only
+  # 5. Landed. land's "## Not built" gets one line under line 1 naming the log that holds it word for word (her
+  # order 24 Nov 2026: nothing cut is hidden). A PR whose Outcome is a live check is LANDED-UNCHECKED and stays open: only
   # post-land-check's live PASS makes it DONE (and moves it to done/). An Outcome of "none" is PASS, to done/.
   FINISHED=1
   local nb due dest used
@@ -427,7 +442,8 @@ worker() {
   if [ -n "$due" ]; then
     local when="post-land-check 23:15"; [ "$due" = "$(TZ=America/Chicago date +%F)" ] && when="same-day check started at land, verdict within 15 minutes"
     set_status "$SLUG" "STATUS: LANDED-UNCHECKED $REPO#$PR $MERGE_SHA $(now) — landed, not yet proven: outcome check due $due ($when)"
-    add_not_built "$SLUG" "$PR" "$nb"; echo "$used" >> "$SHEET"; add_next_steps "$SLUG" "$PR" "$nb"
+    echo "$used" >> "$SHEET"; add_next_steps "$SLUG" "$PR" "$nb"
+    add_not_built "$SLUG" "$PR" "$nb" "$MERGE_SHA" LANDED-UNCHECKED "$LOG"   # after the steps, so it stays under line 1
     # Its "Landed, not yet proven" row on Open Loops, now rather than at 23:15 (her words 28 Nov 2026). The land
     # stands whatever this does: a failed sync is said here and tonight's post-land-check sync makes the row.
     local sync_out src loopnote
@@ -441,10 +457,11 @@ worker() {
     echo "OUTPUT land-after $REPO#$PR LANDED-UNCHECKED $MERGE_SHA — outcome check due $due; $loopnote; sheet $SHEET"
     exit 0
   fi
-  add_not_built "$SLUG" "$PR" "$nb"; add_next_steps "$SLUG" "$PR" "$nb"
-  local line frc
+  add_next_steps "$SLUG" "$PR" "$nb"
+  local line frc v
   line="$(finish_line "$SLUG" "STATUS: PASS $REPO#$PR $MERGE_SHA $(now)")"; frc=$?
   set_status "$SLUG" "$line"; echo "$used" >> "$SHEET"
+  v="${line#STATUS: }"; add_not_built "$SLUG" "$PR" "$nb" "$MERGE_SHA" "${v%% *}" "$LOG"
   if [ "$frc" -ne 0 ]; then
     echo "OUTPUT land-after $REPO#$PR LANDED $MERGE_SHA, job still OPEN — ${line#STATUS: OPEN * — }; sheet $SHEET"
     exit 0

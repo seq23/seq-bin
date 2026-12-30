@@ -384,9 +384,12 @@ export const deliverableProblems = (txt, { list } = {}) => {
 // ai-run, bare (no tools) and no credit: Claude-only (ai-run's chain for a bare brain run), never a free or training
 // lane. QG_MODEL_CMD replaces it in tests; private text never goes to a replacement unless QG_MODEL_PRIVATE_OK=1 (tests).
 export const PRIVATE = /\b(time-?2-?read|t2r|dailystory|children'?s|child'?s|kids?'? (?:story|writing)|LPs?|limited partners?|deal terms?|term sheet|wkys client|blueprint for)\b/i;
+// `caller`: the name ai-run logs. The send gates read what Simone or Noelle is about to send, so they say
+// `agent-send-gates`, which ai-run's claude_reserve never holds back (30 Dec 2026: held, every send came back unknown), and no
+// count of runs a day stops them.
 // `look`: one photo the model may open. That run has the Read tool for that one file and nothing else, from an empty
 // folder, still on the plan (no credit); every other run stays bare.
-export const askModel = (prompt, { priv = false, secs = 180, look } = {}) => {
+export const askModel = (prompt, { priv = false, secs = 180, look, caller = 'pov-gates' } = {}) => {
   const alt = process.env.QG_MODEL_CMD;
   if (alt && priv && process.env.QG_MODEL_PRIVATE_OK !== '1') return { ok: false, why: 'private text (children\'s, LP, deal or WKYS client) goes only to the paid Claude route, and this run named another model command: refused' };
   if (look && !/^\/[^\s()*?[\]]+$/.test(look)) return { ok: false, why: 'the photo path has a character that cannot be passed safely' };
@@ -394,7 +397,7 @@ export const askModel = (prompt, { priv = false, secs = 180, look } = {}) => {
   const tools = look ? { AI_RUN_BARE: '', AI_RUN_MCP: 'none', AI_RUN_CLAUDE_ARGS: `--tools Read --allowedTools=Read(/${look}) --setting-sources=` } : { AI_RUN_BARE: '1' };
   const r = alt
     ? spawnSync('/bin/sh', ['-c', alt], { input: prompt, encoding: 'utf8', timeout: secs * 1000 })
-    : spawnSync(process.env.QG_AI_RUN || join(HERE, 'ai-run'), ['--role', 'brain', ...(look ? ['--cwd', cwd] : [])], { input: prompt, encoding: 'utf8', timeout: secs * 1000, env: { ...process.env, ...tools, AI_RUN_NO_CREDIT: '1', AI_RUN_CLAUDE_MODEL: process.env.POV_GATES_MODEL || 'sonnet', AI_RUN_DELIVERABLE: '', AI_RUN_CALLER: 'pov-gates', AI_RUN_MAX_SECS: String(secs) } });
+    : spawnSync(process.env.QG_AI_RUN || join(HERE, 'ai-run'), ['--role', 'brain', ...(look ? ['--cwd', cwd] : [])], { input: prompt, encoding: 'utf8', timeout: secs * 1000, env: { ...process.env, ...tools, AI_RUN_NO_CREDIT: '1', AI_RUN_CLAUDE_MODEL: process.env.POV_GATES_MODEL || 'sonnet', AI_RUN_DELIVERABLE: '', AI_RUN_CALLER: caller, ...(caller === 'agent-send-gates' ? { AI_RUN_MAX_RUNS: '0' } : {}), AI_RUN_MAX_SECS: String(secs) } });
   if (cwd) rmSync(cwd, { recursive: true, force: true });
   if (r.error || r.status !== 0 || !String(r.stdout).trim()) return { ok: false, why: `the model did not answer (${r.error ? r.error.code || r.error.message : 'exit ' + r.status})` };
   return { ok: true, text: String(r.stdout) };
@@ -489,7 +492,7 @@ const postBlock = (p) => `WHERE IT GOES: ${p.channel}${p.dest_name ? ` — ${p.d
 const gateRead = (p, gate) => {
   const job = GATE_JOB[gate](p); const c = job.card === null ? '' : card(job.card);
   if (!c && job.card !== null) return { verdict: 'unknown', why: `the ${job.card || '(unnamed)'} expert card could not be read` };
-  const a = askModel(`You are ${job.who}. One public post is about to go out automatically; nobody else looks at it after you. That it is automatic, and that it goes to this place, is the owner's settled decision: do not judge that.${c ? `\nYOUR CARD:\n${c}` : ''}\n\n${postBlock(p)}\n\n${job.ask}\nAnswer JSON only, nothing before or after it:\n{"verdict":"pass|hold|unsure","why":"<one line: what you checked, or the exact problem and the fix>","quote":"<five or more words copied exactly from the post: the problem words, or its first line>"}`, { look: p.photo || undefined, secs: 240 });
+  const a = askModel(`You are ${job.who}. One public post is about to go out automatically; nobody else looks at it after you. That it is automatic, and that it goes to this place, is the owner's settled decision: do not judge that.${c ? `\nYOUR CARD:\n${c}` : ''}\n\n${postBlock(p)}\n\n${job.ask}\nAnswer JSON only, nothing before or after it:\n{"verdict":"pass|hold|unsure","why":"<one line: what you checked, or the exact problem and the fix>","quote":"<five or more words copied exactly from the post: the problem words, or its first line>"}`, { look: p.photo || undefined, secs: 240, caller: 'agent-send-gates' });
   if (!a.ok) return { verdict: 'unknown', why: a.why };
   const j = firstJson(a.text);
   const v = String(j?.verdict ?? '').toLowerCase();

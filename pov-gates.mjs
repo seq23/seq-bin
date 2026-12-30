@@ -385,7 +385,8 @@ export const deliverableProblems = (txt, { list } = {}) => {
 // lane. QG_MODEL_CMD replaces it in tests; private text never goes to a replacement unless QG_MODEL_PRIVATE_OK=1 (tests).
 export const PRIVATE = /\b(time-?2-?read|t2r|dailystory|children'?s|child'?s|kids?'? (?:story|writing)|LPs?|limited partners?|deal terms?|term sheet|wkys client|blueprint for)\b/i;
 // `caller`: the name ai-run logs. The send gates read what Simone or Noelle is about to send, so they say
-// `agent-send-gates`, which ai-run's claude_reserve never holds back (30 Dec 2026: held, every send came back unknown).
+// `agent-send-gates`, which ai-run's claude_reserve never holds back (30 Dec 2026: held, every send came back unknown), and no
+// count of runs a day stops them.
 // `look`: one photo the model may open. That run has the Read tool for that one file and nothing else, from an empty
 // folder, still on the plan (no credit); every other run stays bare.
 export const askModel = (prompt, { priv = false, secs = 180, look, caller = 'pov-gates' } = {}) => {
@@ -396,7 +397,7 @@ export const askModel = (prompt, { priv = false, secs = 180, look, caller = 'pov
   const tools = look ? { AI_RUN_BARE: '', AI_RUN_MCP: 'none', AI_RUN_CLAUDE_ARGS: `--tools Read --allowedTools=Read(/${look}) --setting-sources=` } : { AI_RUN_BARE: '1' };
   const r = alt
     ? spawnSync('/bin/sh', ['-c', alt], { input: prompt, encoding: 'utf8', timeout: secs * 1000 })
-    : spawnSync(process.env.QG_AI_RUN || join(HERE, 'ai-run'), ['--role', 'brain', ...(look ? ['--cwd', cwd] : [])], { input: prompt, encoding: 'utf8', timeout: secs * 1000, env: { ...process.env, ...tools, AI_RUN_NO_CREDIT: '1', AI_RUN_CLAUDE_MODEL: process.env.POV_GATES_MODEL || 'sonnet', AI_RUN_DELIVERABLE: '', AI_RUN_CALLER: caller, AI_RUN_MAX_SECS: String(secs) } });
+    : spawnSync(process.env.QG_AI_RUN || join(HERE, 'ai-run'), ['--role', 'brain', ...(look ? ['--cwd', cwd] : [])], { input: prompt, encoding: 'utf8', timeout: secs * 1000, env: { ...process.env, ...tools, AI_RUN_NO_CREDIT: '1', AI_RUN_CLAUDE_MODEL: process.env.POV_GATES_MODEL || 'sonnet', AI_RUN_DELIVERABLE: '', AI_RUN_CALLER: caller, ...(caller === 'agent-send-gates' ? { AI_RUN_MAX_RUNS: '0' } : {}), AI_RUN_MAX_SECS: String(secs) } });
   if (cwd) rmSync(cwd, { recursive: true, force: true });
   if (r.error || r.status !== 0 || !String(r.stdout).trim()) return { ok: false, why: `the model did not answer (${r.error ? r.error.code || r.error.message : 'exit ' + r.status})` };
   return { ok: true, text: String(r.stdout) };

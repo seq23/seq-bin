@@ -89,13 +89,13 @@ out="$(node pov-gates.mjs send-gates --file "$T/none.json")"; want 75 $? "an unr
 # the real path: ai-run is asked for Claude on the plan only, and the photo run may open that one file and nothing else
 cat > "$T/airun" <<'M'
 #!/bin/sh
-cat > /dev/null; echo "$AI_RUN_CALLER" >> "$SG_SEEN.who"; echo "bare=$AI_RUN_BARE credit=$AI_RUN_NO_CREDIT mcp=$AI_RUN_MCP args=$AI_RUN_CLAUDE_ARGS" >> "$SG_SEEN"
+cat > /dev/null; echo "$AI_RUN_CALLER max=$AI_RUN_MAX_RUNS" >> "$SG_SEEN.who"; echo "bare=$AI_RUN_BARE credit=$AI_RUN_NO_CREDIT mcp=$AI_RUN_MCP args=$AI_RUN_CLAUDE_ARGS" >> "$SG_SEEN"
 echo '{"verdict":"pass","why":"ok","quote":"We set up this porch in Lakeland"}'
 M
 chmod +x "$T/airun"; post; : > "$SG_SEEN"; QG_AI_RUN="$T/airun" node pov-gates.mjs send-gates --file "$P" >/dev/null; want 0 $? "the ai-run path passes a sound post"
 want 4 "$(grep -c "bare= credit=1 mcp=none args=--tools Read --allowedTools=Read(/$T/p.jpg) --setting-sources=\$" "$SG_SEEN")" "each read with a photo has the Read tool for that file alone, credit off"
 post '{"photo":null}'; : > "$SG_SEEN"; QG_AI_RUN="$T/airun" node pov-gates.mjs send-gates --file "$P" >/dev/null; want 4 "$(grep -c '^bare=1 credit=1' "$SG_SEEN")" "with no photo each read is bare"
-want agent-send-gates "$(sort -u "$SG_SEEN.who")" "every send-gate read names itself as the agents' own, so the plan's reserve never holds a send"
+want "agent-send-gates max=0" "$(sort -u "$SG_SEEN.who")" "every send-gate read names itself as the agents' own, so neither the plan's reserve nor a daily run count holds a send"
 unset QG_CARDS_DIR
 
 # ---- scored agent test sets (Noelle, Simone) ----

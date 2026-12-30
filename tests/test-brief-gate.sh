@@ -520,8 +520,9 @@ role(){ # <exit> <agent type> <brief> <text the answer must carry, or !text> <la
 noagents; pass_says none none
 round="You are on a hostile panel. PLAN: $plan"
 printf 'The plan.\n%s\nMust-fix open: none\n' "$st" > "$plan"
-hold 0 "$build" '!PLAN_LINT' "a plan that passes plan-lint is built"
+: > "$hl"; hold 0 "$build" '!PLAN_LINT' "a plan that passes plan-lint is built"
 role 0 reviewer "$round" '!PLAN_LINT' "a plan that passes plan-lint is reviewed"
+[ "$(grep -cE 'Z plan-lint ok$' "$hl")" = 2 ] || { echo "FAIL each linted launch leaves its own plan-lint line in the hold's log ($(cat "$hl" 2>&1))"; fail=1; }
 printf 'The plan.\n%s\nMust-fix open: none\n' "${st/ | after: none/}" > "$plan"
 hold 2 "$build" 'STEP_FIELD_MISSING' "a step missing a field holds the build"
 hold 2 "$build" 'PLAN_LINT:' "the refusal is named"

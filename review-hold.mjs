@@ -95,15 +95,16 @@ export function planLint(input, { until = Date.now() + 5000 } = {}) {
     if (bad.length) stops.push(`PLAN_LINT: ${target} fails plan-lint with ${bad.length} defect(s) a script can catch: ${bad.slice(0, 3).map(sayFinding).join(' | ')}. Run ${run}, fix every stop, then launch.`);
     else if (r.exit) warns.push(`PLAN_LINT_UNKNOWN: ${target} was not fully linted (${unread.length ? sayFinding(unread[0]) : r.warns.map(sayFinding).find((w) => /not read|UNREAD/.test(w)) || 'a source was not read'}). Run ${run} before this launch.`);
   }
-  if (targets.size) note({ stops, warns });
+  if (targets.size) note({ stops, warns }, 'plan-lint ');
   return { stops, warns };
 }
 
 // One line per judged launch, the proof that the hold runs: the time and the verdict codes, never brief text or a path.
-function note({ stops, warns }) {
+// A lint's line says plan-lint, so a read of the log can tell that the lint itself ran.
+function note({ stops, warns }, who = '') {
   const codes = [...stops.map((s) => `STOP:${code(s)}`), ...warns.map((s) => `WARN:${code(s)}`)];
   const dir = join(process.env.BRIEF_GATE_HOME || homedir(), 'Library', 'Logs');
-  try { appendFileSync(join(dir, 'review-hold.log'), `${new Date().toISOString()} ${codes.join(' ') || 'ok'}\n`); }
+  try { appendFileSync(join(dir, 'review-hold.log'), `${new Date().toISOString()} ${who}${codes.join(' ') || 'ok'}\n`); }
   catch { /* the line is evidence only: an unwritable log never changes a verdict, and its Outcome read then fails */ }
 }
 const code = (s) => s.match(/^[A-Z_]{4,}/)?.[0] || 'UNSURE';

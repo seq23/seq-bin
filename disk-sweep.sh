@@ -23,7 +23,11 @@
 #     scratch only. One a process has open is kept; if lsof cannot be read, none go;
 #   · ~/GitHub/.wt-* worktrees whose `git status --short` is empty, nothing is unpushed and the branch
 #     is merged (HEAD on origin/main, or a merged PR whose head is exactly HEAD), and whose git index
-#     has not changed in 6 h (a running agent may still be in it). Anything else is LISTED and left alone.
+#     has not changed in 6 h (a running agent may still be in it). Also one whose PR was CLOSED unmerged
+#     (head exactly HEAD, no open PR; the branch stays), after 3 idle days. A worktree a process has a file
+#     or cwd in, a command names, or that holds an untracked .env / .dev.vars file is kept; process list
+#     unreadable = no worktree goes. Anything else is LISTED and left alone.
+#   · under 10 GB free: the ignored node_modules of kept worktrees idle 3+ days (a reinstall brings them back).
 #   · ~/.boss-os/browser/<profile>/OptGuideOnDeviceModel, only while space is low: the AI model Chrome downloads by itself
 #     into our agents' own browser profiles (27 Dec 2026: 4 GB, the disk at 6.5 GB free). No agent uses it, Chrome can
 #     fetch it again, and nothing else in a profile is touched. Kept while a process has it open or lsof cannot be read.
@@ -32,7 +36,8 @@
 #
 # Under 15 GB free after the sweep: ONE row a day on Boss OS's Updates page (never an email, 7 Nov 2026), through
 # (`npm run notify` in boss-os, from Simone; the same path mac-cleanup uses). A refused send is
-# NAMED STOP [SEND_REFUSED], exit 9.
+# NAMED STOP [SEND_REFUSED], exit 9. Still under 5 GB free after the sweep: NAMED STOP [DISK_CRITICAL], exit 3,
+# so the job reads failed in Boss OS (mac-window records it), where a failed job is Simone's first.
 #
 #   ~/bin/disk-sweep.sh            # sweep, check, alert if low
 #   ~/bin/disk-sweep.sh --dry-run  # say what it would remove; remove and send nothing
@@ -72,6 +77,8 @@ PS="${DISK_SWEEP_PS:-ps}"
 IN_USE_MIN="${DISK_SWEEP_IN_USE_MIN:-360}" # a worktree whose git index changed in the last 6 h may belong to a running agent
 LOW_GB="${DISK_SWEEP_LOW_GB:-15}"
 CRIT_GB="${DISK_SWEEP_CRIT_GB:-5}"          # under this the 6 h rule is skipped (a short grace and a cwd check remain)
+NM_GB="${DISK_SWEEP_NM_GB:-10}"             # under this, idle worktrees lose their node_modules
+CLOSED_IDLE_MIN="${DISK_SWEEP_CLOSED_IDLE_MIN:-4320}" # 3 days: closed-PR worktrees and node_modules
 GRACE_MIN="${DISK_SWEEP_GRACE_MIN:-10}"
 LSOF="${DISK_SWEEP_LSOF:-lsof}"
 LSOF_SECS="${DISK_SWEEP_LSOF_SECS:-120}"     # a hung lsof is "could not check", never a hung sweep
@@ -250,18 +257,38 @@ merged() { # worktree path; HEAD on origin/main, or a merged PR whose head is ex
   repo="$(git -C "$wt" remote get-url origin 2>/dev/null)" || return 1
   [ -n "$("$GH" pr list -R "$repo" --head "$branch" --state merged --json headRefOid -q ".[] | select(.headRefOid == \"$head\") | .headRefOid" 2>/dev/null)" ]
 }
+closed() { # worktree path; a PR closed unmerged whose head is exactly HEAD, and no open PR for the branch
+  local wt="$1" head branch repo open
+  head="$(git -C "$wt" rev-parse HEAD 2>/dev/null)" || return 1
+  branch="$(git -C "$wt" symbolic-ref --short -q HEAD)" || return 1
+  repo="$(git -C "$wt" remote get-url origin 2>/dev/null)" || return 1
+  open="$("$GH" pr list -R "$repo" --head "$branch" --state open --json number -q '.[].number' 2>/dev/null)" || return 1
+  [ -z "$open" ] || return 1
+  [ -n "$("$GH" pr list -R "$repo" --head "$branch" --state closed --json headRefOid -q ".[] | select(.headRefOid == \"$head\") | .headRefOid" 2>/dev/null)" ]
+}
+# An untracked .env / .dev.vars file is someone's only copy of a key: removal would lose it.
+secret_file() { # worktree path
+  find "$1" -name node_modules -prune -o -type f \( -name .env -o -name '.env.*' -o -name '.dev.vars*' \) -print 2>/dev/null |
+    while IFS= read -r f; do git -C "$1" ls-files --error-unmatch -- "${f#"$1"/}" >/dev/null 2>&1 || echo "$f"; done
+}
 # Under CRIT_GB free the 6 h rule is skipped: only a short grace and a running-process check remain.
-CRIT=0; IN_USE="$IN_USE_MIN"; cwds=""; cmds=""; cwds_ok=1
+CRIT=0; IN_USE="$IN_USE_MIN"
 cur_kb="$(free_kb)"
-if num "$cur_kb" && below "$(gb "$cur_kb")" "$CRIT_GB"; then
-  CRIT=1; IN_USE="$GRACE_MIN"
-  cwds="$(lsof_bounded -d cwd -Fn 2>/dev/null)" || cwds_ok=0
-  [ -n "$cwds" ] || cwds_ok=0
-  # A job started from elsewhere on a script INSIDE the worktree has its cwd elsewhere (27 Dec 2026: a run lost its
-  # worktree at minute 45): its command line names the path. ps unreadable is "could not check", like lsof.
-  cmds="$("$PS" -axww -o command= 2>/dev/null)" || cwds_ok=0
-  [ -n "$cmds" ] || cwds_ok=0
-fi
+if num "$cur_kb" && below "$(gb "$cur_kb")" "$CRIT_GB"; then CRIT=1; IN_USE="$GRACE_MIN"; fi
+# Every open file and cwd, at any free space. Unreadable is "could not check", and then no worktree is touched.
+cwds_ok=1
+cwds="$(lsof_bounded -Fn 2>/dev/null)" || cwds_ok=0
+[ -n "$cwds" ] || cwds_ok=0
+# A job started from elsewhere on a script INSIDE the worktree has its cwd elsewhere (27 Dec 2026: a run lost its
+# worktree at minute 45): its command line names the path. ps unreadable is "could not check", like lsof.
+cmds="$("$PS" -axww -o command= 2>/dev/null)" || cwds_ok=0
+[ -n "$cmds" ] || cwds_ok=0
+cwds="$(printf '%s\n' "$cwds" | awk -v p="n$GITHUB/.wt-" 'index($0, p) == 1')"
+idle_min() { # worktree path, minutes; true only when the git index is readable and older than that
+  local i; i="$(cd "$1" && git rev-parse --path-format=absolute --git-path index 2>/dev/null)"
+  [ -n "$i" ] && [ -f "$i" ] && [ -z "$(find "$i" -mmin -"$2" 2>/dev/null)" ]
+}
+gone="|"
 # The whole path, or something under it: .wt-a never matches .wt-ab.
 # Read the whole pipe: never awk `exit` or `grep -q` on a match. With pipefail an early exit SIGPIPEs printf and
 # the match reads as a miss (28 Dec 2026: a running paid run's worktree was removed at the "Broken pipe" line).
@@ -289,26 +316,52 @@ for wt in "$GITHUB"/.wt-*; do
     if [ "$CRIT" = 1 ]; then kept+=("$(basename "$wt") (used in the last ${IN_USE} min)"); else kept+=("$(basename "$wt") (used in the last $((IN_USE / 60)) h)"); fi
     continue
   fi
-  if [ "$CRIT" = 1 ]; then
-    if [ "$cwds_ok" = 0 ]; then kept+=("$(basename "$wt") (could not check running processes)"); continue; fi
-    if cwd_inside "$wt"; then kept+=("$(basename "$wt") (a running process is inside it)"); continue; fi
-    if cmd_names "$wt"; then kept+=("$(basename "$wt") (a running command names it)"); continue; fi
-  fi
+  if [ "$cwds_ok" = 0 ]; then kept+=("$(basename "$wt") (could not check running processes)"); continue; fi
+  if cwd_inside "$wt"; then kept+=("$(basename "$wt") (a running process is inside it)"); continue; fi
+  if cmd_names "$wt"; then kept+=("$(basename "$wt") (a running command names it)"); continue; fi
   git -C "$wt" fetch -q origin 2>/dev/null || true
-  status="$(git -C "$wt" status --short 2>&1)" || { kept+=("$(basename "$wt") (git status failed)"); continue; }
+  # No optional locks: a plain `status` rewrites the index, and the sweep would reset its own idle clock.
+  status="$(GIT_OPTIONAL_LOCKS=0 git -C "$wt" status --short 2>&1)" || { kept+=("$(basename "$wt") (git status failed)"); continue; }
   classed="$(printf '%s\n' "$status" | classify "$wt")"
   if printf '%s\n' "$classed" | grep '^DIRTY ' >/dev/null; then kept+=("$(basename "$wt") (uncommitted changes)"); continue; fi
-  if ! merged "$wt"; then kept+=("$(basename "$wt") (not merged, or commits not pushed)"); continue; fi
+  if merged "$wt"; then why="merged"
+  elif idle_min "$wt" "$CLOSED_IDLE_MIN" && closed "$wt"; then why="closed-PR"
+  else kept+=("$(basename "$wt") (not merged, or commits not pushed)"); continue; fi
+  secrets="$(secret_file "$wt")" || { kept+=("$(basename "$wt") (could not look for .env files)"); continue; }
+  if [ -n "$secrets" ]; then kept+=("$(basename "$wt") (holds an untracked .env or .dev.vars file)"); continue; fi
   common="$(cd "$wt" && cd "$(git rev-parse --git-common-dir)" && pwd)"
   k="$(size_kb "$wt")"; k="${k:-0}"
   if [ "$DRY" = 0 ]; then # only the link goes (rm on a symlink never touches its target); no --force below
     while IFS= read -r l; do [ -n "$l" ] && [ -L "$wt/${l#LINK }" ] && rm -f "$wt/${l#LINK }"; done < <(printf '%s\n' "$classed" | grep '^LINK ')
   fi
-  if [ "$DRY" = 1 ]; then echo "would remove (merged worktree, $(gb "$k") GB): $wt"; n_wt=$((n_wt + 1))
-  elif git --git-dir="$common" worktree remove "$wt" 2>/dev/null; then echo "removed (merged worktree, $(gb "$k") GB): $wt"; n_wt=$((n_wt + 1))
+  if [ "$DRY" = 1 ]; then echo "would remove ($why worktree, $(gb "$k") GB): $wt"; n_wt=$((n_wt + 1)); gone="$gone$wt|"
+  elif git --git-dir="$common" worktree remove "$wt" 2>/dev/null; then echo "removed ($why worktree, $(gb "$k") GB): $wt"; n_wt=$((n_wt + 1))
   else kept+=("$(basename "$wt") (git worktree remove refused)"); fi
 done
 for k in ${kept[@]+"${kept[@]}"}; do echo "left alone: $k"; done
+
+# 3b. Under NM_GB free: the ignored node_modules of worktrees idle 3+ days that nothing is using.
+n_nm=0
+cur_kb="$(free_kb)"
+if [ "$cwds_ok" = 1 ] && num "$cur_kb" && below "$(gb "$cur_kb")" "$NM_GB"; then
+  for wt in "$GITHUB"/.wt-*; do
+    [ -d "$wt" ] && [ ! -L "$wt" ] || continue
+    case "$gone" in *"|$wt|"*) continue ;; esac
+    git -C "$wt" rev-parse --is-inside-work-tree >/dev/null 2>&1 || continue
+    idle_min "$wt" "$CLOSED_IDLE_MIN" || continue
+    if cwd_inside "$wt" || cmd_names "$wt"; then continue; fi
+    while IFS= read -r nm; do
+      [ -n "$nm" ] || continue
+      git -C "$wt" check-ignore -q -- "${nm#"$wt"/}" 2>/dev/null || continue
+      tracked="$(git -C "$wt" ls-files -- "${nm#"$wt"/}" 2>/dev/null)" || continue
+      [ -z "$tracked" ] || continue
+      k="$(size_kb "$nm")"; k="${k:-0}"
+      if [ "$DRY" = 1 ]; then echo "would remove (node_modules of an idle worktree, $(gb "$k") GB): $nm"; n_nm=$((n_nm + 1))
+      elif rm -rf "$nm"; then echo "removed (node_modules of an idle worktree, $(gb "$k") GB): $nm"; n_nm=$((n_nm + 1)); fi
+    done < <(find "$wt" -name node_modules -type d -prune 2>/dev/null)
+  done
+fi
+[ "$n_nm" -eq 0 ] || GUARD=" · node_modules cleared: $n_nm${GUARD}"
 
 # 4. Free space, and one alert a day when low.
 after_kb="$(free_kb)"; [ -n "$after_kb" ] || after_kb="$before_kb"
@@ -341,3 +394,7 @@ fi
 [ "$DRY" = 1 ] && note="${note} · DRY RUN"
 [ "$DRY" = 1 ] || echo "OUTPUT 1 disk sweeps run"
 echo "OUTPUT freed $(gb "$freed_kb") GB, free ${free_gb} GB (clones $n_clones, fixtures $n_fix, test leftovers $n_left, worktrees $n_wt removed; ${#kept[@]} left alone)${note}${GUARD}"
+if [ "$DRY" = 0 ] && below "$free_gb" "$CRIT_GB"; then
+  echo "NAMED STOP [DISK_CRITICAL] ${free_gb} GB free after the sweep (< ${CRIT_GB}). Scheduled jobs and builds will fail until space is made." >&2
+  exit 3
+fi

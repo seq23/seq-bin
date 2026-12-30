@@ -117,7 +117,11 @@ if "SEPARATE PROBLEMS" in prompt:
             notes[slug] = result
     data["notes"] = notes
 open(os.path.join(box, "result.json"), "w").write(json.dumps(data))
-open(os.path.join(box, "pr-body.md"), "w").write("## What broke\n" + summary + "\n")
+try:
+    own = open(os.path.join(fake, "class-line")).read()
+except OSError:
+    own = ""
+open(os.path.join(box, "pr-body.md"), "w").write("## What broke\n" + summary + "\n" + own)
 PY
 }
 case "$mode" in
@@ -227,7 +231,13 @@ night 0; workers 1
 check "rows are live newest first, then engineering" "[ \"\$(grep -oE '^- [a-z0-9-]+: /' $FAKE/prompt-livefix-shop-3 | awk '{print \$2}' | tr -d '\n')\" = 'livefix-shop-3:livefix-shop-2:engfix-shop-1:' ]"
 hasnt "the unread note is never given to a worker" "$FAKE/prompt-livefix-shop-3" "livefix-shop-4"
 check "one PR for the repo" "[ \$(grep -c 'pr create' $FAKE/gh-log) -eq 1 ]"
+has "the PR body names a review class, so land can read it" "$FAKE/body-901" "Review class: private-data — a night repair"
 state livefix-shop-3 ready; state livefix-shop-2 ready; state engfix-shop-1 ready
+# A worker that named its own class keeps it: one line, never two.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec" "One thing."
+echo "Review class: money — it changes a price" > "$FAKE/class-line"
+night 0; has "the worker's own class stands" "$FAKE/body-901" "Review class: money"
+check "and no second class line is added" "[ \$(grep -c '^Review class:' $FAKE/body-901) -eq 1 ]"
 
 # 5. Mixed answers inside one job: each note gets its own.
 fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec" "One thing."; note livefix-shop-2 shop 2 "11 Dec" "Another thing."; note livefix-shop-3 shop 3 "10 Dec" "A third thing."

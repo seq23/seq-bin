@@ -156,6 +156,9 @@ if [ -n "$REPORT_FILE" ]; then
     case "$VERDICT" in wren|wren-emailed)
       if HANDED="$(cd "$REPO" && node scripts/vault/vault.mjs run -- node "$HOME/bin/scooter-watch-finding.mjs" "$REPORT_FILE" "${FINDING_LINE:-$STUCK_LINE}" 2>&1)"; then
         echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) handed to Wren: $(printf '%s' "$HANDED" | grep -m1 '^to Wren:')" >> "$REPORT_LOG"
+        if [ "$DECIDED_BY" = "stuck decision" ] && [ "$VERDICT" = wren ]; then
+          echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) judged developer work accepted by Wren" >> "$REPORT_LOG"
+        fi
       else
         echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) Wren's door did not take it: $(printf '%s' "$HANDED" | tr '\n' ' ' | cut -c1-200)" >> "$REPORT_LOG"
         [ "$VERDICT" = wren-emailed ] || VERDICT=send

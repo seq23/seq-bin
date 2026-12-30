@@ -273,13 +273,12 @@ def ticket_name(arrived):
     return "%020d-%d" % (arrived, os.getpid())
 
 
-def queued(before):
-    """The tickets in heavy's line named ahead of `before` whose owner is still waiting. A file that names no live
-    process is not a waiter."""
+def queued(before, *, after=""):
+    """Live tickets whose names fall between the given bounds. Ticket names encode arrival order."""
     d = state_dir("heavy-queue")
     found = []
     for name in os.listdir(d):
-        if name >= before:
+        if not after < name < before:
             continue
         path = os.path.join(d, name)
         try:
@@ -354,9 +353,10 @@ def take_step(label, pid, wait):
                 if not busy and not first and not earlier and used + 1 <= MAX_HEAVY:
                     with open(path, "w") as f:
                         json.dump({"pid": pid, "start": begun, "slots": 1, "beside": True}, f)
-                    if waiting:   # the night log's proof that a step kept its place; later tickets are still behind it
-                        later = [r for r in queued("~") if r.get("class") == "background"
-                                 and (r.get("since") or 0) > mine["since"] and r.get("step") != label]
+                    if waiting and os.path.exists(ticket):
+                        # Use ticket order, the same order that admission uses.
+                        later = [r for r in queued("~", after=os.path.basename(ticket))
+                                 if r.get("class") == "background" and r.get("step") != label]
                         say("HEAVY_STEP_STARTED %s after %ds in line, ahead of %d background command(s) that asked later"
                             % (label, time.time() - mine["since"], len(later)))
                     return 0

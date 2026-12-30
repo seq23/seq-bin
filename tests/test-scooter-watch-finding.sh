@@ -90,6 +90,7 @@ assert "STUCK: TEST the preview route" in p["report"] and p["id"].startswith("ta
 assert set(p) == {"url", "client", "id", "line", "report"}
 PY
 grep -q 'handed to Wren: to Wren: id=tail:' "$d/state/report.log" || bad "the hand-over was not logged"
+grep -q 'judged developer work accepted by Wren' "$d/state/report.log" || bad "the successful judged hand-over was not counted"
 first="$(python3 -c 'import json,sys;print(json.loads(open(sys.argv[1]).readline())["id"])' "$d/posts")"
 run ok "$REPAIR"
 again="$(python3 -c 'import json,sys;print(json.loads(open(sys.argv[1]).readline())["id"])' "$d/posts")"
@@ -102,6 +103,7 @@ kept "one server fault lost the hand-over"
 for mode in 500 chief_off 404 login page; do
   run "$mode" "$REPAIR"
   emailed "door $mode: the finding was not emailed"
+  grep -q 'judged developer work accepted by Wren' "$d/state/report.log" && bad "door $mode: a refused hand-over was counted"
 done
 WP_OS_BASE_URL="http://127.0.0.1:1" run ok "$REPAIR"; emailed "door unreachable: the finding was not emailed"
 touch "$d/no-token"; run ok "$REPAIR"; emailed "no service token: the finding was not emailed"; rm -f "$d/no-token"

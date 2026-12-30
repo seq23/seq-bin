@@ -1,0 +1,3 @@
+#!/bin/sh
+# plan-lint <plan-dir|plan.md> [--json] [--no-fetch] | --self-test : the mechanical half of a plan review (plan-lint.mjs).
+exec node "$(dirname "$0")/plan-lint.mjs" "$@"

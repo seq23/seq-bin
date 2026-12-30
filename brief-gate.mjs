@@ -28,11 +28,13 @@
 //     REFUSED while a review agent of this session that was sent to its plan has not returned (REVIEW_STILL_OUT), or its
 //     plan or panel file says a must-fix is open (PLAN_MUST_FIX_OPEN). A REPAIR: <what is broken> line skips both. What
 //     the check cannot read warns and never stops; it does not see another session's or machine's reviews.
+//     A plan a PLAN: line names must also pass plan-lint, for a builder and for a review agent alike (PLAN_LINT): a
+//     missing field or a dead reference is a script's to find, never a reviewer's (her words 30 Dec 2026). Warnings pass.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { buyerBarProblem, dropWorktreeNames } from './quality-gates.mjs';
-import { reviewHold } from './review-hold.mjs';
+import { planLint, reviewHold } from './review-hold.mjs';
 import { askModel, PRIVATE as PRIVATE_TEXT } from './pov-gates.mjs';
 import { povProblem, customerPovProblem, entailsProblem, ENTAILS_FIX, cardProblem, willPayProblems, willPayVague, chatText, chatProblem, CHAT_FIX, panelProblem, PANEL_FIX, docsProblem, viewsProblem, saveViews } from './pov-gates.mjs';
 export { povProblem, customerPovProblem, entailsProblem };
@@ -121,6 +123,7 @@ export function parkedProblem(txt, mapPath = process.env.QG_MAP || join(homedir(
 // The hook that runs this file is cut off at 10 s, and a cut-off hook lets the brief through unchecked. Both model reads
 // share one 9 s budget from start-up; a read left with too little time times out and the word-list fallback answers.
 const T0 = Date.now();
+const lintCrashed = (e) => `PLAN_LINT_UNKNOWN: the check crashed (${String(e&&e.message||e).slice(0,80)}). Run ~/bin/plan-lint on the plan before this launch.`;
 const LEFT = () => Math.max(1, Math.floor(9 - (Date.now() - T0) / 1000));
 const PARKED_SECS = () => Math.min(Number(process.env.QG_PARKED_SECS) || 8, LEFT());
 // The answer is strict: the whole reply (one optional ``` fence aside) is a JSON object with a boolean for_paused_business.
@@ -215,6 +218,11 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
   // runs on them (review of #245); the rest of the builder checks do not (they are not code builds).
   if(['helper','claude','general-purpose','reviewer'].includes(t)){const ask=askFirst(i.prompt||'',{talk:false});
     if(ask.length){console.error(`ASK_FIRST: ${ask.join('; ')}. A new agent, seat, persona name or business is HER call, whichever agent type builds it (her yes to the redo plan 4 Dec 2026). Ask her in chat, then put her reply in the brief as HER YES: "<her words>" naming that thing. If the line quoted is not a creation, reword it.`);process.exit(2);}
+    // A review round is ready only when its plan passes plan-lint. The reviewer launch is that round; helper and
+    // claude agents are not held, so one can fix the plan. A crash here warns: it never stops a launch.
+    if(t==='reviewer'){let lint;try{lint=planLint(j,{until:T0+6000});}catch(e){lint={stops:[],warns:[lintCrashed(e)]};}
+      if(lint.stops.length){console.error(lint.stops.join('\n'));process.exit(2);}
+      if(lint.warns.length){const note=lint.warns.join('\n');process.stdout.write(JSON.stringify({systemMessage:note,hookSpecificOutput:{hookEventName:'PreToolUse',additionalContext:note}}));}}
     process.exit(0);}
   const READ_ONLY=['Explore','Plan','web-fetch','claude-code-guide','statusline-setup','fork'];
   if(READ_ONLY.includes(t))process.exit(0);
@@ -263,7 +271,9 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     try{const x=panelProblem(i.prompt||'');if(x)stops.push(`${x.stop}: ${x.why}. ${PANEL_FIX}`);}catch(e){stops.push(`PANEL unknown: the panel check crashed (${String(e&&e.message||e).slice(0,80)}), so whether an expert panel read this is unknown`);}
     // Reviews before the build (rule reviews-before-build, 30 Dec 2026). A crash here warns: it never stops a launch.
     let held=[];
-    try{const h=reviewHold(j,{secs:Math.min(Number(process.env.QG_HOLD_SECS??8),Math.floor(9-(Date.now()-T0)/1000))});stops.push(...h.stops);held=h.warns;}catch(e){held=[`REVIEW_HOLD unknown: the check crashed (${String(e&&e.message||e).slice(0,80)}). Before this build, check yourself that every review of its plan is in.`];}
+    // The plan itself passes plan-lint first; the hold below gets whatever time the lint left.
+    try{const l=planLint(j,{until:T0+5000});stops.push(...l.stops);held.push(...l.warns);}catch(e){held.push(lintCrashed(e));}
+    try{const h=reviewHold(j,{secs:Math.min(Number(process.env.QG_HOLD_SECS??8),Math.floor(9-(Date.now()-T0)/1000))});stops.push(...h.stops);held.push(...h.warns);}catch(e){held.push(`REVIEW_HOLD unknown: the check crashed (${String(e&&e.message||e).slice(0,80)}). Before this build, check yourself that every review of its plan is in.`);}
     const thinLine=thin.length?`BRIEF_THIN (warning, the launch goes on): ${thin.join('; ')}. The agent-brief skill has each line's form.`:'';
     if(stops.length){
       const msg=stops.length>1?`${stops.length} things to fix, all listed at once:\n- `+stops.join('\n- '):stops[0];

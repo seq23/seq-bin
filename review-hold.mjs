@@ -6,10 +6,13 @@
 // Her addition the same day: "after a review finally passes we should do a comprehensive pass to see if a total check
 // lands with 0 errors". A plan with a panel/ folder and no comprehensive-pass file saying 0 must-fixes and 0 should-fixes
 // is named (PLAN_NOT_CLEARED), warn only. Not seen: a plan with no panel/ folder, or one edited after its pass.
-import { appendFileSync, readFileSync, readdirSync, statSync } from 'node:fs';
+// Before a reviewer or a builder gets a plan named PLAN:, plan-lint must pass on it (PLAN_LINT), so a review is never
+// spent on a missing field, a stale status or a cite that is not there.
+import { appendFileSync, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { askModel, PRIVATE } from './pov-gates.mjs';
+import { lintPlan, sayFinding } from './plan-lint.mjs';
 
 const RUNNING_MS = 30 * 60_000;
 const REVIEWERS = new Set(['reviewer', 'claude', 'general-purpose']);
@@ -18,7 +21,7 @@ const label = (txt, name) => (String(txt).match(new RegExp(`(?<![\`"“'\\w])${n
 const given = (v) => !!v && !/^(no|none|n\/?a)\b/i.test(v);
 
 // The PLAN: and PANEL: files the brief names, as [as written, absolute].
-const planFiles = (brief) => ['PLAN', 'PANEL'].map((n) => label(brief, n)).filter(given)
+const planFiles = (brief, names = ['PLAN', 'PANEL']) => names.map((n) => label(brief, n)).filter(given)
   .map((v) => v.split(/\s/)[0].replace(/[;,.]+$/, '')).filter((p) => /^~?\//.test(p))
   .map((p) => [p, p.replace(/^~(?=\/)/, homedir())]);
 
@@ -66,6 +69,38 @@ export function reviewHold(input, opts) {
   const out = judge(input, opts);
   note(out);
   return out;
+}
+
+// What the lint reads for a named file: its whole plan folder when that folder keeps a panel/ of reviews, else the file.
+function lintTarget(path) {
+  if (!existsSync(path)) return path;
+  const dir = dirname(path);
+  if (basename(dir) === 'panel') return dirname(dir);
+  return existsSync(join(dir, 'panel')) ? dir : path;
+}
+
+// → { stops, warns }. PLAN: only (PANEL: names review files, not the plan). No fetch and no git or gh call past
+// `until`: origin/main is read as last fetched, and the command the stop names fetches it. What could not be read is
+// said as unknown, never passed in silence.
+export function planLint(input, { until = Date.now() + 5000 } = {}) {
+  const brief = input?.tool_input?.prompt || '';
+  const stops = [], warns = [];
+  if (given(label(brief, 'REPAIR'))) return { stops, warns };
+  const targets = new Set(planFiles(brief, ['PLAN']).map(([, p]) => lintTarget(p)));
+  for (const target of targets) {
+    const run = `~/bin/plan-lint ${target}`;
+    try {
+      const r = lintPlan(target, { fetch: false, deadline: until });
+      const unread = r.stops.filter((f) => f.code === 'PLAN_UNREAD');
+      const bad = unread.length ? r.stops.filter((f) => !['PLAN_UNREAD', 'NOTHING_PARSED'].includes(f.code)) : r.stops;
+      if (bad.length) stops.push(`PLAN_LINT: ${target} fails plan-lint with ${bad.length} defect(s) a script can catch: ${bad.slice(0, 3).map(sayFinding).join(' | ')}. Run ${run}, fix every stop, then launch.`);
+      else if (r.exit) warns.push(`PLAN_LINT_UNKNOWN: ${target} was not fully linted (${unread.length ? sayFinding(unread[0]) : r.warns.map(sayFinding).find((w) => /not read|UNREAD/.test(w)) || 'a source was not read'}). Run ${run} before this launch.`);
+    } catch (e) {
+      warns.push(`PLAN_LINT_UNKNOWN: ${target} was not linted (${String(e.message).slice(0, 200)}). Run ${run} before this launch.`);
+    }
+  }
+  if (targets.size) note({ stops, warns });
+  return { stops, warns };
 }
 
 // One line per judged launch, the proof that the hold runs: the time and the verdict codes, never brief text or a path.

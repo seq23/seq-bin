@@ -15,6 +15,7 @@ mkdir -p "$T/cards"; : > "$T/cards/sre-jobs.md"; : > "$T/cards/backend.md"; expo
 export QG_VIEWS_FILE="$T/views.json"
 # The night cap counts real builders, so every case above it runs as daytime on a fixture home.
 export BRIEF_GATE_NIGHT=0 BRIEF_GATE_HOME="$T/home" NIGHT_SHIFT_HOME="$T/night"; mkdir -p "$T/home" "$T/night"
+export PLAN_LINT_TASKS="$T/tasks" PLAN_LINT_REPOS="$T" # plan-lint reads the test's sheets and repos, never this Mac's
 withchat(){ T="$T" node -e '
 const fs=require("fs");let j;try{j=JSON.parse(fs.readFileSync(0,"utf8"))}catch{process.stdout.write("not json");process.exit(0)}
 const i=j.tool_input||{};if(typeof i.prompt==="string"&&!process.env.NOCARD&&!/CARD:/.test(i.prompt))i.prompt+=" CARD: sre-jobs";
@@ -402,7 +403,7 @@ bare="$(b 'ASKED FOR: “yes go ahead” REVIEW CLASS: none — internal tooling
 out="$(echo "$bare" | NOCARD=1 NOVIEWS=1 NODOCS=1 withchat | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs 2>/dev/null)"; [ $? = 0 ] && node -e 'const m=JSON.parse(process.argv[1]).systemMessage;process.exit((m.match(/BRIEF_THIN/g)||[]).length===1&&["no SCOPE","EXPERT POV","CUSTOMER POV","ENTAILS","DOCS","CARD","VIEWS"].every(w=>m.includes(w))&&!m.includes("\n")?0:1)' "$out" || { echo "FAIL a bare brief does not launch with one warning line naming every gap ($out)"; fail=1; }
 node pov-gates.mjs --self-test >/dev/null || { echo "FAIL pov-gates self-test"; fail=1; }
 # A paperwork check that CRASHES is named in the warning, the later checks still run, and a safety stop still refuses.
-cr="$T/crash"; mkdir -p "$cr"; cp brief-gate.mjs quality-gates.mjs review-hold.mjs land "$cr"/
+cr="$T/crash"; mkdir -p "$cr"; cp brief-gate.mjs quality-gates.mjs review-hold.mjs plan-lint.mjs land "$cr"/
 sed 's/^export const povProblem = (txt) => {$/export const povProblem = (txt) => { throw new Error("boom");/' pov-gates.mjs > "$cr/pov-gates.mjs"
 grep -q 'throw new Error("boom")' "$cr/pov-gates.mjs" || { echo "FAIL fixture: povProblem was not made to crash"; fail=1; }
 out="$(echo "$bare" | NOCARD=1 NOVIEWS=1 NODOCS=1 withchat | TASK_SHEETS_DIR="$T/tasks" node "$cr/brief-gate.mjs" 2>/dev/null)"; [ $? = 0 ] && grep -q 'EXPERT POV could not be checked (boom).*CUSTOMER POV' <<<"$out" || { echo "FAIL a crashed paperwork check is not named, or stops the launch ($out)"; fail=1; }
@@ -445,7 +446,8 @@ hold(){ local out got model="${5:-}"
     *) grep -qF -- "$3" <<<"$out" || { echo "FAIL $4: no '$3' in the answer ($out)"; fail=1; };;
   esac; }
 build="$min PLAN: $plan"
-printf 'The plan.\nMust-fix open: none\n' > "$plan"
+st='- [todo] a-step | waits: none | build the thing | owner: builder A | reviewer: fresh helper | after: none | proof: a test goes red'
+printf 'The plan.\n%s\nMust-fix open: none\n' "$st" > "$plan"
 pn="$rv/panel"; cp="$pn/comprehensive-pass.md"; mkdir -p "$pn"
 pass_says(){ printf '## Verdict\n**Must-fix open:** %s\n**Should-fix open:** %s\n' "$1" "$2" > "$cp"; }
 pass_says none none
@@ -466,16 +468,16 @@ agent r1 builder false "Build $plan"
 hold 0 "$build" '!REVIEW_' "a running builder is not a review"
 agent r1 reviewer false "You are on a hostile panel reviewing $plan"; touch -t 202601010000 "$rv/s1/subagents/agent-r1.jsonl"
 hold 0 "$build" '!REVIEW_' "a record silent for 30 minutes is a dead agent, not a running review"
-noagents; printf 'The plan.\n**Must-fix open:** the door has no lock\n' > "$plan"
+noagents; printf 'The plan.\n%s\n**Must-fix open:** the door has no lock\n' "$st" > "$plan"
 hold 2 "$build" 'PLAN_MUST_FIX_OPEN' "a plan file with a must-fix open holds the build"
 hold 0 "$min REPAIR: the sign-up page is down PLAN: $plan" '!PLAN_MUST_FIX_OPEN' "a named live repair goes with a must-fix open"
-printf 'The plan.\n' > "$plan"
+printf 'The plan.\n%s\n' "$st" > "$plan"
 hold 0 "$build" 'has no \"Must-fix open:\" line' "a plan with no must-fix line is unknown, said, never passed in silence"
 hold 0 "$min PLAN: $rv/gone.md" 'must-fix unknown' "a plan file that cannot be read is unknown, said"
 hold 2 "$min NEW: yes" 'Must-fix open:' "the panel stop tells the writer of the panel file to end it with the must-fix line"
 hold 2 "$min NEW: yes" 'comprehensive-pass.md' "the panel stop tells the writer about the comprehensive pass"
 # Her second sentence: only a comprehensive pass with 0 must-fixes and 0 should-fixes clears the plan. Warn only.
-noagents; printf 'The plan.\nMust-fix open: none\n' > "$plan"
+noagents; printf 'The plan.\n%s\nMust-fix open: none\n' "$st" > "$plan"
 hold 0 "$build" '!PLAN_NOT_CLEARED' "a comprehensive pass with 0 and 0 clears the plan"
 rm -f "$cp"; printf 'Verdict: PASS. All must-fixes are closed.\n' > "$pn/round4.md"
 hold 0 "$build" 'has no comprehensive pass' "a narrow re-check alone does not clear the plan, and the launch still goes"
@@ -489,7 +491,7 @@ touch -t 202601010000 "$cp"
 hold 0 "$build" 'comprehensive pass comprehensive-pass-2.md' "the newest comprehensive pass is the one read"
 rm -f "$cp" "$pn/comprehensive-pass-2.md"; mkdir "$cp"
 hold 0 "$build" 'comprehensive pass unknown' "a pass file that cannot be read is unknown, said"
-rmdir "$cp"; mkdir -p "$rv/flat"; printf 'Must-fix open: none\n' > "$rv/flat/PLAN.md"
+rmdir "$cp"; mkdir -p "$rv/flat"; printf '%s\nMust-fix open: none\n' "$st" > "$rv/flat/PLAN.md"
 hold 0 "$min PLAN: $rv/flat/PLAN.md" '!comprehensive' "a plan with no panel folder is not asked for a pass"
 pass_says none none
 # A review whose brief names no file the build brief names: the model reads whether it reviews this plan.
@@ -506,6 +508,40 @@ began=$SECONDS; QG_HOLD_SECS=2 hold 0 "$min" 'REVIEW_HOLD not judged' "a model t
 [ $((SECONDS-began)) -le 10 ] || { echo "FAIL the slow model ran the gate past its 10 s hook: $((SECONDS-began))s"; fail=1; }
 agent r1 reviewer false "review"; printf 'not json' > "$rv/s1/subagents/agent-r1.jsonl"
 hold 0 "$min" 'REVIEW_HOLD not judged' "an agent record that cannot be read is still counted as running"
+# The plan passes plan-lint before a build or a review round: a missing field or a dead reference is a script's to find.
+role(){ # <exit> <agent type> <brief> <text the answer must carry, or !text> <label>
+  local out got
+  out="$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"%s","prompt":"%s"}}' "$2" "$3" | node brief-gate.mjs 2>&1)"; got=$?
+  [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $5 ($out)"; fail=1; return; }
+  case "$4" in
+    '!'*) ! grep -qF -- "${4#!}" <<<"$out" || { echo "FAIL $5: the answer carries ${4#!} ($out)"; fail=1; };;
+    *) grep -qF -- "$4" <<<"$out" || { echo "FAIL $5: no '$4' in the answer ($out)"; fail=1; };;
+  esac; }
+noagents; pass_says none none
+round="You are on a hostile panel. PLAN: $plan"
+printf 'The plan.\n%s\nMust-fix open: none\n' "$st" > "$plan"
+hold 0 "$build" '!PLAN_LINT' "a plan that passes plan-lint is built"
+role 0 reviewer "$round" '!PLAN_LINT' "a plan that passes plan-lint is reviewed"
+printf 'The plan.\n%s\nMust-fix open: none\n' "${st/ | after: none/}" > "$plan"
+hold 2 "$build" 'STEP_FIELD_MISSING' "a step missing a field holds the build"
+hold 2 "$build" 'PLAN_LINT:' "the refusal is named"
+role 2 reviewer "$round" 'PLAN_LINT:' "the same defect holds the review round"
+role 2 reviewer "You are on a hostile panel. PLAN: $pn/comprehensive-pass.md" 'PLAN_LINT:' "a PLAN: line naming a panel file lints the plan it sits beside"
+role 0 helper "Fix the plan. PLAN: $plan" '!PLAN_LINT' "a helper sent to fix the plan is not held"
+role 0 claude "Fix the plan. PLAN: $plan" '!PLAN_LINT' "a claude agent sent to fix the plan is not held"
+role 0 reviewer "Review the pull request. Nothing here names a plan." '!PLAN_LINT' "a review that names no plan is not linted"
+role 0 reviewer "PANEL: $plan" '!PLAN_LINT' "a PANEL: line names review files, not the plan"
+hold 0 "$min REPAIR: the sign-up page is down PLAN: $plan" '!PLAN_LINT' "a named live repair goes with a lint defect"
+role 0 reviewer "REPAIR: the sign-up page is down PLAN: $plan" '!PLAN_LINT' "a repair's review goes too"
+printf 'The plan, in prose only.\nMust-fix open: none\n' > "$plan"
+hold 2 "$build" 'NOTHING_PARSED' "a plan with no step line is not passed in silence"
+role 0 reviewer "PLAN: $rv/gone.md" 'PLAN_LINT_UNKNOWN' "a plan that cannot be read is unknown, said, to a reviewer launch"
+hold 0 "$min PLAN: $rv/gone.md" 'PLAN_LINT_UNKNOWN' "and to a build"
+printf 'The plan.\n%s\nMust-fix open: none\n' "$st" > "$plan"
+mkdir -p "$T/tasks"; printf -- '- [todo] a-step | waits: none | build the thing\n' > "$T/tasks/other-job.md"
+hold 0 "$build" '!PLAN_LINT' "a plan-lint warning (a step open on another sheet) stops nothing"
+role 0 reviewer "$round" '!PLAN_LINT' "nor the review round"
+rm -f "$T/tasks/other-job.md"
 "$(dirname "$0")/test-rules-checkpoints.sh" || fail=$((fail+1))
 [ $fail = 0 ] && echo "brief-gate: all ok"; exit $fail
 

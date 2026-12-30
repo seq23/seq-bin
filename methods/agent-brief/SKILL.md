@@ -74,6 +74,14 @@ RULES: own worktree; heavy runs on GitHub (a full test suite: commit, then `ci-r
 REPORT: ≤10 lines: what is done, the proof, what is not done and why, and a 🔴/✅ last line.
 ```
 
+## Plan writer's self-check, before any reviewer sees a plan (her words 30 Dec 2026: "this checker taking 2 hours is stupid")
+A plan writer's brief carries these four checks, and its report lists each with its result. Reviewers never get a plan that fails one.
+1. Every step has owner, reviewer, after: (or after: none), proof and dates; every after: names a real step; no loop.
+2. Every file:line the plan cites exists on that repo's origin/main (`git show origin/main:<path>`).
+3. Every step that cites a PR has the status gh shows: merged means done, open means not done.
+4. No step is also an open row on another task sheet (`grep` ~/Work/tasks).
+And the writer grades the draft against each reviewer's full checklist, not only the last round's findings.
+
 ## Step 3: hostile-review the brief before launch (build briefs only)
 For any build expected to take more than ~30 minutes, or that touches money, data, deletion, a store or public surface: one fresh agent reads the brief plus Step 1 and answers, in ≤8 lines, "as the reviewer, what would I fail that this brief doesn't ask for?" The coordinator folds the answers in, then launches. A small fix or a review brief skips this step.
 

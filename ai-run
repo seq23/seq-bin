@@ -744,11 +744,32 @@ wait_child() { # waits for $CHILD to end, through any trap; sets RC, and CAPPED 
 # read up a pipe into an unexported variable, handed to that one claude and cleared at once; it is in no argument, file,
 # log or other process's environment. A vault that is locked, missing, slow (AI_RUN_VAULT_SECS, default 20) or holds no
 # token is the lane's named fall, never the Mac's login and never the key.
-signed_out() { # stdin: a run's output -> rc 0 when it IS Claude's own notice that it is not signed in
-  local t
-  t="$(tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
-  [ "${#t}" -le 600 ] && printf '%s' "$t" |
-    grep -qiE "not logged in|please run /login|oauth token (has expired|revoked)|session expired|failed to authenticate"
+signed_out() { # stdin: a run's output -> rc 0, printing the notice, when it IS Claude's own notice that it is not signed in
+  local all t re="not logged in|please run /login|oauth token (has expired|revoked)|session expired|failed to authenticate"
+  all="$(cat)"
+  t="$(printf '%s' "$all" | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
+  if [ "${#t}" -le 600 ]; then
+    printf '%s' "$t" | grep -qiE "$re" || return 1
+    printf '%s' "$t" | cut -c1-160
+    return 0
+  fi
+  # A stream-json run is long whatever happened in it: the CLI's LAST result says whether it failed, and why.
+  # An answer that merely mentions these words is not a failed result, so it is never read as one.
+  printf '%s' "$all" | node -e '
+    const re = new RegExp(process.argv[1], "i"), auth = /^(authentication_failed|oauth_org_not_allowed)$/;
+    let result = null, refused = "";
+    for (const l of require("fs").readFileSync(0, "utf8").split("\n")) {
+      let j; try { j = JSON.parse(l); } catch { continue; }
+      if (!j) continue;
+      if (j.type === "result") result = j;
+      else if (auth.test(j.error || "") && (j.type === "assistant" || j.subtype === "api_retry")) refused = j.error;
+    }
+    const said = result && typeof result.result === "string" ? result.result.replace(/\s+/g, " ").trim() : "";
+    // no result at all: the stream was cut off while the CLI was being refused
+    const no = result ? result.is_error === true && (result.api_error_status === 401 || (said.length <= 600 && re.test(said))) : refused !== "";
+    if (!no) process.exit(1);
+    process.stdout.write((said || refused).slice(0, 160));
+  ' "$re"
 }
 # AI_RUN_VAULT_HOME: the vaults live under the home directory, so a sandboxed caller (night-repair gives each repair its
 # own HOME) names the real one for this one read; without it the sandbox HOME found no vault and no token (24 Dec 2026).
@@ -1109,10 +1130,9 @@ lane_claude() { # lane_claude [wp]: her Claude seat, or with `wp` West Peek's se
   else
     start_engine prompt
   fi
-  # Claude's own "not signed in" notice (a short run, any exit code): the token was refused, or the login has ended.
+  # Claude's own "not signed in" notice (a short run, or a stream-json run's failed result; any exit code): the token was refused, or the login has ended.
   # Neither is retried on the other account: a token run never moves to the login, a login run never to the token.
-  if [ -z "$CAPPED" ] && lane_out | signed_out; then
-    line="$(lane_out | tr -s '[:space:]' ' ' | cut -c1-160)"
+  if [ -z "$CAPPED" ] && line="$(lane_out | signed_out)"; then
     if [ -n "$seat_arg" ]; then
       lane_fall 78 WP_SEAT_TOKEN_REFUSED "Claude refused West Peek's token: $line — renew it with \`claude setup-token\` signed in as West Peek, and save it as WP_CLAUDE_CODE_OAUTH_TOKEN in West Peek OS's vault."
     elif [ "$SEAT_MODE" = token ]; then

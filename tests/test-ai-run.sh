@@ -116,6 +116,20 @@ if [ -n "${ANTHROPIC_API_KEY:-}" ]; then   # a run on a key: Claude's event stre
 fi
 # A plan token Claude refuses (expired or revoked): its real notice.
 if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ "$(cat "$FAKE/token-mode" 2>/dev/null)" = refused ]; then echo "OAuth token has expired · Please run /login"; exit 1; fi
+# The same refusal under --output-format stream-json, as claude 2.1.358 really prints it: far longer than 600 characters.
+tm="$(cat "$FAKE/token-mode" 2>/dev/null)"; pad="$(head -c 1500 /dev/zero | tr '\0' 'x')"
+if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ "$tm" = streamrefused ]; then
+  printf '{"type":"system","subtype":"init","pad":"%s"}\n' "$pad"
+  echo '{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"error_status":401,"error":"authentication_failed"}'
+  echo '{"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Failed to authenticate. API Error: 401 OAuth access token is invalid."}]}}'
+  echo '{"type":"result","subtype":"success","is_error":true,"api_error_status":401,"result":"Failed to authenticate. API Error: 401 OAuth access token is invalid."}'
+  exit 1
+fi
+if [ "$tm" = streamtalk ]; then
+  printf '{"type":"system","subtype":"init","pad":"%s"}\n' "$pad"
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"If a job says Not logged in, please run /login: it failed to authenticate."}'
+  exit 0
+fi
 # The Mac's own sign-in has ended: Claude's real notice ("Not logged in · Please run /login"), unless a sign-in token came with the call.
 if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ "$(cat "$FAKE/mac-login" 2>/dev/null)" = ended ]; then echo "Not logged in · Please run /login"; exit 1; fi
 # One seat can be out while the other works: claude-mode-<checksum of the sign-in> wins over claude-mode.
@@ -708,6 +722,14 @@ reset; echo refused > "$TMP/token-mode"
 out="$(run env AI_RUN_NO_CREDIT=1 "$AI" --role brain -- "x")"; rc=$?
 check "a refused token: exit 78 NAMED STOP [SEAT_TOKEN_REFUSED] (rc=$rc)" [ "$rc" -eq 78 ] && grep -q '^NAMED STOP \[SEAT_TOKEN_REFUSED\] Claude refused the plan token (caller-token)' <<<"$out"
 check "…claude ran once, on the token, and was not retried on the login ($(claude_calls), $(token_of 1))" [ "$(claude_calls)|$(token_of 1)" = "1|$CALLSUM" ]
+# (f2) the same refusal in a stream-json run (Simone's turns): found in the CLI's failed result, however long the output
+reset; echo streamrefused > "$TMP/token-mode"
+out="$(run env AI_RUN_NO_CREDIT=1 "$AI" --role brain -- "x")"; rc=$?
+check "a refused token in a stream-json run: exit 78 NAMED STOP [SEAT_TOKEN_REFUSED] (rc=$rc)" [ "$rc" -eq 78 ] && grep -q '^NAMED STOP \[SEAT_TOKEN_REFUSED\]' <<<"$out"
+check "…and the stop quotes the CLI's own error, not the start of the stream" grep -q '^NAMED STOP \[SEAT_TOKEN_REFUSED\].*: Failed to authenticate. API Error: 401 OAuth access token is invalid. —' <<<"$out"
+reset; echo streamtalk > "$TMP/token-mode"
+out="$(run env AI_RUN_NO_CREDIT=1 "$AI" --role brain -- "x")"; rc=$?
+check "a stream-json answer that only talks about signing in is an answer, not a refusal (rc=$rc)" [ "$rc|$(grep -c '^NAMED STOP' <<<"$out")" = "0|0" ]
 # (g) AI_RUN_SEAT=login (a Gmail connector job): the Mac's login, no token even when the caller carries one, no credit
 reset; echo open > "$TMP/vault-mode"
 out="$(run env -u CLAUDE_CONFIG_DIR ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN="$TOKEN" AI_RUN_SEAT=login "$AI" --role brain -- "read my mail")"; rc=$?
@@ -1126,6 +1148,16 @@ check "stream-json >600-byte weekly limit is detected (rc=$rc)" [ "$rc" -eq 0 ]
 check "…and extracts the clean 1-line notice" grep -qF "You've hit your weekly limit · resets Dec 11 at 7am (America/Chicago)" <<<"$out"
 out="$(bash -c "$CLAUDE_LIMIT_FN; claude_limit" <<<"$STREAM_OK")"; rc=$?
 check "stream-json normal answer (is_error:false) mentioning limits is NOT a limit (rc=$rc)" [ "$rc" -ne 0 ]
+
+SIGNED_OUT_FN="$(sed -n '/^signed_out()/,/^}/p' "$AI")"
+CUT="$(printf '{"type":"system","subtype":"init","pad":"%s"}\n{"type":"system","subtype":"api_retry","error_status":401,"error":"authentication_failed"}\n' "$STREAM_PAD")"
+out="$(bash -c "$SIGNED_OUT_FN; signed_out" <<<"$CUT")"; rc=$?
+check "a stream cut off while the token was being refused is a refusal (rc=$rc, $out)" [ "$rc|$out" = "0|authentication_failed" ]
+RECOVERED="$(printf '%s\n{"type":"result","is_error":false,"result":"done"}\n' "$CUT")"
+out="$(bash -c "$SIGNED_OUT_FN; signed_out" <<<"$RECOVERED")"; rc=$?
+check "…but a retry that then succeeded is not (rc=$rc)" [ "$rc" -ne 0 ]
+out="$(bash -c "$SIGNED_OUT_FN; signed_out" <<<"$STREAM_LIMIT")"; rc=$?
+check "…and a weekly limit is not a sign-in refusal (rc=$rc)" [ "$rc" -ne 0 ]
 
 echo "=== deliverable runs (Simone's and Noelle's work: the POV gates of pov-gates.mjs, then the customer read) ==="
 printf '%s' '{"businesses":[{"key":"spry","units":[{"key":"wkys","label":"We Keep You Spry","aliases":["WKYS"],"offers":[{"name":"SPRY AI Blueprint","price":"$1,500","repos":["seq23/WKYS"]}]}]}]}' > "$TMP/qg-map.json"

@@ -24,10 +24,15 @@
 //     builders at a time so this doesnt happen again", after an overloaded Mac restarted overnight): in night builder mode
 //     a sixth builder on this Mac is refused, every session and seat counted. By day there is still no limit (her words
 //     22 Nov 2026: "i dont want to cap the agents. i just want to make them work efficiently").
+//  6. REVIEWS BEFORE THE BUILD (her words 30 Dec 2026, review-hold.mjs, boss-os rule reviews-before-build): a builder is
+//     REFUSED while a review agent of this session that was sent to its plan has not returned (REVIEW_STILL_OUT), or its
+//     plan or panel file says a must-fix is open (PLAN_MUST_FIX_OPEN). A REPAIR: <what is broken> line skips both. What
+//     the check cannot read warns and never stops; it does not see another session's or machine's reviews.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { buyerBarProblem, dropWorktreeNames } from './quality-gates.mjs';
+import { reviewHold } from './review-hold.mjs';
 import { askModel, PRIVATE as PRIVATE_TEXT } from './pov-gates.mjs';
 import { povProblem, customerPovProblem, entailsProblem, ENTAILS_FIX, cardProblem, willPayProblems, willPayVague, chatText, chatProblem, CHAT_FIX, panelProblem, PANEL_FIX, docsProblem, viewsProblem, saveViews } from './pov-gates.mjs';
 export { povProblem, customerPovProblem, entailsProblem };
@@ -256,11 +261,15 @@ let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
     // PANEL is a STOP, not paperwork (expert-first, her standing ruling 11 Dec 2026): a brief for something NEW names an
     // independent panel's file, and the file is read. A crash in the check is a stop saying so, never a silent launch.
     try{const x=panelProblem(i.prompt||'');if(x)stops.push(`${x.stop}: ${x.why}. ${PANEL_FIX}`);}catch(e){stops.push(`PANEL unknown: the panel check crashed (${String(e&&e.message||e).slice(0,80)}), so whether an expert panel read this is unknown`);}
+    // Reviews before the build (rule reviews-before-build, 30 Dec 2026). A crash here warns: it never stops a launch.
+    let held=[];
+    try{const h=reviewHold(j,{secs:Math.min(Number(process.env.QG_HOLD_SECS??8),Math.floor(9-(Date.now()-T0)/1000))});stops.push(...h.stops);held=h.warns;}catch(e){held=[`REVIEW_HOLD unknown: the check crashed (${String(e&&e.message||e).slice(0,80)}). Before this build, check yourself that every review of its plan is in.`];}
     const thinLine=thin.length?`BRIEF_THIN (warning, the launch goes on): ${thin.join('; ')}. The agent-brief skill has each line's form.`:'';
     if(stops.length){
       const msg=stops.length>1?`${stops.length} things to fix, all listed at once:\n- `+stops.join('\n- '):stops[0];
-      console.error(thinLine?`${msg}\nAlso, not a stop: ${thinLine.replace(', the launch goes on','')}`:msg);process.exit(2);}
-    const warn=thinLine?[thinLine]:[];
+      const also=[...(thinLine?[thinLine.replace(', the launch goes on','')]:[]),...held];
+      console.error(also.length?`${msg}\nAlso, not a stop: ${also.join('\n')}`:msg);process.exit(2);}
+    const warn=[...(thinLine?[thinLine]:[]),...held];
     // Last, so a brief refused above never holds a place. A count that fails is said, and never stops the night's work.
     try{const full=nightCapProblem(j.tool_use_id);if(full){console.error(full);process.exit(2);}}
     catch(e){warn.push(`NIGHT_CAP not checked (${e.message}): count the running builders yourself; night builder mode allows ${NIGHT_BUILDERS_MAX}.`);}

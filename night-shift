@@ -270,13 +270,14 @@ def parse_step(line):
     m = STEP_RE.match(line.rstrip("\n"))
     if not m:
         return None
-    st = {"status": m.group(1), "id": m.group(2), "waits": "none", "text": "", "after": [], "proof": "", "why": "", "by": ""}
+    st = {"status": m.group(1), "id": m.group(2), "waits": "none", "text": "", "after": [], "proof": "", "why": "", "by": "", "extra": []}
     segs = (m.group(3) or "").split(" | ")
     for i, seg in enumerate(segs):
         if i == 0 and seg.startswith("waits:"):
             st["waits"] = seg[6:].strip()
         elif seg.startswith("after:"):
-            st["after"] = [x.strip() for x in seg[6:].split(",") if x.strip()]
+            st["after"] = [x.strip() for x in seg[6:].split(",") if x.strip() and x.strip() != "none"]
+            st["after_none"] = not st["after"]      # "after: none" names no step, and stays on the line
         elif seg.startswith("proof:"):
             st["proof"] = seg[6:].strip()
         elif seg.startswith("why:"):
@@ -285,6 +286,8 @@ def parse_step(line):
             st["by"] = seg[3:].strip()
         elif not st["text"]:
             st["text"] = seg.strip()
+        elif seg.strip():
+            st["extra"].append(seg.strip())     # owner:, reviewer:, landed by: ... a mark never drops them
     if not (st["waits"] == "none" or st["waits"] == "her" or st["waits"].startswith("outside:")):
         st["waits"] = "her"     # a plan line we cannot read is never run unattended
     return st
@@ -294,6 +297,10 @@ def fmt_step(st):
     out = "- [%s] %s | waits: %s | %s" % (st["status"], st["id"], st["waits"], clean(st["text"], 300))
     if st["after"]:
         out += " | after: " + ",".join(st["after"])
+    elif st.get("after_none"):
+        out += " | after: none"
+    for seg in st.get("extra", []):
+        out += " | " + clean(seg, 240)
     if st["proof"]:
         out += " | proof: " + clean(st["proof"], 240)
     if st["why"]:

@@ -2,6 +2,7 @@
 // catches the missing field, the stale status and the reference that does not exist, so a reviewer only sees design.
 // It reads step lines in the night-shift shape, anywhere in the plan's .md files (a ``` fence included):
 //   - [todo|doing|done|parked] <id> | waits: none|her|outside:<what> | text | owner: | reviewer: | after: a,b|none | proof:
+// Owner and reviewer may instead come from a table in the same file (columns Steps, Owner, Reviewer).
 // Exit: 0 clean (warnings allowed) · 1 stops · 2 nothing parsed or unreadable · 75 something could not be read.
 // Read-only: it writes nothing to the plan, the task sheets or a repo (the CLI fetches origin/main unless --no-fetch).
 import { execFileSync } from 'node:child_process';
@@ -39,6 +40,28 @@ function parseStep(raw) {
     else if (!st.text) st.text = seg.trim();
   });
   return st;
+}
+
+/** Owner and reviewer given once in a table (a Steps column of ids, an Owner and a Reviewer column), by step id. */
+function tableFields(text) {
+  const out = new Map();
+  let cols = null;
+  for (const line of text.split('\n')) {
+    if (!line.trimStart().startsWith('|')) { cols = null; continue; }
+    const cells = line.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((c) => c.replace(/[`*]/g, '').trim());
+    if (!cols) {
+      const at = (re) => cells.findIndex((c) => re.test(c));
+      cols = { id: at(/^(steps?|ids?)$/i), owner: at(/^owner\b/i), reviewer: at(/^reviewer\b/i) };
+      continue;
+    }
+    for (const id of (cells[cols.id] || '').split(',').map((x) => x.trim()).filter(Boolean)) {
+      const f = out.get(id) || {};
+      f.owner ||= cells[cols.owner];
+      f.reviewer ||= cells[cols.reviewer];
+      out.set(id, f);
+    }
+  }
+  return out;
 }
 
 /** Words of a step, for "is this the same step written twice": ids, paths and prose, lowercased. */
@@ -173,7 +196,11 @@ export function lintPlan(target, o = {}) {
     for (const m of s.raw.matchAll(/(?<![&\w/.-])(?:([A-Za-z0-9_.-]*[A-Za-z_-][A-Za-z0-9_.-]*))?#(\d{1,5})(?![\w-])/g)) {
       const [, pre, n] = m;
       const name = pre && !/^PR$/i.test(pre) ? known(pre) : lineRepo(s.raw, m.index, fileRepo);
-      if (!name) { add(warns, 'PR_REPO_UNKNOWN', s.file, s.line, s.id, `${m[0]}: no repo is named, so its state is not checked. Write it as <repo>#${n}`); continue; }
+      if (!name) {
+        if (!seen.has(`#${n}`)) add(warns, 'PR_REPO_UNKNOWN', s.file, s.line, s.id, `${m[0]}: no repo is named, so its state is not checked. Write it as <repo>#${n}`);
+        seen.add(`#${n}`);
+        continue;
+      }
       if (seen.has(`${name}#${n}`)) continue;
       // "repo#7" or "PR #7" says it is a PR. A bare "#7" may be a decision or item number, so it never stops.
       const sure = Boolean(pre) || /\bPRs?[ \t]*$/i.test(s.raw.slice(0, m.index));
@@ -216,6 +243,10 @@ export function lintPlan(target, o = {}) {
       if (!st) return add(stops, 'STEP_UNPARSED', file, no, null, `"${short(line.trim())}" is not "- [todo|doing|done|parked] <id> | waits: … | …" from the first column, so night-shift never runs it.`);
       steps.push({ ...st, file, line: no, raw: line, fileRepo });
     });
+    const tabled = tableFields(text);
+    for (const s of steps.filter((x) => x.file === file)) {
+      for (const k of ['owner', 'reviewer']) if (!s.fields[k] && tabled.get(s.id)?.[k]) s.fields[k] = tabled.get(s.id)[k];
+    }
   }
   census.steps = steps.length;
 
@@ -355,11 +386,25 @@ function selfTest() {
       const r = lint(body);
       if (![...r.stops, ...r.warns].some((f) => f.code === code) || r.exit !== exit) missed.push(`${name} (${code}: exit ${r.exit} want ${exit}; got ${[...r.stops, ...r.warns].map((f) => f.code).join(',') || 'nothing'})`);
     }
+    const table = (row, head = '| Steps | Owner (one seat each) | Reviewer |') => `\n\n${head}\n|---|---|---|\n${row}`;
+    const bare = (id) => step(id, { owner: '', reviewer: '' });
+    const tabled = lint(`${bare('a-step')}\n${bare('b-step')}${table('| `a-step`, b-step | builder A | fresh helper |')}`);
+    if (tabled.exit !== 0 || tabled.stops.length) missed.push(`owner and reviewer from the plan's table (${tabled.stops.map(sayFinding).join('; ')})`);
+    for (const [name, rows] of [
+      ['a step its table does not list', table('| other-step | builder A | fresh helper |')],
+      ['an empty reviewer cell', table('| a-step | builder A | |')],
+      ['a table with no Steps column', table('| a-step | builder A | fresh helper |', '| Area | Owner | Reviewer |')],
+    ]) {
+      const r = lint(bare('a-step') + rows);
+      if (r.exit !== 1 || !r.stops.some((f) => f.code === 'STEP_FIELD_MISSING')) missed.push(`${name} (STEP_FIELD_MISSING)`);
+    }
+    const twice = lint(step('a-step', { text: 'ship #1, and #1 again' }));
+    if (twice.warns.filter((f) => f.code === 'PR_REPO_UNKNOWN').length !== 1) missed.push('one PR cited twice on a step warns once');
     const gone = lint('', { target: join(root, 'no-such-plan') });
     if (gone.exit !== 2 || !gone.stops.some((f) => f.code === 'PLAN_UNREAD')) missed.push('a plan path that is not there (PLAN_UNREAD)');
     const late = lint(step('a-step', { text: 'ship demo-app#2' }), { deadline: Date.now() - 1 });
     if (late.exit !== 75 || !late.warns.some((f) => f.code === 'PR_UNREAD')) missed.push('out of time reads as unknown, never a pass');
-    if (!missed.length) console.log(`SELF-TEST OK — ${BROKEN.length + 2} broken shapes caught, the clean plan passes`);
+    if (!missed.length) console.log(`SELF-TEST OK — ${BROKEN.length + 5} broken shapes caught, the clean plan passes`);
     return missed;
   } finally { rmSync(root, { recursive: true, force: true }); }
 }

@@ -89,15 +89,11 @@ export function planLint(input, { until = Date.now() + 5000 } = {}) {
   const targets = new Set(planFiles(brief, ['PLAN']).map(([, p]) => lintTarget(p)));
   for (const target of targets) {
     const run = `~/bin/plan-lint ${target}`;
-    try {
-      const r = lintPlan(target, { fetch: false, deadline: until });
-      const unread = r.stops.filter((f) => f.code === 'PLAN_UNREAD');
-      const bad = unread.length ? r.stops.filter((f) => !['PLAN_UNREAD', 'NOTHING_PARSED'].includes(f.code)) : r.stops;
-      if (bad.length) stops.push(`PLAN_LINT: ${target} fails plan-lint with ${bad.length} defect(s) a script can catch: ${bad.slice(0, 3).map(sayFinding).join(' | ')}. Run ${run}, fix every stop, then launch.`);
-      else if (r.exit) warns.push(`PLAN_LINT_UNKNOWN: ${target} was not fully linted (${unread.length ? sayFinding(unread[0]) : r.warns.map(sayFinding).find((w) => /not read|UNREAD/.test(w)) || 'a source was not read'}). Run ${run} before this launch.`);
-    } catch (e) {
-      warns.push(`PLAN_LINT_UNKNOWN: ${target} was not linted (${String(e.message).slice(0, 200)}). Run ${run} before this launch.`);
-    }
+    const r = lintPlan(target, { fetch: false, deadline: until });
+    const unread = r.stops.filter((f) => f.code === 'PLAN_UNREAD');
+    const bad = unread.length ? r.stops.filter((f) => !['PLAN_UNREAD', 'NOTHING_PARSED'].includes(f.code)) : r.stops;
+    if (bad.length) stops.push(`PLAN_LINT: ${target} fails plan-lint with ${bad.length} defect(s) a script can catch: ${bad.slice(0, 3).map(sayFinding).join(' | ')}. Run ${run}, fix every stop, then launch.`);
+    else if (r.exit) warns.push(`PLAN_LINT_UNKNOWN: ${target} was not fully linted (${unread.length ? sayFinding(unread[0]) : r.warns.map(sayFinding).find((w) => /not read|UNREAD/.test(w)) || 'a source was not read'}). Run ${run} before this launch.`);
   }
   if (targets.size) note({ stops, warns });
   return { stops, warns };

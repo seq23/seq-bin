@@ -240,6 +240,11 @@ python3 "$NS" plan p1 --dir "$W/scratch" --goal "demo" --step "first thing" --st
 check "plan writes steps with ids" has "$W/tasks/p1.md" "- [todo] s1 | waits: none | first thing"
 check "plan understands @her" has "$W/tasks/p1.md" "- [todo] s2 | waits: her | upgrade billing: open the page"
 check "plan understands @after" has "$W/tasks/p1.md" "| after: s1"
+printf '# x\n- [todo] a1 | waits: none | build it | owner: builder A | reviewer: fresh helper | after: none | proof: a test | landed by: land\n' > "$W/tasks/pf.md"
+python3 "$NS" mark pf a1 doing >/dev/null
+for f in "owner: builder A" "reviewer: fresh helper" "after: none" "landed by: land" "proof: a test"; do check "a mark keeps '$f' on the step" has "$W/tasks/pf.md" "| $f"; done
+check "after: none holds nothing back" python3 -c 'import os,runpy; m=runpy.run_path(os.environ["NS"]); assert m["parse_step"]("- [todo] a1 | waits: none | x | after: none")["after"]==[]'
+rm -f "$W/tasks/pf.md"
 check "plan stamps Approved and Dir" eq "$(grep -c '^Approved: \|^Dir: ' "$W/tasks/p1.md")" 2
 check "plan line 1 is the STATUS line" eq "$(head -1 "$W/tasks/p1.md" | cut -c1-16)" "STATUS: building"
 python3 "$NS" mark p1 s1 "done" > "$W/mark.out" 2>&1; rc=$?

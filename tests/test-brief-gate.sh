@@ -439,7 +439,7 @@ agent(){ # <id> <type> <finished> <its brief>: one record as the harness writes 
 noagents(){ rm -f "$rv"/s1/subagents/*; }
 # hold <exit> <brief> <text the answer must carry, or !text it must not> <label> [model command]
 hold(){ local out got model="${5:-}"
-  out="$(addpov "$(b "$2")" | sed "s#^{#{\"transcript_path\":\"$rv/s1.jsonl\",\"tool_use_id\":\"self\",#" | withchat | QG_NO_MODEL="$([ -n "$model" ] || echo 1)" QG_MODEL_CMD="$model" QG_MODEL_PRIVATE_OK=1 TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs 2>&1)"; got=$?
+  out="$(addpov "$(b "$2")" | sed "s#^{#{\"transcript_path\":\"$rv/s1.jsonl\",\"tool_use_id\":\"self\",#" | withchat | QG_NO_MODEL="$([ -n "$model" ] || echo 1)" QG_MODEL_CMD="$model" QG_MODEL_PRIVATE_OK=1 TASK_SHEETS_DIR="$T/tasks" node "${GATE:-brief-gate.mjs}" 2>&1)"; got=$?
   [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $4 ($out)"; fail=1; return; }
   case "$3" in
     '!'*) ! grep -qF -- "${3#!}" <<<"$out" || { echo "FAIL $4: the answer carries ${3#!} ($out)"; fail=1; };;
@@ -511,7 +511,7 @@ hold 0 "$min" 'REVIEW_HOLD not judged' "an agent record that cannot be read is s
 # The plan passes plan-lint before a build or a review round: a missing field or a dead reference is a script's to find.
 role(){ # <exit> <agent type> <brief> <text the answer must carry, or !text> <label>
   local out got
-  out="$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"%s","prompt":"%s"}}' "$2" "$3" | node brief-gate.mjs 2>&1)"; got=$?
+  out="$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"%s","prompt":"%s"}}' "$2" "$3" | node "${GATE:-brief-gate.mjs}" 2>&1)"; got=$?
   [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $5 ($out)"; fail=1; return; }
   case "$4" in
     '!'*) ! grep -qF -- "${4#!}" <<<"$out" || { echo "FAIL $5: the answer carries ${4#!} ($out)"; fail=1; };;
@@ -542,6 +542,12 @@ mkdir -p "$T/tasks"; printf -- '- [todo] a-step | waits: none | build the thing\
 hold 0 "$build" '!PLAN_LINT' "a plan-lint warning (a step open on another sheet) stops nothing"
 role 0 reviewer "$round" '!PLAN_LINT' "nor the review round"
 rm -f "$T/tasks/other-job.md"
+# A plan-lint that CRASHES is said as unknown, to a build and to a review round, and neither is stopped.
+printf "export function lintPlan(){ throw new Error('lint boom'); }\nexport const sayFinding = () => '';\n" > "$cr/plan-lint.mjs"
+GATE="$cr/brief-gate.mjs"
+hold 0 "$build" 'PLAN_LINT_UNKNOWN: the check crashed (lint boom)' "a crashed lint is unknown, said, and the build goes on"
+role 0 reviewer "$round" 'PLAN_LINT_UNKNOWN: the check crashed (lint boom)' "and the review round"
+GATE=
 "$(dirname "$0")/test-rules-checkpoints.sh" || fail=$((fail+1))
 [ $fail = 0 ] && echo "brief-gate: all ok"; exit $fail
 

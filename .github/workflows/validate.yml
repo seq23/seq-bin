@@ -438,6 +438,10 @@ jobs:
       - name: night-shift hook blocks once, runs fresh plan-seat sessions, stops by name, and installs without replacing hooks
         run: ./tests/test-night-shift.sh
 
+      # 30 Dec 2026 (plan-lint): a script finds a plan's mechanical defects so reviewers only see design.
+      - name: plan-lint catches every broken plan shape and passes the clean one
+        run: ./plan-lint --self-test
+
       # 28 Nov 2026 token cuts: token-report never prints message text, an email or a key (fixture holds both),
       # stops by name on no transcripts or an unreadable format, reads a failed Boss OS read as "not read", and
       # --compare calls a cut WORKING only at a third or more, on the baseline's mix of roles.

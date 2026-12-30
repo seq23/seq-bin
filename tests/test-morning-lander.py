@@ -83,6 +83,9 @@ elif me == "ai-run":
     if p.get("moves_during_review"):
         p["headRefOid"] = "f" * 40
         save()
+    if p.get("taken_during_review"):
+        w.setdefault("holds", {})["%s#%s" % (repo, n)] = 0
+        save()
     if p.get("during_review"):
         p.update(p["during_review"])
         save()
@@ -109,6 +112,8 @@ elif me == "land-after":
     sys.exit(w.get("holds", {}).get("%s#%s" % (args[1], args[2]), 1))
 elif me == "pass-line":
     log()
+    if pr(args[0], args[1]).get("pass_refused"):
+        sys.exit("NAMED STOP [REFUSED] the PASS line is not trusted")
 elif me == "loop":
     log()
 elif me == "push":
@@ -381,6 +386,20 @@ def test_review_findings():
     box.close()
 
 
+def test_last_second_stops():
+    box = Box({"o1/alpha#1": make_pr(1, taken_during_review=True)})
+    r, calls = box.run()
+    check("a PR another land took during its review is not landed",
+          not of(calls, "land") and not of(calls, "pass-line"), (r.stdout, r.stderr))
+    box.close()
+
+    box = Box({"o1/alpha#1": make_pr(1, pass_refused=True)})
+    r, calls = box.run()
+    check("a refused PASS line stops the land",
+          len(of(calls, "pass-line")) == 1 and not of(calls, "land"), (r.stdout, r.stderr))
+    box.close()
+
+
 def test_dry_run():
     box = everything()
     r, calls = box.run("--dry-run")
@@ -430,6 +449,7 @@ def test_nothing_lands_when_unsure():
 
 test_full_run()
 test_review_findings()
+test_last_second_stops()
 test_dry_run()
 test_nothing_lands_when_unsure()
 if FAILS:

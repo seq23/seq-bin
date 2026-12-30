@@ -537,6 +537,7 @@ check "an Outcome with a live check: line 1 LANDED-UNCHECKED with the due day, t
   eval 'line1 "$T/outjob.md" | grep -q "^STATUS: LANDED-UNCHECKED t/fixture#40 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb .* outcome check due 2026-11-25" && [ ! -e "$T/done/outjob.md" ]'
 check "…land ran with the sheet's slug in LAND_TASK (the DUE line carries it)" grep -qx 'task=outjob' "$FAKE/land-task"
 check "…its Open Loops row is synced at once, from the post-land-check list" eval '[ "$(cat "$W/sync-calls")" = "$T/post-land-checks.md" ] && grep -q "OPEN_LOOPS SYNC 1 due" "$T/logs/outjob-40.log"' 
+# shellcheck disable=SC2034 # read by the eval in the check below
 NBLINE="Not built (PR t/fixture#40 bbbbbbbb, at land LANDED-UNCHECKED): 2 items, word for word in $T/logs/outjob-40.log"
 check "…one short line under line 1 names the PR, sha, verdict, count and log, the rest of the sheet kept" \
   eval '[ "$(sed -n 2p "$T/outjob.md")" = "$NBLINE" ] && grep -q "^- built (abc123)$" "$T/outjob.md"'

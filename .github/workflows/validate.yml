@@ -486,6 +486,12 @@ jobs:
       - name: A technical tail finding goes to Wren, and is emailed whenever her door does not take it
         run: ./tests/test-scooter-watch-finding.sh
 
+      # 30 Dec 2026: green work must be landed before her morning, reviewed, and never with --owner.
+      - name: The morning lander lands only a reviewed PASS, and its self-test catches every broken shape
+        run: |
+          ./morning-lander --self-test
+          python3 -B tests/test-morning-lander.py
+
 
   # 22 Nov 2026 (her ask: land faster, same quality): the lane is parallel jobs, so the merge gate
   # finishes inside her 5-minute rule. Same steps, none removed (each runs in exactly one job).

@@ -1043,7 +1043,11 @@ class Repair:
         except OSError:
             body = "## What changed\n%s\n\n## Self-review\n%s" % (summary, "\n".join("- " + p for p in proof) or "- none given")
         repairs = "\n".join("Nightly repair of `%s`: %s" % (n["slug"], n["evidence"]) for n in self.notes)
-        body += "\n\n---\n%s\nMade by a worker; it waits for the hand read. Land with `--task %s`.\n" % (repairs, self.notes[0]["slug"])
+        # land refuses a PR with no class line (30 Dec 2026: green night repairs sat unlandable). A worker that
+        # named one keeps it; otherwise the class that always takes a fresh reviewer before it can land.
+        if not re.search(r"(?mi)^Review class:[ \t]*[^<\s]", body):
+            body += "\n\nReview class: private-data — a night repair nobody has classed, so a fresh reviewer reads it before it lands"
+        body += "\n\n---\n%s\nMade by a worker; it waits for a fresh reader. Land with `--task %s`.\n" % (repairs, self.notes[0]["slug"])
         if self.carried():
             body = body.replace("\nMade by a worker;", "\nPart of this branch was committed from a worker cut for time (commits titled "
                                 "'%s'); read it as closely as the rest.\nMade by a worker;" % WIP)

@@ -7,6 +7,8 @@
 set -u
 S="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/disk-sweep.sh"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+# A run that loses a setting must stop, never fall back to this Mac's real temp, GitHub or browser folders.
+export DISK_SWEEP_TEMP=/nonexistent DISK_SWEEP_CLONES=/nonexistent DISK_SWEEP_GITHUB=/nonexistent DISK_SWEEP_BROWSERS=/nonexistent DISK_SWEEP_STATE=/nonexistent DISK_SWEEP_NOTIFY=/usr/bin/false
 G=(git -c user.name=test -c user.email=test@example.invalid -c init.defaultBranch=main -c commit.gpgsign=false)
 fail=0; bad(){ echo "FAIL: $1"; fail=1; }
 counts() { grep -E '^(OWED|NOTHING OWED|OUTPUT [0-9])' "$T/out" | tr '\n' '|'; }
@@ -40,7 +42,7 @@ setup() {
   printf '#!/bin/sh\nexit 1\n' >"$T/w/lsof-fail"; chmod +x "$T/w/lsof-fail"
   printf '#!/bin/sh\necho "$1" >>"%s/w/sent"\nexit "${NOTIFY_RC:-0}"\n' "$T" >"$T/w/notify-stub"; chmod +x "$T/w/notify-stub"
 }
-run() { DISK_SWEEP_BROWSERS="$T/w/browser" DISK_SWEEP_TEMP="$T/w/temp" DISK_SWEEP_CLONES="$T/w/X/clones" DISK_SWEEP_GITHUB="$T/w/gh" \
+run() { DISK_SWEEP_CRIT_GB="${DISK_SWEEP_CRIT_GB:-0}" DISK_SWEEP_NM_GB="${DISK_SWEEP_NM_GB:-0}" DISK_SWEEP_BROWSERS="$T/w/browser" DISK_SWEEP_TEMP="$T/w/temp" DISK_SWEEP_CLONES="$T/w/X/clones" DISK_SWEEP_GITHUB="$T/w/gh" \
   DISK_SWEEP_STATE="$T/w/state" DISK_SWEEP_DF_PATH="${DF_OVERRIDE:-$T}" DISK_SWEEP_GH="$T/w/gh-stub" \
   DISK_SWEEP_NOTIFY="$T/w/notify-stub" DISK_SWEEP_LSOF="${LSOF_STUB:-$T/w/lsof-ok}" DISK_SWEEP_PS="${PS_STUB:-$T/w/ps-ok}" DISK_SWEEP_TODAY=2026-11-07 bash "$S" "$@" >"$T/out" 2>&1; echo $? >"$T/rc"; }
 
@@ -257,6 +259,52 @@ for k in miniflare-old wpos-d1-old pbs-render-old; do [ ! -d "$T/w/temp/$k" ] ||
 [ -d "$T/w/temp/miniflare-open" ] || bad "a test folder in use was removed"
 setup; leftovers; LSOF_STUB="$T/w/lsof-fail" DISK_SWEEP_LOW_GB=0 run
 [ -d "$T/w/temp/miniflare-old" ] && grep -q "test leftovers (could not check" "$T/out" || bad "test leftovers went although nobody could say what is in use"
+
+# Closed PRs: a worktree whose PR was closed unmerged goes after 3 idle days; open, unreadable or recent stays.
+prstate() { printf '#!/bin/sh\ncase "$*" in *"--state open"*) echo "%s";; *"--state closed"*) echo "%s";; esac\nexit 0\n' "$1" "$2" >"$T/w/gh-stub"; }
+idxof() { "${G[@]}" -C "$T/w/gh/.wt-$1" rev-parse --path-format=absolute --git-path index; }
+setup; prstate "" abc; DISK_SWEEP_LOW_GB=0 run
+! alive unmerged && grep -q "removed (closed-PR worktree.*wt-unmerged" "$T/out" || bad "an idle worktree with a closed PR was kept ($(grep wt-unmerged "$T/out" | head -1))"
+"${G[@]}" -C "$T/w/gh/repo" rev-parse -q --verify unmerged >/dev/null || bad "removing a closed-PR worktree deleted its branch"
+alive dirty || bad "a closed PR removed a dirty worktree"
+setup; prstate 12 abc; DISK_SWEEP_LOW_GB=0 run
+alive unmerged || bad "a worktree with an OPEN PR on its branch was removed"
+setup; printf '#!/bin/sh\nexit 1\n' >"$T/w/gh-stub"; DISK_SWEEP_LOW_GB=0 run
+alive unmerged || bad "gh failing was read as a closed PR"
+setup; prstate "" abc; touch -t "$(ago 1440)" "$(idxof unmerged)"; DISK_SWEEP_LOW_GB=0 run
+alive unmerged || bad "a closed-PR worktree used yesterday was removed (3 day rule)"
+# A file held open inside keeps a worktree at ANY free space, and so does an unreadable process list.
+setup; LSOF_STUB="$T/w/lsof-inside" DISK_SWEEP_LOW_GB=0 run
+alive merged && grep -q "a running process is inside it" "$T/out" || bad "with space fine a worktree a process is inside was removed"
+setup; LSOF_STUB="$T/w/lsof-fail" DISK_SWEEP_LOW_GB=0 run
+alive merged && grep -q "could not check running processes" "$T/out" || bad "with space fine a worktree was removed while lsof was unreadable"
+# An ignored .env is someone's only copy of a key.
+setup; echo .env >>"$T/w/gh/repo/.git/info/exclude"; echo K=1 >"$T/w/gh/.wt-merged/.env"; DISK_SWEEP_LOW_GB=0 run
+[ -f "$T/w/gh/.wt-merged/.env" ] && grep -q "holds an untracked .env" "$T/out" || bad "a worktree holding an ignored .env was removed"
+# Under NM_GB: idle kept worktrees lose their ignored node_modules, and only those.
+nm() { setup; echo node_modules/ >>"$T/w/gh/repo/.git/info/exclude"; mkdir -p "$T/w/gh/.wt-dirty/node_modules/p"; echo 1 >"$T/w/gh/.wt-dirty/node_modules/p/i.js"; }
+M_NM="$T/w/gh/.wt-dirty/node_modules"
+nm; DISK_SWEEP_NM_GB=999999 DISK_SWEEP_LOW_GB=0 run
+[ ! -e "$M_NM" ] && alive dirty && grep -q "removed (node_modules of an idle worktree.*wt-dirty/node_modules" "$T/out" || bad "under NM_GB an idle worktree kept its node_modules"
+nm; DISK_SWEEP_NM_GB=0 DISK_SWEEP_LOW_GB=0 run
+[ -e "$M_NM" ] || bad "node_modules removed with space fine"
+nm; DISK_SWEEP_NM_GB=999999 DISK_SWEEP_LOW_GB=0 run --dry-run
+[ -e "$M_NM" ] && grep -q "would remove (node_modules" "$T/out" || bad "dry run removed or did not name node_modules"
+nm; touch -t "$(ago 1440)" "$(idxof dirty)"; DISK_SWEEP_NM_GB=999999 DISK_SWEEP_LOW_GB=0 run
+[ -e "$M_NM" ] || bad "node_modules of a worktree used yesterday was removed"
+nm; printf '#!/bin/sh\necho "n%s/w/gh/.wt-dirty/node_modules/p/i.js"\n' "$T" >"$T/w/lsof-nm"; chmod +x "$T/w/lsof-nm"
+LSOF_STUB="$T/w/lsof-nm" DISK_SWEEP_NM_GB=999999 DISK_SWEEP_LOW_GB=0 run
+[ -e "$M_NM" ] || bad "node_modules with an open file inside was removed"
+nm; : >"$T/w/gh/repo/.git/info/exclude"; DISK_SWEEP_NM_GB=999999 DISK_SWEEP_LOW_GB=0 run
+[ -e "$M_NM" ] || bad "an unignored node_modules (someone's files) was removed"
+# The sweep's own git status must not reset a worktree's idle clock.
+setup; f="$("${G[@]}" -C "$T/w/gh/.wt-unmerged" ls-files | head -1)"; touch "$T/w/gh/.wt-unmerged/$f"; DISK_SWEEP_LOW_GB=0 run
+[ -n "$f" ] && [ -z "$(find "$(idxof unmerged)" -mmin -60)" ] || bad "the sweep rewrote a worktree's index and reset its idle time"
+# Still critically full after the sweep: a named stop and a failing exit, so the job reads failed.
+setup; DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
+[ "$(cat "$T/rc")" = 3 ] && grep -q "NAMED STOP \[DISK_CRITICAL\]" "$T/out" && grep -q "^OUTPUT freed" "$T/out" || bad "still critically full did not stop by name (exit $(cat "$T/rc"))"
+setup; DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run --dry-run
+[ "$(cat "$T/rc")" = 0 ] || bad "a dry run stopped on DISK_CRITICAL"
 
 [ "$fail" = 0 ] && echo "PASS: disk-sweep.sh behaviour (dry run, clones, fixtures, worktrees, alert once, refused alert)"
 exit "$fail"

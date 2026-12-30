@@ -340,6 +340,16 @@ by a same-day follow-up PR the coordinator opens from your comment. Read-only: n
 anything except these comments. Every repo is public: no LP names, deal terms, owner emails or secrets in a comment.
 THE PRs:'
 
+# THE CHEAPER GEMINI MODEL FOR SMALL CHANGES (her yes 30 Dec 2026, "yes make all 3 changes": these checks used about 65% of
+# a week's Antigravity Gemini allowance). Only a PR that says `Review class: none` is small. Every other class, a PR with
+# no class line, and one GitHub could not answer for keep the top model.
+eng_small() { # $1 key -> rc 0 when the PR says it is in no risk class
+  local cls
+  cls="$(gh pr view "${1##*#}" --repo "${1%#*}" --json title,body --jq .body </dev/null 2>/dev/null \
+    | tr -d '\r' | sed -nE 's/^[[:space:]>]*([-*][[:space:]]+)?(\*\*)?Review class:(\*\*)?[[:space:]]*//Ip')" || return 1
+  [ -n "$cls" ] && ! grep -qviE '^none([^[:alnum:]]|$)' <<<"$cls"
+}
+
 engineering_evidence() { # key, evidence file
   local key="$1" file="$2"
   gh pr view "${key##*#}" --repo "${key%#*}" --json title,body </dev/null > "$file" || return 1
@@ -565,11 +575,23 @@ save_engineering_verdict() { # key, PASS|FAIL<TAB>url, merge SHA
 # 2. Engineering checks in small chunks (default 5 PRs per run, capped at 25 min each; never one giant multi-hour batch).
 ENG="$(awk -F'\t' '$1 == "ENG-CHECK"' <<<"$LINES")"
 if [ -n "$ENG" ] && [ -z "$NOW_KEY" ] && take "eng-check-batch"; then
+  ENG_TOP="" ENG_SMALL=""
+  while IFS= read -r l; do
+    if [ -z "$DRY" ] && eng_small "$(cut -f2 <<<"$l")"; then ENG_SMALL+="$l"$'\n'; else ENG_TOP+="$l"$'\n'; fi
+  done <<<"$ENG"
   batch_size="${POST_LAND_ENG_BATCH_SIZE:-5}"
   [[ "$batch_size" =~ ^[1-9][0-9]*$ ]] || batch_size=5
+  eng_stop=""
+  for tier in top small; do
+  if [ "$tier" = top ]; then ENG="${ENG_TOP%$'\n'}"; eng_gemini=gemini-4-neon-high; else ENG="${ENG_SMALL%$'\n'}"; eng_gemini=gemini-4-carbon-medium; fi
+  [ -n "$ENG" ] || continue
+  if [ -n "$eng_stop" ]; then
+    rem="$(wc -l <<<"$ENG" | tr -d ' ')"; unproved=$((unproved + rem))
+    say "  $rem small PR(s) stay DUE: the batch before them got no verdict"; continue
+  fi
   n_eng="$(wc -l <<<"$ENG" | tr -d ' ')"
   n_chunks=$(( (n_eng + batch_size - 1) / batch_size ))
-  say "engineering check: $n_eng PR(s) in $n_chunks batch(es) of up to $batch_size"
+  say "engineering check ($tier): $n_eng PR(s) in $n_chunks batch(es) of up to $batch_size"
   chunk_idx=0
   while [ $(( chunk_idx * batch_size )) -lt "$n_eng" ]; do
     start_row=$(( chunk_idx * batch_size + 1 ))
@@ -612,7 +634,7 @@ if [ -n "$ENG" ] && [ -z "$NOW_KEY" ] && take "eng-check-batch"; then
     say "engineering check chunk $chunk_idx/$n_chunks: $n_chunk PR(s)"
     [ -n "$DRY" ] || say "engineering evidence prepared for $n_chunk PR(s)"
     eng_secs=$(( n_chunk * 300 )); [ "$eng_secs" -lt 900 ] && eng_secs=900; [ "$eng_secs" -gt 3600 ] && eng_secs=3600
-    POST_LAND_MAX_SECS="${POST_LAND_MAX_SECS:-$eng_secs}" run_ai "engineering chunk $chunk_idx/$n_chunks" "$ENG_PROMPT_HEAD
+    POST_LAND_AGY_GEMINI_MODEL="${POST_LAND_AGY_GEMINI_MODEL:-$eng_gemini}" POST_LAND_MAX_SECS="${POST_LAND_MAX_SECS:-$eng_secs}" run_ai "engineering chunk $chunk_idx/$n_chunks" "$ENG_PROMPT_HEAD
 $list"
     if [ -z "$DRY" ]; then
       chunk_verdicts=0
@@ -625,6 +647,7 @@ $list"
         fi
       done <<<"$review_chunk"
       rm -rf -- "$ENG_EVIDENCE"; ENG_EVIDENCE=""
+      [ "$chunk_verdicts" -gt 0 ] || eng_stop=1
       if [ "$chunk_verdicts" -eq 0 ] && [ "$end_row" -lt "$n_eng" ]; then
         rem=$(( n_eng - end_row ))
         unproved=$(( unproved + rem ))
@@ -632,6 +655,7 @@ $list"
         break
       fi
     fi
+  done
   done
 fi
 

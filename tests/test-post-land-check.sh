@@ -21,7 +21,9 @@ case "$1 $2" in
   "issue create") [ -z "${ISSUE_CREATE_DOWN:-}" ] || exit 1; echo "$*" >> "$S/issues"; echo "https://github.com/o/site/issues/101";;
   "issue list") [ -z "${ISSUE_LIST_DOWN:-}" ] || exit 1; echo "$*" >> "$S/listed"; cat "$S/open_issues.json" 2>/dev/null || echo '[]';;
   "issue close"|"issue edit"|"issue comment") echo "$*" >> "$S/$2d";;
-  "pr view") printf 'A title\n\nPR body text\n';;
+  "pr view") [ "$3" != "${NO_BODY_PR:-}" ] || exit 1; printf 'A title\n\nPR body text\n'
+    case " ${SMALL_PRS:-} " in *" $3 "*) printf 'Review class: none — wording only here\n';; esac
+    case " ${MONEY_PRS:-} " in *" $3 "*) printf '**Review class:** money — checkout\n';; esac;;
   "pr diff") [ "$3" != "${NO_DIFF_PR:-}" ] || exit 1; if [ -n "${PR_DIFF:-}" ]; then cat "$PR_DIFF"; else printf 'THE DIFF LINE\n'; fi;;
   "pr comment") [ -z "${GH_COMMENT_FAIL:-}" ] || exit 1   # pr comment <n> --repo <r> --body-file <f>: appended to that PR's comments, as this account
     f="$S/$(echo "repos/$5/issues/$3/comments" | tr '/' '_').json"; [ -f "$f" ] || echo '[]' > "$f"
@@ -717,6 +719,20 @@ reset; rm -f "$PLC_STORE/ai-env" "$PLC_STORE/ai-calls"
 due_list "$(for i in 31 32 33 34 35 36 37; do echo "- ENG-CHECK DUE o/app#$i 0a0b$i — landed under her bypass 14 Dec 2026 01:00 CT; a fresh reviewer checks"; done)"
 check "0-verdict chunk stops immediately without running chunk 2" eval '[ "$(run)" -ne 0 ] && [ "$(wc -l < "$PLC_STORE/ai-calls" | tr -d " ")" = "1" ]'
 check "remaining PRs after a 0-verdict stop stay DUE" eval '[ "$(grep -c "^- ENG-CHECK DUE o/app#3[1-7] " "$W/post-land-checks.md")" = "7" ]'
+
+# Small changes use the cheaper Gemini model (her yes 30 Dec 2026); anything risky, unclassed or unread keeps the top one.
+reset; rm -f "$PLC_STORE/ai-agy-env" "$PLC_STORE/ai-calls" "$PLC_STORE"/ai-prompt-*
+due_list "$(for i in 41 42 43 44; do echo "- ENG-CHECK DUE o/app#$i 0a0b$i — landed under her bypass; a fresh reviewer checks"; done)"
+SMALL_PRS="41" MONEY_PRS="42" \
+VERDICT_41="$(eng_receipt "Engineering check: PASS — clean" 0a0b41)" VERDICT_42="$(eng_receipt "Engineering check: PASS — clean" 0a0b42)" \
+VERDICT_43="$(eng_receipt "Engineering check: PASS — clean" 0a0b43)" VERDICT_44="$(eng_receipt "Engineering check: PASS — clean" 0a0b44)" run >/dev/null
+check "risky and unclassed PRs go first on the top model, the small one on the cheaper model" eval '[ "$(tr "\n" " " < "$PLC_STORE/ai-agy-env")" = "agy_gemini=gemini-4-neon-high agy_gemini=gemini-4-carbon-medium " ]'
+check "the cheaper run holds only the small PR" eval 'grep -q "o/app#41" "$PLC_STORE/ai-prompt-2" && ! grep -qE "o/app#4[234]" "$PLC_STORE/ai-prompt-2" && ! grep -q "o/app#41" "$PLC_STORE/ai-prompt-1"'
+check "every one of them still gets its verdict" eval '[ "$(grep -c "^- ENG-CHECK DONE o/app#4[1-4] " "$W/post-land-checks.md")" = "4" ]'
+
+reset; rm -f "$PLC_STORE/ai-calls"
+due_list "$(for i in 45 46; do echo "- ENG-CHECK DUE o/app#$i 0a0b$i — landed under her bypass; a fresh reviewer checks"; done)"
+check "no verdict on the first batch stops the small one too, and both stay DUE" eval '[ "$(SMALL_PRS=45 run)" -ne 0 ] && [ "$(wc -l < "$PLC_STORE/ai-calls" | tr -d " ")" = "1" ] && [ "$(grep -c "^- ENG-CHECK DUE o/app#4[56] " "$W/post-land-checks.md")" = "2" ]'
 
 # Live form alerts (25 Dec 2026: a really broken form sat unread among "failed" issues that only meant "not proven").
 open_alerts() { printf '%s' "$1" > "$W/store/open_issues.json"; }

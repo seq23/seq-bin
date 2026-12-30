@@ -402,7 +402,7 @@ bare="$(b 'ASKED FOR: “yes go ahead” REVIEW CLASS: none — internal tooling
 out="$(echo "$bare" | NOCARD=1 NOVIEWS=1 NODOCS=1 withchat | TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs 2>/dev/null)"; [ $? = 0 ] && node -e 'const m=JSON.parse(process.argv[1]).systemMessage;process.exit((m.match(/BRIEF_THIN/g)||[]).length===1&&["no SCOPE","EXPERT POV","CUSTOMER POV","ENTAILS","DOCS","CARD","VIEWS"].every(w=>m.includes(w))&&!m.includes("\n")?0:1)' "$out" || { echo "FAIL a bare brief does not launch with one warning line naming every gap ($out)"; fail=1; }
 node pov-gates.mjs --self-test >/dev/null || { echo "FAIL pov-gates self-test"; fail=1; }
 # A paperwork check that CRASHES is named in the warning, the later checks still run, and a safety stop still refuses.
-cr="$T/crash"; mkdir -p "$cr"; cp brief-gate.mjs quality-gates.mjs land "$cr"/
+cr="$T/crash"; mkdir -p "$cr"; cp brief-gate.mjs quality-gates.mjs review-hold.mjs land "$cr"/
 sed 's/^export const povProblem = (txt) => {$/export const povProblem = (txt) => { throw new Error("boom");/' pov-gates.mjs > "$cr/pov-gates.mjs"
 grep -q 'throw new Error("boom")' "$cr/pov-gates.mjs" || { echo "FAIL fixture: povProblem was not made to crash"; fail=1; }
 out="$(echo "$bare" | NOCARD=1 NOVIEWS=1 NODOCS=1 withchat | TASK_SHEETS_DIR="$T/tasks" node "$cr/brief-gate.mjs" 2>/dev/null)"; [ $? = 0 ] && grep -q 'EXPERT POV could not be checked (boom).*CUSTOMER POV' <<<"$out" || { echo "FAIL a crashed paperwork check is not named, or stops the launch ($out)"; fail=1; }
@@ -429,7 +429,83 @@ const bad=[]; const ok=(c,l)=>c||bad.push(l);
 ok(m(d(28,22),f)&&m(d(28,3),f)&&!m(d(28,6,30),f)&&!m(d(28,21),f),"hours 22:00-06:30");
 writeFileSync(f,d(28,20).toISOString()); ok(m(d(28,20,5),f)&&!m(d(28,19),f)&&!m(d(29,7),f)&&!m(d(29,21),f),"typed at 20:00: from then to 06:30 only");
 if(bad.length){console.log("FAIL night mode: "+bad.join("; "));process.exit(1)}process.exit(0)' "$T/flag" </dev/null || fail=1
-# The ask and reply checkpoints of the rules registry run with the brief gate (same CI step).
+# REVIEWS BEFORE THE BUILD (rule reviews-before-build, her words 30 Dec 2026): no build on a plan or design while a
+# review of it is still running or its plan file says a must-fix is open. A repair of something broken live goes now.
+rv="$T/rv"; mkdir -p "$rv/s1/subagents"; : > "$rv/s1.jsonl"; plan="$rv/ARCHITECTURE.md"
+agent(){ # <id> <type> <finished> <its brief>: one record as the harness writes it
+  printf '{"agentType":"%s","toolUseId":"%s","description":"%s","finished":%s}' "$2" "$1" "$1" "$3" > "$rv/s1/subagents/agent-$1.meta.json"
+  node -e 'process.stdout.write(JSON.stringify({message:{content:process.argv[1]}})+"\n")' "$4" > "$rv/s1/subagents/agent-$1.jsonl"; }
+noagents(){ rm -f "$rv"/s1/subagents/*; }
+# hold <exit> <brief> <text the answer must carry, or !text it must not> <label> [model command]
+hold(){ local out got model="${5:-}"
+  out="$(addpov "$(b "$2")" | sed "s#^{#{\"transcript_path\":\"$rv/s1.jsonl\",\"tool_use_id\":\"self\",#" | withchat | QG_NO_MODEL="$([ -n "$model" ] || echo 1)" QG_MODEL_CMD="$model" QG_MODEL_PRIVATE_OK=1 TASK_SHEETS_DIR="$T/tasks" node brief-gate.mjs 2>&1)"; got=$?
+  [ "$got" = "$1" ] || { echo "FAIL want $1 got $got: $4 ($out)"; fail=1; return; }
+  case "$3" in
+    '!'*) ! grep -qF -- "${3#!}" <<<"$out" || { echo "FAIL $4: the answer carries ${3#!} ($out)"; fail=1; };;
+    *) grep -qF -- "$3" <<<"$out" || { echo "FAIL $4: no '$3' in the answer ($out)"; fail=1; };;
+  esac; }
+build="$min PLAN: $plan"
+printf 'The plan.\nMust-fix open: none\n' > "$plan"
+pn="$rv/panel"; cp="$pn/comprehensive-pass.md"; mkdir -p "$pn"
+pass_says(){ printf '## Verdict\n**Must-fix open:** %s\n**Should-fix open:** %s\n' "$1" "$2" > "$cp"; }
+pass_says none none
+noagents; hold 0 "$build" '!REVIEW_' "a plan with no must-fix open and no review running is built"
+noagents; hold 0 "$build" '!PLAN_NOT_CLEARED' "a cleared pass says nothing"
+agent r1 reviewer false "You are on a hostile panel reviewing $plan"
+hold 2 "$build" 'REVIEW_STILL_OUT: 1 review(s)' "a review of the named plan still running holds the build"
+hl="$T/home/Library/Logs/review-hold.log"; mkdir -p "$T/home/Library/Logs"; : > "$hl"; rm -f "$rv"/s1/subagents/agent-r1.*; hold 0 "$build" "!REVIEW_" "a clean launch"; agent r1 reviewer false "You are on a hostile panel reviewing $plan"; hold 2 "$build" "REVIEW_STILL_OUT" "held again"
+tail -n 1 "$hl" | grep -qE '^20[0-9-]+T[0-9:.]+Z STOP:REVIEW_STILL_OUT$' && grep -qE ' ok$' "$hl" && ! grep -q ARCHITECTURE "$hl" || { echo "FAIL the hold's log holds one time-and-codes line per judged launch, no brief text ($(cat "$hl" 2>&1))"; fail=1; }
+hold 0 "$min REPAIR: the live checkout answers 500 PLAN: $plan" 'REVIEW_HOLD_SKIPPED' "a named live repair goes while a review runs"
+hold 2 "$min REPAIR: none PLAN: $plan" 'REVIEW_STILL_OUT' "REPAIR: none is not a repair"
+agent r1 reviewer true "You are on a hostile panel reviewing $plan"
+hold 0 "$build" '!REVIEW_' "a finished review holds nothing"
+agent self general-purpose false "Carry out $plan"
+hold 0 "$build" '!REVIEW_' "the record of the launch being judged is not a review of it"
+noagents
+agent r1 builder false "Build $plan"
+hold 0 "$build" '!REVIEW_' "a running builder is not a review"
+agent r1 reviewer false "You are on a hostile panel reviewing $plan"; touch -t 202601010000 "$rv/s1/subagents/agent-r1.jsonl"
+hold 0 "$build" '!REVIEW_' "a record silent for 30 minutes is a dead agent, not a running review"
+noagents; printf 'The plan.\n**Must-fix open:** the door has no lock\n' > "$plan"
+hold 2 "$build" 'PLAN_MUST_FIX_OPEN' "a plan file with a must-fix open holds the build"
+hold 0 "$min REPAIR: the sign-up page is down PLAN: $plan" '!PLAN_MUST_FIX_OPEN' "a named live repair goes with a must-fix open"
+printf 'The plan.\n' > "$plan"
+hold 0 "$build" 'has no \"Must-fix open:\" line' "a plan with no must-fix line is unknown, said, never passed in silence"
+hold 0 "$min PLAN: $rv/gone.md" 'must-fix unknown' "a plan file that cannot be read is unknown, said"
+hold 2 "$min NEW: yes" 'Must-fix open:' "the panel stop tells the writer of the panel file to end it with the must-fix line"
+hold 2 "$min NEW: yes" 'comprehensive-pass.md' "the panel stop tells the writer about the comprehensive pass"
+# Her second sentence: only a comprehensive pass with 0 must-fixes and 0 should-fixes clears the plan. Warn only.
+noagents; printf 'The plan.\nMust-fix open: none\n' > "$plan"
+hold 0 "$build" '!PLAN_NOT_CLEARED' "a comprehensive pass with 0 and 0 clears the plan"
+rm -f "$cp"; printf 'Verdict: PASS. All must-fixes are closed.\n' > "$pn/round4.md"
+hold 0 "$build" 'has no comprehensive pass' "a narrow re-check alone does not clear the plan, and the launch still goes"
+hold 0 "$min REPAIR: the sign-up page is down PLAN: $plan" '!PLAN_NOT_CLEARED' "a named live repair says nothing about the pass"
+pass_says none 'one page has no empty state'
+hold 0 "$build" 'is not cleared by its newest comprehensive pass' "an open should-fix does not clear"
+pass_says 'the door has no lock' none
+hold 0 "$build" 'PLAN_NOT_CLEARED' "an open must-fix in the pass does not clear"
+pass_says none none; printf 'Must-fix open: 2\nShould-fix open: none\n' > "$pn/comprehensive-pass-2.md"
+touch -t 202601010000 "$cp"
+hold 0 "$build" 'comprehensive pass comprehensive-pass-2.md' "the newest comprehensive pass is the one read"
+rm -f "$cp" "$pn/comprehensive-pass-2.md"; mkdir "$cp"
+hold 0 "$build" 'comprehensive pass unknown' "a pass file that cannot be read is unknown, said"
+rmdir "$cp"; mkdir -p "$rv/flat"; printf 'Must-fix open: none\n' > "$rv/flat/PLAN.md"
+hold 0 "$min PLAN: $rv/flat/PLAN.md" '!comprehensive' "a plan with no panel folder is not asked for a pass"
+pass_says none none
+# A review whose brief names no file the build brief names: the model reads whether it reviews this plan.
+printf '%s\n' 'echo "{\"holds\":[1]}"' > "$T/holds.sh"; printf '%s\n' 'echo "{\"holds\":[]}"' > "$T/free.sh"
+printf '%s\n' 'echo "I think so"' > "$T/words.sh"; printf 'exit 1\n' > "$T/dead.sh"; printf 'sleep 30\n' > "$T/slow.sh"
+agent r1 reviewer false "You are on a hostile panel reviewing the agent architecture"
+hold 2 "$min" 'REVIEW_STILL_OUT' "the model says the running agent reviews this plan: held" "sh $T/holds.sh"
+hold 0 "$min" '!REVIEW_' "the model says it reviews something else: not held, nothing said" "sh $T/free.sh"
+hold 0 "$min" 'REVIEW_HOLD not judged' "an answer that is not the asked-for JSON is unsure, said" "sh $T/words.sh"
+hold 0 "$min" 'REVIEW_HOLD not judged' "a model that fails is unsure, said" "sh $T/dead.sh"
+hold 0 "$min" 'no model may be asked in this run' "no model at all is unsure, said"
+QG_HOLD_SECS=0 hold 0 "$min" 'no time left in the hook' "with no time left the model is not asked, and that is said" "sh $T/holds.sh"
+began=$SECONDS; QG_HOLD_SECS=2 hold 0 "$min" 'REVIEW_HOLD not judged' "a model too slow is unsure, said" "sh $T/slow.sh"
+[ $((SECONDS-began)) -le 10 ] || { echo "FAIL the slow model ran the gate past its 10 s hook: $((SECONDS-began))s"; fail=1; }
+agent r1 reviewer false "review"; printf 'not json' > "$rv/s1/subagents/agent-r1.jsonl"
+hold 0 "$min" 'REVIEW_HOLD not judged' "an agent record that cannot be read is still counted as running"
 "$(dirname "$0")/test-rules-checkpoints.sh" || fail=$((fail+1))
 [ $fail = 0 ] && echo "brief-gate: all ok"; exit $fail
 

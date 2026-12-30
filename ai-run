@@ -1071,11 +1071,11 @@ lane_agy() { # lane_agy <model>
 # spent by 06:00 every day 14-18 Dec, so the agents found every lane out). Her status line saves the plan's own usage
 # (claude-statusline.sh -> ~/.local/state/claude-rate-limits.json, the numbers Claude hands it each turn). A scheduled job
 # skips her Claude plan when the 7-day use is past (100 - AI_RUN_CLAUDE_RESERVE)% (default reserve 25) or the 5-hour
-# window past 90%, and the next lane takes it. The agents (Simone, Noelle), her `talk` and sign-in jobs are never held
+# window past 90%, and the next lane takes it. The agents (Simone, Noelle), the gates on what they send, her `talk` and sign-in jobs are never held
 # back. A missing, stale (3 h+) or unreadable file is "unknown": the lane runs as before, never a skip on a guess.
 claude_reserve() {
   local f="${AI_RUN_CLAUDE_USAGE_FILE:-$HOME/.local/state/claude-rate-limits.json}" res="${AI_RUN_CLAUDE_RESERVE:-25}" node
-  case "${AI_RUN_CALLER:-}" in simone*|noelle*|talk|wren*|walker*) return 1 ;; esac
+  case "${AI_RUN_CALLER:-}" in simone*|noelle*|agent-send-gates|talk|wren*|walker*) return 1 ;; esac
   [ "${AI_RUN_SEAT:-}" = login ] && return 1
   [[ "$res" =~ ^[0-9]+$ ]] && [ "$res" -gt 0 ] && [ "$res" -le 100 ] || return 1
   [ -s "$f" ] || return 1

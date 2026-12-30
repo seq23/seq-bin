@@ -902,6 +902,12 @@ out="$(run env -u CLAUDE_CODE_OAUTH_TOKEN AI_RUN_CLAUDE_USAGE_FILE="$UF" AI_RUN_
 check "plan at 81% of the week: a scheduled job skips Claude WITHOUT calling it, the next lane answers ($(order))" \
   [ "$rc|$(order)" = "0|codex agy:gemini-4-carbon-medium agy:claude-sonnet-5-5-high credit" ]
 check "…the skip names the reserve" grep -q 'reserve 25% kept for the agents' "$AI_RUN_LOG"
+for who in agent-send-gates pov-gates; do   # the gates on an agent's own send are the agent's run; every other gate read is not
+  reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo limit > "$TMP/agy-mode"
+  out="$(run env -u CLAUDE_CODE_OAUTH_TOKEN AI_RUN_CLAUDE_USAGE_FILE="$UF" AI_RUN_CALLER=$who AI_RUN_BARE=1 AI_RUN_NO_CREDIT=1 "$AI" --role brain -- "read")"; rc=$?
+  if [ "$who" = agent-send-gates ]; then check "an agent's send gates read on her plan past 75% of the week (rc=$rc, $(order))" [ "$rc|$(order)" = "0|claude" ]
+  else check "…any other gate read still leaves the last 25% to the agents (rc=$rc, $(order))" eval '[ "$rc" -ne 0 ] && ! grep -q " claude\b" <<<" $(order)"'; fi
+done
 # The token decides whose plan is counted (25 Dec 2026: her 90% skipped Claude on a run carrying West Peek's token).
 again() { reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo limit > "$TMP/codex-mode"; echo limit > "$TMP/agy-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"; }
 again; out="$(run env AI_RUN_CLAUDE_USAGE_FILE="$UF" AI_RUN_CALLER=night-job "$AI" --role worker -- "fix")"; rc=$?

@@ -726,8 +726,19 @@ def lander(cfg, dry, now):
     if unsent:
         print("NAMED STOP [MORNING_NOT_SENT] the morning email line was not saved: %s" % unsent, file=sys.stderr)
         rc = 75
+    print(owed_line(out))
     print("OUTPUT %d prs-landed" % len(out["landed"]))
     return rc
+
+
+def owed_line(out):
+    """What this run owed, for Simone's daily check: every change it should have landed. One the reviewer turned
+    down or held was rightly left, so it is not owed; one not reviewed, refused by land or not reached is."""
+    left = [k for k, why in out["failed"].items() if not why.startswith("reviewer said")]
+    owed = len(out["landed"]) + len(out["running"]) + len(out["waiting"]) + len(left)
+    if not owed and out["unread"]:
+        return "OWED unknown prs-landed"
+    return "OWED %d prs-landed" % owed if owed else "OWED 0 prs-landed\nNOTHING OWED because no change was ready to land"
 
 
 # ─── self-test ──────────────────────────────────────────────────────────────
@@ -816,6 +827,7 @@ def main(argv=None):
         print("NAMED STOP [%s] %s" % (code, msg), file=sys.stderr)
         if not args.dry_run and not args.self_test:
             push_morning("🔴 Morning lander did not run: %s" % one_line(msg), "morning-lander:stopped")
+        print("OWED unknown prs-landed")
         print("OUTPUT 0 prs-landed (stopped: %s)" % code)
         return rc
     except Exception as err:
@@ -823,6 +835,7 @@ def main(argv=None):
         print("NAMED STOP [CRASHED] %s" % type(err).__name__, file=sys.stderr)
         if not args.dry_run and not args.self_test:
             push_morning("🔴 Morning lander crashed: %s" % type(err).__name__, "morning-lander:stopped")
+        print("OWED unknown prs-landed")
         print("OUTPUT 0 prs-landed (stopped: CRASHED)")
         return 1
 

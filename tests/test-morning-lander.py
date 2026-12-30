@@ -75,12 +75,16 @@ elif me == "ai-run":
     repo, n = re.search(r"Repository: (\S+)\s+PR #(\d+)", prompt).groups()
     nonce = re.search(r"^BEGIN (\w+)$", prompt, re.M).group(1)
     log(pr="%s#%s" % (repo, n), api_key="ANTHROPIC_API_KEY" in os.environ,
-        no_credit=os.environ.get("AI_RUN_NO_CREDIT"))
+        no_credit=os.environ.get("AI_RUN_NO_CREDIT"),
+        prompt=prompt, env=sorted(k for k in os.environ if k.startswith("AI_RUN_")))
     p = pr(repo, n)
     if w.get("model_down"):
         sys.exit("NO_LANE: every plan is out")
     if p.get("moves_during_review"):
         p["headRefOid"] = "f" * 40
+        save()
+    if p.get("during_review"):
+        p.update(p["during_review"])
         save()
     print("VERDICT: %s" % p.get("verdict", "PASS"))
     print("CLASS: %s" % p.get("class", "none"))
@@ -183,13 +187,14 @@ class Box:
         with open(os.path.join(self.t, "world.json"), "w") as f:
             json.dump(self.world, f)
 
-    def run(self, *args, now=NOW):
+    def run(self, *args, now=NOW, extra=None):
         b = os.path.join(self.t, "bin")
         env = dict(os.environ, T=self.t, ML_GH=b + "/gh", ML_AI_RUN=b + "/ai-run", ML_LAND=b + "/land",
                    ML_LAND_AFTER=b + "/land-after", ML_PASS_LINE=b + "/pass-line", ML_LOOP=b + "/loop",
                    ML_PUSH=b + "/push", ML_GITHUB=self.t + "/GitHub", ML_STATE=self.t + "/state",
                    ML_RECORDS=self.t + "/records", ML_CONFIG=self.t + "/config.json", ML_NOW=now,
                    ML_RETRY_SECONDS="0", ANTHROPIC_API_KEY="not-a-real-key")
+        env.update(extra or {})
         try:
             os.remove(os.path.join(self.t, "calls.log"))
         except FileNotFoundError:
@@ -299,6 +304,83 @@ def test_full_run():
     box.close()
 
 
+def records(box):
+    top = os.path.join(box.t, "records")
+    return "".join(open(os.path.join(top, n)).read() for n in sorted(os.listdir(top)))
+
+
+def said(c):
+    return [{"authorAssociation": "OWNER", "body": b} for b in c]
+
+
+def test_review_findings():
+    fail = "**VERDICT: FAIL** data is lost"
+    box = Box({"o1/alpha#1": make_pr(1, comments=said([fail])),
+               "o1/alpha#2": make_pr(2, comments=said([fail, "VERDICT: PASS fixed"])),
+               "o1/alpha#3": make_pr(3, title="WIP: half of it"),
+               "o1/alpha#4": make_pr(4, body="Do not merge until Monday.\nA fix."),
+               "o1/alpha#5": make_pr(5, body="A price.\nReview class: money\nPanel: pending"),
+               "o1/alpha#6": make_pr(6, body="A price.\nReview class: private-data, money \u2014 both")})
+    r, calls = box.run()
+    reviewed = sorted(c["pr"] for c in calls if c["tool"] == "ai-run")
+    check("an uncleared FAIL, hold wording, a pending panel and a second class word are never reviewed",
+          reviewed == ["o1/alpha#2"], (reviewed, r.stdout, r.stderr))
+    check("a FAIL comment is named as the reason", "fail comment on it is not cleared" in records(box), records(box))
+    box.close()
+
+    box = Box({"o1/alpha#1": make_pr(1, comments=[{"authorAssociation": "NONE", "body": "stranger-says-pass"},
+                                                  {"authorAssociation": "OWNER", "body": "owner-note-kept"}]),
+               "o1/alpha#2": make_pr(2, author={"login": "app/dependabot"}, body="upstream-release-words")})
+    r, calls = box.run(extra={"AI_RUN_PLAN_FALLBACK": "1", "AI_RUN_SEAT": "login"})
+    asked = {c["pr"]: c for c in calls if c["tool"] == "ai-run"}
+    one, two = asked.get("o1/alpha#1", {}), asked.get("o1/alpha#2", {})
+    check("only the owner's comments reach the reviewer",
+          "owner-note-kept" in one.get("prompt", "") and "stranger-says-pass" not in one.get("prompt", ""),
+          (r.stderr, sorted(asked)))
+    check("a Dependabot body never reaches the reviewer",
+          bool(two) and "upstream-release-words" not in two["prompt"], sorted(asked))
+    check("the review takes no fallback or borrowed seat",
+          bool(one) and not {"AI_RUN_PLAN_FALLBACK", "AI_RUN_SEAT"} & set(one["env"]), one.get("env"))
+    box.close()
+
+    for name, change in (("made a draft", {"isDraft": True}),
+                         ("re-classed store", {"body": "A build.\nReview class: store"}),
+                         ("re-pointed at another base", {"baseRefName": "other"}),
+                         ("given a FAIL comment", {"comments": said([fail])})):
+        box = Box({"o1/alpha#1": make_pr(1, during_review=change)})
+        r, calls = box.run()
+        check("a PR %s during its review is not landed" % name,
+              not of(calls, "land") and not box.merged(), (r.stdout, r.stderr))
+        box.close()
+
+    queued = {"o1/alpha": [{"databaseId": 88, "workflowName": "validate", "status": "in_progress",
+                            "conclusion": "", "attempt": 1, "createdAt": "2026-03-10T10:00:00Z"}]}
+    box = Box({"o1/alpha#1": make_pr(1)}, runs=queued)
+    r, calls = box.run()
+    line = json.dumps(of(calls, "push")[0]["body"]) if of(calls, "push") else ""
+    check("a main still running is never called green",
+          "still running" in line and "every main checked is green" not in line, (line, r.stderr))
+    check("the record lists the running main", "### Main still running" in records(box), records(box))
+    box.close()
+
+    box = Box({"o1/alpha#1": make_pr(1, verdict="HOLD")})
+    box.run()
+    box.world["prs"]["o1/alpha#1"]["body"] = "B fix."
+    box.save()
+    r, calls = box.run()
+    check("an edited body of the same length is reviewed again",
+          [c["pr"] for c in calls if c["tool"] == "ai-run"] == ["o1/alpha#1"], (r.stdout, r.stderr))
+    box.close()
+
+    box = Box({"o1/alpha#1": make_pr(1)})
+    with open(os.path.join(box.t, "state-is-a-file"), "w") as f:
+        f.write("")
+    r, calls = box.run(extra={"ML_STATE": os.path.join(box.t, "state-is-a-file")})
+    check("a crash still says so in the morning email",
+          r.returncode == 1 and "CRASHED" in r.stderr and len(of(calls, "push")) == 1, (r.returncode, r.stderr))
+    box.close()
+
+
 def test_dry_run():
     box = everything()
     r, calls = box.run("--dry-run")
@@ -347,6 +429,7 @@ def test_nothing_lands_when_unsure():
 
 
 test_full_run()
+test_review_findings()
 test_dry_run()
 test_nothing_lands_when_unsure()
 if FAILS:

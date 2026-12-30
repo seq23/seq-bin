@@ -19,6 +19,7 @@ import argparse
 import concurrent.futures
 import datetime as dt
 import fcntl
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -28,6 +29,7 @@ import secrets
 import subprocess
 import sys
 import time
+import traceback
 from zoneinfo import ZoneInfo
 
 sys.dont_write_bytecode = True
@@ -129,22 +131,51 @@ def body_line(body, label):
 
 
 def has_panel(body):
+    """A Panel line counts only when it states a PASS; "pending" or "not run yet" is no panel."""
     value = body_line(body, "Panel review|Panel")
-    return bool(value) and not value.lower().startswith(("none", "n/a", "no "))
+    return bool(re.search(r"\bPASS(ED)?\b", value)) and not value.lower().startswith(("none", "n/a", "no ", "not "))
+
+
+# The owner's verdicts, read the way land reads them, so this run's own PASS can never bury her FAIL.
+VERDICT_FAIL = re.compile(r"(?im)^[ \t#*_`]*verdict[ \t*_`]*:[ \t*_`]*fail\b")
+CLEARED = re.compile(r"(?im)^[ \t#*_`]*(?:verdict|ship-ready)[ \t*_`]*:[ \t*_`]*pass\b")
+HOLD_WORDS = re.compile(r"(?i)\b(hold|wip)\b|\bdo[ -]not[ -]merge\b")
+
+
+def standing_fail(comments):
+    """A VERDICT: fail by the owner that no later PASS of the owner's account has cleared."""
+    standing = False
+    for c in comments or []:
+        if c.get("authorAssociation") != "OWNER":
+            continue
+        text = str(c.get("body") or "")
+        if VERDICT_FAIL.search(text):
+            standing = True
+        elif CLEARED.search(text):
+            standing = False
+    return standing
+
+
+def held_wording(pr):
+    first = next((line for line in str(pr.get("body") or "").splitlines() if line.strip()), "")
+    return bool(HOLD_WORDS.search(pr.get("title") or "") or HOLD_WORDS.search(first))
 
 
 def held_class(cls, body):
-    """Why a PR of this class waits for her, or ''."""
-    if cls == "store":
+    """Why a PR of this class (or classes: "private-data, money") waits for her, or ''."""
+    words = re.findall(r"[a-z][a-z-]*", cls)
+    if "store" in words:
         return "a store submission waits for her"
-    if cls in ("money", "launch", "outreach") and not has_panel(body):
-        return "%s class with no Panel: line waits for her" % cls
+    for word in words:
+        if word in ("money", "launch", "outreach") and not has_panel(body):
+            return "%s class with no Panel: PASS line waits for her" % word
     return ""
 
 
 def declared_class(body):
-    words = body_line(body, "Review class").lower().split()
-    return words[0].strip(".,;*`") if words else ""
+    """Every class word on the line, up to where the reason starts."""
+    line = body_line(body, "Review class").lower()
+    return re.split(r"—|–| - |\(|;", line)[0].strip(" .,*`")
 
 
 def when(stamp):
@@ -166,10 +197,12 @@ def skip_reason(repo, pr, ctx):
     if pr.get("isDraft"):
         return "draft"
     labels = {str(x.get("name", "")).lower() for x in pr.get("labels") or []}
-    if labels & set(cfg["hold_labels"]) or re.match(r"\s*\[?(HOLD|WIP)\b", pr.get("title") or ""):
+    if labels & set(cfg["hold_labels"]) or held_wording(pr):
         return "marked HOLD"
     if pr.get("reviewDecision") == "CHANGES_REQUESTED":
         return "changes were requested on it"
+    if standing_fail(pr.get("comments")):
+        return "a VERDICT: fail comment on it is not cleared"
     ok, why = checks(pr)
     if not ok:
         return "not green: %s" % why
@@ -266,17 +299,25 @@ def review(repo, pr, cfg):
     if size > cfg["max_diff_bytes"]:
         return None, "diff too large for an unattended review (%d bytes)" % size
     nonce = secrets.token_hex(12)
+    # Only the owner's comments reach the model: anyone can comment on a public PR.
     comments = "\n".join("- %s: %s" % ((c.get("author") or {}).get("login"), str(c.get("body", ""))[:1500])
-                         for c in (pr.get("comments") or [])[-6:]) or "none"
+                         for c in [c for c in pr.get("comments") or []
+                                   if c.get("authorAssociation") == "OWNER"][-6:]) or "none"
+    body = str(pr.get("body") or "")[:8000]
+    if "dependabot" in str((pr.get("author") or {}).get("login")):
+        body = "(a Dependabot body is upstream release notes: left out)"
     prompt = PROMPT % {"sentinel": SENTINEL, "nonce": nonce, "repo": repo, "number": n, "sha": sha,
-                       "title": pr.get("title"), "body": str(pr.get("body") or "")[:8000], "comments": comments,
+                       "title": pr.get("title"), "body": body, "comments": comments,
                        "files": ", ".join(f.get("path", "") for f in pr.get("files") or [])[:4000], "diff": diff}
-    # Plan seats only: no paid API, no credit, no tools. The caller keeps its own name, so ai-run's reserve of her
-    # Claude plan applies here as to any scheduled job: when it is low the next plan lane reviews.
+    # Claude on a plan seat with no tools, no settings and no MCP, or no review at all: the diff is text a stranger may
+    # have written, so no other lane (which has tools) ever reads it. ai-run's reserve of her Claude plan applies, so
+    # when the plan is low nothing is reviewed and nothing is landed.
     r = run([AI_RUN, "--role", "brain"], timeout=cfg["review_seconds"] + 60, stdin=prompt,
-            extra={"AI_RUN_BARE": "1", "AI_RUN_NO_CREDIT": "1", "AI_RUN_PLAN_FALLBACK": "1",
+            extra={"AI_RUN_BARE": "1", "AI_RUN_NO_CREDIT": "1",
                    "AI_RUN_CALLER": "morning-lander", "AI_RUN_MAX_SECS": str(cfg["review_seconds"])},
-            drop=("ANTHROPIC_API_KEY", "AI_RUN_CREDIT_NOW", "AI_RUN_TAIL"))
+            drop=("ANTHROPIC_API_KEY", "AI_RUN_CREDIT_NOW", "AI_RUN_TAIL", "AI_RUN_PLAN_FALLBACK", "AI_RUN_CLAUDE_ARGS",
+                  "AI_RUN_WORKER", "AI_RUN_SEAT", "AI_RUN_MCP", "AI_RUN_ADD_DIRS", "AI_RUN_CLAUDE_RESERVE",
+                  "AI_RUN_IGNORE_PAUSE"))
     if r.returncode != 0:
         return None, "no model could review it (ai-run exit %d: %s)" % (r.returncode, last_line(r.stderr))
     try:
@@ -303,12 +344,20 @@ def being_landed(repo, n):
     return r.returncode == 0
 
 
-def land(repo, pr, verdict, path, cfg):
-    """PASS line, then plain `land --reads`. -> ('landed'|'refused'|'running', detail)."""
-    n, sha = pr["number"], pr["headRefOid"]
-    now = gh("pr", "view", str(n), "-R", repo, "--json", "headRefOid,state,isDraft")
-    if now["headRefOid"] != sha or now["state"] != "OPEN" or now["isDraft"]:
+def land(repo, pr, verdict, path, ctx, base):
+    """PASS line, then plain `land --reads`. -> ('landed'|'refused'|'running'|'held', detail)."""
+    n, sha, cfg = pr["number"], pr["headRefOid"], ctx["config"]
+    # A review takes minutes: every reason to leave a PR alone is asked again, on what GitHub says now.
+    now = gh("pr", "view", str(n), "-R", repo, "--json", PR_FIELDS)
+    if now["headRefOid"] != sha:
         return "refused", "it changed while it was being reviewed; taken again next run"
+    if now.get("mergeable") == "UNKNOWN":  # GitHub recomputes after each merge; land asks for itself
+        now = dict(now, mergeable="MERGEABLE")
+    why = skip_reason(repo, now, ctx) or held_class(verdict["class"], now.get("body"))
+    if not why and now.get("baseRefName") != base:
+        why = "it merges into %s, not %s" % (now.get("baseRefName"), base)
+    if why:
+        return "held", why
     if being_landed(repo, n):
         return "running", "another land already holds it"
     # A bot's PR carries no Review class line, and plain land refuses code without one in a repo that holds data: the
@@ -467,8 +516,13 @@ def summary(out, today):
     if out["red"]:
         text = "🔴 %s; main still red: %s" % (text, ", ".join(
             "%s %s" % (x["repo"].split("/")[-1], x["workflow"]) for x in out["red"])[:300])
-    else:
-        text += "; every main checked is green" if not out["unread"] else "; %d thing(s) could not be read" % len(out["unread"])
+    elif out["unread"]:
+        text += "; %d thing(s) could not be read" % len(out["unread"])
+    elif not out["pending"]:
+        text += "; every main checked is green"
+    if out["pending"]:
+        text += "; main still running, not yet green: %s" % ", ".join(
+            "%s %s" % (x["repo"].split("/")[-1], x["workflow"]) for x in out["pending"])[:300]
     return "%s. Record: ~/Work/morning-lander/%s.md" % (text, today)
 
 
@@ -483,6 +537,9 @@ def record(out, today, started):
     if out["red"]:
         lines += ["", "### Main still red"] + ["- %s %s at %s (run %s)" % (
             x["repo"], x["workflow"], x["sha"][:7], x["id"]) for x in out["red"]]
+    if out["pending"]:
+        lines += ["", "### Main still running"] + ["- %s %s at %s (run %s)" % (
+            x["repo"], x["workflow"], x["sha"][:7], x["id"]) for x in out["pending"]]
     if out["unread"]:
         lines += ["", "### Could not be read"] + ["- " + x for x in out["unread"]]
     with open(path, "a") as f:
@@ -536,7 +593,7 @@ def gather(cfg, unread):
 
 
 def seen_key(pr):
-    return "%s:%s" % (pr["headRefOid"], len(pr.get("body") or ""))
+    return "%s:%s" % (pr["headRefOid"], hashlib.sha256((pr.get("body") or "").encode()).hexdigest()[:16])
 
 
 def lander(cfg, dry, now):
@@ -545,7 +602,7 @@ def lander(cfg, dry, now):
     land_until = started + cfg["land_start_minutes"] * 60
     finish = started + cfg["finish_minutes"] * 60
     today = now.astimezone(CENTRAL).strftime("%Y-%m-%d")
-    out = {"landed": {}, "failed": {}, "running": {}, "waiting": {}, "skipped": {}, "old": [], "red": [], "unread": []}
+    out = {"landed": {}, "failed": {}, "running": {}, "waiting": {}, "skipped": {}, "old": [], "red": [], "pending": [], "unread": []}
     state = read_state()
     parked = parked_repos()
     ctx = {"config": cfg, "parked": parked, "now": now}
@@ -626,10 +683,10 @@ def lander(cfg, dry, now):
                     old.pop(key, None)
                 continue
             try:
-                status, detail = land(repo, pr, verdict, path, cfg)
+                status, detail = land(repo, pr, verdict, path, ctx, branches[repo])
             except (Unread, OSError, KeyError) as err:
                 status, detail = "refused", one_line(err)
-            out[{"landed": "landed", "refused": "failed", "running": "running"}[status]][key] = detail
+            out[{"landed": "landed", "refused": "failed", "running": "running", "held": "skipped"}[status]][key] = detail
             write_state(state)
 
     # A land of ours can turn a main red, so the mains are read again.
@@ -637,8 +694,10 @@ def lander(cfg, dry, now):
     reruns += rerun_once([x for x in after if (x["repo"], x["id"]) not in {(y["repo"], y["id"]) for y in reruns}])
     still = settle(reruns, finish)
     tried = {(x["repo"], x["id"]) for x in reruns}
-    other = [x for x in (after or reds) if x["status"] == "completed" and (x["repo"], x["id"]) not in tried]
-    out["red"] = still + other
+    latest = after if out["landed"] or out["running"] else reds
+    rows = still + [x for x in latest if (x["repo"], x["id"]) not in tried]
+    out["red"] = [x for x in rows if x["status"] == "completed"]
+    out["pending"] = [x for x in rows if x["status"] != "completed"]  # queued or running is not green
     out["old"] = sorted(k for k in old if k not in out["landed"])
 
     red_rows(out["red"], state, today, out["unread"])
@@ -711,6 +770,10 @@ def self_test(cfg):
         ("unknown mergeable", bad(mergeable="UNKNOWN")),
         ("just pushed", bad(commits=[{"committedDate": "2026-12-31T11:20:00Z"}])),
         ("store class", bad(body="Review class: store")),
+        ("uncleared FAIL comment", bad(comments=[{"authorAssociation": "OWNER", "body": "VERDICT: FAIL"}])),
+        ("WIP title", bad(title="WIP: half")),
+        ("panel not passed", bad(body="Review class: money\nPanel: pending")),
+        ("money beside another class", bad(body="Review class: private-data, money")),
         ("money with no panel", bad(body="Review class: money\nPanel: none")),
         ("review cut short", refused(answer.rsplit("\n", 1)[0])),
         ("another run's completion line", refused(answer.replace(nonce, "zzz"))),
@@ -755,6 +818,13 @@ def main(argv=None):
             push_morning("🔴 Morning lander did not run: %s" % one_line(msg), "morning-lander:stopped")
         print("OUTPUT 0 prs-landed (stopped: %s)" % code)
         return rc
+    except Exception as err:
+        traceback.print_exc()
+        print("NAMED STOP [CRASHED] %s" % type(err).__name__, file=sys.stderr)
+        if not args.dry_run and not args.self_test:
+            push_morning("🔴 Morning lander crashed: %s" % type(err).__name__, "morning-lander:stopped")
+        print("OUTPUT 0 prs-landed (stopped: CRASHED)")
+        return 1
 
 
 if __name__ == "__main__":

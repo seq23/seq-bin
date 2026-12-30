@@ -325,6 +325,7 @@ touch "$T/release-line-a"; wait $a; wait $tk; got=$?
 { [ "$got" = 0 ] && [ -e "$rec/com.seq.night-repair-step" ] && ! grep -q '^later-ran' "$T/later.out"; } && ok || no "a command that asked later went ahead of the waiting step (rc $got): $(cat "$T/later.out")"
 "$MW" give com.seq.night-repair-step $$; wait $later
 grep -q '^later-ran' "$T/later.out" && ok || no "the command behind the step never ran: $(cat "$T/later.out")"
+grep -q 'HEAVY_STEP_STARTED com.seq.night-repair-step after [0-9]*s in line, ahead of 1 background command' "$T/take.out" && ok || no "a step that waited did not say it went ahead of a later command: $(cat "$T/take.out")"
 [ -z "$(ls "$line")" ] && ok || no "a ticket was left in the line: $(ls "$line")"
 # a step that gives up leaves the line, and with no poll set it looks every few seconds, not once a minute
 MAC_WINDOW_NOW=23:30 "$MW" run HEAVY com.seq.line-c -- sh -c "$(held line-c)" & c=$!

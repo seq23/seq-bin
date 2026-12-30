@@ -90,6 +90,7 @@ assert "STUCK: TEST the preview route" in p["report"] and p["id"].startswith("ta
 assert set(p) == {"url", "client", "id", "line", "report"}
 PY
 grep -q 'handed to Wren: to Wren: id=tail:' "$d/state/report.log" || bad "the hand-over was not logged"
+grep -q 'judged developer work accepted by Wren' "$d/state/report.log" || bad "the successful judged hand-over was not counted"
 first="$(python3 -c 'import json,sys;print(json.loads(open(sys.argv[1]).readline())["id"])' "$d/posts")"
 run ok "$REPAIR"
 again="$(python3 -c 'import json,sys;print(json.loads(open(sys.argv[1]).readline())["id"])' "$d/posts")"
@@ -102,6 +103,7 @@ kept "one server fault lost the hand-over"
 for mode in 500 chief_off 404 login page; do
   run "$mode" "$REPAIR"
   emailed "door $mode: the finding was not emailed"
+  grep -q 'judged developer work accepted by Wren' "$d/state/report.log" && bad "door $mode: a refused hand-over was counted"
 done
 WP_OS_BASE_URL="http://127.0.0.1:1" run ok "$REPAIR"; emailed "door unreachable: the finding was not emailed"
 touch "$d/no-token"; run ok "$REPAIR"; emailed "no service token: the finding was not emailed"; rm -f "$d/no-token"
@@ -123,6 +125,9 @@ KEEP=1 run 500 ""; kept "no report, door down, re-sent a block she already has"
 judge none "" outage true; run ok "$REPAIR"; never "an outage"
 touch "$d/report.fail"; run ok "$REPAIR"; rm -f "$d/report.fail"; [ "$(ledger)" = 0 ] || bad "an email that did not send was written down as sent"
 rm -f "$d/judge.json"; run ok "$REPAIR"; never "no model could answer"
+grep -q 'stuck fallback: send' "$d/state/report.log" && ! grep -q 'stuck decision:' "$d/state/report.log" || bad "an email sent with no judge was counted as a judge's decision"
+judge sign-in "TEST sign in to the mail account" none true; run ok "$REPAIR"
+grep -q 'stuck decision: send' "$d/state/report.log" || bad "a judged verdict was not written as a decision"
 judge sign-in "" none true; run ok "$REPAIR"; wrens "a kind with no act named"
 developer
 run ok "$(printf 'x\nSTUCK: TEST a\nINCOMPLETE: killed at the cap\nFRICTION_FIXED: 0')"; wrens "a tail cut off at its cap"

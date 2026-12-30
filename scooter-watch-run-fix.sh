@@ -147,11 +147,18 @@ if [ -n "$REPORT_FILE" ]; then
       send|wren|wren-emailed|quiet) ;;
       *) VERDICT=send; STUCK_LINE="$(printf '%s' "${FINDING_LINE:-${SUBJECT:-partner email}: $FAILED}" | cut -c1-140)"; WHY="the decision script failed" ;;
     esac
-    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) stuck decision: $VERDICT — $WHY" >> "$REPORT_LOG"
+    # "stuck decision" is only for a report a model really judged: with no judge every report is emailed, and a count
+    # of these lines must not read that as the decision working.
+    DECIDED_BY="stuck decision"
+    case "$WHY" in "no model "*|"the decision script failed") DECIDED_BY="stuck fallback" ;; esac
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $DECIDED_BY: $VERDICT — $WHY" >> "$REPORT_LOG"
     KIND=note # only a "send" verdict leaves the Mac, even for a run that wrote no report
     case "$VERDICT" in wren|wren-emailed)
       if HANDED="$(cd "$REPO" && node scripts/vault/vault.mjs run -- node "$HOME/bin/scooter-watch-finding.mjs" "$REPORT_FILE" "${FINDING_LINE:-$STUCK_LINE}" 2>&1)"; then
         echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) handed to Wren: $(printf '%s' "$HANDED" | grep -m1 '^to Wren:')" >> "$REPORT_LOG"
+        if [ "$DECIDED_BY" = "stuck decision" ] && [ "$VERDICT" = wren ]; then
+          echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) judged developer work accepted by Wren" >> "$REPORT_LOG"
+        fi
       else
         echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) Wren's door did not take it: $(printf '%s' "$HANDED" | tr '\n' ' ' | cut -c1-200)" >> "$REPORT_LOG"
         [ "$VERDICT" = wren-emailed ] || VERDICT=send

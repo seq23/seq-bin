@@ -10,7 +10,7 @@ T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
 # shellcheck disable=SC2154  # f is set by the loop inside the trap
 trap 'for f in "$T"/*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2>/dev/null; done; chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
 unset HEAVY_HELD HEAVY_LIMIT_MB HEAVY_MAX_SECS HEAVY_OVERDUE_SECS HEAVY_DISK_WAIT_SECS HEAVY_GRACE_SECS
-mkdir -p "$T/home"
+mkdir -p "$T/home/Library/Logs"
 export HOME="$T/home" HEAVY_SESSIONS_HOME="$T/home" MAC_WINDOW_STATE="$T/st" HEAVY_FREE_PCT_FILE="$T/pct" HEAVY_FREE_GB_FILE="$T/gb" HEAVY_POLL_SECS=0.1 HEAVY_WAIT_SECS=30
 # Whoever runs this (a CI runner, a repair worker, a session), the cases start as someone at a terminal.
 unset CLAUDE_PID CLAUDE_CODE_ENTRYPOINT; export CLAUDE_CODE_SESSION_ATTENDED=1 XPC_SERVICE_NAME=0
@@ -745,6 +745,7 @@ waits c "asks for more memory than usual" || bad "first: the interactive command
 let_go a; until_true 'running c' || bad "first: the job's next command went ahead of a waiting interactive one: $(cat "$T/c.err")"
 running b && bad "first: the job's command ran while the interactive one should go first"
 let_go c; until_true 'running b' || bad "first: the job's command never started afterwards: $(cat "$T/b.err")"
+[ "$(grep -c 'the scheduled job com.example.step stood aside' "$T/home/Library/Logs/heavy.log" 2>/dev/null)" = 1 ] || bad "first: standing aside was not written down once: $(cat "$T/home/Library/Logs/heavy.log" 2>&1)"
 let_go b; wait "$p_job"; ends c 0 || bad "first: the interactive command failed"
 # Both slots held by jobs: the job whose command stands aside lends its slot, and the time aside is not a give-up.
 fresh; bystander other; job com.example.other "$(cat "$T/other.pid")"

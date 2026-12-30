@@ -49,6 +49,7 @@ case "$1" in take|give)
   [ -e "$F/take-broken" ] && exit 1
   export MAC_WINDOW_STATE="$F/mw-state"
   [ -e "$F/slots-full" ] && [ "$1" = take ] && exec "$REAL_MAC_WINDOW" take "$2" "$3" --wait 0
+  [ -e "$F/step-waited" ] && [ "$1" = take ] && echo "2026-01-01 00:00:00 HEAVY_STEP_STARTED $2 after 60s in line, ahead of 1 background command(s) that asked later"
   exec "$REAL_MAC_WINDOW" "$@" ;;
 esac
 exit 0
@@ -510,6 +511,7 @@ check "it waits for a slot only while the worker would still end by 06:30" "grep
 
 one; mkdir -p "$FAKE/mw-state/heavy"; for j in a b; do echo "{\"pid\": $$, \"slots\": 1}" > "$FAKE/mw-state/heavy/com.seq.$j"; done; touch "$FAKE/slots-full"
 night; check "no slot free: no worker ran" "[ ! -s $FAKE/worker-log ]"; has "no slot free: it says why" "$D/out" "HEAVY_STEP_NO_SLOT"
+one; touch "$FAKE/step-waited"; night 0; has "a step that waited its turn is kept in the night log" "$D/out" "night-repair: HEAVY_STEP_STARTED"
 one; touch "$FAKE/take-broken"; night; check "a slot not asked for: no worker ran" "[ ! -s $FAKE/worker-log ]"; has "a slot that could not be asked for: it says why" "$D/out" "HEAVY_STEP_UNREAD"
 
 fresh; for r in a b c; do repo $r; note livefix-$r-1 $r 1 "12 Dec" "The $r site is down in a way of its own."; done

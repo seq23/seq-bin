@@ -235,6 +235,7 @@ case "$mode" in
   green-d) G alpha; G beta; G delta; G peer; exit 0 ;;
   ru-a*)   RI alpha test "${mode#ru-a}"; G beta; exit 1 ;;
   red-ab)  R alpha test; R beta lint; exit 1 ;;
+  red-cap) R alpha test; R beta lint; printf 'RED\tgamma\tsecurity: dependabot\tgamma|security|dependabot|critical\t1 critical alert\n'; exit 1 ;;
   red-a2b) R alpha test2; R beta lint; exit 1 ;;
   red-b)   G alpha; R beta lint; exit 1 ;;
   red-a*)  R alpha "${mode#red-}"; G beta; exit 1 ;;
@@ -282,7 +283,7 @@ sweep() { # sweep <run-id> [ENV=VAL ...]
       WP_CLAUDE_CODE_OAUTH_TOKEN="sk-ant-oat01-FAKE-sweep-wp-test-only-8a2d" AI_RUN_WP_VAULT_REPO="$TMP/no-west-peek" AI_RUN_CLAUDE_USAGE_FILE="$TMP/no-usage" \
       AI_RUN_AGY_BIN="$BIN/agy" AI_RUN_AGY_USAGE_SECS=5 \
       CI_SWEEP_LAND_BIN="$TMP/land" CI_SWEEP_POLL_SECS=1 \
-      CI_SWEEP_GITHUB_DIR="$TMP/github" CI_SWEEP_RUN_ID="$id" \
+      CI_SWEEP_GITHUB_DIR="$TMP/github" CI_SWEEP_RUN_ID="$id" CI_SWEEP_REPAIR_LANE_LIMIT=999 \
       "$@" "$SWEEP" >"$TMP/$id.out" 2>&1
 }
 waits() { grep -qE "^$2	$3	https://github.com/seq23/$2/pull/$3	" "$LOGS/$1.d/waiting-hand-read.tsv" 2>/dev/null; }   # run repo num: listed for the hand read
@@ -315,6 +316,20 @@ check "round 1 already supplies the exact red lane" grep -qE $'^RED\talpha\tbuil
 setup red-a1
 sweep run-seen-failure CI_SWEEP_NEW_FAILURES_ONLY=1
 check "unchanged failure stays visible without a Codex call" eval '[ "$(rounds)" -eq 0 ] && grep -q "Previously investigated failures" "$LOGS/run-seen-failure.log"'
+
+echo "=== routine cap keeps the full fleet visible and prioritises urgent repair lanes ==="
+cap_logs="$LOGS"; LOGS="$TMP/cap-logs"; mkdir -p "$LOGS"
+setup red-cap
+sweep run-lane-cap CI_SWEEP_REPAIR_LANE_LIMIT=2 CI_SWEEP_NEW_FAILURES_ONLY=1
+check "one worker is assigned two lanes, and no extra repair round starts" [ "$(rounds)" -eq 1 ]
+check "urgent security lane takes the first slot" grep -qE $'^RED\tgamma\tsecurity: dependabot' "$TMP/codex-prompt-1"
+check "only two lanes are assigned" [ "$(wc -l < "$LOGS/run-lane-cap.d/repair-lanes-spent.tsv" | tr -d ' ')" -eq 2 ]
+absent "the deferred lane was not given to the model" grep -qE $'^RED\tbeta\tbuild' "$TMP/codex-prompt-1"
+check "all three red lanes survive the final scan and summary" grep -qE $'^RED\tbeta\tbuild' "$LOGS/run-lane-cap.d/probe-1.tsv"
+check "the deferred red lane is not called green" grep -q 'MAIN-RED-UNFINISHED' "$LOGS/run-lane-cap.log"
+check "the explicitly exhausted lane budget is reported" grep -q 'Routine repair budget (2/2 lane assignment(s)) exhausted' "$LOGS/run-lane-cap.log"
+absent "the deferred beta signature is not falsely marked investigated" grep -q '^beta' "$LOGS/state/investigated-failures.tsv"
+LOGS="$cap_logs"
 
 echo "=== the wrapper waits for PR checks and sends a new failure to one repair round ==="
 daily_logs="$LOGS"

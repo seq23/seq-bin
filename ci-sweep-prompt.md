@@ -17,6 +17,13 @@ If more detail is necessary, read the relevant failed step or a short excerpt fr
 fix PRs for those lanes. Do not scan notifications, re-list workflows across the fleet, or recheck repositories
 outside the current assignments.
 The wrapper will pick up new findings on its next probe. Missing access means unknown.
+The wrapper has a fixed repair-assignment budget. Do not take another lane during this round,
+including a new alert you notice; report it without working it. Group deterministic reads and test
+commands in one shell execution, with a bounded timeout per test and one terse completed-result log.
+For a known long command, wait with the longest supported terminal wait (up to 300 seconds) rather
+than repeated short polls; do not start fresh model turns to wait on an unchanged result. Never skip a
+required local test or security check to save usage: if the assigned repair cannot finish, report the
+exact remaining evidence and leave the existing branch/PR for the next pass.
 
 Group lanes in the same repository and fix related failures together. Continue the existing fix PR or branch
 when one is open. For a SILENT lane, use the assigned finding to confirm which trigger or workflow is missing.

@@ -939,6 +939,24 @@ reset; : > "$AI_RUN_LOG"; echo ok > "$TMP/codex-mode"
 out="$(run "$AI" --role worker -- "fix")"; rc=$?
 check "default AI_RUN_CODEX_REASONING on --role worker is low even when caller sets no env (rc=$rc)" [ "$rc" -eq 0 ] && grep -q -- '-c model_reasoning_effort=low' "$TMP/codex-args.log"
 
+echo "=== routine overnight model selector is explicit, central and bounded ==="
+for profile in routine routine_escalation; do
+  reset; : > "$AI_RUN_LOG"; echo ok > "$TMP/codex-mode"
+  wanted="$(node -e 'console.log(require(process.argv[1]).models.codex_seat[process.argv[2]])' "$(dirname "$AI_RUN_CHAINS_MJS")/chains.json" "$profile")"
+  out="$(run env AI_RUN_CODEX_PROFILE="$profile" AI_RUN_NO_CLAUDE_FALLBACK=1 "$AI" --role worker --routine --overnight-build -- "fix")"; rc=$?
+  check "$profile completes on the selected seat" [ "$rc" -eq 0 ]
+  check "$profile uses the plan's model id, not the global default" grep -q -- "--model $wanted" "$TMP/codex-args.log"
+  check "$profile is in the usage log for later audit" grep -qF "profile=$profile" "$AI_RUN_LOG"
+done
+reset; out="$(run env AI_RUN_CODEX_PROFILE=routine "$AI" --role brain -- "read" 2>&1)"; rc=$?
+check "an ordinary or interactive task cannot receive the routine selector" [ "$rc|$(codex_calls)" = "64|0" ]
+missing="$TMP/no-codex-profile"; mkdir -p "$missing"; cp "$AI_RUN_CHAINS_MJS" "$missing/chains.mjs"
+node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(process.argv[1]));delete c.models.codex_seat;fs.writeFileSync(process.argv[2],JSON.stringify(c))' "$(dirname "$AI_RUN_CHAINS_MJS")/chains.json" "$missing/chains.json"
+reset; : > "$AI_RUN_LOG"
+out="$(run env AI_RUN_CHAINS_MJS="$missing/chains.mjs" AI_RUN_CODEX_PROFILE=routine AI_RUN_NO_CLAUDE_FALLBACK=1 "$AI" --role worker --routine --overnight-build -- "fix" 2>&1)"; rc=$?
+check "a missing central routine selector never launches Codex's default" [ "$(codex_calls)" = 0 ]
+check "missing selector has a named stop" grep -q CODEX_PROFILE_UNAVAILABLE <<<"$out"
+
 echo "=== 18. the brain chain, in order ==="
 reset; : > "$AI_RUN_LOG"; echo open > "$TMP/vault-mode"; echo weekly0 > "$TMP/claude-mode"; echo 0.5 > "$TMP/agy-usage-gemini"; echo 0.5 > "$TMP/agy-usage-claude"; echo limit > "$TMP/agy-mode"
 out="$(run "$AI" --role brain -- "plan")"; rc=$?

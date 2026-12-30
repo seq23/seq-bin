@@ -2084,7 +2084,7 @@ gate_forms() { # $1 PR  $2 PR body + owner comments -> rc 0 (stdout: the forms t
 # into ~/Work/tasks/post-land-checks.md, and post-land-check runs the check itself once the day has come, through outcome-read (no shell,
 # none of her logins; land asks the same file first, below).
 # And a `## Not built` section: what from the plan or brief was not built, or `Nothing cut.`; land prints it word
-# for word (between NOT BUILT markers) and land-after copies it onto the task sheet under line 1.
+# for word (between NOT BUILT markers) and land-after writes one line about it (count, log path) on the task sheet.
 JOB_PATH_RE='(^|/)launchd/[^/]+\.plist$|(^|/)LaunchAgents/[^/]+\.plist$|(^|/)com\.[^/]+\.plist$|^src/shared/boss/schedule/manifest\.json$|^src/worker/boss/outreach/|^scripts/ops/|^src/(.+/)?growth/'
 job_files() { # $1 head sha  $2 base sha; stdin: the changed paths -> stdout each one that touches a scheduled job, pipeline or agent
   local f re

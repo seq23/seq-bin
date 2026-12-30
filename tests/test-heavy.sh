@@ -867,6 +867,9 @@ for n in 1 2 3 4 5 6 7 8 9 10; do
   fresh; D="$T/e$n" DEPLOY_SECS=1.1 HEAVY_SAMPLE_SECS=0.05 HOG="$T/hog.py" HEAVY_LIMIT_MB=40 "$H" bash -c "$ship" 2>"$T/e$n.err"; rc=$?
   finished "e$n" && [ "$rc" = 0 ] || { bad "a deploy that finished over the limit was reported as stopped (round $n, rc $rc)"; break; }
 done
+# The same moment held open: the deploy is over, its memory not yet back, and the command ends by itself 0.4 s later.
+fresh; D="$T/e11" HEAVY_SAMPLE_SECS=0.05 HEAVY_LIMIT_MB=40 "$H" bash -c "python3 '$T/hog.py' 100 & h=\$!; $ship; sleep 0.4; kill \$h" 2>"$T/e11.err"; rc=$?
+finished e11 && [ "$rc" = 0 ] || bad "a command on its way out after its deploy was reported as stopped (rc $rc: $(cat "$T/e11.err"))"
 
 fresh; D="$T/d3" "$H" bash -c "$ship; sleep 30" 2>"$T/d3.err" & a=$!
 started_d d3; kill -TERM "$a"; { wait "$a"; rc=$?; } 2>/dev/null

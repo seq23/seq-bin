@@ -441,12 +441,32 @@ def test_nothing_lands_when_unsure():
     box = Box({"o1/alpha#1": make_pr(1, land_stops=True)})
     r, calls = box.run()
     record = "".join(open(os.path.join(box.t, "records", n)).read() for n in os.listdir(box.t + "/records"))
+    check("a land that stops was still owed", "\nOWED 1 prs-landed\n" in r.stdout, r.stdout)
     check("a land that stops is reported with its stop, not as landed",
           r.returncode == 1 and "MUTATION_PROOF_MISSING" in record and "OUTPUT 0 prs-landed" in r.stdout,
           (r.returncode, record))
     box.close()
 
 
+def test_owed():
+    import importlib.machinery, importlib.util
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "morning-lander")
+    loader = importlib.machinery.SourceFileLoader("morning_lander", path)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("morning_lander", loader))
+    loader.exec_module(mod)
+
+    def out(**kw):
+        return dict({"landed": {}, "running": {}, "waiting": {}, "failed": {}, "unread": []}, **kw)
+    check("landed, late, unreviewed and refused changes were all owed",
+          mod.owed_line(out(landed={"a": 1}, waiting={"b": 1}, failed={"c": "not reviewed: x", "d": "MUTATION"}))
+          == "OWED 4 prs-landed")
+    check("a change the reviewer turned down was not owed",
+          mod.owed_line(out(landed={"a": 1}, failed={"c": "reviewer said FAIL: broken"})) == "OWED 1 prs-landed")
+    check("a quiet morning says why nothing was owed", mod.owed_line(out()).startswith("OWED 0 prs-landed\nNOTHING OWED because "))
+    check("an unread list is unknown, never 0", mod.owed_line(out(unread=["repo x"])) == "OWED unknown prs-landed")
+
+
+test_owed()
 test_full_run()
 test_review_findings()
 test_last_second_stops()

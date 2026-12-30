@@ -5,6 +5,7 @@
   "finish_by": "06:30",
   "concurrency": 4,
   "notes_per_worker": 3,
+  "max_nightly_attempts": 3,
   "waiting_limit": 8,
   "check_every_seconds": 120,
   "check_wait_seconds": 60,

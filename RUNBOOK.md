@@ -32,6 +32,8 @@ Each run reads the committed business map with `git -C ~/GitHub/boss-os show ori
 
 Where to read the SKIP lines: the nightly run (`com.seq.whats-broken-night`) logs to `~/Library/Logs/whats-broken/sweep/latest.log`. `~/Library/Logs/ci-sweep/` belongs to the retired `com.seq.ci-sweep` job and is frozen at 25 Nov 2026, so a check that reads it sees 0 forever (14 Dec 2026: the live check on #327 read it and failed while the live log held 9 lines). A live check for the sweep reads the `whats-broken/sweep` path.
 
+Every pass still scans the full active fleet. `CI_SWEEP_REPAIR_LANE_LIMIT` (default 2) limits only repair-model assignments across rounds, not checks, notifications, security alerts, or monitoring. Unassigned red lanes are reported and rechecked next pass. Assignment history is inherited on a resumed pass, and `CI_SWEEP_NEW_FAILURES_ONLY` continues to suppress an already investigated signature. For routine overnight workers only, the Codex lane explicitly selects `models.codex_seat.routine` from the Boss OS model plan; the one budgeted same-lane/failed-PR follow-up may select `routine_escalation`. If that plan key is absent, the Codex lane explicitly refuses rather than using the interactive default. No API credit lane is added. Night repair separately persists its total attempt budget in the night's normal record; partner-now and checks/settlement retain their existing boundaries.
+
 An unreadable or invalid map stops the run before probing or dispatching with `NAMED STOP [BUSINESS_MAP_UNREADABLE]`. Check that the Boss OS checkout can read the file from its `origin/main` ref before the next run.
 
 ## Open Loops snapshot

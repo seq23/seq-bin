@@ -22,7 +22,7 @@ export AI_RUN_CLAUDE_USAGE_FILE="$W/no-usage" AI_RUN_AGY_BIN="$W/no-agy" NIGHT_R
 config() { # config '{"waiting_limit":1}': the real night-repair.json with the test's quick clocks on top
   python3 -c 'import json,sys
 c=json.load(open(sys.argv[1]))
-c.update(watch_seconds=0, check_wait_seconds=0, check_every_seconds=0, tick_seconds=0.05)
+c.update(watch_seconds=0, check_wait_seconds=0, check_every_seconds=0, tick_seconds=0.05, max_nightly_attempts=99)
 c.update(json.loads(sys.argv[2] or "{}"))
 json.dump(c,open(sys.argv[3],"w"))' "$B/night-repair.json" "${1:-}" "$W/config.json"
 }
@@ -266,6 +266,28 @@ echo 4 > "$FAKE/barrier"
 night 0; workers 6
 check "four ran together" "[ ! -s $FAKE/alone ]"
 check "never more than four" "[ \$(sort -n $FAKE/peaks | tail -1) -le 4 ]"
+
+# The real nightly cap is separate from batch width. All three slots may start, a fourth cannot;
+# a restart in the same night must not reset the persisted counter. Deferred notes stay queued.
+fresh; for r in a b c d e; do repo $r; note livefix-$r-1 $r 1 "12 Dec" "Site $r is down in its own way."; done
+config '{"max_nightly_attempts":3,"concurrency":4,"waiting_limit":50}'
+echo 3 > "$FAKE/barrier"
+night 0; workers 3
+has "budget says three starts" "$D/out" "routine nightly worker budget: 3/3 attempt(s); 2 carried"
+check "three is the installed production default, not notes per worker" "python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); assert c[\"max_nightly_attempts\"]==3' $B/night-repair.json"
+check "the cap leaves two notes queued, and neither is called failed" "python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r[\"attempts\"]==3 and r[\"carried\"]==2' $NIGHT_REPAIR_DIR/2026-12-13/record.json"
+rm "$FAKE/barrier"
+night 0; workers 3
+has "same-night restart does not refill the budget" "$D/out" "routine nightly worker budget: 3/3 attempt(s); 2 carried"
+NOW=$NEXT night 0; workers 5
+
+# A red PR consumes a retry only when another worker is actually admitted.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; echo 1 > "$FAKE/ci-shop"
+config '{"max_nightly_attempts":1}'
+night 0; workers 1; state livefix-shop-1 checks
+night 0; workers 1; state livefix-shop-1 checks
+check "unspent red retry was not marked used" "python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))[\"livefix-shop-1\"].get(\"rounds\",0)==0' $NIGHT_REPAIR_DIR/tries.json"
+echo 0 > "$FAKE/ci-shop"; night 0; state livefix-shop-1 ready; workers 1
 
 # 9. Twelve repos late in the night: far more than three start, together, and it stops at morning.
 fresh; for r in 01 02 03 04 05 06 07 08 09 10 11 12; do repo r$r; note livefix-r$r-1 r$r 1 "12 Dec" "Site r$r is down in its own way."; done

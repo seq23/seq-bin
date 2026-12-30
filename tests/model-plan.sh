@@ -22,7 +22,9 @@ model_plan_codex_first() {
   node -e 'const fs = require("fs"); const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); const o = c.kinds["2"].order;
     const i = o.findIndex((s) => s.lane === "codex_seat"); if (i < 0) { console.log("NAMED STOP [NO_CODEX_LANE] kind 2 has no codex_seat"); process.exit(3); }
     const rest = o.slice(i), api = rest[rest.length - 1].lane === "claude_api" ? [rest.pop()] : [];
-    c.kinds["2"].order = [...rest, ...o.slice(0, i), ...api]; fs.writeFileSync(process.argv[2], JSON.stringify(c));' \
+    c.kinds["2"].order = [...rest, ...o.slice(0, i), ...api];
+    // Fixture-only selectors while a central plan release is in flight. All AI invocations in these tests are fakes.
+    c.models.codex_seat ??= {routine: "fixture-routine", routine_escalation: "fixture-escalation"}; fs.writeFileSync(process.argv[2], JSON.stringify(c));' \
     "$(dirname "$LIVE_CHAINS_MJS")/chains.json" "$d/chains.json" || exit 3
   export AI_RUN_CHAINS_MJS="$d/chains.mjs"
 }

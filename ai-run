@@ -116,6 +116,8 @@
 #                          lanes alone and stops (75 NO_WORKER_LANE / the lane's limit) when they are out.
 #                          (tests/test-ai-run.sh fails if any tracked file other than this one, its
 #                          test and the docs does).
+#   AI_RUN_CODEX_PROFILE  routine or routine_escalation, only on routine overnight workers. The model ID is read
+#                         from the central plan, never the interactive default. A missing profile skips that lane.
 #   AI_RUN_CLAUDE_MODEL    overrides the plan's Claude model for both Claude lanes of this run (default: chains.json).
 #   AI_RUN_CLAUDE_ARGS     brain flags in place of --dangerously-skip-permissions (e.g. pnp-listings:
 #                          "--chrome --allowedTools=mcp__claude-in-chrome__*"). Split on spaces, no globbing.
@@ -359,6 +361,14 @@ if [ "$OVERNIGHT" -eq 1 ] && { [ "$ROLE" != worker ] || [ "$KIND" != 2 ]; }; the
   echo 'ai-run: --overnight-build requires --role worker, kind 2' >&2
   usage
 fi
+case "${AI_RUN_CODEX_PROFILE:-}" in
+  "") ;;
+  routine|routine_escalation)
+    if [ "$ROLE" != worker ] || [ "$ROUTINE" -ne 1 ] || [ "$OVERNIGHT" -ne 1 ]; then
+      echo "ai-run: Codex profiles require a routine overnight worker" >&2; usage
+    fi ;;
+  *) echo "ai-run: unknown Codex profile" >&2; usage ;;
+esac
 PLAN="$(plan_read "$KIND")"; PLAN_RC=$?
 case "$PLAN_RC" in
   0) ;;
@@ -596,6 +606,22 @@ codex_cmd() { # codex_cmd [answer-file]: with a file, Codex's last message is wr
     [ "$NETWORK" -eq 1 ] && CMD+=(-c sandbox_workspace_write.network_access=true)
     roots="$(writable_roots)"
     [ -n "$roots" ] && CMD+=(-c "sandbox_workspace_write.writable_roots=$(printf '%s\n' "$roots" | toml_list)")
+  fi
+  if [ -n "${AI_RUN_CODEX_PROFILE:-}" ]; then
+    local selected node
+    node="$(command -v node || echo /opt/homebrew/bin/node)"
+    selected="$("$node" --input-type=module -e '
+      const { pathToFileURL } = await import("node:url");
+      const [file, profile] = process.argv.slice(-2);
+      const { CHAINS } = await import(pathToFileURL(file).href);
+      const model = CHAINS.models?.codex_seat?.[profile];
+      if (typeof model !== "string" || !/^[A-Za-z0-9._-]+$/.test(model)) process.exit(2);
+      console.log(model);
+    ' "$CHAINS_MJS" "$AI_RUN_CODEX_PROFILE" 2>/dev/null)" || {
+      lane_fall 69 CODEX_PROFILE_UNAVAILABLE "the central model plan has no ${AI_RUN_CODEX_PROFILE} Codex selector — skipped without using the interactive default"; return 1;
+    }
+    CMD+=(--model "$selected")
+    LOG_EXTRA="$(printf 'profile=%s\tmodel=%s' "$AI_RUN_CODEX_PROFILE" "$selected")"
   fi
   local cdx_reason="${AI_RUN_CODEX_REASONING:-}"
   if [ -z "$cdx_reason" ] && [ "$ROLE" = worker ]; then cdx_reason=low; fi

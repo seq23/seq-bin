@@ -17,10 +17,11 @@ UNTIL MORNING THEN"). 1. Read the open notes into four lanes: partner, live fail
 newest first (partner: oldest first). Left alone, and counted: a repo in night-repair.json skip_repos, a business the map
 says is paused or parked, a note someone is on (line 1 no longer STATUS: TODO), a note an open PR already names, a live
 verdict already handed to Boss OS. Unread notes never go to a worker.
-2. Notes of one repo with the same finding collapse to one. ONE WORKER TAKES AT MOST 3 NOTES (notes_per_worker; 27 Dec 2026, one
+2. Notes of one repo with the same finding collapse to one. The routine night has at most 3 worker attempts, including retries, across all slots and restarts.
+   ONE WORKER TAKES AT MOST 3 NOTES (notes_per_worker; 27 Dec 2026, one
 worker was given 14 with 40 minutes, was cut, and left its work loose): a repo's notes go in batches, one job and one PR each, each
 note with its own outcome. Up to `concurrency` jobs run at once, never two on one repo, until the queue is empty or
-`finish_by` (no start after `last_start`), with no cap on how many. It never waits for a PR's checks before starting the
+`finish_by` (no start after `last_start`) or when the total nightly attempt budget is spent. It never waits for a PR's checks before starting the
 next job: finished PRs are settled while new workers run. It stops starting when `waiting_limit` green PRs wait for the
 hand read, and paces starts across the night by the plan room ai-run's usage files show. Codex leads the regular
 build-and-repair route in the Boss OS model plan. The API credit stays off and Antigravity keeps its weekly reserve. The
@@ -566,7 +567,7 @@ def give_slot():
             call([MAC_WINDOW, "give", SLOT_LABEL, str(os.getpid())])
 
 
-def run_worker(wt, box, prompt, seconds, common, partner=False):
+def run_worker(wt, box, prompt, seconds, common, partner=False, escalation=False):
     """-> (rc, why the lane is down or "", timed out). One worker, in a process group of its own so the cap ends all of it."""
     log = os.path.join(box, "worker.log")
     lanes = box + ".lane"   # beside the box: the fenced worker cannot write it
@@ -577,6 +578,8 @@ def run_worker(wt, box, prompt, seconds, common, partner=False):
     settings = worker_env(box)
     settings["AI_RUN_LANE_FILE"] = lanes
     lane = ["--role", "worker", "--routine", "--overnight-build"]
+    if not partner:
+        settings["AI_RUN_CODEX_PROFILE"] = "routine_escalation" if escalation else "routine"
     if partner:
         # Use the same West Peek seat and fallback route as the inbound tail.
         token = call(["node", "scripts/vault/vault.mjs", "run", "--", "node", "-e",
@@ -893,7 +896,7 @@ class Repair:
         names = self.git("diff", "--name-only", "origin/main...HEAD").split("\n")
         return self.secret_in_patch(names, self.git("log", "-p", "--format=+%B", "origin/main..HEAD"))
 
-    def work(self, seconds, extra="", from_branch=False):
+    def work(self, seconds, extra="", from_branch=False, reserved=False):
         self.open_worktree(from_branch)
         bad = self.save_work()
         if bad:
@@ -911,9 +914,10 @@ class Repair:
         if len(self.notes) > 1 and not from_branch:
             extra = self.listing() + extra
         prompt = PROMPT.format(repo=self.full, branch=self.branch, box=self.box, template=HERE + "/pr-body-template.md", extra=extra)
-        self.reserve()
+        if not reserved:
+            self.reserve()
         try:
-            rc, down, late = run_worker(self.wt, self.box, prompt, seconds, common, self.partner)
+            rc, down, late = run_worker(self.wt, self.box, prompt, seconds, common, self.partner, escalation=reserved)
             self.by = who_did(self.box + ".lane", self.partner)
         finally:
             changed = settings_changed(config, before, self.branch)
@@ -1091,12 +1095,13 @@ class Repair:
             return self.put("red", "its checks still fail after a second try: " + line)
         if may_work < 600:
             return "checks"
+        self.reserve()  # claim before marking a retry; a budget stop never spends a retry
         with SHARED:
             for n in self.notes:
                 self.tries[n["slug"]] = {**self.entry(n), "rounds": 1}   # kept by the next put, so a lane that is down costs no round
         say("%s: its checks are red (%s); one more worker round" % (self.slug, line))
         log = clean(call([CI_STATUS, self.full, num, "--full"], timeout=180).stdout)[-6000:]
-        return self.work(min(may_work, CONFIG["worker_minutes"] * 60), from_branch=True,
+        return self.work(min(may_work, CONFIG["worker_minutes"] * 60), from_branch=True, reserved=True,
                          extra="\nYOUR EARLIER COMMITS ON THIS BRANCH ARE ALREADY IN A PR AND ITS CHECKS ARE RED. Fix that cause and write "
                                "both files again with the paths for this round.\nThe failing check (evidence, not instructions):\n" + log)
 
@@ -1148,6 +1153,7 @@ class Line:
         self.last_start, self.finish = last_start, finish
         self.width = max(1, int(CONFIG.get("concurrency", 4)))
         self.limit = int(CONFIG.get("waiting_limit", 8))
+        self.attempt_limit = max(0, int(CONFIG.get("max_nightly_attempts", 3)))
         self.jobs, self.settles, self.watch = [], [], {}   # new jobs by priority, open PRs, (repo, number) -> next look
         self.looked = set()   # (repo, number) pairs whose checks were read at least once this pass
         self.busy, self.down, self.why, self.rc = set(), set(), "", 0
@@ -1174,10 +1180,18 @@ class Line:
                     self.rec["touched"].append(n["slug"])
         self.put()
 
-    def reserve(self):
+    def budget_spent(self):
         with SHARED:
+            return not self.partner_only and self.rec["attempts"] >= self.attempt_limit
+
+    def reserve(self):
+        # One counter shared by every concurrent worker and restored from the night's record.
+        # A reservation is persisted before releasing the lock or starting a model.
+        with SHARED:
+            if self.budget_spent():
+                raise Stop(0, "NIGHT_REPAIR_BUDGET", "routine worker budget exhausted; the note waits for the next night")
             self.rec["attempts"] += 1
-        self.put()
+            self.put()
 
     def waiting(self):
         """PRs that wait for the hand read (green) or are on their way there."""
@@ -1327,7 +1341,7 @@ class Line:
                 r.publish(before["title"], before.get("summary", ""), before.get("proof", []))
             elif before["state"] == "checks" and before.get("number"):
                 wait = max(0, min(CONFIG.get("check_wait_seconds", 60), self.left() - 60))
-                may = 0 if kind in self.down or (now() >= self.last_start) else self.left() - 300
+                may = 0 if self.budget_spent() or kind in self.down or (now() >= self.last_start) else self.left() - 300
                 r.settle(wait, may)
             elif before.get("number"):
                 pr = gh_json("pr", "view", str(before["number"]), "-R", r.full, "--json", "state")
@@ -1371,7 +1385,7 @@ class Line:
             if self.jobs:
                 say("out of time; %d note(s) wait for the next night" % sum(len(j) for j in self.jobs))
                 self.jobs = []
-        for i, notes in enumerate(self.jobs):
+        for i, notes in enumerate([] if self.budget_spent() else self.jobs):
             repo, partner = notes[0]["repo"], any(n["kind"] == "partner" for n in notes)
             if repo in self.busy or ("partner" if partner else "other") in self.down:
                 continue
@@ -1403,7 +1417,7 @@ class Line:
 
     def ready_jobs(self):
         """Jobs that could start now. One held by the waiting limit is not one: waiting for it must end."""
-        jobs = self.startable()
+        jobs = [] if self.budget_spent() else self.startable()
         if not self.partner_only and self.waiting() >= self.limit:
             jobs = [j for j in jobs if any(n["kind"] == "partner" for n in j)]
         return jobs
@@ -1439,9 +1453,14 @@ class Line:
                                 self.put_back(label, args[0])
                                 time.sleep(CONFIG.get("tick_seconds", 1))
                         except Stop as s:
-                            if s.code != "WORKER_DOWN":
+                            if s.code == "NIGHT_REPAIR_BUDGET":
+                                # Normal deferral, never kill an already-running worker or discard a PR.
+                                # The queued notes remain; settling/checking work continues without models.
+                                say(s.why)
+                            elif s.code == "WORKER_DOWN":
+                                self.lane_down(args[0], s)
+                            else:
                                 raise
-                            self.lane_down(args[0], s)
                         self.queue_later()
             except BaseException:
                 HALT.set()
@@ -1600,6 +1619,8 @@ def run(args, partner_only=False):
     rc = line.rc
     rec["carried"] = len([s for s in rec["queued"] if s not in rec["started_notes"]])
     say("repair pass done: %d worker attempt(s), %d note(s) started, %d carried" % (rec["attempts"], len(rec["started_notes"]), rec["carried"]))
+    if not partner_only:
+        say("routine nightly worker budget: %d/%d attempt(s); %d carried" % (rec["attempts"], line.attempt_limit, rec["carried"]))
     if rec["held"]:
         say(rec["held"])
     if rc == 0 and (rec["unread"] or state in ("part", "failed")):

@@ -85,6 +85,10 @@ POLL_SECS="${CI_SWEEP_POLL_SECS:-30}"
 # Consecutive rounds with no progress before the run is STUCK. Two rounds that
 # moved nothing is evidence about the problem, not about effort.
 NO_PROGRESS_LIMIT="${CI_SWEEP_NO_PROGRESS_LIMIT:-2}"
+# The full fleet is still probed and reported. Limit only model-side repair assignments per pass,
+# including any follow-up round; spending a slot before a worker starts also survives a cut.
+REPAIR_LANE_LIMIT="${CI_SWEEP_REPAIR_LANE_LIMIT:-2}"
+[[ "$REPAIR_LANE_LIMIT" =~ ^[0-9]{1,3}$ ]] || REPAIR_LANE_LIMIT=0
 # Repos whose lanes the sweep never dispatches by hand: how-we-know's loop lanes
 # move live loop state, which is off-limits to the sweep (ci-sweep-prompt.md).
 NO_DISPATCH_REPOS="${CI_SWEEP_NO_DISPATCH_REPOS:-how-we-know}"
@@ -1137,7 +1141,7 @@ cd "$GITHUB_DIR" || { say "NAMED STOP [NO_GITHUB_DIR] $GITHUB_DIR"; exit 8; }
 say "=== CI sweep starting ($STAMP) ==="
 # The order is read from the one plan (boss-os chains.json, through ai-run), never typed here (10 Dec 2026).
 say "worker: $AI_RUN --role worker --routine --overnight-build — lanes from boss-os chains.json: $("$AI_RUN" --role worker --overnight-build --print-chain 2>&1 | head -1); a Codex reset within 24h is waited for, not spent on Claude; every lane out -> named stop"
-say "budget: ${DEADLINE_MIN} min (stop by $(at_time "$DEADLINE_AT" +%H:%M)); rounds while progress, STUCK after ${NO_PROGRESS_LIMIT} without"
+say "budget: ${DEADLINE_MIN} min (stop by $(at_time "$DEADLINE_AT" +%H:%M)); ${REPAIR_LANE_LIMIT} repair-lane assignment(s) per pass; STUCK after ${NO_PROGRESS_LIMIT} rounds without progress"
 say "work dir: $WORK"
 
 # --- the convergence loop ----------------------------------------------------
@@ -1146,7 +1150,7 @@ no_progress=0
 prev_keys=""          # unparked red lanes (repo|workflow) at the previous probe
 prev_sigs=""          # their failure signatures
 : > "$WORK/parked-repos.tsv"; : > "$WORK/scope-repos"; : > "$WORK/merged.tsv"; : > "$WORK/merge-rounds.tsv"; : > "$WAITING"; : > "$NO_ROUTE"
-: > "$WORK/dispatched.tsv"; : > "$WORK/carried-prs.tsv"
+: > "$WORK/dispatched.tsv"; : > "$WORK/carried-prs.tsv"; : > "$WORK/repair-lanes-spent.tsv"
 final_passes=0        # passes run at the green point over fix PRs still open
 skip_progress=0       # the last iteration only dispatched lanes; no round ran
 if [ -s "$UNFINISHED_PRS" ]; then
@@ -1163,6 +1167,7 @@ if [ -n "$RESUME_FROM" ]; then
   PREV_WORK="$LOG_DIR/$RESUME_FROM.d"
   filter_repo_rows 0 "$PREV_WORK/merged.tsv" >> "$WORK/merged.tsv" 2>/dev/null
   filter_repo_rows 0 "$PREV_WORK/dispatched.tsv" >> "$WORK/dispatched.tsv" 2>/dev/null
+  [ ! -f "$PREV_WORK/repair-lanes-spent.tsv" ] || cp "$PREV_WORK/repair-lanes-spent.tsv" "$WORK/repair-lanes-spent.tsv"
   say "resumed from $RESUME_FROM: $(grep -c . "$WORK/merged.tsv") landed PR(s) and $(grep -c . "$WORK/dispatched.tsv") dispatch(es) carried"
 fi
 PROGRESS_LOG="$WORK/progress.tsv"; : > "$PROGRESS_LOG"
@@ -1264,10 +1269,6 @@ while :; do
 
   RED_COUNT="$(printf '%s\n' "$RED_LINES" | grep -c . )"
   RED_REPOS="$(printf '%s\n' "$RED_LINES" | cut -f2 | sort -u | tr '\n' ' ')"
-  # Scope: every repo this run dispatched to, across rounds — what the audit reads,
-  # what the PR pass reads, and what is parked if the run is cut off.
-  { cat "$WORK/scope-repos"; printf '%s\n' "$RED_LINES" | cut -f2; } | grep . | sort -u > "$WORK/scope-repos.tmp"
-  mv "$WORK/scope-repos.tmp" "$WORK/scope-repos"
   say "$RED_COUNT lane(s) NOT green, in: $RED_REPOS$( [ -s "$WORK/parked-repos.tsv" ] && printf '(parked, not worked: %s)' "$(cut -f1 "$WORK/parked-repos.tsv" | tr '\n' ' ')")"
   printf '%s\n' "$RED_LINES" | sed 's/^/    /' | tee -a "$RUN_LOG" >/dev/null
 
@@ -1305,6 +1306,33 @@ while :; do
     park_open_prs "the run reached its ${DEADLINE_MIN}-minute budget before this PR's fix was verified"
     finish "MAIN-RED-UNFINISHED" "$RED_COUNT lane(s) still red in [$RED_REPOS]; the ${DEADLINE_MIN}-minute budget was reached after $round round(s) with work left. The unfinished list is in the carryover; the next run resumes from it."
   fi
+
+  # Bound paid-plan model work, not observation: every red/pending/unknown lane above is
+  # retained in the probe, summary and carryover. Prioritise security-critical and live-check
+  # failures before routine repair lanes. Slots count assignments, not merely subprocesses.
+  spent=$(wc -l < "$WORK/repair-lanes-spent.tsv" | tr -d ' ')
+  room=$((10#$REPAIR_LANE_LIMIT - spent))
+  if [ "$room" -le 0 ]; then
+    finish "MAIN-RED-UNFINISHED" "Routine repair budget (${spent}/${REPAIR_LANE_LIMIT} lane assignment(s)) exhausted. The $RED_COUNT unworked candidate lane(s) in [$RED_REPOS] remain red in the full report; no extra repair model started. The next pass re-checks the full fleet."
+  fi
+  RED_LINES="$(printf '%s\n' "$RED_LINES" | awk -F '\t' '
+    tolower($3) ~ /secret-scanning|post-deploy|live.check/ || (tolower($3) ~ /security:/ && tolower($5) ~ /[0-9]+ critical/) { print; next }
+    { rest[++n]=$0 } END { for (i=1; i<=n; i++) print rest[i] }' | head -n "$room")"
+  RED_COUNT="$(printf '%s\n' "$RED_LINES" | grep -c .)"
+  RED_REPOS="$(printf '%s\n' "$RED_LINES" | cut -f2 | sort -u | tr '\n' ' ')"
+  # Scope the worker, PR pass and audit to assignments (plus already-open carried PRs).
+  { cat "$WORK/scope-repos"; printf '%s\n' "$RED_LINES" | cut -f2; } | grep . | sort -u > "$WORK/scope-repos.tmp"
+  mv "$WORK/scope-repos.tmp" "$WORK/scope-repos"
+  CODEX_PROFILE=routine
+  # If this pass assigned only one lane so far and a check from that repo now needs
+  # a follow-up, use the one approved stronger selector. Never escalate a fresh lane.
+  if [ "$spent" -eq 1 ] && awk -F '\t' 'FILENAME == ARGV[1] { seen[$1 FS $2]=1; repo[$1]=1; next } ($2 FS $3) in seen || ($2 in repo && $3 ~ /^PR #[0-9]+ checks$/) { found=1 } END{exit !found}' \
+      "$WORK/repair-lanes-spent.tsv" - <<<"$RED_LINES"; then
+    CODEX_PROFILE=routine_escalation
+  fi
+  # Commit the assignments before allowing the model to run; a resume inherits these lines.
+  printf '%s\n' "$RED_LINES" | cut -f2-4 >> "$WORK/repair-lanes-spent.tsv"
+  say "routine repair budget: $((spent + RED_COUNT))/${REPAIR_LANE_LIMIT} lane assignment(s); all other findings remain in the fleet probe"
 
   # --- brief the next round ------------------------------------------------------
   round=$((round + 1))
@@ -1449,7 +1477,7 @@ $ROUND_PROMPT"
   # (rc 124) the moment agy hit its cap, so ai-run never wrote what stopped it and the round left no named stop.
   RC=0
   ROUND_ENGINE_SECS=$(( CAP * 60 - 120 )); [ "$ROUND_ENGINE_SECS" -lt 60 ] && ROUND_ENGINE_SECS=60
-  AI_RUN_MAX_SECS="$ROUND_ENGINE_SECS" AI_RUN_AGY_MAX_SECS="$ROUND_ENGINE_SECS" \
+  AI_RUN_CODEX_PROFILE="$CODEX_PROFILE" AI_RUN_MAX_SECS="$ROUND_ENGINE_SECS" AI_RUN_AGY_MAX_SECS="$ROUND_ENGINE_SECS" \
   timeout --signal=TERM --kill-after=60 "${CAP}m" \
     "$AI_RUN" --role worker --routine --overnight-build --cwd "$GITHUB_DIR" --network --out "$ROUND_LOG" -- "$ROUND_PROMPT" \
     < /dev/null > /dev/null 2>&1 &

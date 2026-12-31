@@ -306,5 +306,12 @@ setup; DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run
 setup; DISK_SWEEP_CRIT_GB=999999 DISK_SWEEP_LOW_GB=0 run --dry-run
 [ "$(cat "$T/rc")" = 0 ] || bad "a dry run stopped on DISK_CRITICAL"
 
+# A main checkout whose packages were wiped is a named stop; one never installed, or being installed now, is not.
+wiped() { setup; echo '{}' >"$T/w/gh/repo/package-lock.json"; mkdir -p "$T/w/gh/repo/node_modules"; touch -t "$(ago "$1")" "$T/w/gh/repo/node_modules"; }
+wiped 30; DISK_SWEEP_LOW_GB=0 run --if-low
+[ "$(cat "$T/rc")" = 4 ] && grep -q 'NAMED STOP \[PACKAGES_EMPTY\].*: repo\.' "$T/out" || bad "an emptied main checkout was not named (exit $(cat "$T/rc"))"
+wiped 2; DISK_SWEEP_LOW_GB=0 run --if-low; [ "$(cat "$T/rc")" = 0 ] || bad "an install running now was called emptied"
+wiped 30; rmdir "$T/w/gh/repo/node_modules"; DISK_SWEEP_LOW_GB=0 run --if-low; [ "$(cat "$T/rc")" = 0 ] || bad "a checkout never installed was called emptied"
+
 [ "$fail" = 0 ] && echo "PASS: disk-sweep.sh behaviour (dry run, clones, fixtures, worktrees, alert once, refused alert)"
 exit "$fail"

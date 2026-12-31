@@ -104,7 +104,20 @@ if ! num "$before_kb"; then
 fi
 # OWED and OUTPUT <n> are what the daily check reads (boss-os supervision/owed.mjs); a dry run is a hand run and prints none.
 not_owed() { [ "$DRY" = 1 ] || printf '%s\n' "OWED 0 disk sweeps" "NOTHING OWED because $1" "OUTPUT 0 disk sweeps run"; }
+# A main checkout whose packages were wiped (30 Dec 2026: an install through a linked node_modules emptied boss-os's
+# and Mac jobs that run from it crashed). Empty, not absent: absent was never installed. Ten minutes' grace, because
+# an install that is running empties the folder first.
+empty=""
+if [ "$IF_LOW" = 1 ]; then
+  for nm in "$GITHUB"/*/node_modules; do
+    [ -d "$nm" ] && [ ! -L "$nm" ] && [ -f "${nm%/*}/package-lock.json" ] || continue
+    [ -z "$(ls -A "$nm" 2>/dev/null)" ] && [ -n "$(find "$nm" -maxdepth 0 -mmin +10 2>/dev/null)" ] || continue
+    r="${nm%/*}"; empty="$empty ${r##*/}"
+  done
+  [ -z "$empty" ] || echo "NAMED STOP [PACKAGES_EMPTY] no packages installed in the main checkout of:$empty. Mac jobs that run from there crash. Run npm ci in each." >&2
+fi
 if [ "$IF_LOW" = 1 ] && ! below "$(gb "$before_kb")" "$LOW_GB"; then
+  if [ -n "$empty" ]; then printf '%s\n' "OWED 1 package checks" "OUTPUT 0 package checks passed"; exit 4; fi
   not_owed "free space is at or above ${LOW_GB} GB"
   echo "OUTPUT freed 0.0 GB, free $(gb "$before_kb") GB (low-space check: at or above ${LOW_GB} GB, nothing done)"; exit 0
 fi

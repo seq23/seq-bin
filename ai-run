@@ -701,6 +701,11 @@ agy_cmd() { # agy_cmd <agy> <model>
 # agy usage: "ok", "out <group> <window> <pct>%, resets <time>", or "unknown <why>". Bounded by AGY_USAGE_SECS; a read
 # that fails is "unknown", never "has room" (the lane then runs, and agy's own quota refusal is read from its output).
 # AI_RUN_AGY_WEEKLY_FLOOR (0-100, default 30): when >0, skip agy when the group's weekly remaining % is below that reserve.
+# A watchdog's one TERM can be lost while its subshell is still starting (macOS bash 3.2, 10 lost in 3,000 starts,
+# 30 Dec 2026), and then the caller waits out the whole sleep. So it is told again until it has gone.
+stop_watch() { # stop_watch <pid>
+  { while kill -0 "$1"; do kill -TERM "$1"; sleep 0.05; done; wait "$1"; } 2>/dev/null
+}
 agy_quota() { # agy_quota <agy> <gemini|claude>
   local node f p w rc floor
   floor="${AI_RUN_AGY_WEEKLY_FLOOR:-30}"
@@ -711,7 +716,7 @@ agy_quota() { # agy_quota <agy> <gemini|claude>
   "$1" usage --json < /dev/null > "$f" 2> /dev/null & p=$!
   ( sleep "$AGY_USAGE_SECS" & SL=$!; trap 'kill $SL 2>/dev/null; exit 0' TERM; wait $SL; kill -TERM "$p" 2>/dev/null ) & w=$!
   wait "$p"; rc=$?
-  kill -TERM "$w" 2>/dev/null; wait "$w" 2>/dev/null
+  stop_watch "$w"
   if [ "$rc" -ne 0 ]; then rm -f "$f"; echo "unknown (agy usage exit $rc)"; return 0; fi
   read -r -d '' _airun_quota <<'JS'
 const fs = require("fs"), [f, want, floorArg] = process.argv.slice(1);
@@ -779,7 +784,7 @@ wait_child() { # waits for $CHILD to end, through any trap; sets RC, and CAPPED 
     RC=$r
   done
   trap - TERM INT HUP
-  [ -n "$watch" ] && { kill -TERM "$watch" 2>/dev/null; wait "$watch" 2>/dev/null; }
+  [ -n "$watch" ] && stop_watch "$watch"
   if [ -n "$marker" ] && [ -e "$marker" ]; then rm -f "$marker"; CAPPED=1; fi
 }
 # --- THE SEAT: which account a claude lane run bills (header) ----------------------------------------------

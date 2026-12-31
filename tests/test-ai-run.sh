@@ -1476,6 +1476,16 @@ check "a no-tools Codex run past its cap is stopped: exit 124, CODEX_TIMEOUT (rc
 reset
 out="$(AI_RUN_NO_TOOLS=true run "$AI" --role brain -- "x" 2>&1)"; rc=$?
 check "a mistyped AI_RUN_NO_TOOLS runs nothing (rc=$rc)" eval '[ "$rc" -eq 64 ] && no_claude && [ "$(codex_calls)" -eq 0 ]'
+
+echo "=== a lost stop never leaves ai-run waiting on its own watchdog ==="
+# The stop function is taken from ai-run itself and given a watchdog that does not hear the first TERM.
+eval "$(sed -n '/^stop_watch()/,/^}/p' "$AI")"
+rm -f "$TMP/stopped" "$TMP/deaf-ready"
+( deaf=0; trap 'deaf=$((deaf + 1)); [ "$deaf" -lt 2 ] || exit 0' TERM; : > "$TMP/deaf-ready"; for _ in $(seq 100); do sleep 0.1; done ) </dev/null >/dev/null 2>&1 & deaf_pid=$!
+for _ in $(seq 50); do [ -e "$TMP/deaf-ready" ] && break; sleep 0.1; done
+start=$SECONDS; stop_watch "$deaf_pid" && : > "$TMP/stopped"; took=$((SECONDS - start))
+check "a watchdog that missed the first stop is told again (took ${took}s of its 10)" eval '[ -e "$TMP/stopped" ] && [ "$took" -lt 5 ]'
+check "both watchdogs are stopped that way" eval '[ "$(grep -cE "stop_watch \"\\\$(w|watch)\"" "$AI")" -eq 2 ]'
 echo
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [ZERO_ASSERTIONS] nothing was checked."; exit 3; }
 echo "$((asserts - failed))/$asserts passed"

@@ -503,22 +503,8 @@ const postBlock = (p) => `WHERE IT GOES: ${p.channel}${p.dest_name ? ` — ${p.d
 // post with every line of its playbook that PRIVATE matches left out, so those words reach Claude alone.
 const openPost = (p) => (PRIVATE.test([p.text, p.business, p.facts, p.rules, p.dest_name, p.buyer, p.expert].filter(Boolean).join('\n')) ? null
   : { ...p, playbook: p.playbook && String(p.playbook).split('\n').filter((l) => !PRIVATE.test(l)).join('\n') });
-// THE LAST LANE: Cloudflare's free model, through boss-os's own reader (free-read.mjs --only-lane: the free account that
-// cannot bill, names masked and put back, no paid step). Text only, so never a photo post, and never a private post.
-// QG_CF_CMD stands in for it in tests; a run with a stand-in model and no stand-in here reaches no real reader.
-export const CF_GATES = Object.freeze(['expert', 'quality', 'buyer', 'legal']);
-const cfRead = (instruction, source, secs) => {
-  const alt = process.env.QG_CF_CMD;
-  if (!alt && process.env.QG_MODEL_CMD) return { ok: false, why: 'not asked (a stand-in model run)' };
-  const dir = mkdtempSync(join(tmpdir(), 'pov-cf-')); const file = join(dir, 'ask.txt');
-  writeFileSync(file, instruction, { mode: 0o600 });
-  const opts = { input: source, encoding: 'utf8', timeout: secs * 1000 };
-  const r = alt ? spawnSync('/bin/sh', ['-c', alt, 'cf', file], opts)
-    : spawnSync('npm', ['run', '--silent', 'vault:run', '--', 'node', 'scripts/ops/free-read.mjs', '--worker', 'simone', '--instruction-file', file, '--only-lane', 'workers_ai_cf2', '--max-output', '600'], { ...opts, cwd: process.env.QG_BOSS_RUNTIME || join(homedir(), '.boss-os', 'runtime') });
-  rmSync(dir, { recursive: true, force: true });
-  if (r.error || r.status !== 0 || !String(r.stdout).trim()) return { ok: false, why: `no answer (${r.error ? r.error.code || r.error.message : 'exit ' + r.status})` };
-  return { ok: true, text: String(r.stdout), lane: 'cloudflare' };
-};
+// NO CLOUDFLARE LANE (trial of 30 Dec 2026, free account, @cf/meta/llama-3.3-70b-instruct-fp8-fast): on a made-up post
+// using another company's trademark it passed quality and buyer in both runs and legal in one, so it clears no send.
 const saysHold = (a) => String(firstJson(a.text ?? '')?.verdict ?? '').toLowerCase() === 'hold';
 const gateRead = (p, gate, until) => {
   const job = GATE_JOB[gate](p); const c = job.card === null ? '' : card(job.card);
@@ -535,12 +521,8 @@ const gateRead = (p, gate, until) => {
   let a = read(p, whole);
   // Only a lane that gave NO answer is passed on. A hold printed by a run that then failed is still a hold.
   if (!a.ok && !saysHold(a) && open && !whole && left() >= 1) a = read(open, true);
-  if (!a.ok && !saysHold(a) && open && !p.photo && CF_GATES.includes(gate) && left() >= 1) {
-    const cf = cfRead(`${role}\n\n${task}`, postBlock(open), Math.min(90, left()));
-    a = cf.ok ? cf : { ...a, why: `${a.why}; Cloudflare ${cf.why}` };
-  }
   if (saysHold(a)) return { verdict: 'hold', why: String(firstJson(a.text).why || 'no reason given').slice(0, 400), lane: a.lane, answered: true };
-  if (!a.ok) return { verdict: 'unknown', why: `${a.why}${open ? (p.photo ? '; a photo post waits for a lane that can open it' : '') : '; private text stays on Claude, so it waits'}` };
+  if (!a.ok) return { verdict: 'unknown', why: `${a.why}${open ? '' : '; private text stays on Claude, so it waits'}` };
   const by = { lane: a.lane, answered: true };
   const j = firstJson(a.text);
   const v = String(j?.verdict ?? '').toLowerCase();

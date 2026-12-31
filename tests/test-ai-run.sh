@@ -59,6 +59,7 @@ if [ -n "$answer" ]; then
   case "$(cat "$FAKE/codex-brain-mode" 2>/dev/null || echo limit)" in
     limit) echo "ERROR: You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at Nov 7th, 2026 3:05 PM."; exit 1 ;;
     empty) echo "codex transcript only"; exit 0 ;;
+    slow)  echo "first line"; sleep 60 & wait $!; echo "LATE-ANSWER" > "$answer"; exit 0 ;;
     *)     echo "codex transcript line"; echo "CODEX-BRAIN-DONE" > "$answer"; exit 0 ;;
   esac
 fi
@@ -1451,6 +1452,30 @@ absent "…and no free lane or API credit was ever tried" grep -qE '^(credit|fre
 rm -f "$TMP/vault/wptoken"; tfresh; tailrun; rc=$?
 check "West Peek's token missing from its vault: her Claude takes the tail (rc=$rc)" [ "$rc|$(claude_calls)|$(token_of 1)" = "0|1|$TOKSUM" ]
 
+echo "=== AI_RUN_NO_TOOLS=1: past Claude, only a lane that answers from its prompt alone ==="
+# what pov-gates' send checks run when Claude is out: no credit, the plan's other lanes, none of them with tools
+notools() { AI_RUN_NO_TOOLS=1 AI_RUN_NO_CREDIT=1 AI_RUN_PLAN_FALLBACK=1 AI_RUN_BARE=1 run "$AI" --role brain -- "judge this post"; }
+reset; echo weekly0 > "$TMP/claude-mode"; echo ok > "$TMP/codex-brain-mode"
+out="$(notools 2>/dev/null)"; rc=$?
+check "Claude out: Codex answers, never the credit (rc=$rc)" eval '[ "$rc" -eq 0 ] && grep -q CODEX-BRAIN-DONE <<<"$out" && ! tail -5 "$AI_RUN_LOG" | grep -q "credit"'
+check "Antigravity is never started: its tools cannot be switched off" eval '[ "$(calls agy)" -eq 0 ] && grep -q "stop=AGY_TOOLS_NOT_PROVEN_OFF_TO_" "$AI_RUN_LOG"'
+for want in "-s read-only" "--ephemeral" "--ignore-user-config" "--ignore-rules" "--web-search disabled" "--no-subagents" "--no-read-memories" \
+  "--disable shell_tool" "--disable unified_exec" "--disable view_image" "--disable apps" "--disable plugins" "--disable browser_use" \
+  "--disable computer_use" "--disable image_generation" "--disable multi_agent" "--disable hooks" "--disable code_mode_host" \
+  "--disable in_app_browser" "--disable tool_suggest" "--disable goals" "--disable sleep_tool"; do
+  check "Codex is started with $want" grep -qF -- " $want " "$TMP/codex-args.log"
+done
+absent "…and never with workspace-write" grep -q 'workspace-write' "$TMP/codex-args.log"
+absent "…and with no picture unless one is named" grep -q -- '--image' "$TMP/codex-args.log"
+reset; echo weekly0 > "$TMP/claude-mode"; echo ok > "$TMP/codex-brain-mode"
+AI_RUN_NO_TOOLS=1 AI_RUN_NO_CREDIT=1 AI_RUN_PLAN_FALLBACK=1 AI_RUN_IMAGE="$TMP/pic.png" AI_RUN_CLAUDE_ARGS="--tools Read" run "$AI" --role brain -- "judge this picture" >/dev/null 2>&1
+check "AI_RUN_IMAGE is attached to the no-tools Codex run, still read-only (a caller without AI_RUN_BARE)" eval 'grep -qF -- " --image=$TMP/pic.png " "$TMP/codex-args.log" && grep -q "^exec -s read-only " "$TMP/codex-args.log"'
+reset; echo weekly0 > "$TMP/claude-mode"; echo slow > "$TMP/codex-brain-mode"; t0=$SECONDS
+out="$(AI_RUN_MAX_SECS=2 notools 2>/dev/null)"; rc=$?
+check "a no-tools Codex run past its cap is stopped: exit 124, CODEX_TIMEOUT (rc=$rc, $((SECONDS-t0)) s)" eval '[ "$rc" -eq 124 ] && [ $((SECONDS-t0)) -lt 30 ] && grep -q "CODEX_TIMEOUT" <<<"$out" && ! grep -q LATE-ANSWER <<<"$out"'
+reset
+out="$(AI_RUN_NO_TOOLS=true run "$AI" --role brain -- "x" 2>&1)"; rc=$?
+check "a mistyped AI_RUN_NO_TOOLS runs nothing (rc=$rc)" eval '[ "$rc" -eq 64 ] && no_claude && [ "$(codex_calls)" -eq 0 ]'
 echo
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [ZERO_ASSERTIONS] nothing was checked."; exit 3; }
 echo "$((asserts - failed))/$asserts passed"

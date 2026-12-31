@@ -160,7 +160,13 @@
 #                          needs in the prompt (post-land-check's outcome check). AI_RUN_CLAUDE_ARGS is ignored.
 #                          Past Claude's plan (header: the credit is the last resort) it runs on Codex read-only.
 #   AI_RUN_MAX_SECS        Claude runs only: wall-clock cap in seconds (default 3600; 0 = none). At the cap the run is
-#                          stopped: exit 124 and NAMED STOP [TIME_CAP]. Codex runs have no cap here (her ChatGPT plan).
+#                          stopped: exit 124 and NAMED STOP [TIME_CAP]. Codex runs have no cap here (her ChatGPT plan),
+#                          except with AI_RUN_NO_TOOLS=1, where this cap holds for Codex too.
+#   AI_RUN_NO_TOOLS=1      Past Claude, the next lane answers from its prompt alone. Codex starts with every tool, her
+#                          config, rules and hooks switched off (read-only alone still reads any file with its shell).
+#                          Antigravity cannot be locked, so it is skipped (AGY_TOOLS_NOT_PROVEN_OFF). Claude's own
+#                          tools are still set by AI_RUN_BARE or AI_RUN_CLAUDE_ARGS.
+#   AI_RUN_IMAGE=<file>    with AI_RUN_NO_TOOLS: the picture is attached to the Codex run, which has no tool to open it.
 #   AI_RUN_MAX_RUNS        Claude runs only: most runs one caller may make in a day (default 100; 0 = none), counted
 #                          from the usage log. Past it: exit 75 and NAMED STOP [RUN_CAP]. This is what stops a retry
 #                          loop that would otherwise spend her plan all night. A run is a model that started: a
@@ -474,6 +480,7 @@ case "${AI_RUN_WORKER:-}" in
   ""|codex|claude|agy) ;;
   *) echo "ai-run: AI_RUN_WORKER must be unset, codex, claude or agy (got '$AI_RUN_WORKER')" >&2; exit 64 ;;
 esac
+case "${AI_RUN_NO_TOOLS:-}" in ""|1) ;; *) echo "ai-run: AI_RUN_NO_TOOLS must be unset or 1 (got '$AI_RUN_NO_TOOLS')" >&2; exit 64 ;; esac
 # THE SEAT (header): the plan token, or the Mac's login for a job that needs Claude in Chrome or a claude.ai connector.
 case "${AI_RUN_SEAT:-}" in
   ""|token) SEAT_MODE=token ;;
@@ -596,8 +603,18 @@ codex_cmd() { # codex_cmd [answer-file]: with a file, Codex's last message is wr
   # Her ChatGPT plan only. An API-key login bills per token, which is money (owner ruling 3 Nov 2026).
   printf '%s' "$status" | grep -qi 'chatgpt' ||
     { lane_fall 69 CODEX_UNAVAILABLE "codex is logged in without ChatGPT ($(printf '%s' "$status" | head -1)); an API key bills per token — run: codex logout && codex login"; return 1; }
+  # A no-tools run (AI_RUN_NO_TOOLS, header): read-only is not enough, it still reads any file with its shell, and her
+  # Codex hooks rewrite its answer (both seen live 30 Dec 2026). Every tool, her config and her hooks are switched off.
+  if [ "${AI_RUN_NO_TOOLS:-}" = 1 ]; then
+    local f
+    CMD=("$codex" exec -s read-only --skip-git-repo-check --color never --ephemeral --ignore-user-config --ignore-rules
+      --web-search disabled --no-subagents --no-read-memories)
+    for f in shell_tool unified_exec view_image apps plugins browser_use computer_use image_generation multi_agent hooks \
+      code_mode_host in_app_browser tool_suggest goals sleep_tool; do CMD+=(--disable "$f"); done
+    [ -n "${AI_RUN_IMAGE:-}" ] && CMD+=("--image=$AI_RUN_IMAGE")   # the = form: -i takes every word after it
+    [ -n "$CWD" ] && CMD+=(-C "$CWD")
   # A bare run (AI_RUN_BARE: a judge with no tools on Claude) gets Codex's read-only sandbox: no writes, no network.
-  if [ "${AI_RUN_BARE:-}" = 1 ]; then
+  elif [ "${AI_RUN_BARE:-}" = 1 ]; then
     CMD=("$codex" exec -s read-only --skip-git-repo-check --color never)
     [ -n "$CWD" ] && CMD+=(-C "$CWD")
   else
@@ -737,10 +754,10 @@ forward() { # the credit run's claude sits under npm and vault:run, which pass n
 wait_child() { # waits for $CHILD to end, through any trap; sets RC, and CAPPED when the time cap stopped it
   local watch="" marker="" cap=0
   CAPPED=""
-  # The time cap (Claude runs, the plan's and the credit's alike, and Antigravity runs; never Codex, her ChatGPT plan):
-  # a watchdog stops the engine at the cap and leaves a marker, so a capped run is named as one, never mistaken for
-  # the engine's own failure.
-  case "$ENGINE_KIND" in claude) cap="$MAX_SECS" ;; agy) cap="$AGY_SECS" ;; esac
+  # The time cap (Claude runs, the plan's and the credit's alike, Antigravity runs, and a no-tools Codex run; never a
+  # Codex worker, her ChatGPT plan): a watchdog stops the engine at the cap and leaves a marker, so a capped run is
+  # named as one, never mistaken for the engine's own failure.
+  case "$ENGINE_KIND" in claude) cap="$MAX_SECS" ;; agy) cap="$AGY_SECS" ;; codex) [ "${AI_RUN_NO_TOOLS:-}" = 1 ] && cap="$MAX_SECS" ;; esac
   if [ "$cap" -gt 0 ]; then
     marker="$(mktemp "${TMPDIR:-/tmp}/ai-run-cap.XXXXXX")"; rm -f "$marker"
     # The trap is set BEFORE the sleep starts, and the watchdog holds none of our output: an engine that ends at once
@@ -1002,6 +1019,10 @@ lane_codex() {
   [ "$ROLE" = brain ] && { answer="$(mktemp "${TMPDIR:-/tmp}/ai-run-answer.XXXXXX")" || answer=""; }
   codex_cmd "$answer" || { [ -n "$answer" ] && rm -f "$answer"; return 0; }
   start_engine null
+  if [ -n "$CAPPED" ]; then
+    [ -n "$answer" ] && rm -f "$answer"
+    lane_fall 124 CODEX_TIMEOUT "Codex was still running at its $MAX_SECS-second cap and was stopped"; return 0
+  fi
   # Only Codex's own error line counts, and only on a failed exit, near the end: a run that merely
   # PRINTED such a line (a test fixture, this file) and finished is not a limit.
   if [ "$RC" -ne 0 ]; then
@@ -1033,6 +1054,9 @@ lane_agy() { # lane_agy <model>
   local model="$1" agy group q line cd_note
   case "$model" in gemini-*) [ -n "${AI_RUN_AGY_GEMINI_MODEL:-}" ] && model="$AI_RUN_AGY_GEMINI_MODEL" ;; esac
   ENGINE="agy:$model" ENGINE_KIND=agy
+  # agy has no switch that takes its tools away, and her agy settings approve them without asking: no-tools runs skip it.
+  [ "${AI_RUN_NO_TOOLS:-}" != 1 ] ||
+    { lane_fall 69 AGY_TOOLS_NOT_PROVEN_OFF "agy cannot be started with its tools proven off (AI_RUN_NO_TOOLS)"; return 0; }
   agy="${AI_RUN_AGY_BIN:-$(command -v agy || echo "$HOME/.local/bin/agy")}"
   [ -x "$agy" ] || { lane_fall 69 AGY_UNAVAILABLE "no agy CLI at $agy"; return 0; }
   case "$model" in gemini-*) group=gemini ;; *) group=claude ;; esac   # agy usage: "Gemini Models", "Claude and GPT models"

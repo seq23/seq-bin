@@ -41,6 +41,7 @@ BIN="$TMP/bin"; mkdir -p "$BIN"
 GATES="$(node "$ROOT/ai-run-gates.mjs" claude-settings)"   # the gates every Claude run gets (THE GATES in ai-run)
 cat > "$BIN/codex" <<'SH'
 #!/bin/bash
+if [ "$1" = --version ]; then cat "$FAKE/codex-version" 2>/dev/null || echo "codex-cli 0.180.0"; exit 0; fi
 if [ "$1 $2" = "login status" ]; then
   case "$(cat "$FAKE/codex-login" 2>/dev/null)" in
     out) echo "Not logged in"; exit 1 ;;
@@ -52,6 +53,10 @@ printf '%s\n' "$*" >> "$FAKE/codex-args.log"; echo codex >> "$FAKE/order.log"
 echo "REPLY_CHECK_HARD_ONLY=${REPLY_CHECK_HARD_ONLY:-unset}" >> "$FAKE/codex-env.log"
 stdin="$(cat)"; printf '%s' "$stdin" > "$FAKE/codex-stdin"
 pwd > "$FAKE/codex-pwd"
+{ echo "CODEX_HOME=${CODEX_HOME:-}"; echo "HOME=$HOME"; echo "CODEX_API_KEY=${CODEX_API_KEY:-unset}"; echo "OPENAI_API_KEY=${OPENAI_API_KEY:-unset}"
+  ls -A "${CODEX_HOME:-/nonexistent}" 2>/dev/null | sed 's/^/has /'
+  if [ -L "${CODEX_HOME:-}/auth.json" ]; then echo "auth-link=$(readlink "$CODEX_HOME/auth.json")"; fi; } > "$FAKE/codex-home-seen"
+if [ -f "$FAKE/codex-refresh" ]; then echo refreshed > "$CODEX_HOME/auth.json"; fi
 # The brain role's Codex lane asks for its last message with -o FILE. Its mode is $FAKE/codex-brain-mode, and by default
 # Codex is out there too (limit), so a brain test whose Claude is out reaches the API credit unless it says otherwise.
 answer=""; prev=""; for a in "$@"; do [ "$prev" = -o ] && answer="$a"; prev="$a"; done
@@ -59,6 +64,8 @@ if [ -n "$answer" ]; then
   case "$(cat "$FAKE/codex-brain-mode" 2>/dev/null || echo limit)" in
     limit) echo "ERROR: You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at Nov 7th, 2026 3:05 PM."; exit 1 ;;
     empty) echo "codex transcript only"; exit 0 ;;
+    pass)  echo '{"verdict":"pass","why":"fine","quote":"We set up this porch in Lakeland"}' > "$answer"; exit 0 ;;
+    slow)  echo "first line"; sleep 60 & wait $!; echo "LATE-ANSWER" > "$answer"; exit 0 ;;
     *)     echo "codex transcript line"; echo "CODEX-BRAIN-DONE" > "$answer"; exit 0 ;;
   esac
 fi
@@ -137,6 +144,10 @@ mode="$FAKE/claude-mode"; seat="$FAKE/claude-mode-$(printf '%s' "${CLAUDE_CODE_O
 [ -f "$seat" ] && mode="$seat"
 case "$(cat "$mode" 2>/dev/null)" in
   refused) echo "OAuth token has expired · Please run /login"; exit 1 ;;
+  mention-limit) echo "The email asks what happens when you've hit your weekly limit. That is no reason to fail it." ;;
+  mention-login) echo "The email says Not logged in, please run /login. That is no reason to fail it." ;;
+  holdwords) echo '{"verdict":"hold","why":"it tells people they hit your weekly limit and were not logged in"}' ;;
+  holdthenlimit) echo '{"verdict":"hold","why":"a claim nobody can prove"}'; echo "You've hit your weekly limit · resets 9am (America/New_York)"; exit 1 ;;
   weekly0) echo "You've hit your weekly limit · resets Oct 30 at 9am (America/New_York)"; exit 0 ;;
   weekly1) echo "You've hit your weekly limit · resets 9am (America/New_York)"; exit 1 ;;
   hour5)   echo "5-hour limit reached ∙ resets 3pm"; exit 1 ;;
@@ -1166,14 +1177,14 @@ echo "=== stream-json weekly limit detection (>600 chars, Simone Dec 8 regressio
 STREAM_PAD="$(head -c 5500 /dev/zero | tr '\0' 'x')"
 STREAM_LIMIT="$(printf '{"type":"system","subtype":"init","pad":"%s"}\n{"type":"result","is_error":true,"result":"You\x27ve hit your weekly limit · resets Dec 11 at 7am (America/Chicago)"}\n' "$STREAM_PAD")"
 STREAM_OK="$(printf '{"type":"system","subtype":"init","pad":"%s"}\n{"type":"result","is_error":false,"result":"We discussed what happens when you hit your weekly limit in detail."}\n' "$STREAM_PAD")"
-CLAUDE_LIMIT_FN="$(sed -n '/^claude_limit()/,/^}/p' "$AI")"
+CLAUDE_LIMIT_FN="$(grep '^structured()' "$AI"; sed -n '/^claude_limit()/,/^}/p' "$AI")"
 out="$(bash -c "$CLAUDE_LIMIT_FN; claude_limit" <<<"$STREAM_LIMIT")"; rc=$?
 check "stream-json >600-byte weekly limit is detected (rc=$rc)" [ "$rc" -eq 0 ]
 check "…and extracts the clean 1-line notice" grep -qF "You've hit your weekly limit · resets Dec 11 at 7am (America/Chicago)" <<<"$out"
 out="$(bash -c "$CLAUDE_LIMIT_FN; claude_limit" <<<"$STREAM_OK")"; rc=$?
 check "stream-json normal answer (is_error:false) mentioning limits is NOT a limit (rc=$rc)" [ "$rc" -ne 0 ]
 
-SIGNED_OUT_FN="$(sed -n '/^signed_out()/,/^}/p' "$AI")"
+SIGNED_OUT_FN="$(grep '^structured()' "$AI"; sed -n '/^signed_out()/,/^}/p' "$AI")"
 CUT="$(printf '{"type":"system","subtype":"init","pad":"%s"}\n{"type":"system","subtype":"api_retry","error_status":401,"error":"authentication_failed"}\n' "$STREAM_PAD")"
 out="$(bash -c "$SIGNED_OUT_FN; signed_out" <<<"$CUT")"; rc=$?
 check "a stream cut off while the token was being refused is a refusal (rc=$rc, $out)" [ "$rc|$out" = "0|authentication_failed" ]
@@ -1451,6 +1462,88 @@ absent "…and no free lane or API credit was ever tried" grep -qE '^(credit|fre
 rm -f "$TMP/vault/wptoken"; tfresh; tailrun; rc=$?
 check "West Peek's token missing from its vault: her Claude takes the tail (rc=$rc)" [ "$rc|$(claude_calls)|$(token_of 1)" = "0|1|$TOKSUM" ]
 
+echo "=== AI_RUN_NO_TOOLS=1: past Claude, only a lane that answers from its prompt alone ==="
+# what pov-gates' send checks run when Claude is out: no credit, the plan's other lanes, none of them with tools
+export CODEX_HOME="$TMP/judge-home"; mkdir -p "$CODEX_HOME"; echo '{"fixture":"sign-in"}' > "$CODEX_HOME/auth.json"; echo HER-RULES > "$CODEX_HOME/AGENTS.md"
+notools() { AI_RUN_NO_TOOLS=1 AI_RUN_NO_CREDIT=1 AI_RUN_PLAN_FALLBACK=1 AI_RUN_BARE=1 run "$AI" --role brain -- "judge this post"; }
+reset; echo weekly0 > "$TMP/claude-mode"; echo ok > "$TMP/codex-brain-mode"
+out="$(notools 2>/dev/null)"; rc=$?
+check "Claude out: Codex answers, never the credit (rc=$rc)" eval '[ "$rc" -eq 0 ] && grep -q CODEX-BRAIN-DONE <<<"$out" && ! tail -5 "$AI_RUN_LOG" | grep -q "credit"'
+check "Antigravity is never started: its tools cannot be switched off" eval '[ "$(calls agy)" -eq 0 ] && grep -q "stop=AGY_TOOLS_NOT_PROVEN_OFF_TO_" "$AI_RUN_LOG"'
+for want in "-s read-only" "--ephemeral" "--ignore-user-config" "--ignore-rules" "--web-search disabled" "--no-subagents" "--no-read-memories" \
+  "--disable shell_tool" "--disable unified_exec" "--disable view_image" "--disable apps" "--disable plugins" "--disable browser_use" \
+  "--disable computer_use" "--disable image_generation" "--disable multi_agent" "--disable hooks" "--disable code_mode_host" \
+  "--disable in_app_browser" "--disable tool_suggest" "--disable goals" "--disable sleep_tool"; do
+  check "Codex is started with $want" grep -qF -- " $want " "$TMP/codex-args.log"
+done
+absent "…and never with workspace-write" grep -q 'workspace-write' "$TMP/codex-args.log"
+absent "…and with no picture unless one is named" grep -q -- '--image' "$TMP/codex-args.log"
+reset; echo weekly0 > "$TMP/claude-mode"; echo ok > "$TMP/codex-brain-mode"
+AI_RUN_NO_TOOLS=1 AI_RUN_NO_CREDIT=1 AI_RUN_PLAN_FALLBACK=1 AI_RUN_IMAGE="$TMP/pic.png" AI_RUN_CLAUDE_ARGS="--tools Read" run "$AI" --role brain -- "judge this picture" >/dev/null 2>&1
+check "AI_RUN_IMAGE is attached to the no-tools Codex run, still read-only (a caller without AI_RUN_BARE)" eval 'grep -qF -- " --image=$TMP/pic.png " "$TMP/codex-args.log" && grep -q "^exec -s read-only " "$TMP/codex-args.log"'
+reset; echo weekly0 > "$TMP/claude-mode"; echo slow > "$TMP/codex-brain-mode"; t0=$SECONDS
+out="$(AI_RUN_MAX_SECS=2 notools 2>/dev/null)"; rc=$?
+check "a no-tools Codex run past its cap is stopped: exit 124, CODEX_TIMEOUT (rc=$rc, $((SECONDS-t0)) s)" eval '[ "$rc" -eq 124 ] && [ $((SECONDS-t0)) -lt 30 ] && grep -q "CODEX_TIMEOUT" <<<"$out" && ! grep -q LATE-ANSWER <<<"$out"'
+reset
+out="$(AI_RUN_NO_TOOLS=true run "$AI" --role brain -- "x" 2>&1)"; rc=$?
+check "a mistyped AI_RUN_NO_TOOLS runs nothing (rc=$rc)" eval '[ "$rc" -eq 64 ] && no_claude && [ "$(codex_calls)" -eq 0 ]'
+
+echo "=== the judge run has a home of its own: her rules and keys never reach it ==="
+reset; echo weekly0 > "$TMP/claude-mode"; echo ok > "$TMP/codex-brain-mode"; : > "$TMP/codex-refresh"
+CODEX_API_KEY=fixture-not-a-key OPENAI_API_KEY=fixture-not-a-key notools >/dev/null 2>&1; rc=$?
+seen="$TMP/codex-home-seen"; home="$(sed -n 's/^CODEX_HOME=//p' "$seen")"
+check "the judge gets a codex home of its own, as HOME too (rc=$rc)" eval '[ "$rc" -eq 0 ] && [ -n "$home" ] && [ "$home" != "$CODEX_HOME" ] && grep -qxF "HOME=$home" "$seen"'
+check "…holding the sign-in links and an empty work folder, none of her rules" eval '[ "$(grep "^has " "$seen" | cut -c5- | sort | tr "\n" " ")" = "auth.json auth.lock work " ]'
+check "…its auth.json is a link to hers, so a sign-in refresh lands in her file" eval 'grep -qxF "auth-link=$CODEX_HOME/auth.json" "$seen" && grep -qx refreshed "$CODEX_HOME/auth.json"'
+check "…the folder is removed afterwards and her files stay" eval '[ ! -e "$home" ] && [ -f "$CODEX_HOME/auth.json" ] && [ -f "$CODEX_HOME/AGENTS.md" ]'
+check "…it works in that empty folder" grep -qF -- "-C $home/work" "$TMP/codex-args.log"
+check "…with no API key left in its environment" eval 'grep -qx "CODEX_API_KEY=unset" "$seen" && grep -qx "OPENAI_API_KEY=unset" "$seen"'
+reset; echo weekly0 > "$TMP/claude-mode"; echo "codex-cli 0.181.0" > "$TMP/codex-version"; echo ok > "$TMP/codex-brain-mode"
+out="$(notools 2>&1)"; rc=$?
+check "a codex version whose tool lock is unproven is never run (rc=$rc)" eval '[ "$rc" -ne 0 ] && [ "$(codex_calls)" -eq 0 ] && grep -q CODEX_TOOLS_NOT_PROVEN_OFF <<<"$out"'
+reset; echo weekly0 > "$TMP/claude-mode"; echo ok > "$TMP/codex-brain-mode"
+out="$(CODEX_HOME="$TMP/nowhere" notools 2>&1)"; rc=$?
+check "no sign-in file to link: Codex is not run at all (rc=$rc)" eval '[ "$rc" -ne 0 ] && [ "$(codex_calls)" -eq 0 ] && grep -q CODEX_UNAVAILABLE <<<"$out"'
+reset; echo ok > "$TMP/codex-brain-mode"
+out="$(AI_RUN_NO_CLAUDE_SEAT=1 notools 2>/dev/null)"; rc=$?
+check "told to leave Claude's seat alone, the judge run never calls Claude (rc=$rc)" eval '[ "$rc" -eq 0 ] && no_claude && grep -q CODEX-BRAIN-DONE <<<"$out"'
+
+echo "=== words inside an answer are never a limit or a sign-in notice ==="
+for m in mention-limit mention-login; do
+  reset; echo "$m" > "$TMP/claude-mode"; echo ok > "$TMP/codex-brain-mode"
+  out="$(notools 2>/dev/null)"; rc=$?
+  check "$m: the answer is returned and Codex is not asked (rc=$rc)" eval '[ "$rc" -eq 0 ] && grep -q "no reason to fail it" <<<"$out" && [ "$(codex_calls)" -eq 0 ]'
+done
+
+echo "=== the send gates through the real ai-run: Codex never overturns Claude ==="
+mkdir -p "$TMP/cards"; for c in growth copy-outreach legal-counsel-panel; do echo "# the $c card" > "$TMP/cards/$c.md"; done
+echo '{"businesses":[{"key":"porch-and-party","label":"Porch"}]}' > "$TMP/map.json"
+echo '{"channel":"email","business":"Porch","dest":"a customer","rules":"be kind","text":"We set up this porch in Lakeland. You have hit your weekly limit of free porches.","facts":"- true","expert":"an expert","expert_card":"growth","buyer":"a buyer"}' > "$TMP/post.json"
+gates() { out="$(QG_AI_RUN="$AI" QG_CARDS_DIR="$TMP/cards" QG_MAP="$TMP/map.json" QG_BOSS_RUNTIME="$TMP/no-runtime" run node "$ROOT/pov-gates.mjs" send-gates --file "$TMP/post.json" --out "$TMP/rec.json" 2>&1)"; rc=$?; }
+for m in holdwords holdthenlimit; do
+  reset; echo "$m" > "$TMP/claude-mode"; echo pass > "$TMP/codex-brain-mode"; gates
+  check "$m: Claude's hold stands and Codex is never asked (rc=$rc)" eval '[ "$rc" -eq 1 ] && [ "$(codex_calls)" -eq 0 ] && [ "$(claude_calls)" -eq 1 ]'
+done
+reset; echo weekly0 > "$TMP/claude-mode"; echo pass > "$TMP/codex-brain-mode"; gates
+check "Claude printed no verdict: Codex reads all four (rc=$rc)" eval '[ "$rc" -eq 0 ] && [ "$(grep -c "^exec " "$TMP/codex-args.log")" -eq 4 ] && grep -q "read by codex" <<<"$out"'
+
+echo "=== a lost stop never leaves ai-run waiting on its own watchdog ==="
+# The stop function is taken from ai-run itself and given a watchdog that does not hear the first TERM.
+eval "$(sed -n '/^stop_watch()/,/^}/p' "$AI")"
+rm -f "$TMP/stopped" "$TMP/deaf-ready"
+( deaf=0; trap 'deaf=$((deaf + 1)); [ "$deaf" -lt 2 ] || exit 0' TERM; : > "$TMP/deaf-ready"; for _ in $(seq 100); do sleep 0.1; done ) </dev/null >/dev/null 2>&1 & deaf_pid=$!
+for _ in $(seq 50); do [ -e "$TMP/deaf-ready" ] && break; sleep 0.1; done
+start=$SECONDS; stop_watch "$deaf_pid" && : > "$TMP/stopped"; took=$((SECONDS - start))
+check "a watchdog that missed the first stop is told again (took ${took}s of its 10)" eval '[ -e "$TMP/stopped" ] && [ "$took" -lt 5 ]'
+( trap '' TERM; : > "$TMP/stubborn-ready"; for _ in $(seq 150); do sleep 0.1; done ) </dev/null >/dev/null 2>&1 & stubborn=$!
+for _ in $(seq 50); do [ -e "$TMP/stubborn-ready" ] && break; sleep 0.1; done
+start=$SECONDS; stop_watch "$stubborn"; took=$((SECONDS - start))
+check "a watchdog that never hears TERM is killed after about 5 s (took ${took}s)" eval '[ "$took" -ge 3 ] && [ "$took" -lt 12 ] && ! kill -0 "$stubborn" 2>/dev/null'
+other="$(bash -c 'sleep 30 </dev/null >/dev/null 2>&1 & echo $!')"
+stop_watch "$other"
+check "a process that is not our own child is never signalled" kill -0 "$other"
+kill "$other" 2>/dev/null
+check "both watchdogs are stopped that way" eval '[ "$(grep -cE "stop_watch \"\\\$(w|watch)\"" "$AI")" -eq 2 ]'
 echo
 [ "$asserts" -gt 0 ] || { echo "NAMED STOP [ZERO_ASSERTIONS] nothing was checked."; exit 3; }
 echo "$((asserts - failed))/$asserts passed"

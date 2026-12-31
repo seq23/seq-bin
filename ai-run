@@ -160,7 +160,13 @@
 #                          needs in the prompt (post-land-check's outcome check). AI_RUN_CLAUDE_ARGS is ignored.
 #                          Past Claude's plan (header: the credit is the last resort) it runs on Codex read-only.
 #   AI_RUN_MAX_SECS        Claude runs only: wall-clock cap in seconds (default 3600; 0 = none). At the cap the run is
-#                          stopped: exit 124 and NAMED STOP [TIME_CAP]. Codex runs have no cap here (her ChatGPT plan).
+#                          stopped: exit 124 and NAMED STOP [TIME_CAP]. Codex runs have no cap here (her ChatGPT plan),
+#                          except with AI_RUN_NO_TOOLS=1, where this cap holds for Codex too.
+#   AI_RUN_NO_TOOLS=1      Past Claude, the next lane answers from its prompt alone. Codex starts with every tool, her
+#                          config, rules and hooks switched off (read-only alone still reads any file with its shell).
+#                          Antigravity cannot be locked, so it is skipped (AGY_TOOLS_NOT_PROVEN_OFF). Claude's own
+#                          tools are still set by AI_RUN_BARE or AI_RUN_CLAUDE_ARGS.
+#   AI_RUN_IMAGE=<file>    with AI_RUN_NO_TOOLS: the picture is attached to the Codex run, which has no tool to open it.
 #   AI_RUN_MAX_RUNS        Claude runs only: most runs one caller may make in a day (default 100; 0 = none), counted
 #                          from the usage log. Past it: exit 75 and NAMED STOP [RUN_CAP]. This is what stops a retry
 #                          loop that would otherwise spend her plan all night. A run is a model that started: a
@@ -474,6 +480,7 @@ case "${AI_RUN_WORKER:-}" in
   ""|codex|claude|agy) ;;
   *) echo "ai-run: AI_RUN_WORKER must be unset, codex, claude or agy (got '$AI_RUN_WORKER')" >&2; exit 64 ;;
 esac
+case "${AI_RUN_NO_TOOLS:-}" in ""|1) ;; *) echo "ai-run: AI_RUN_NO_TOOLS must be unset or 1 (got '$AI_RUN_NO_TOOLS')" >&2; exit 64 ;; esac
 # THE SEAT (header): the plan token, or the Mac's login for a job that needs Claude in Chrome or a claude.ai connector.
 case "${AI_RUN_SEAT:-}" in
   ""|token) SEAT_MODE=token ;;
@@ -533,9 +540,12 @@ else
 fi
 CREDIT_DIR=""   # the credit run's private directory (credit_run); only the files this script put there are removed
 AGY_GATE_DIR="" # agy's private gate workspace (agy_cmd); likewise
+CODEX_GATE_DIR="" # a no-tools Codex run's private home (codex_cmd): links to her sign-in and an empty folder, nothing copied
+CODEX_TOOLS_PROVEN="0.180.0" # the only codex-cli whose tool switches were proven off (30 Dec 2026); re-prove before raising
 # shellcheck disable=SC2329  # invoked by the trap below
 cleanup() {
   [ -n "$OUT" ] || rm -f "$DEST"
+  [ -z "$CODEX_GATE_DIR" ] || rm -rf "$CODEX_GATE_DIR"   # our own mktemp folder; rm takes the links, never their targets
   if [ -n "$AGY_GATE_DIR" ]; then rm -f "$AGY_GATE_DIR/.agents/hooks.json"; rmdir "$AGY_GATE_DIR/.agents" "$AGY_GATE_DIR" 2>/dev/null; fi
   [ -n "$CREDIT_DIR" ] || return 0
   (cd "$CREDIT_DIR" 2>/dev/null && rm -f state pid rc raw err answer meta vault.out)
@@ -590,14 +600,39 @@ writable_roots() {
 codex_cmd() { # codex_cmd [answer-file]: with a file, Codex's last message is written there (the brain role's answer)
   local codex="${AI_RUN_CODEX_BIN:-$(command -v codex || echo /opt/homebrew/bin/codex)}" status roots
   [ -x "$codex" ] || { lane_fall 69 CODEX_UNAVAILABLE "no codex CLI at $codex — install it (brew install codex) and run: codex login"; return 1; }
-  if ! status="$("$codex" login status 2>&1 < /dev/null)"; then
+  # A no-tools run signs in with her ChatGPT plan only: no key or token left in the environment can take its place.
+  local keyless=()
+  [ "${AI_RUN_NO_TOOLS:-}" != 1 ] || keyless=(env -u CODEX_API_KEY -u OPENAI_API_KEY -u CODEX_ACCESS_TOKEN -u OPENAI_BASE_URL)
+  if ! status="$(${keyless[@]+"${keyless[@]}"} "$codex" login status 2>&1 < /dev/null)"; then
     lane_fall 69 CODEX_UNAVAILABLE "codex is not logged in ($(printf '%s' "$status" | head -1)) — run: codex login (with her ChatGPT account)"; return 1
   fi
   # Her ChatGPT plan only. An API-key login bills per token, which is money (owner ruling 3 Nov 2026).
   printf '%s' "$status" | grep -qi 'chatgpt' ||
     { lane_fall 69 CODEX_UNAVAILABLE "codex is logged in without ChatGPT ($(printf '%s' "$status" | head -1)); an API key bills per token — run: codex logout && codex login"; return 1; }
+  # A no-tools run (AI_RUN_NO_TOOLS, header): read-only is not enough, it still reads any file with its shell, and her
+  # Codex hooks rewrite its answer (both seen live 30 Dec 2026). Every tool, her config and her hooks are switched off.
+  if [ "${AI_RUN_NO_TOOLS:-}" = 1 ]; then
+    local f ver img="${AI_RUN_IMAGE:-}" real="${CODEX_HOME:-$HOME/.codex}"
+    ver="$("$codex" --version 2>/dev/null < /dev/null)"
+    [ "$ver" = "codex-cli $CODEX_TOOLS_PROVEN" ] ||
+      { lane_fall 69 CODEX_TOOLS_NOT_PROVEN_OFF "this codex says '$(printf '%s' "$ver" | head -1)'; its tool switches are proven off only on codex-cli $CODEX_TOOLS_PROVEN — skipped until the new one is proven"; return 1; }
+    # --ignore-user-config still loads $CODEX_HOME/AGENTS.md, her rules, so this run gets a home of its own. The two
+    # sign-in files are LINKS: a token refreshed during the run is written through to her real file, never to a copy.
+    case "$real" in /*) ;; *) real="$PWD/$real" ;; esac
+    [ -f "$real/auth.json" ] || { lane_fall 69 CODEX_UNAVAILABLE "no sign-in file in the codex home, so a private home cannot be made — run: codex login"; return 1; }
+    [ -n "$CODEX_GATE_DIR" ] || CODEX_GATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ai-run-codex.XXXXXX")" ||
+      { lane_fall 69 CODEX_UNAVAILABLE "no private folder could be made for this run"; return 1; }
+    { mkdir -p "$CODEX_GATE_DIR/work" && ln -sfn "$real/auth.json" "$CODEX_GATE_DIR/auth.json" && ln -sfn "$real/auth.lock" "$CODEX_GATE_DIR/auth.lock"; } ||
+      { lane_fall 69 CODEX_UNAVAILABLE "the private codex home could not be set up"; return 1; }
+    CMD=("${keyless[@]}" "CODEX_HOME=$CODEX_GATE_DIR" "HOME=$CODEX_GATE_DIR" "$codex" exec -s read-only --skip-git-repo-check --color never --ephemeral --ignore-user-config --ignore-rules
+      --web-search disabled --no-subagents --no-read-memories)
+    for f in shell_tool unified_exec view_image apps plugins browser_use computer_use image_generation multi_agent hooks \
+      code_mode_host in_app_browser tool_suggest goals sleep_tool; do CMD+=(--disable "$f"); done
+    case "$img" in ""|/*) ;; *) img="$PWD/$img" ;; esac
+    [ -z "$img" ] || CMD+=("--image=$img")   # the = form: -i takes every word after it
+    CMD+=(-C "$CODEX_GATE_DIR/work")   # empty: never the caller's folder, so no project rules either
   # A bare run (AI_RUN_BARE: a judge with no tools on Claude) gets Codex's read-only sandbox: no writes, no network.
-  if [ "${AI_RUN_BARE:-}" = 1 ]; then
+  elif [ "${AI_RUN_BARE:-}" = 1 ]; then
     CMD=("$codex" exec -s read-only --skip-git-repo-check --color never)
     [ -n "$CWD" ] && CMD+=(-C "$CWD")
   else
@@ -684,6 +719,20 @@ agy_cmd() { # agy_cmd <agy> <model>
 # agy usage: "ok", "out <group> <window> <pct>%, resets <time>", or "unknown <why>". Bounded by AGY_USAGE_SECS; a read
 # that fails is "unknown", never "has room" (the lane then runs, and agy's own quota refusal is read from its output).
 # AI_RUN_AGY_WEEKLY_FLOOR (0-100, default 30): when >0, skip agy when the group's weekly remaining % is below that reserve.
+# A watchdog's one TERM can be lost while its subshell is still starting (macOS bash 3.2, 10 lost in 3,000 starts,
+# 30 Dec 2026), and then the caller waits out the whole sleep. So it is told again until it has gone.
+# Only OUR OWN running child is signalled (`jobs`): once it has gone its number can be another process's. After about
+# 5 seconds of TERM it is killed outright, so a watchdog that ignores TERM cannot hold the run.
+stop_watch() { # stop_watch <pid>
+  local n=0
+  {
+    while jobs -pr | grep -qx "$1"; do
+      [ "$n" -lt 100 ] || { kill -KILL "$1"; break; }
+      kill -TERM "$1"; sleep 0.05; n=$((n + 1))
+    done
+    wait "$1"
+  } 2>/dev/null
+}
 agy_quota() { # agy_quota <agy> <gemini|claude>
   local node f p w rc floor
   floor="${AI_RUN_AGY_WEEKLY_FLOOR:-30}"
@@ -694,7 +743,7 @@ agy_quota() { # agy_quota <agy> <gemini|claude>
   "$1" usage --json < /dev/null > "$f" 2> /dev/null & p=$!
   ( sleep "$AGY_USAGE_SECS" & SL=$!; trap 'kill $SL 2>/dev/null; exit 0' TERM; wait $SL; kill -TERM "$p" 2>/dev/null ) & w=$!
   wait "$p"; rc=$?
-  kill -TERM "$w" 2>/dev/null; wait "$w" 2>/dev/null
+  stop_watch "$w"
   if [ "$rc" -ne 0 ]; then rm -f "$f"; echo "unknown (agy usage exit $rc)"; return 0; fi
   read -r -d '' _airun_quota <<'JS'
 const fs = require("fs"), [f, want, floorArg] = process.argv.slice(1);
@@ -737,10 +786,10 @@ forward() { # the credit run's claude sits under npm and vault:run, which pass n
 wait_child() { # waits for $CHILD to end, through any trap; sets RC, and CAPPED when the time cap stopped it
   local watch="" marker="" cap=0
   CAPPED=""
-  # The time cap (Claude runs, the plan's and the credit's alike, and Antigravity runs; never Codex, her ChatGPT plan):
-  # a watchdog stops the engine at the cap and leaves a marker, so a capped run is named as one, never mistaken for
-  # the engine's own failure.
-  case "$ENGINE_KIND" in claude) cap="$MAX_SECS" ;; agy) cap="$AGY_SECS" ;; esac
+  # The time cap (Claude runs, the plan's and the credit's alike, Antigravity runs, and a no-tools Codex run; never a
+  # Codex worker, her ChatGPT plan): a watchdog stops the engine at the cap and leaves a marker, so a capped run is
+  # named as one, never mistaken for the engine's own failure.
+  case "$ENGINE_KIND" in claude) cap="$MAX_SECS" ;; agy) cap="$AGY_SECS" ;; codex) [ "${AI_RUN_NO_TOOLS:-}" = 1 ] && cap="$MAX_SECS" ;; esac
   if [ "$cap" -gt 0 ]; then
     marker="$(mktemp "${TMPDIR:-/tmp}/ai-run-cap.XXXXXX")"; rm -f "$marker"
     # The trap is set BEFORE the sleep starts, and the watchdog holds none of our output: an engine that ends at once
@@ -762,7 +811,7 @@ wait_child() { # waits for $CHILD to end, through any trap; sets RC, and CAPPED 
     RC=$r
   done
   trap - TERM INT HUP
-  [ -n "$watch" ] && { kill -TERM "$watch" 2>/dev/null; wait "$watch" 2>/dev/null; }
+  [ -n "$watch" ] && stop_watch "$watch"
   if [ -n "$marker" ] && [ -e "$marker" ]; then rm -f "$marker"; CAPPED=1; fi
 }
 # --- THE SEAT: which account a claude lane run bills (header) ----------------------------------------------
@@ -770,12 +819,20 @@ wait_child() { # waits for $CHILD to end, through any trap; sets RC, and CAPPED 
 # read up a pipe into an unexported variable, handed to that one claude and cleared at once; it is in no argument, file,
 # log or other process's environment. A vault that is locked, missing, slow (AI_RUN_VAULT_SECS, default 20) or holds no
 # token is the lane's named fall, never the Mac's login and never the key.
-signed_out() { # stdin: a run's output -> rc 0, printing the notice, when it IS Claude's own notice that it is not signed in
-  local all t re="not logged in|please run /login|oauth token (has expired|revoked)|session expired|failed to authenticate"
+# Words inside an answer are never a notice (an email being judged can hold any of them). In order: the CLI's structured
+# result (is_error) when it printed one; else a run that FAILED (non-zero exit) is read for the words; else (exit 0, which
+# the CLI has done with a limit notice, #165) only a line that STARTS as the notice counts.
+structured() { printf '%s' "$1" | grep -q '^{.*"type":"result"'; }
+signed_out() { # signed_out <exit code>; stdin: a run's output -> rc 0, printing the notice, when Claude is not signed in
+  local rc="${1:-1}" all t re="not logged in|please run /login|oauth token (has expired|revoked)|session expired|failed to authenticate"
   all="$(cat)"
   t="$(printf '%s' "$all" | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
-  if [ "${#t}" -le 600 ]; then
-    printf '%s' "$t" | grep -qiE "$re" || return 1
+  if ! structured "$all" && [ "${#t}" -le 600 ]; then
+    if [ "$rc" -eq 0 ]; then
+      printf '%s\n' "$all" | grep -qiE "^[[:space:]]*(error: |api error: |invalid api key [^a-z]* )?($re)" || return 1
+    else
+      printf '%s' "$t" | grep -qiE "$re" || return 1
+    fi
     printf '%s' "$t" | cut -c1-160
     return 0
   fi
@@ -851,16 +908,12 @@ seat_pick() { # sets SEAT (the account, for the log) and, on the plan token, SIG
 # own wording: "You've hit your weekly limit · resets Oct 30 at 9am (America/New_York)", "5-hour limit
 # reached ∙ resets 3pm", "Claude AI usage limit reached|1759071600". The same list as boss-os
 # scripts/lib/seat-usage-limit.mjs.
-claude_limit() { # stdin: a run's output -> rc 0, and the notice on one line, when it IS Claude's limit notice
-  local raw t pat="(hit|reached) your ([a-z0-9-]+ ){0,2}limit|(5-hour|five-hour|weekly|session|daily|opus) (usage )?limit (reached|hit)|usage limit reached"
+claude_limit() { # claude_limit <exit code>; stdin: a run's output -> rc 0, and the notice on one line, when it IS Claude's limit notice
+  local rc="${1:-1}" raw t pat="(hit|reached) your ([a-z0-9-]+ ){0,2}limit|(5-hour|five-hour|weekly|session|daily|opus) (usage )?limit (reached|hit)|usage limit reached"
+  local start="^[[:space:]]*(error: )?(claude ai |you[^a-z ]{0,3}ve |you have |you )?($pat)"
   raw="$(cat)"
-  t="$(printf '%s' "$raw" | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
-  if [ "${#t}" -le 600 ]; then
-    printf '%s' "$t" | grep -qiE "$pat" && printf '%s' "$t"
-    return $?
-  fi
   # --output-format stream-json emits a ~5 KB system:init event before the short error result event.
-  if printf '%s' "$raw" | grep -q '"type":"result"' && printf '%s' "$raw" | grep -q '"is_error":true'; then
+  if structured "$raw"; then
     local res
     res="$(printf '%s' "$raw" | node -e '
       const lines = require("fs").readFileSync(0,"utf8").split(/\r?\n/);
@@ -878,8 +931,16 @@ claude_limit() { # stdin: a run's output -> rc 0, and the notice on one line, wh
       printf '%s' "$res"
       return 0
     fi
+    return 1
   fi
-  return 1
+  t="$(printf '%s' "$raw" | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
+  [ "${#t}" -le 600 ] || return 1
+  if [ "$rc" -eq 0 ]; then
+    printf '%s\n' "$raw" | grep -qiE "$start" || return 1
+  else
+    printf '%s' "$t" | grep -qiE "$pat" || return 1
+  fi
+  printf '%s' "$t"
 }
 # ONE run of the same prompt on the vault's key, started again from the top. No loop and no second try:
 # this is called once, below. rc 0: $CREDIT_DIR/answer holds a real answer (never empty). Otherwise
@@ -930,7 +991,7 @@ credit_run() {
     *) CREDIT=NO_ANSWER; CREDIT_WHY="Claude on the key gave no answer (exit ${crc:-unknown}): $(meta why)"; return 1 ;;
   esac
   [ "$crc" = 0 ] || { CREDIT=NO_ANSWER; CREDIT_WHY="Claude on the key answered but ended with exit ${crc:-unknown}, so its answer is not used."; return 1; }
-  if [ "$raw" -eq 0 ] && claude_limit < "$CREDIT_DIR/answer" > /dev/null; then
+  if [ "$raw" -eq 0 ] && claude_limit 0 < "$CREDIT_DIR/answer" > /dev/null; then
     CREDIT=LIMIT; CREDIT_WHY="the run on the key reported a limit of its own: $(meta why)"; return 1
   fi
   grep -q '[^[:space:]]' "$CREDIT_DIR/answer" 2>/dev/null ||
@@ -1002,6 +1063,10 @@ lane_codex() {
   [ "$ROLE" = brain ] && { answer="$(mktemp "${TMPDIR:-/tmp}/ai-run-answer.XXXXXX")" || answer=""; }
   codex_cmd "$answer" || { [ -n "$answer" ] && rm -f "$answer"; return 0; }
   start_engine null
+  if [ -n "$CAPPED" ]; then
+    [ -n "$answer" ] && rm -f "$answer"
+    lane_fall 124 CODEX_TIMEOUT "Codex was still running at its $MAX_SECS-second cap and was stopped"; return 0
+  fi
   # Only Codex's own error line counts, and only on a failed exit, near the end: a run that merely
   # PRINTED such a line (a test fixture, this file) and finished is not a limit.
   if [ "$RC" -ne 0 ]; then
@@ -1033,6 +1098,9 @@ lane_agy() { # lane_agy <model>
   local model="$1" agy group q line cd_note
   case "$model" in gemini-*) [ -n "${AI_RUN_AGY_GEMINI_MODEL:-}" ] && model="$AI_RUN_AGY_GEMINI_MODEL" ;; esac
   ENGINE="agy:$model" ENGINE_KIND=agy
+  # agy has no switch that takes its tools away, and her agy settings approve them without asking: no-tools runs skip it.
+  [ "${AI_RUN_NO_TOOLS:-}" != 1 ] ||
+    { lane_fall 69 AGY_TOOLS_NOT_PROVEN_OFF "agy cannot be started with its tools proven off (AI_RUN_NO_TOOLS)"; return 0; }
   agy="${AI_RUN_AGY_BIN:-$(command -v agy || echo "$HOME/.local/bin/agy")}"
   [ -x "$agy" ] || { lane_fall 69 AGY_UNAVAILABLE "no agy CLI at $agy"; return 0; }
   case "$model" in gemini-*) group=gemini ;; *) group=claude ;; esac   # agy usage: "Gemini Models", "Claude and GPT models"
@@ -1158,7 +1226,7 @@ lane_claude() { # lane_claude [wp]: her Claude seat, or with `wp` West Peek's se
   fi
   # Claude's own "not signed in" notice (a short run, or a stream-json run's failed result; any exit code): the token was refused, or the login has ended.
   # Neither is retried on the other account: a token run never moves to the login, a login run never to the token.
-  if [ -z "$CAPPED" ] && line="$(lane_out | signed_out)"; then
+  if [ -z "$CAPPED" ] && line="$(lane_out | signed_out "$RC")"; then
     if [ -n "$seat_arg" ]; then
       lane_fall 78 WP_SEAT_TOKEN_REFUSED "Claude refused West Peek's token: $line — renew it with \`claude setup-token\` signed in as West Peek, and save it as WP_CLAUDE_CODE_OAUTH_TOKEN in West Peek OS's vault."
     elif [ "$SEAT_MODE" = token ]; then
@@ -1173,7 +1241,7 @@ lane_claude() { # lane_claude [wp]: her Claude seat, or with `wp` West Peek's se
     stop 124 TIME_CAP "the Claude run for $CALLER was stopped at its $MAX_SECS-second cap (AI_RUN_MAX_SECS) — what it printed before then is kept."
   fi
   # A Claude usage limit: only a SHORT run in Claude's own wording counts (claude_limit above).
-  if line="$(lane_out | claude_limit)"; then
+  if line="$(lane_out | claude_limit "$RC")"; then
     local reset
     reset="$(printf '%s' "$line" | grep -oiE 'resets? (at |in )?[^|]{1,60}' | head -1 | sed -E 's/^[Rr]esets? (at )?//; s/[[:space:]]+$//')"
     if [ -z "$reset" ]; then
@@ -1316,8 +1384,9 @@ elif [ "$ROLE" = worker ] && [ -n "${AI_RUN_NO_CLAUDE_FALLBACK:-}" ]; then CHAIN
 elif [ "$ROLE" = brain ] && [ -n "${AI_RUN_CLAUDE_ARGS+set}${AI_RUN_BARE:-}${AI_RUN_NO_CREDIT:-}" ]; then CHAIN="$(claude_only_chain)"
 else CHAIN="$(printf '%s' "$PLAN_LANES" | sed -E 's#(^| )(wp-claude|claude|credit)/[^ ]+#\1\2#g')"; fi
 [ -z "${AI_RUN_NO_CREDIT:-}" ] || CHAIN="${CHAIN% credit}"
-# AI_RUN_NO_CLAUDE_SEAT=1 (header): a worker walks the plan's other lanes only, and its last one's stop ends the run.
-[ "$ROLE" != worker ] || [ -z "${AI_RUN_NO_CLAUDE_SEAT:-}" ] || CHAIN="$(printf '%s\n' $CHAIN | grep -vxE 'claude|credit' | paste -sd' ' -)"
+# AI_RUN_NO_CLAUDE_SEAT=1 (header): a worker, or a no-tools run (the send checks, once Claude was asked on its own), walks
+# the plan's other lanes only, and its last one's stop ends the run.
+{ [ "$ROLE" != worker ] && [ "${AI_RUN_NO_TOOLS:-}" != 1 ]; } || [ -z "${AI_RUN_NO_CLAUDE_SEAT:-}" ] || CHAIN="$(printf '%s\n' $CHAIN | grep -vxE 'claude|credit' | paste -sd' ' -)"
 # A job that needs her Mac login (Chrome, a claude.ai connector) cannot run on West Peek's seat: it has neither.
 [ "$SEAT_MODE" != login ] || CHAIN="$(printf '%s\n' $CHAIN | grep -vx wp-claude | paste -sd' ' -)"
 [ -n "$CHAIN" ] || { ENGINE=none; stop 75 NO_WORKER_LANE "the model plan has no worker lane but her Claude seat, which this job may not use; the work waits."; }

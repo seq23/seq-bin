@@ -107,8 +107,8 @@ case "$p" in *OUR-SECRET-LINE*) echo "$g plan=$AI_RUN_PLAN_FALLBACK" >> "$SG_ENV
 v=${AR:-pass}
 [ -z "$AI_RUN_PLAN_FALLBACK" ] && [ -n "${AR_CLAUDE:-}" ] && v=$AR_CLAUDE
 case "$v" in unsure-then-*) if [ -e "$SG_ENV.once" ]; then v=${v#unsure-then-}; if [ "$v" = other ]; then v=pass; AR_ENGINE=codex; fi; else : > "$SG_ENV.once"; v=unsure; fi;; esac
-ans(){ printf '{"verdict":"%s","why":"the %s reason","quote":"We set up this porch in Lakeland"}\n' "$1" "$g"; }
-case "$v" in down) exit 1;; slow) exec sleep 5;; holdfail) ans hold; exit 1;; junk) v='';; esac
+ans(){ printf '{"verdict":"%s","why":"the %s reason","quote":"%s"}\n' "$1" "$g" "${q:-We set up this porch in Lakeland}"; }
+case "$v" in down) exit 1;; slow) exec sleep 5;; holdfail) ans hold; exit 1;; junk) v='';; noquote) v=pass; q='words that are not there';; esac
 printf 'now\trole=brain\tengine=%s\tcaller=x\texit=0\n' "${AR_ENGINE:-claude}" >> "$AI_RUN_LANE_FILE"
 if [ -z "$v" ]; then echo 'looks good to me, pass'; else ans "$v"; fi
 M
@@ -122,7 +122,7 @@ want 'codex codex codex codex' "$(lanes)" "the record says which lane read each 
 post '{"photo":null}'; AR=down lg; want 75 $rc "every lane down is unknown, never a pass"; has 'the model did not answer' "$out" "and says no model answered"; chk; want 1 $rc "so the post may not go out"
 
 # only a lane that gave NO answer is passed on: an answer that did not pass is never shopped to another lane
-for v in hold:1 holdfail:1 unsure:75 junk:75; do AR=${v%:*} lg; want "${v#*:}" $rc "a plan lane answering ${v%:*} is never a pass"; done
+for v in hold:1 holdfail:1 unsure:75 junk:75 noquote:75; do AR=${v%:*} lg; want "${v#*:}" $rc "a plan lane answering ${v%:*} is never a pass"; done
 AR=unsure-then-other lg; want 75 $rc "unsure from one lane then a pass from another stays unknown"; has 'unsure' "$out" "and the first lane's answer stands"
 AR=unsure-then-pass lg; want 0 $rc "(the same lane, asked once more, may still pass it)"
 

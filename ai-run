@@ -829,7 +829,7 @@ signed_out() { # signed_out <exit code>; stdin: a run's output -> rc 0, printing
   t="$(printf '%s' "$all" | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
   if ! structured "$all" && [ "${#t}" -le 600 ]; then
     if [ "$rc" -eq 0 ]; then
-      printf '%s\n' "$all" | grep -qiE "^[[:space:]]*(error: |api error: |invalid api key [^a-z]* )?($re)" || return 1
+      printf '%s\n' "$all" | grep -qiE "^[[:space:]]*(api error: 401[^0-9].*|(error: |api error: |invalid api key [^a-z]* )?)($re)" || return 1
     else
       printf '%s' "$t" | grep -qiE "$re" || return 1
     fi
@@ -910,7 +910,10 @@ seat_pick() { # sets SEAT (the account, for the log) and, on the plan token, SIG
 # scripts/lib/seat-usage-limit.mjs.
 claude_limit() { # claude_limit <exit code>; stdin: a run's output -> rc 0, and the notice on one line, when it IS Claude's limit notice
   local rc="${1:-1}" raw t pat="(hit|reached) your ([a-z0-9-]+ ){0,2}limit|(5-hour|five-hour|weekly|session|daily|opus) (usage )?limit (reached|hit)|usage limit reached"
-  local start="^[[:space:]]*(error: )?(claude ai |you[^a-z ]{0,3}ve |you have |you )?($pat)"
+  # Exit 0: the output may be an answer, so it must open like the notice AND go on like one (a reset time, the epoch, or
+  # the end of the line). A plain-words hold that only opens with those words stands.
+  local rest="([[:space:]]*[.!]?[[:space:]]*$|\|[0-9]+|[[:space:]]*(·|∙|•|—|–|-|,|\.|;|:|\()?[[:space:]]*(your (usage )?limit )?(will )?resets?([^0-9]{0,24}[0-9]| (at )?(midnight|noon|tomorrow)))"
+  local start="^[[:space:]]*((api )?error: )?(claude (ai )?|you[^a-z ]{0,3}ve |you have |you )?($pat)$rest"
   raw="$(cat)"
   # --output-format stream-json emits a ~5 KB system:init event before the short error result event.
   if structured "$raw"; then

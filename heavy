@@ -84,6 +84,7 @@ Named stops (each says so on stderr; any other exit code is the command's own):
   77  HEAVY_RAN_TOO_LONG      stopped for time; it never finished, so this is not a test failure
   79  HEAVY_OVER_MEMORY       the tree passed the limit and was killed
   78  HEAVY_CANNOT_WATCH      --check only: memory cannot be measured here
+  81  HEAVY_SHARED_PACKAGES   an install here would have emptied another checkout's packages; nothing ran
  126 / 127                    the command cannot be run / does not exist
 
 Inside another heavy command it runs straight through (the outer one watches it). After the command ends,
@@ -1332,6 +1333,47 @@ def run(argv, record, scheduled, capped=None, owner=None):
             pass
 
 
+INSTALLS = {"ci", "clean-install", "install-clean", "install", "i", "add", "install-test", "it", "install-ci-test",
+            "cit", "update", "up", "upgrade", "uninstall", "remove", "rm", "un", "prune", "dedupe", "ddp", "audit"}
+
+
+def own_packages(argv):
+    """An install through a LINKED node_modules empties the folder it points at (30 Dec 2026: `npm ci` in a worktree
+    left the main boss-os checkout with no packages, and Mac jobs that run from it crashed). So the link itself,
+    never what it points at, is taken away first and the install fills a folder of its own. False: the link could
+    not be removed, so nothing may run."""
+    tool = os.path.basename(argv[0])
+    if tool not in ("npm", "pnpm", "yarn"):
+        return True
+    words, where, skip = [], ".", False
+    for i, w in enumerate(argv[1:], 1):
+        if skip:
+            skip = False
+        elif w in ("--prefix", "-C", "--dir", "--cwd") and i + 1 < len(argv):
+            where, skip = argv[i + 1], True
+        elif w.startswith(("--prefix=", "--dir=", "--cwd=")):
+            where = w.split("=", 1)[1]
+        elif not w.startswith("-"):
+            words.append(w)
+    verb = words[0] if words else ("install" if tool == "yarn" else "")
+    if verb not in INSTALLS or (verb == "audit" and "fix" not in words):
+        return True
+    if {"--package-lock-only", "--lockfile-only", "--dry-run", "-g", "--global", "--help", "--version"} & set(argv):
+        return True
+    link = os.path.join(where, "node_modules")
+    if not os.path.islink(link):
+        return True
+    target = os.path.realpath(link)
+    try:
+        os.unlink(link)
+    except OSError as e:
+        say("NAMED STOP [HEAVY_SHARED_PACKAGES] %s is a link to %s and could not be removed (%s); installing here "
+            "would empty that folder, so nothing ran" % (link, target, e.strerror))
+        return False
+    say("%s was a link to %s; the link is removed and this folder gets its own packages" % (link, target))
+    return True
+
+
 def main(argv):
     if argv[:1] == ["--check"]:
         if footprint(os.getpid()) is None or info(os.getpid()) is None:
@@ -1351,6 +1393,8 @@ def main(argv):
         return 2
     if argv[0] == "--":
         argv = argv[1:]
+    if not own_packages(argv):
+        return 81
 
     owner = session_owner()                # read before our own signal handlers go in
     above = ancestors()

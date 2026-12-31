@@ -938,5 +938,20 @@ if not h.deploying([os.getpid()]):
 EOF
 out="$(python3 "$T/words.py" "$H" 2>&1)" || bad "what counts as a deploy: $out"
 
+# ── an install never reaches another checkout's packages through a linked node_modules ──
+# The stand-in npm drops a mark in whatever node_modules it is given: a mark in the shared folder means it got there.
+mkdir -p "$T/stub"; printf '#!/bin/bash\nd=.; [ "$1" = --prefix ] && d="$2"\n[ -d "$d/node_modules" ] && : >"$d/node_modules/mark"; echo ran\n' >"$T/stub/npm"; chmod +x "$T/stub/npm"
+linked() { K="$(mktemp -d "$T/pkXXXXXX")"; mkdir -p "$K/main/node_modules" "$K/wt"; ln -s "$K/main/node_modules" "$K/wt/node_modules"; }
+npmh() { (cd "$K/${IN:-wt}" && PATH="$T/stub:$PATH" "$H" npm "$@" 2>"$T/err"); }
+for v in ci install "audit fix"; do
+  linked; # shellcheck disable=SC2086  # "audit fix" is two words on purpose
+  [ "$(npmh $v)" = ran ] && [ ! -e "$K/main/node_modules/mark" ] && [ ! -L "$K/wt/node_modules" ] || bad "npm $v through a link reached the shared packages"
+done
+linked; IN=main npmh --prefix "$K/wt" ci >/dev/null; [ ! -e "$K/main/node_modules/mark" ] || bad "npm --prefix ci through a link reached the shared packages"
+linked; npmh test >/dev/null; [ -L "$K/wt/node_modules" ] || bad "npm test took the packages link away"
+linked; npmh audit fix --package-lock-only >/dev/null; [ -L "$K/wt/node_modules" ] || bad "a lockfile-only update took the packages link away"
+linked; chmod a-w "$K/wt"; out="$(npmh ci)"; rc=$?; chmod u+w "$K/wt"
+[ "$rc" = 81 ] && [ -z "$out" ] && grep -q 'NAMED STOP \[HEAVY_SHARED_PACKAGES\]' "$T/err" && [ ! -e "$K/main/node_modules/mark" ] || bad "a link that cannot be removed did not stop the install (exit $rc)"
+
 [ "$fail" = 0 ] && echo "PASS: heavy and mac-memory behaviour"
 exit "$fail"

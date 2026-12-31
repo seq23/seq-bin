@@ -58,6 +58,8 @@ out="$(QG_MODEL_CMD="$YES" node pov-gates.mjs customer-read --file "$WORK" --sta
 # ---- the SEND GATES (rule auto-send-after-gates): expert, quality, buyer, legal on the exact post, in order ----
 mkdir -p "$T/cards"; for c in growth copy-outreach legal-counsel-panel; do echo "# the $c card" > "$T/cards/$c.md"; done
 export QG_CARDS_DIR="$T/cards" SG_SEEN="$T/sg-seen" QG_BOSS_RUNTIME="$T/no-runtime"; printf 'photo one' > "$T/p.jpg"; P="$T/post.json"
+export QG_MAP="$T/sg-map.json"
+echo '{"businesses":[{"key":"porch-and-party","label":"Porch"},{"key":"spry-labs","label":"Spry","units":[{"key":"time-2-read","label":"Time-2-Read"}]},{"key":"brokerage","label":"Brokerage"}]}' > "$QG_MAP"
 post(){ node -e 'const [f,photo,extra]=process.argv.slice(1);require("fs").writeFileSync(f,JSON.stringify({channel:"Facebook group post",business:"Porch",dest:"https://www.facebook.com/groups/a/",rules:"be kind",text:"We set up this porch in Lakeland last week.",photo,facts:"- true",expert:"THE-EXPERT",expert_card:"growth",buyer:"THE-BUYER",...JSON.parse(extra||"{}")}))' "$P" "$T/p.jpg" "${1:-}"; }
 # the stand-in model names the gate it was asked to be, then answers what SG_<gate> says (default: a sound pass)
 cat > "$T/sg.sh" <<'M'
@@ -102,36 +104,44 @@ export QG_AI_RUN="$T/lanes-airun" SG_ENV="$T/sg-env"
 cat > "$T/lanes-airun" <<'M'
 #!/bin/sh
 p=$(cat); case "$p" in *THE-EXPERT*) g=expert;; *"copy chief"*) g=quality;; *THE-BUYER*) g=buyer;; *) g=legal;; esac
-echo "$g plan=$AI_RUN_PLAN_FALLBACK notools=$AI_RUN_NO_TOOLS image=$AI_RUN_IMAGE credit=$AI_RUN_NO_CREDIT" >> "$SG_ENV"
+echo "$g plan=$AI_RUN_PLAN_FALLBACK notools=$AI_RUN_NO_TOOLS noseat=$AI_RUN_NO_CLAUDE_SEAT image=$AI_RUN_IMAGE credit=$AI_RUN_NO_CREDIT" >> "$SG_ENV"
 case "$p" in *OUR-SECRET-LINE*) echo "$g plan=$AI_RUN_PLAN_FALLBACK" >> "$SG_ENV.secret";; esac
 v=${AR:-pass}
 [ -z "$AI_RUN_PLAN_FALLBACK" ] && [ -n "${AR_CLAUDE:-}" ] && v=$AR_CLAUDE
 case "$v" in unsure-then-*) if [ -e "$SG_ENV.once" ]; then v=${v#unsure-then-}; if [ "$v" = other ]; then v=pass; AR_ENGINE=codex; fi; else : > "$SG_ENV.once"; v=unsure; fi;; esac
 ans(){ printf '{"verdict":"%s","why":"the %s reason","quote":"%s"}\n' "$1" "$g" "${q:-We set up this porch in Lakeland}"; }
-case "$v" in down) exit 1;; slow) exec sleep 5;; holdfail) ans hold; exit 1;; junk) v='';; noquote) v=pass; q='words that are not there';; esac
-printf 'now\trole=brain\tengine=%s\tcaller=x\texit=0\n' "${AR_ENGINE:-claude}" >> "$AI_RUN_LANE_FILE"
+case "$v" in down) exit 1;; passfail) ans pass; exit 1;; slow) exec sleep 5;; holdfail) ans hold; exit 1;; junk) v='';; noquote) v=pass; q='words that are not there';; esac
+e=claude; [ -z "$AI_RUN_PLAN_FALLBACK" ] || e=codex
+[ -n "${AR_NOROW:-}" ] || printf 'now\trole=brain\tengine=%s\tcaller=x\texit=0\n' "${AR_ENGINE:-$e}" >> "$AI_RUN_LANE_FILE"
 if [ -z "$v" ]; then echo 'looks good to me, pass'; else ans "$v"; fi
 M
 chmod +x "$T/lanes-airun"
 lg(){ : > "$SG_ENV"; rm -f "$SG_ENV.once" "$SG_ENV.secret"; out="$(node pov-gates.mjs send-gates --file "$P" --out "$T/rec.json")"; rc=$?; }
 lanes(){ node -e 'console.log(require(process.argv[1]).gates.map((g)=>g.lane||"-").join(" "))' "$T/rec.json"; }
 
-post; AR_ENGINE=codex lg; want 0 $rc "Claude out, another plan lane reads all four"; want 4 "$(grep -c " plan=1 notools=1 image=$T/p.jpg credit=1\$" "$SG_ENV")" "an open post may use the plan's other lanes, tools off, the photo attached, credit never on"
+post; AR_CLAUDE=down lg; want 0 $rc "Claude out, another plan lane reads all four"; want 4 "$(grep -c ' plan= notools= noseat= image= credit=1$' "$SG_ENV")" "Claude is asked alone first"; want 4 "$(grep -c " plan=1 notools=1 noseat=1 image=$T/p.jpg credit=1\$" "$SG_ENV")" "an open post may use the plan's other lanes, tools off, the photo attached, credit never on"
 want 'codex codex codex codex' "$(lanes)" "the record says which lane read each gate"; has '(read by codex)' "$out" "and so does the one line the sender logs"; has 'expert: pass \[codex\]' "$out" "and each printed gate"
 
 post '{"photo":null}'; AR=down lg; want 75 $rc "every lane down is unknown, never a pass"; has 'the model did not answer' "$out" "and says no model answered"; chk; want 1 $rc "so the post may not go out"
 
 # only a lane that gave NO answer is passed on: an answer that did not pass is never shopped to another lane
-for v in hold:1 holdfail:1 unsure:75 junk:75 noquote:75; do AR=${v%:*} lg; want "${v#*:}" $rc "a plan lane answering ${v%:*} is never a pass"; done
+for v in hold:1 holdfail:1 unsure:75 junk:75 noquote:75 passfail:75; do AR=${v%:*} lg; want "${v#*:}" $rc "a plan lane answering ${v%:*} is never a pass"; want 0 "$(grep -c 'plan=1' "$SG_ENV")" "and no other lane is asked after ${v%:*}"; done
+AR=unsure-then-pass AR_NOROW=1 lg; want 75 $rc "two answers from a lane nobody can name count as two lanes: the unsure stands"
 AR=unsure-then-other lg; want 75 $rc "unsure from one lane then a pass from another stays unknown"; has 'unsure' "$out" "and the first lane's answer stands"
 AR=unsure-then-pass lg; want 0 $rc "(the same lane, asked once more, may still pass it)"
 
 # private text stays on Claude
 export AI_RUN_PLAN_FALLBACK=1 AI_RUN_IMAGE=/left/over.png
 post '{"photo":null,"text":"We set up this porch in Lakeland for our LP dinner last week."}'; AR=down lg
-want 75 $rc "a private post waits for Claude"; want 0 "$(grep -vc ' plan= notools= image= credit=1$' "$SG_ENV")" "never another plan lane, whatever the environment says"
+want 75 $rc "a private post waits for Claude"; want 0 "$(grep -vc ' plan= notools= noseat= image= credit=1$' "$SG_ENV")" "never another plan lane, whatever the environment says"
 has 'private text stays on Claude, so it waits' "$out" "and says why"
 unset AI_RUN_PLAN_FALLBACK AI_RUN_IMAGE
+claude_only(){ post "$1"; AR_CLAUDE=down lg; want 75 $rc "$2 waits for Claude"; want 0 "$(grep -c 'plan=1' "$SG_ENV")" "$2 is never read by another lane"; }
+for b in Time-2-Read Brokerage "Nobody Known"; do claude_only "{\"photo\":null,\"business\":\"$b\"}" "a $b post, however it reads,"; done
+claude_only '{"photo":null,"business_key":"time-2-read"}' "a post carrying a private business key"
+for t in "Read with Time 2 Read" "We Keep You Spry is open" "A note for a Fund I investor" 'Your allocation in the $4M SpaceX secondary' "My son Jaden, 7, loved it"; do claude_only "{\"photo\":null,\"text\":\"$t\"}" "\"$t\""; done
+claude_only '{"photo":null,"channel":"LP newsletter"}' "a private channel name"
+M0="$QG_MAP"; export QG_MAP="$T/no-map.json"; claude_only '{"photo":null}' "a post whose business map cannot be read"; export QG_MAP="$M0"
 BOOK='{"photo":null,"playbook":"OUR-PLAYBOOK\nOUR-SECRET-LINE: the LP deal terms stay here"}'
 post "$BOOK"; lg; want 0 $rc "a playbook with a private line still runs on Claude"; want 4 "$(grep -c ' plan=$' "$SG_ENV.secret")" "Claude reads the whole playbook"; want 4 "$(grep -c . "$SG_ENV")" "once a gate"
 post "$BOOK"; AR_CLAUDE=down lg; want 0 $rc "Claude out: the other lanes read it"; want 0 "$(grep -c 'plan=1' "$SG_ENV.secret")" "without the private line"; want 4 "$(grep -c ' plan=1 ' "$SG_ENV")" "(they were asked)"
@@ -140,7 +150,7 @@ post "$BOOK"; AR_CLAUDE=down lg; want 0 $rc "Claude out: the other lanes read it
 post '{"photo":null}'; t0=$SECONDS; AR=slow QG_GATES_BUDGET_SECS=2 lg; want 75 $rc "a stuck lane past the walk's time is unknown"; has 'ran out of time' "$out" "and says the walk ran out of time"
 n=$((n+1)); [ $((SECONDS-t0)) -lt 5 ] || { echo "FAIL the walk waited $((SECONDS-t0))s on a 2s budget"; fail=$((fail+1)); }
 unset QG_AI_RUN SG_ENV
-unset QG_CARDS_DIR
+unset QG_CARDS_DIR QG_MAP
 
 # ---- scored agent test sets (Noelle, Simone) ----
 for a in noelle simone; do out="$(./agent-score $a)"; want 0 $? "$a's test set scores 100%"; has "^$a: 5/5$" "$out" "$a prints her score"; done

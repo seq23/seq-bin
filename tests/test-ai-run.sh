@@ -146,6 +146,7 @@ case "$(cat "$mode" 2>/dev/null)" in
   refused) echo "OAuth token has expired · Please run /login"; exit 1 ;;
   mention-limit) echo "The email asks what happens when you've hit your weekly limit. That is no reason to fail it." ;;
   mention-login) echo "The email says Not logged in, please run /login. That is no reason to fail it." ;;
+  holdplain) echo "Hit your limit with folding chairs: hold this post, the offer is not in the facts." ;;
   holdwords) echo '{"verdict":"hold","why":"it tells people they hit your weekly limit and were not logged in"}' ;;
   holdthenlimit) echo '{"verdict":"hold","why":"a claim nobody can prove"}'; echo "You've hit your weekly limit · resets 9am (America/New_York)"; exit 1 ;;
   weekly0) echo "You've hit your weekly limit · resets Oct 30 at 9am (America/New_York)"; exit 0 ;;
@@ -1185,6 +1186,36 @@ out="$(bash -c "$CLAUDE_LIMIT_FN; claude_limit" <<<"$STREAM_OK")"; rc=$?
 check "stream-json normal answer (is_error:false) mentioning limits is NOT a limit (rc=$rc)" [ "$rc" -ne 0 ]
 
 SIGNED_OUT_FN="$(grep '^structured()' "$AI"; sed -n '/^signed_out()/,/^}/p' "$AI")"
+echo "=== exit 0: a notice goes on like a notice, an answer that only opens like one stands ==="
+while IFS= read -r n; do
+  out="$(bash -c "$CLAUDE_LIMIT_FN; claude_limit 0" <<<"$n")"; rc=$?
+  check "a limit notice on exit 0 (rc=$rc): $n" [ "$rc" -eq 0 ]
+done <<'NOTICES'
+You've hit your weekly limit · resets Oct 30 at 9am (America/New_York)
+You’ve hit your session limit · resets 1:30am (America/Chicago)
+You've hit your limit · resets 3pm
+5-hour limit reached ∙ resets 3pm
+Claude AI usage limit reached|1764000000
+Claude usage limit reached. Your limit will reset at 3pm (America/New_York).
+Claude usage limit reached
+API Error: You've hit your limit
+You've hit your session limit
+NOTICES
+while IFS= read -r n; do
+  out="$(bash -c "$CLAUDE_LIMIT_FN; claude_limit 0" <<<"$n")"; rc=$?
+  check "words that only open like a notice are an answer (rc=$rc): $n" [ "$rc" -ne 0 ]
+done <<'ANSWERS'
+Hit your limit with folding chairs: hold this post, the offer is not in the facts.
+You have hit your weekly limit of free porches is a claim nobody can prove. Hold.
+Usage limit reached is what line two tells a buyer who has not bought anything.
+You've hit your limit, resets the reader's trust. Hold.
+ANSWERS
+for n in 'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired. Please obtain a new token."}}' 'API Error: 401 · OAuth token has expired'; do
+  out="$(bash -c "$SIGNED_OUT_FN; signed_out 0" <<<"$n")"; rc=$?
+  check "a sign-in notice on exit 0 (rc=$rc): ${n:0:60}" [ "$rc" -eq 0 ]
+done
+out="$(bash -c "$SIGNED_OUT_FN; signed_out 0" <<<'Hold: the post prints API Error: 401 and says the OAuth token has expired.')"; rc=$?
+check "…but an answer that only mentions one is not (rc=$rc)" [ "$rc" -ne 0 ]
 CUT="$(printf '{"type":"system","subtype":"init","pad":"%s"}\n{"type":"system","subtype":"api_retry","error_status":401,"error":"authentication_failed"}\n' "$STREAM_PAD")"
 out="$(bash -c "$SIGNED_OUT_FN; signed_out" <<<"$CUT")"; rc=$?
 check "a stream cut off while the token was being refused is a refusal (rc=$rc, $out)" [ "$rc|$out" = "0|authentication_failed" ]
@@ -1526,6 +1557,10 @@ for m in holdwords holdthenlimit; do
 done
 reset; echo weekly0 > "$TMP/claude-mode"; echo pass > "$TMP/codex-brain-mode"; gates
 check "Claude printed no verdict: Codex reads all four (rc=$rc)" eval '[ "$rc" -eq 0 ] && [ "$(grep -c "^exec " "$TMP/codex-args.log")" -eq 4 ] && grep -q "read by codex" <<<"$out"'
+reset; echo holdplain > "$TMP/claude-mode"; echo pass > "$TMP/codex-brain-mode"; gates
+check "a plain-words hold that opens like the notice stands: Codex is never asked (rc=$rc)" eval '[ "$rc" -eq 75 ] && [ "$(codex_calls)" -eq 0 ] && grep -q "\"read\": *true" "$TMP/rec.json"'
+reset; echo weekly0 > "$TMP/claude-mode"; echo limit > "$TMP/codex-brain-mode"; gates
+check "every lane out: the record says nobody read it (rc=$rc)" eval '[ "$rc" -eq 75 ] && grep -q "\"read\": *false" "$TMP/rec.json" && ! grep -q "\"read\": *true" "$TMP/rec.json"'
 
 echo "=== a lost stop never leaves ai-run waiting on its own watchdog ==="
 # The stop function is taken from ai-run itself and given a watchdog that does not hear the first TERM.

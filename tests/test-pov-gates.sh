@@ -118,6 +118,7 @@ M
 chmod +x "$T/lanes-airun"
 lg(){ : > "$SG_ENV"; rm -f "$SG_ENV.once" "$SG_ENV.secret"; out="$(node pov-gates.mjs send-gates --file "$P" --out "$T/rec.json")"; rc=$?; }
 lanes(){ node -e 'console.log(require(process.argv[1]).gates.map((g)=>g.lane||"-").join(" "))' "$T/rec.json"; }
+reads(){ node -e 'console.log(require(process.argv[1]).gates.map((g)=>String(g.read)).join(" "))' "$T/rec.json"; }
 
 post; AR_CLAUDE=down lg; want 0 $rc "Claude out, another plan lane reads all four"; want 4 "$(grep -c ' plan= notools= noseat= image= credit=1$' "$SG_ENV")" "Claude is asked alone first"; want 4 "$(grep -c " plan=1 notools=1 noseat=1 image=$T/p.jpg credit=1\$" "$SG_ENV")" "an open post may use the plan's other lanes, tools off, the photo attached, credit never on"
 want 'codex codex codex codex' "$(lanes)" "the record says which lane read each gate"; has '(read by codex)' "$out" "and so does the one line the sender logs"; has 'expert: pass \[codex\]' "$out" "and each printed gate"
@@ -129,6 +130,16 @@ for v in hold:1 holdfail:1 unsure:75 junk:75 noquote:75 passfail:75; do AR=${v%:
 AR=unsure-then-pass AR_NOROW=1 lg; want 75 $rc "two answers from a lane nobody can name count as two lanes: the unsure stands"
 AR=unsure-then-other lg; want 75 $rc "unsure from one lane then a pass from another stays unknown"; has 'unsure' "$out" "and the first lane's answer stands"
 AR=unsure-then-pass lg; want 0 $rc "(the same lane, asked once more, may still pass it)"
+
+# "read" in each gate: true when a lane answered, false only when no lane did (the sender retries on an explicit false)
+post '{"photo":null}'; lg; want 'true true true true' "$(reads)" "a passed post was read at every gate"
+AR_CLAUDE=down lg; want 'true true true true' "$(reads)" "and read by another lane counts"
+for v in hold holdfail unsure junk noquote passfail; do AR=$v lg; want true "$(reads)" "a lane answering $v has read it"; done
+AR=down lg; want false "$(reads)" "no lane answering is not read"
+AR=unsure-then-down lg; want 75 $rc "unsure, then nobody on the retry, stays unknown"; want true "$(reads)" "and a lane did read it"; has 'unsure' "$out" "with the first answer kept"
+post '{"photo":null,"expert_card":"no-such-card"}'; lg; want false "$(reads)" "a card that cannot be read means no lane read it"
+post '{"photo":null}'; QG_GATES_BUDGET_SECS=0 lg; want false "$(reads)" "nor did one when the walk had no time left"
+post '{"photo":null,"text":"We set up this porch in Lakeland for our LP dinner last week."}'; AR_CLAUDE=down lg; want false "$(reads)" "a private post nobody read while Claude is out"
 
 # private text stays on Claude
 export AI_RUN_PLAN_FALLBACK=1 AI_RUN_IMAGE=/left/over.png

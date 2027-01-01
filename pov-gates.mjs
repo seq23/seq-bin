@@ -23,6 +23,8 @@
 //       pov-gates.mjs send-gates --file <post.json> [--out <record.json>] [--json]
 //             → the four gates a public post passes before it goes out on its own (rule auto-send-after-gates), in order:
 //               expert, quality, buyer, legal; stops at the first that does not pass. exit 0 PASS, 1 HELD, 75 UNKNOWN (held too)
+//             → each gate in the record has "read": true when a lane answered (pass, hold, unsure, or words that are not the
+//               asked JSON), false only when no lane gave an answer. A sender may retry on an explicit false; nothing else.
 //       pov-gates.mjs send-gates-check --file <post.json> --record <record.json> → exit 0 only when that record passed
 //               all four gates for exactly this text, photo and place; anything else is exit 1 with the reason
 //       pov-gates.mjs pr-lines --body-file F [--created ISO] [--author LOGIN] [--draft]
@@ -573,10 +575,12 @@ export const sendGates = (p) => {
       // never shopped: a lane that answered and did not pass it is overruled only by that same lane. A lane with no name
       // ('unknown') counts as a different one.
       const same = again.lane === r.lane && r.lane !== 'unknown';
-      if (!(r.answered && again.verdict === 'pass' && !same)) r = again;
+      // And a retry nobody answered never wipes the first answer: the record would then say nobody read the post.
+      if (!(r.answered && (!again.answered || (again.verdict === 'pass' && !same)))) r = again;
     }
-    const { answered: _, ...read } = r;
-    gates.push({ gate, ...read, at: at() });
+    // `read` is the sender's cue to try again later: false only when no lane gave an answer.
+    const { answered, ...kept } = r;
+    gates.push({ gate, ...kept, read: answered === true, at: at() });
     if (r.verdict !== 'pass') return { verdict: r.verdict === 'hold' ? 'HELD' : 'UNKNOWN', why: `${gate}: ${r.why}${r.lane ? ` (read by ${r.lane})` : ''}`, hash, gates, at: at() };
   }
   const moved = sendProblem(p, { verdict: 'PASS', hash, gates }); // the photo can be swapped while it is being read

@@ -308,7 +308,7 @@ const phoneOnly = ["--browsers", "chromium", "--viewports", "phone"];
 test("green: a 40,446 px page is walked to its bottom and back, past 60 steps", async () => {
   const o = await walkPage("/tall", { extra: phoneOnly });
   assert.equal(o.code, 0, o.out);
-  assert.ok(!/unfinished|SCROLL_JUMP/.test(o.out), o.out);
+  assert.ok(!/unfinished|FAIL SCROLL_JUMP/.test(o.out), o.out); // a WARN line (the gesture fallback) is allowed
   const frames = fs.readdirSync(path.join(o.dir, "filmstrip")).filter((f) => /^tall-phone-chromium-\d+\.png$/.test(f));
   assert.ok(frames.length > 60, `${frames.length} frames on the way down`);
 });

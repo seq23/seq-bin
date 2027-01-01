@@ -1162,7 +1162,7 @@ check "…with no verdict it exits 1 and the line stays DUE in the list (never D
 printf '#!/bin/bash\necho "land-after: no open task sheets"\n' > "$W/hh/la-stub"; chmod +x "$W/hh/la-stub"
 echo '{"session_id":"sess-2","trigger":"auto"}' | HOME="$W/hh" LAND_AFTER_BIN="$W/hh/la-stub" HANDOFF_TEST_SUMMARY="## In flight
 - SESS-2-NOTE" bash "$HERE/../handoff-on-compact.sh" >/dev/null 2>&1
-check "…a same-day compaction (the real hook) leaves the line in the list, and Today says 1 DUE and where" eval 'grep -q SESS-2-NOTE "$HH" && [ "$(due_lines)" -eq 1 ] && due_list | grep -q "^- ENG-CHECK DUE seq23/approvalprep#7 $MERGESHA " && [ "$(today_region | grep -c "^- \*\*Post-land checks\*\*: 1 DUE at .*~/Work/tasks/post-land-checks.md")" -eq 1 ] && ! grep -q "^- ENG-CHECK DUE " "$HH"'
+check "…a same-day compaction (the real hook) leaves the line in the list, and Today says every owed line as DUE and where" eval 'grep -q SESS-2-NOTE "$HH" && [ "$(due_lines)" -eq 1 ] && due_list | grep -q "^- ENG-CHECK DUE seq23/approvalprep#7 $MERGESHA " && [ "$(today_region | grep -c "^- \*\*Post-land checks\*\*: $(grep -c "CHECK DUE " "$LAND_DUE_FILE") DUE at .*~/Work/tasks/post-land-checks.md")" -eq 1 ] && ! grep -q "^- ENG-CHECK DUE " "$HH"'
 fixture approvalprep; : > "$FAKE/merged"
 echo '{"files":[{"path":"README.md"}],"body":"x\n\nOwner override: \"ship it now please\" (21 Nov 2026 10:00 CT)","comments":[]}' > "$FAKE/pr-meta"
 run_land approvalprep '--owner=ship it now please'

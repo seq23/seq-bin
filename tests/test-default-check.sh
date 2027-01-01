@@ -7,7 +7,7 @@ fails=0
 check() { local d="$1"; shift; if "$@"; then printf 'ok  %s\n' "$d"; else printf 'FAIL %s\n' "$d"; fails=$((fails + 1)); fi; }
 
 mkdir -p "$W/bin" "$W/app"
-printf '#!/bin/bash\ncase "$*" in\n  *contents/*) [ -z "${GH_DOWN:-}" ] || { echo "HTTP 502" >&2; exit 1; }; echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;\n  *homepage*) [ -z "${GH_DOWN:-}" ] || exit 1; echo "${HOME_URL:-}" ;;\nesac\n' > "$W/bin/gh"
+printf '#!/bin/bash\ncase "$*" in\n  *contents/*) [ -z "${GH_DOWN:-}${CONTENTS_DOWN:-}" ] || { echo "HTTP 502" >&2; exit 1; }; echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;\n  *homepage*) [ -z "${GH_DOWN:-}" ] || exit 1; echo "${HOME_URL:-}" ;;\nesac\n' > "$W/bin/gh"
 printf '#!/bin/bash\n[ -z "${CURL_DOWN:-}" ] || exit 22\ncat "%s/page"\n' "$W" > "$W/bin/curl"
 chmod +x "$W/bin/gh" "$W/bin/curl"
 export PATH="$W/bin:$PATH" DEFAULT_CHECK_CHECKOUT="$W/app"
@@ -50,6 +50,9 @@ check "a page that cannot be read still gets a load check, never none" is "$(CUR
 # shellcheck disable=SC2034  # read inside the quoted eval below
 out="$(GH_DOWN=1 dc "$sha")"; rc=$?
 check "GitHub down: exit 75, nothing printed" eval '[ "$rc" = 75 ] && [ -z "$out" ]'
+# shellcheck disable=SC2034  # read inside the quoted eval below
+out="$(CONTENTS_DOWN=1 HOME_URL=https://gh.example.com DEFAULT_CHECK_CHECKOUT="$W/none" dc "$sha")"; rc=$?
+check "an unread repo file is never 'no such file', even when the homepage answers" eval '[ "$rc" = 75 ] && [ -z "$out" ]'
 "$ROOT/default-check" o/app not-a-sha >/dev/null 2>&1; rc=$?
 check "bad arguments: exit 2" [ "$rc" = 2 ]
 

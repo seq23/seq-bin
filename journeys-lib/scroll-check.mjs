@@ -33,8 +33,8 @@ export const pageSlug = (u) => { try { const p = new URL(u).pathname.replace(/^\
 export const CLS_INIT = () => {
   window.__cls = { sum: 0, ok: false };
   // the furthest the page was ever scrolled (each way) since the last reset: a page that bounces back is still proof the gesture worked
-  window.__reach = { hi: 0, lo: 0 };
-  addEventListener("scroll", () => { const y = scrollY; if (y > window.__reach.hi) window.__reach.hi = y; if (y < window.__reach.lo) window.__reach.lo = y; }, { passive: true, capture: true });
+  window.__reach = { hi: 0, lo: 0, down: 0, up: 0 };
+  addEventListener("scroll", () => { const y = scrollY, r = window.__reach; if (y > r.hi) r.hi = y; if (y < r.lo) r.lo = y; r.down = Math.max(r.down, r.hi - y); r.up = Math.max(r.up, y - r.lo); }, { passive: true, capture: true });
   try {
     if (PerformanceObserver.supportedEntryTypes?.includes("layout-shift")) {
       window.__cls.ok = true;
@@ -203,7 +203,7 @@ export async function scrollRun({ browser, browserName, vpName, url, allowedHost
     let prev = base0, wheelFallback = false, held = false;
     const move = async (dir, label) => {
       const before = await page.evaluate(PROBE);
-      await page.evaluate((y) => { window.__reach = { hi: y, lo: y }; }, before.y);
+      await page.evaluate((y) => { window.__reach = { hi: y, lo: y, down: 0, up: 0 }; }, before.y);
       const want = dir > 0 ? Math.min(before.y + step, before.maxY) : Math.max(before.y - step, 0);
       await scrollBy(dir * step);
       await stableY(page);
@@ -214,14 +214,18 @@ export async function scrollRun({ browser, browserName, vpName, url, allowedHost
       // A gesture can start late or stop part way and finish late: a browser on a runner can stop drawing for a while, mid-scroll,
       // and the position reads the same the whole time, so "it has not changed" does not mean it is done. Short of the target:
       // keep looking until it arrives, up to settleMs, before judging it (or scrolling it again, which the walk would then report
-      // as a jump nobody saw). A page that truly holds or throws the person back is still short then, and fails. A page that has
-      // used up the whole wait once gets only lateMs on later steps: it has already failed, and the walk must not crawl.
+      // as a jump nobody saw). A page that holds the person is still short then, and fails. A frozen browser holds still, it never
+      // goes backwards: a scroll that was waited for and went back more than jumpPx on the way fails even if it then arrives.
+      // One step per page gets the long wait: once any step has needed it, later steps get lateMs, so a page that is slow on
+      // every scroll fails.
       const short = async () => (await moved()) < Math.abs(want - before.y) - LIMITS.jumpPx;
-      const wait = held ? LIMITS.lateMs : LIMITS.settleMs;
+      const wasShort = await short(), wait = held ? LIMITS.lateMs : LIMITS.settleMs;
       const t0 = Date.now();
       while ((await short()) && Date.now() - t0 < wait) await sleep(100);
       const waited = Date.now() - t0, stillShort = await short();
-      held = held || stillShort;
+      held = held || waited > LIMITS.lateMs;
+      const back = wasShort ? await page.evaluate((d) => (d > 0 ? window.__reach.down : window.__reach.up), dir) : 0;
+      if (back > LIMITS.jumpPx) fail("jump", `scroll ${label}: the page went back ${Math.round(back)} px before the scroll arrived (limit ${LIMITS.jumpPx})`);
       // a scroll that needed the long wait is said, so a browser that keeps freezing is seen even while the walk passes
       if (!stillShort && waited > LIMITS.lateMs) notes.push(`${browserName} ${vpName} ${new URL(url).pathname}: scroll ${label} took ${(waited / 1000).toFixed(1)} s to reach its target`);
       await stableY(page);

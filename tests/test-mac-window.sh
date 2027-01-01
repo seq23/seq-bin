@@ -78,6 +78,8 @@ for hhmm in 02:00 08:30 22:30; do MAC_WINDOW_NOW=$hhmm "$MW" run LIGHT ventures.
 # 1d. So does Simone (her words 27 Dec 2026: "take the rest hours away"), while any other ANY job still rests.
 for hhmm in 03:00 07:10 09:50; do MAC_WINDOW_NOW=$hhmm "$MW" run ANY com.seq.boss-simone-commands -- touch "$T/simone-$hhmm" >/dev/null; [ -e "$T/simone-$hhmm" ] && ok || no "Simone did not run at $hhmm"; done
 [ ! -e "$T/state/pending/com.seq.boss-simone-commands" ] && ok || no "Simone left a pending record"
+# The repo-change lane lands finished work at any hour (1 Jan 2027), on the class its plist carries today and after.
+for c in LIGHT ANY; do for hhmm in 03:00 07:10 09:30 23:40; do MAC_WINDOW_NOW=$hhmm "$MW" run $c com.seq.boss-repo-change -- touch "$T/rc-$c-$hhmm" >/dev/null; [ -e "$T/rc-$c-$hhmm" ] && ok || no "the repo-change lane did not run at $hhmm as $c"; done; done
 
 # 2. Woken outside: never runs, one named line, one pending record (a second wake does not add one).
 out=$(MAC_WINDOW_NOW=06:40 "$MW" run LIGHT com.seq.t-light -- touch "$T/ran-light")

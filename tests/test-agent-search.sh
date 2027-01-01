@@ -93,7 +93,7 @@ ok "…an already paused one is not sent again" '! grep -q "PUT .*search-for-age
 fresh off; inst "search-for-agents-aaa true wekeepyouspry.com" "search-for-agents-bbb true theindustryguides.com"
 run "$TOK" FAKE_USAGE="0 0 24988823" "$BIN/agent-search" guard
 ok "over the limit with every one of ours already paused and nothing else running: ALL-OFF, exit 0, never 'switched OFF'" \
-  '[ $rc -eq 0 ] && echo "$out" | grep -q "GUARD ALL-OFF" && echo "$out" | grep -q "(2)" && ! echo "$out" | grep -q "SWITCHED-OFF" && grep -q "agent-search:all-off:2026-" "$T/notices"'
+  '[ $rc -eq 0 ] && echo "$out" | grep -q "GUARD ALL-OFF" && echo "$out" | grep -q "(2)" && ! echo "$out" | grep -q "SWITCHED-OFF" && grep -q "agent-search:all-off:[0-9][0-9][0-9][0-9]-[0-9][0-9]" "$T/notices"'
 run "$TOK" FAKE_USAGE="0 0 24988823" "$BIN/agent-search" guard
 ok "…said once a month, not every morning" '[ "$(grep -c "agent-search:all-off:" "$T/notices")" -eq 1 ]'
 fresh off; inst "search-for-agents-aaa true wekeepyouspry.com" "other-index false docs.example.com"

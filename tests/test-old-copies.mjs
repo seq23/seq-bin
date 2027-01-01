@@ -264,7 +264,7 @@ function night(rc, env = {}, said = 'NEEDED 2 old copies needing a redirect') {
   const record = (file) => `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(join(dir, file))}, JSON.stringify(process.argv.slice(2)) + '\\n');\n`;
   copyFileSync(fileURLToPath(new URL('../old-copies.sh', import.meta.url)), join(dir, 'old-copies.sh'));
   put('old-copies/sweep.mjs', `${record('sweep.log')}console.log(${JSON.stringify(said)});\nprocess.exit(${rc});\n`);
-  put('old-copies/clear.mjs', `${record('clear.log')}process.exit(Number(process.env.CLEAR_RC || 0));\n`);
+  put('old-copies/clear.mjs', `${record('clear.log')}console.log(process.env.CLEAR_SAID || '');\nprocess.exit(Number(process.env.CLEAR_RC || 0));\n`);
   put('open-loops.mjs', record('posts.log'));
   put('repo/package.json', '{"scripts":{"vault:run":"node scripts/vault/vault.mjs"}}');
   put('repo/scripts/vault/vault.mjs', "import { spawnSync } from 'node:child_process';\nconst [c, ...a] = process.argv.slice(2);\nprocess.exit(spawnSync(c, a, { stdio: 'inherit' }).status);\n");
@@ -284,6 +284,10 @@ test('the nightly wrapper puts a failed run on Open Loops, closes it after a cle
   assert.equal(bad.posts.length, 1);
   assert.equal(bad.posts[0].stop, 'OLD_COPIES_INCOMPLETE');
   assert.ok(bad.posts[0].title && !bad.posts[0].cleared);
+  // The row says what could not be read, so nobody takes a finished run for one that stopped half way.
+  const unread = night(0, { CLEAR_RC: '1', CLEAR_SAID: 'unread docs-site: source repo not known: name it in config.repos; nothing deleted' }, 'unknown shop  several custom domains\nNEEDED unknown old copies needing a redirect');
+  assert.equal(unread.posts[0].title, "Old site copies: last night's run could not read docs-site, shop");
+  assert.equal(bad.posts[0].title, "Old site copies: last night's redirect run did not finish");
   const good = night(0);
   assert.equal(good.code, 0);
   assert.deepEqual(good.posts.map((r) => [r.stop, r.cleared]), [['OLD_COPIES_INCOMPLETE', true]]);

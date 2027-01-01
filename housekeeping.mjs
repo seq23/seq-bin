@@ -127,7 +127,7 @@ function checkBackup(posts, log) {
     if (day) night = day;
     if (!Number.isFinite(hours)) found = "DID_NOT_RUN";
     else if (res === "RUNNING") found = hours < 10 ? null : "TOO_SLOW"; // still going, or killed before it could say
-    else if (hours > 30) found = "DID_NOT_RUN"; // no run since the night before last
+    else if (hours > 26) found = "DID_NOT_RUN"; // last night has no run: one missed night is about 29 h old at 03:30
     else if (res === "FAILED" || res === "TOO_SLOW") found = res;
   }
   const words = {

@@ -61,7 +61,25 @@ moved_count() { local name=$1 k=$2 top=${2%%/*} sub=${2#*/} m
   for m in "${MOVED[@]}"; do [ "$m" = "$top" ] || continue
     [ -f "$STATE/counts-$m.txt" ] && awk -F'\t' -v s="$sub" '$2==s || index($2, s"/")==1 {t+=$1} END{if(NR)print t+0}' "$STATE/counts-$m.txt"
   done; }
+# A folder cleared off the Mac is moved to _old as one folder before the sync. The sync alone moves its
+# files one at a time: on 31 Dec 2026 about 43,000 cleared files under Work used the whole hour
+# (DRIVE_BACKUP_TOO_SLOW). Only a folder whose parent lists cleanly and that is not there counts as gone;
+# anything unsure, and any move Drive refuses, is left for the sync to handle.
+move_gone() { local src=$1 name=$2 d p n=0 left out
+  ls "$src" >/dev/null 2>&1 || return 0
+  out=$(rclone lsf -R --dirs-only --fast-list "$DEST/$name" 2>/dev/null) || return 0
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    [ -e "$src/${d%/}" ] && continue
+    p=${d%/}; [[ "$p" == */* ]] && p=${p%/*} || p=""
+    ls "$src/$p" >/dev/null 2>&1 || continue
+    left=$(( MAXSECS - ($(date +%s) - START) )); [ $left -lt 60 ] && break
+    rclone move "$DEST/$name/${d%/}" "$DEST/_old/$D/$name/${d%/}" --max-duration "${left}s" --log-file "$LOG" --log-level NOTICE && n=$((n+1))
+  done < <(print -r -- "$out" | LC_ALL=C sort)
+  [ $n -gt 0 ] && echo "NOTE $n folder(s) gone from $src moved to _old/$D/$name" | tee -a "$LOG"
+  return 0; }
 sync() { : > "$SKIPF"; precheck "$1" "$2"
+  move_gone "$1" "$2"
   local left=$(( MAXSECS - ($(date +%s) - START) )); [ $left -lt 60 ] && { slow=${slow:-$2}; fail=1; return; }
   local ex=("${EXCL[@]}") del=(--delete-excluded); while read -r x; do [ -n "$x" ] && ex+=(--exclude "$x"); done < "$SKIPF"
   # Folders left out for good (big-folders-skip.txt, "<name>/<folder>"): excluded every night.
@@ -73,8 +91,7 @@ sync() { : > "$SKIPF"; precheck "$1" "$2"
 BOSS_KEEP=(deck sourcing search-readiness asmr-voice)   # asmr-voice: the ~4 MB voice samples (its venv is skipped)
 for b in "${BOSS_KEEP[@]}"; do [ -d ~/.boss-os/$b ] && sync ~/.boss-os/$b boss-os/$b; done
 sync ~/bin                 bin
-[ -d ~/Work ] && sync ~/Work Work
-sync ~/.claude/skills      claude/skills
+sync ~/.claude/skills     claude/skills
 sync ~/.claude/skills-archive claude/skills-archive
 sync ~/.claude/memory-archive claude/memory-archive
 for f in CLAUDE.md rules-history.md; do rclone copyto ~/.claude/$f "$DEST/claude/$f" --log-file "$LOG" || fail=1; done
@@ -88,6 +105,8 @@ rclone copy ~/Library/LaunchAgents "$DEST/LaunchAgents" --include 'com.seq.*.pli
 rclone copyto ~/HANDOFF.md "$DEST/handoff/HANDOFF.md" --log-file "$LOG" || fail=1
 rclone delete "$DEST/handoff" --include 'HANDOFF-*.md' --log-file "$LOG" 2>/dev/null || true
 [ -d ~/Notes ] && sync ~/Notes Notes
+# Work is the biggest and goes last, so a slow night there never costs the small folders above.
+[ -d ~/Work ] && sync ~/Work Work
 # A purge Drive answers with an error can still have done its job. On 3 Dec 2026 Drive trashed
 # _old/2026-11-02 and then refused one child it said this app never made (403 appNotAuthorizedToChild:
 # the remote's scope is drive.file, so rclone may delete only what it made itself), and the whole backup

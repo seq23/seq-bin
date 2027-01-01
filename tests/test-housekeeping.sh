@@ -102,7 +102,9 @@ cleared BACKUP_DID_NOT_RUN && cleared BACKUP_TOO_SLOW && cleared BACKUP_FAILED |
 LR RUNNING 2026-11-01 660; : > "$T/posts.jsonl"; bash "$S" >/dev/null 2>&1 || bad "run 4d exit non-zero"
 opened BACKUP_TOO_SLOW || bad "a run stuck RUNNING for 11 hours opened no too-slow row"
 # Run 4e: last result is 2 nights old, or there is none → did not run.
-LR OK 2026-10-31 1770; : > "$T/posts.jsonl"; bash "$S" >/dev/null 2>&1; cleared BACKUP_DID_NOT_RUN || bad "29.5h-old OK posted did-not-run"
+LR OK 2026-10-31 1500; : > "$T/posts.jsonl"; bash "$S" >/dev/null 2>&1; cleared BACKUP_DID_NOT_RUN || bad "25h-old OK posted did-not-run"
+# one missed night: the run of the night before is 29.5 h old at 03:30
+LR OK 2026-10-31 1770; : > "$T/posts.jsonl"; bash "$S" >/dev/null 2>&1; opened BACKUP_DID_NOT_RUN || bad "one missed night (29.5h) not reported"
 LR OK 2026-10-31 1860; : > "$T/posts.jsonl"; bash "$S" >/dev/null 2>&1 || bad "run 4f exit non-zero"
 opened BACKUP_DID_NOT_RUN || bad "no run for 31 hours opened no did-not-run row"
 rm "$T/Library/Application Support/drive-backup/last-run.txt"; : > "$T/posts.jsonl"; bash "$S" >/dev/null 2>&1

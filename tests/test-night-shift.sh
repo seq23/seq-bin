@@ -7,7 +7,8 @@
 # starting session's config dir), works dependent steps in order, leaves her step alone and puts it on the morning list, parks a
 # step after two failures (error kept), stops at the run cap, the 06:30 wall clock, a systemic failure and a refused seat
 # (each a NAMED STOP, never "done"), takes no second shift while one holds the lock, counts done-without-proof as failed,
-# writes the report and the morning-email section; `install` appends to Stop hooks, backs up, is idempotent, and leaves an
+# writes the report and the morning-email section; a failed step (or one parked waiting on nobody) rings Simone once, and a
+# ring Boss OS did not take stays owed, is listed and is sent later; `install` appends to Stop hooks, backs up, is idempotent, and leaves an
 # unreadable settings.json alone.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"; NS="${NS_UNDER_TEST:-$HERE/night-shift}"
@@ -497,6 +498,133 @@ ask '#blitzmode' >/dev/null; out="$(hook "$(inp)")"; ask '#blitzmode off' >/dev/
 check "the switch on is logged" grep -q "T14:00:00.* blitz mode is ON until Tue 22:00" "$W/home/hook.log"
 check "a held turn ending is logged" grep -q "held the turn ending: 1 step(s) with no live builder (blitz)" "$W/home/hook.log"
 check "the switch off is logged" grep -q "blitz mode is OFF" "$W/home/hook.log"
+
+# ---- the ring: Simone is told when a step fails (1 Jan 2027, p0-nightring)
+# Stubs stand in for Boss OS; the last block drives the real command against a local fake of the two routes it calls.
+cat > "$W/bin/ring" <<'FAKE'
+#!/bin/bash
+sleep "${RING_SLOW:-0}"
+n=$(( $(ls "$W/rung" | wc -l) + 1 ))
+cp "$W/home/rings.json" "$W/at-send.json"
+cat > "$W/rung/$n-$$"; echo "RING_CARD card-$n"
+FAKE
+printf '#!/bin/bash\ncat >/dev/null; echo "Boss OS did not take the ring: HTTP Error 503" >&2; exit 1\n' > "$W/bin/ring-down"
+printf '#!/bin/bash\ncat >/dev/null; echo "some wrapper said fine"\n' > "$W/bin/ring-nocard"
+cat >> "$W/bin/claude-ring" <<'FAKE'
+#!/bin/bash
+prompt="$(cat)"; job="$(printf '%s\n' "$prompt" | grep -m1 '^STEP: ' | awk '{print $2}')"; sid="$(printf '%s\n' "$prompt" | grep -m1 '^STEP: ' | awk '{print $3}')"
+case "$(cat "$W/beh/$job-$sid" 2>/dev/null)" in
+  parknone) python3 "$NS" mark "$job" "$sid" parked --waits none --why "SECRET-WHY the key is stale" >/dev/null;;
+  parkout) python3 "$NS" mark "$job" "$sid" parked --waits outside:Scooter --why "he has not answered" >/dev/null;;
+  failher) python3 "$NS" mark "$job" "$sid" todo --waits her >/dev/null; exit 1;;
+  *) printf '%s' "$prompt" | "$W/bin/claude"; exit $?;;
+esac
+echo '{"result":"parked","is_error":false}'
+FAKE
+chmod +x "$W/bin/ring" "$W/bin/ring-down" "$W/bin/ring-nocard" "$W/bin/claude-ring"
+rings() { ls "$W/rung" | wc -l | tr -d ' '; }
+ringing() { reset; rm -rf "$W/rung"; mkdir -p "$W/rung"; export NIGHT_SHIFT_NOW="$NIGHT"; sheet "$1" building "$APPROVED" "$2"; }
+shift_() { NIGHT_SHIFT_CLAUDE="$W/bin/claude-ring" python3 "$NS" run --config-dir "$W/cfgdir-b" --job "$1" > "$W/run.out" 2>&1; }
+export NIGHT_SHIFT_RING="$W/bin/ring"
+
+ringing j "$S1"; echo fail > "$W/beh/j-s1"; shift_ j
+check "a forced failed step rings, once for both attempts" eq "$(count "$W/calls.log" '^j s1')/$(rings)" "2/1"
+cat "$W"/rung/* > "$W/rung.txt" 2>/dev/null
+check "the ring names the plan" has "$W/rung.txt" "Plan (task sheet): j"
+check "…and the step" has "$W/rung.txt" "Step: s1"
+check "…and what happened, and that a retry is coming" eval 'has "$W/rung.txt" "A night-shift step failed" && has "$W/rung.txt" "holds it for another try"'
+check "…and says it is a job, not her" has "$W/rung.txt" "not typed by Sequoia"
+check "no session output and no step text in the ring" eval 'hasnt "$W/rung.txt" boom && hasnt "$W/rung.txt" "write the first file"'
+check "it is written down as owed before it is sent" python3 -c "import json; d=json.load(open('$W/at-send.json')); assert d['owed'] and not d['sent'], d"
+check "and as sent, with the card, once Boss OS answers" python3 -c "import json; d=json.load(open('$W/home/rings.json')); assert list(d['sent'].values())==['card-1'] and not d['owed'], d"
+sheet j building "$APPROVED" "$S1"; shift_ j
+check "the same step failing on a later pass does not ring again" eq "$(count "$W/calls.log" '^j s1')/$(rings)" "4/1"
+sheet j building "$APPROVED" '- [todo] s1 | waits: none | a later plan reuses the id'; shift_ j
+check "a different step under a reused id rings" eq "$(rings)" "2"
+
+ringing j "$S1"; echo noproof > "$W/beh/j-s1"; shift_ j
+check "done without proof rings and says so" eval '[ "$(rings)" = 1 ] && grep -q "ended without a proof" "$W"/rung/*'
+ringing j "$S1"; shift_ j
+check "a step done with proof rings nobody" eq "$(count "$W/calls.log" '^j s1')/$(rings)" "1/0"
+ringing j "$S1"; echo parknone > "$W/beh/j-s1"; shift_ j
+check "parked waiting on nobody rings" eq "$(rings)" "1"
+check "…says it is parked, and carries no why" eval 'grep -q "parked, night-shift will not run it again" "$W"/rung/* && ! grep -q SECRET-WHY "$W"/rung/*'
+ringing j "$S1"; echo park > "$W/beh/j-s1"; shift_ j
+check "parked on her never rings" eq "$(count "$W/home/2026-12-23.md" 'j s1 \[her\]')/$(rings)" "1/0"
+ringing j "$S1"; echo parkout > "$W/beh/j-s1"; shift_ j
+check "parked on someone outside never rings" eq "$(count "$W/home/2026-12-23.md" 'j s1 \[outside:Scooter\]')/$(rings)" "1/0"
+ringing j "$S1"; echo failher > "$W/beh/j-s1"; shift_ j
+check "a failed step that now waits on her never rings" eq "$(count "$W/run.out" 'RESULT j s1 failed')/$(rings)" "1/0"
+ringing 'j!x' "$S1"; echo fail > "$W/beh/j!x-s1"; shift_ 'j!x'
+check "a plan name goes into the ring as a slug" eval 'grep -qF "Plan (task sheet): j-x" "$W"/rung/* && ! grep -qF "j!x" "$W"/rung/*'
+
+# Boss OS down: never counted as rung, on the report and the morning email, and sent once when it is back
+for down in ring-down ring-nocard; do
+  ringing j "$S1"; echo fail > "$W/beh/j-s1"; NIGHT_SHIFT_RING="$W/bin/$down" shift_ j
+  check "$down: says it did not ring" has "$W/run.out" "NAMED STOP [RING_NOT_SENT] Simone has not been told about j s1"
+  check "$down: stays owed, never marked sent" python3 -c "import json; d=json.load(open('$W/home/rings.json')); assert d['owed'] and not d['sent'], d"
+  check "$down: the shift still works the step to its end" has "$W/tasks/j.md" "night-shift: failed 2 times"
+  check "$down: the morning report says she was not told" has "$W/home/2026-12-23.md" "## Simone has NOT been told"
+  check "$down: and so does the morning email section" sec "any('NOT been told about the failed night-shift step j s1' in x for x in d['lines'])"
+done
+NIGHT_SHIFT_RING="$W/bin/ring-down" python3 "$NS" report --date 2026-12-24 > "$W/rep.out" 2>&1
+check "a morning with only an owed ring is titled for it" sec "d['title']=='Night shift: Simone was not told of a failed step'"
+python3 "$NS" report --date 2026-12-23 > "$W/rep.out" 2>&1
+check "the 06:30 report sends what is still owed" eq "$(rings)" "1"
+check "…and no longer lists it" hasnt "$W/home/2026-12-23.md" "Simone has NOT been told"
+python3 "$NS" report --date 2026-12-23 > "$W/rep.out" 2>&1
+check "…and never twice" eq "$(rings)" "1"
+ringing j "$S1"; echo fail > "$W/beh/j-s1"; NIGHT_SHIFT_RING="$W/bin/ring-down" shift_ j
+RING_SLOW=2 python3 "$NS" report > /dev/null 2>&1 & first=$!
+RING_SLOW=2 python3 "$NS" report > /dev/null 2>&1; wait "$first"
+check "two passes at once send one owed ring once" eq "$(rings)" "1"
+
+# the real command: vault:run in ~/GitHub/boss-os (the fake npm above hands over the passcode), unlock, then Simone's message
+cat > "$W/fakeboss.py" <<'PY'
+import http.server, json, os, sys
+W = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        with open(W + "/boss.log", "a") as f:
+            f.write(json.dumps({"path": self.path, "body": body, "cookie": self.headers.get("cookie"), "agent": self.headers.get("user-agent")}) + "\n")
+        mode = open(W + "/boss.mode").read().strip()
+        unlock = self.path == "/api/boss/auth/unlock"
+        self.send_response(401 if mode == "401" and unlock else 500 if mode == "500" and not unlock else 200)
+        if unlock:
+            self.send_header("set-cookie", "boss_session=s3ss; Path=/; HttpOnly")
+        self.end_headers()
+        self.wfile.write(json.dumps({"ok": True, "data": {} if unlock or mode == "nocard" else {"taskId": "t-1"}}).encode())
+    def log_message(self, *a):
+        pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(W + "/boss.port", "w").write(str(s.server_port))
+s.serve_forever()
+PY
+rm -f "$W/boss.port"; python3 "$W/fakeboss.py" "$W" & boss=$!
+for _ in $(seq 50); do [ -s "$W/boss.port" ] && break; sleep 0.1; done
+ORIGIN_UP="http://127.0.0.1:$(cat "$W/boss.port")"
+realring() { env -u NIGHT_SHIFT_RING -u NIGHT_SHIFT_MORNING HOME="$W/realhome" PATH="$W/fakenpm:$PATH" NIGHT_SHIFT_PUSH="$W/bin/push" BOSS_OS_ORIGIN="${1:-$ORIGIN_UP}" FAKE_PASSCODE="${2-test-pass}" python3 "$NS" report --date 2026-12-23 > "$W/rep.out" 2>&1; }
+owed() { python3 -c "import json,sys; d=json.load(open('$W/home/rings.json')); sys.exit(not (d['owed'] and not d['sent']))"; }
+ringing j "$S1"; echo fail > "$W/beh/j-s1"; NIGHT_SHIFT_RING="$W/bin/ring-down" shift_ j
+rm -f "$W/npm.log"; echo ok > "$W/boss.mode"
+realring http://127.0.0.1:9; check "real path: Boss OS unreachable is not rung" eval 'owed && has "$W/rep.out" "RING_NOT_SENT"'
+realring "" ""; check "real path: no passcode is not rung, and says why" eval 'owed && has "$W/rep.out" "no BOSS_PASSCODE in the vault"'
+for mode in 401 500 nocard; do
+  echo "$mode" > "$W/boss.mode"; realring; check "real path: Boss OS answering $mode is not rung" owed
+done
+echo ok > "$W/boss.mode"; : > "$W/boss.log"; realring
+check "real path: rung through vault:run in the boss-os checkout" eval 'has "$W/npm.log" "GitHub/boss-os run -s vault:run --" && has "$W/rep.out" "RANG Simone about j s1: card t-1"'
+check "real path: unlock, then Simone's message with the session cookie" python3 -c "
+import json; u, m = [json.loads(x) for x in open('$W/boss.log')]
+assert u['path']=='/api/boss/auth/unlock' and u['body']['passcode']=='test-pass', u
+assert m['path']=='/api/boss/simone/message' and m['cookie']=='boss_session=s3ss' and m['agent']=='night-shift', m
+assert list(m['body'])==['text'] and 'Step: s1' in m['body']['text'], m"
+kill "$boss" 2>/dev/null; wait "$boss" 2>/dev/null
+unset NIGHT_SHIFT_RING
+
+ringing j "$S1"; echo fail > "$W/beh/j-s1"; HOME="$W/realhome" shift_ j
+check "a scratch run with no ring stub tells nobody" eq "$(test -e "$W/home/rings.json" && echo wrote)/$(rings)" "/0"
 
 if [ "$fails" -gt 0 ]; then echo "FAIL: $fails failed, $passes passed"; exit 1; fi
 if [ "$passes" -lt 185 ]; then echo "FAIL: only $passes checks ran (expected 185+): a run that checks nothing is not a pass"; exit 1; fi

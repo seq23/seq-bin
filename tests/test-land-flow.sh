@@ -1233,10 +1233,10 @@ OUT="$(cd "$W/approvalprep" && PATH="$BIN:$PATH" LAND_SURFACES="$HERE/../land-su
 check "rate limited past the bound under --owner: exit 75 'STOPPED: could not verify (rate limit)', not merged, no line, nothing posted" eval '[ "$RC" -eq 75 ] && has "STOPPED: could not verify (rate limit)" && ! merge_called && [ "$(due_lines)" -eq 0 ] && no_posts'
 # The land path never names the intake at all (the old poster block is gone, not kept beside the new line).
 check "land names no Open Loops poster or intake" eval '! grep -nE "open-loops|open_loops|/intake|OPEN_LOOPS" "$HERE/../land"'
-# land-after's ONE Open Loops call (her words 28 Nov 2026: a list on Open Loops "for landed not yet proven"): the
-# proving-row sync, open-loops-proof.mjs --sync. Never the intake, its token, the poster or any other mode.
-check "land-after's only Open Loops call is open-loops-proof.mjs --sync: never the intake, its token or the poster" \
-  eval '! grep -nE "/intake|open-loops\.mjs|BOSS_OPEN_LOOPS_TOKEN|open_loops|api/boss" "$HERE/../land-after" && [ "$(grep -cE "node \"\\\$HERE/open-loops-proof\.mjs\" --sync " "$HERE/../land-after")" -eq 1 ] && ! grep -E "open-loops-proof\.mjs" "$HERE/../land-after" | grep -qv -- "--sync"'
+# land-after makes NO Open Loops call (1 Jan 2027): no row at land; post-land-check makes one only for a check that
+# did not pass. Never the intake, its token, the poster or the row sync.
+check "land-after makes no Open Loops call: no intake, token, poster or row sync" \
+  eval '! grep -nE "/intake|open-loops|BOSS_OPEN_LOOPS_TOKEN|open_loops|api/boss" "$HERE/../land-after"'
 # Forms (her words 23 Nov 2026: "after theee fixes u need to test them"): no Forms: line is refused by name; her
 # bypass records it instead of stopping; a touched form notes FORM-PROOF and starts post-land-check on that PR.
 printf '#!/bin/bash\necho "$*" >> "%s/plc-calls"\n' "$W" > "$W/plc"; chmod +x "$W/plc"; export LAND_POST_CHECK="$W/plc"

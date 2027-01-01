@@ -12,7 +12,8 @@
 #   - OUTCOME-CHECK DUE <owner/repo>#<pr> <sha> — task:<slug> by:<day> expect:>=N — outcome: … — check: <cmd>
 #                                                  a green land whose PR declared a real Outcome (land's Outcome
 #                                                  gate, her order 24 Nov 2026: nothing is "working" until its real
-#                                                  output is checked live the next day). expect:infer = her bypass.
+#                                                  output is checked live the next day). expect:infer = none
+#                                                  was declared and land could not write the default check.
 #
 #   post-land-check                 every DUE line: each FORM-PROOF on its own, then all ENG-CHECKs in ONE batch,
 #                                   then each OUTCOME-CHECK whose by-day has come
@@ -36,37 +37,29 @@
 # which moves the sheet to done/. Every run, due work or not, banners each fix sheet still open, so a FAIL
 # cannot be forgotten: the banner repeats nightly until the fix has landed.
 #
-# An OUTCOME-CHECK is decided in three steps, and nothing skips the first two. (1) CODE runs the PR's own check
-# through `outcome-read` (beside this file): no shell, none of her logins, only fixed read tools (a public GET with
-# no token, a file a job wrote, text tools on stdin). A check that needs anything else, or that would only show the change was written (a source file, a PR file list, ~/bin, a task sheet, claude.ai), is never run
-# and is COULDNT-CHECK ("the check was not run"). 5-min timeout. Code reads the count it printed (an integer on its
-# only non-empty line when it is an integer, else the non-empty line count). A read that did not answer or an
-# Actions window without a conclusive attempt stays COULDNT-CHECK. An explicit, conclusive count below the
-# floor is FAIL (NOT WORKING). A short list with no explicit count stays COULDNT-CHECK.
-# (2) Only a count that meets the floor goes to ONE fresh model with NO
-# tools (the shared free reader, boss-os scripts/ops/free-read.mjs as Danielle: no shell, no files, no connectors,
-# none of her settings; its exit 3 when down, out of its free allowance or unsure is COULDNT-CHECK), which is given the
-# output and the PR's text and answers `Outcome check (live): PASS|FAIL|COULDNT-CHECK — <what it saw, with counts>`;
-# CODE posts that as the PR comment. A count below the floor never reaches it, and the model's FAIL stands, except
-# when the counted text is one this PR's own diff added (counts_added_text): that is COULDNT-CHECK. No
-# verdict line, the free reader down or its allowance spent is COULDNT-CHECK. A line with no Outcome declared (her bypass,
-# expect:infer) first asks the same no-tools model to WRITE one check in outcome-read's tools; code runs it the same
-# way. (3) PASS → the line DONE, the task sheet's line 1 DONE (moved to done/), a
-# Notices line "<repo> #<pr> <outcome>: working — <seen>". FAIL → FAIL, line 1 FAIL, a banner, "… NOT WORKING —
-# <seen>". COULDNT-CHECK on or after the by-day is FINAL too (4 Dec 2026): the line turns COULDNT, line 1 COULDNT-CHECK,
-# ONE "… COULDN'T CHECK — <why>" Notices line, exit 1. Before the by-day only a PASS is posted. Every final verdict is
-# also a line in ~/Work/tasks/logs/post-land-verdicts.log. See "EVERY LANDED ITEM ENDS IN EXACTLY ONE POSTED VERDICT".
+# An OUTCOME-CHECK is decided by code, with no model (her design, 31 Dec 2026: "couldnt we design a less noisy
+# cumbersome checking system and not waste usage on it"). The check is a script written at land time: the PR's own,
+# or the default one default-check writes (the live page loads and says what it says today). `outcome-read` (beside
+# this file) runs it: no shell, none of her logins, only fixed read tools (a public GET with no token, a file a job
+# wrote, text tools on stdin). Code reads the count it printed (an integer on its only non-empty line when it is an
+# integer, else the non-empty line count). The floor met is PASS; a conclusive count below it is FAIL (NOT WORKING);
+# a check outside the allowed reads, one that reads something this repo does not serve, or an inconclusive one is
+# COULDNT-CHECK. A read that did not answer (site or GitHub down) is not a failure: the line stays DUE, is tried
+# again each night and becomes COULDNT-CHECK only LIMIT_DAYS after its by-day. A night on which every due check was
+# unreadable is NAMED STOP [NOTHING_CHECKED].
+# PASS closes silently: the line DONE, the task sheet DONE, the PR comment; nothing reaches her. FAIL → the line
+# FAIL, a banner, a "… NOT WORKING — <seen>" Notices line, a fix sheet and the repair hand-off (that is where a model
+# reads it, for Simone to triage). COULDNT on or after the by-day is FINAL (4 Dec 2026): "… COULDN'T CHECK — <why>",
+# exit 1. Before the by-day only a PASS is posted. Every final verdict is also a line in
+# ~/Work/tasks/logs/post-land-verdicts.log. See "EVERY LANDED ITEM ENDS IN EXACTLY ONE POSTED VERDICT".
 # Public comments and Notices carry counts only (emails masked); the check's raw output stays in the local log.
 #
-# OPEN LOOPS "LANDED, NOT YET PROVEN": before any check, each nightly run (never --now) runs open-loops-proof.mjs
-# --sync on the list, so every PR with an OUTCOME-CHECK DUE line has its `proving` row (28 Nov 2026). A failed sync
-# never stops the checks; it is NAMED STOP [OPEN_LOOPS_SYNC_FAILED], a banner, and exit 1.
-# OPEN LOOPS "LANDED, WAITING ON PROOF" (her words 27 Nov 2026: "we need a new section on open loops for the not yet
-# proven stuff and move it off the main list"): after an outcome verdict for <repo>#<pr>, every open row whose
-# proof_pr is exactly that PR, in any section (6 Dec 2026), is closed on PASS ("<repo> #<pr> live check passed
-# <date>: <seen>"); a row in that section is returned to the main list on FAIL (next date today, next step "NOT WORKING (<date>): <seen> — …"), through
-# open-loops-proof.mjs (beside this file). COULDNT-CHECK touches no row. Open Loops down: the rows stay as they are,
-# the log says NAMED STOP [OPEN_LOOPS_UNREACHABLE] and the Notices line says the row was not updated.
+# OPEN LOOPS (her words 18 Dec 2026: "i dont want these things lingering on open loops at all"; 1 Jan 2027): no
+# row is made for a check that is owed or passes. After an outcome verdict for <repo>#<pr>, open-loops-proof.mjs
+# (beside this file) closes any open row whose proof_pr is exactly that PR on PASS; on FAIL or COULDNT-CHECK it
+# returns that row to the main list with its check_result, or, when no row waits on the PR, makes ONE check row
+# (is_check, check_result failed|unknown, dated today). A row that could not be made keeps the line DUE
+# (NAMED STOP [CHECK_ROW_NOT_MADE]); Open Loops down leaves every row as it is (NAMED STOP [OPEN_LOOPS_UNREACHABLE]).
 #
 # Scheduled nightly by launchd/com.seq.post-land-check.plist (23:15 Central, inside the Mac's 22:00–07:00
 # window; an ai-run job, so it stays on the Mac: her ruling 22 Nov 2026). Exit: 0 every line got a verdict
@@ -78,7 +71,7 @@
 # `Outcome: none` line promised no check, so it is in neither number. Forms alone keep their own rule (#462): a NOT
 # PROVEN form is a result with its own alert and does not turn a form-only run red; beside could-not-check outcomes it
 # counts as could-not-check, so it never hides an outage.
-# Env (tests): POST_LAND_DUE_FILE, POST_LAND_AI_RUN, POST_LAND_FREE_READ (stands in for free-read.mjs), POST_LAND_LOG, POST_LAND_NOTIFY (a command given the text),
+# Env (tests): POST_LAND_DUE_FILE, POST_LAND_AI_RUN, POST_LAND_DEFAULT_CHECK (the default check writer), POST_LAND_LOG, POST_LAND_NOTIFY (a command given the text),
 #   POST_LAND_TASKS (task sheets dir), POST_LAND_TODAY (YYYY-MM-DD), POST_LAND_OUTCOME_READ (the reader; tests),
 #   POST_LAND_NOTICE (a command given key and text; default: boss-os scripts/ops/outcome-notice.mjs via the vault),
 #   POST_LAND_LOCKS, POST_LAND_LOOPS (a command given pr, verdict, seen and day; default: open-loops-proof.mjs via the vault),
@@ -86,7 +79,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=quiet-lib.sh
-. "$HERE/quiet-lib.sh"   # before_boot, file_epoch, ask_model (the shared free reader)
+. "$HERE/quiet-lib.sh"   # before_boot, file_epoch
 
 DUE_FILE="${POST_LAND_DUE_FILE:-$HOME/Work/tasks/post-land-checks.md}"
 AI_RUN="${POST_LAND_AI_RUN:-$HOME/bin/ai-run}"
@@ -115,6 +108,7 @@ fi
 # in a no-network, no-write sandbox). Anything else is refused, never run. `land` asks the same file
 # (`outcome-read --provenance`) when the PR is opened, so an unusable or foreign check is caught before it lands.
 OUTCOME_READ="${POST_LAND_OUTCOME_READ:-$(cd "$(dirname "$0")" && pwd)/outcome-read}"
+DEFAULT_CHECK="${POST_LAND_DEFAULT_CHECK:-$(cd "$(dirname "$0")" && pwd)/default-check}"
 PROOF_JS="$(cd "$(dirname "$0")" && pwd)/open-loops-proof.mjs"   # Open Loops: the rows' birth (--sync) and their verdicts
 TASKS="${POST_LAND_TASKS:-$HOME/Work/tasks}"
 NOW_KEY=""; DRY=""; SAME_KEY=""; OUTCOMES_ONLY=""
@@ -411,7 +405,7 @@ EOF
 run_ai() { # $1 label  $2 prompt -> rc of ai-run
   # STAYS ON ai-run (27 Nov 2026, boss-os OPERATIONS.md "Seats that stay"): the engineering check and the form proof
   # are tool loops (they read the diff with gh, make a live TEST submission and post the PR comment themselves);
-  # the shared free reader only reads supplied text. The outcome verdict, which needs no tools, is ask_model below.
+  # the shared free reader only reads supplied text. An outcome verdict asks no model: code decides it.
   [ -n "$DRY" ] && { say "[dry-run] would run ai-run --role brain for $1"; return 0; }
   # USAGE SAVER (her approved changes, built 27 Nov 2026): a routine check runs on Sonnet, starts with no connectors
   # (it reads a diff and a command's output), and is capped at 15 minutes a check and 200 checks a day. The pause was
@@ -717,14 +711,6 @@ verdict_of() { # stdin the model's answer -> "PASS|FAIL|COULDNT<TAB>what it saw"
       print v "\t" $0; found = 1 }
     END { exit found ? 0 : 1 }'
 }
-pr_text() { # $1 key  $2 "diff" to add the changed files and the diff's first 20,000 characters -> the PR as text; rc 1 unread
-  local repo="${1%#*}" pr="${1##*#}" body
-  body="$(gh pr view "$pr" --repo "$repo" --json title,body --jq '.title + "\n\n" + .body' </dev/null 2>/dev/null | head -c 6000)" || return 1
-  [ -n "$body" ] || return 1
-  printf '%s\n' "$body"
-  [ "${2:-}" = diff ] || return 0
-  printf '\n--- the diff (first 20,000 characters) ---\n'; gh pr diff "$pr" --repo "$repo" </dev/null 2>/dev/null | head -c 20000
-}
 post_comment() { # $1 key  $2 body -> stdout the comment's url (rc 1 not posted)
   local f; f="$(mktemp)"; printf '%s\n' "$2" > "$f"
   gh pr comment "${1##*#}" --repo "${1%#*}" --body-file "$f" </dev/null 2>/dev/null | grep -oE 'https://[^ ]+' | tail -1 | grep .; local rc=$?
@@ -752,195 +738,47 @@ sheet_set() { # $1 slug  $2 key  $3 status line  $4 to-done(1|"") — only a she
   if [ -n "$done" ]; then mkdir -p "$TASKS/done"; local d="$TASKS/done/$1.md"; [ -e "$d" ] && d="$TASKS/done/$1.$(date '+%Y%m%d-%H%M%S').md"; mv "$f" "$d"; fi
 }
 LOOPS_CMD="${POST_LAND_LOOPS:-}"
-proof_rows() { # $1 key  $2 PASS|FAIL  $3 seen -> rc 0 rows updated (or none waiting) | 1 Open Loops not reached: rows unchanged
+proof_rows() { # $1 key  $2 PASS|FAIL  $3 seen  $4 outcome of a check that may need its own row, or empty -> rc 0 rows written (or none owed) | 1 Open Loops not reached: rows unchanged
   [ -n "$DRY" ] && { say "[dry-run] would close or return the Open Loops rows waiting on $1 ($2)"; return 0; }
   local out rc
-  if [ -n "$LOOPS_CMD" ]; then out="$("$LOOPS_CMD" "$1" "$2" "$3" "$TODAY" </dev/null 2>&1)"; rc=$?
-  else out="$(cd "$HOME/.boss-os/runtime" && npm run --silent vault:run -- node "$PROOF_JS" --pr "$1" --verdict "$2" --seen "$3" --today "$TODAY" </dev/null 2>&1)"; rc=$?
+  if [ -n "$LOOPS_CMD" ]; then out="$("$LOOPS_CMD" "$1" "$2" "$3" "$TODAY" "${4:-}" </dev/null 2>&1)"; rc=$?
+  else out="$(cd "$HOME/.boss-os/runtime" && npm run --silent vault:run -- node "$PROOF_JS" --pr "$1" --verdict "$2" --seen "$3" --today "$TODAY" ${4:+--new "$4"} </dev/null 2>&1)"; rc=$?
   fi
   printf '%s\n' "$out" | sed 's/^/  open-loops: /' >> "$LOG"
   if [ "$rc" -ne 0 ]; then
     say "  NAMED STOP [OPEN_LOOPS_UNREACHABLE] the Open Loops rows waiting on $1 were not updated and stay as they are (see $LOG)"; return 1
   fi
-  printf '%s\n' "$out" | grep -E '^OPEN_LOOPS (CLOSED|RETURNED) ' | sed "s/^/  open-loops: /" | while IFS= read -r l; do say "$l"; done
+  printf '%s\n' "$out" | grep -E '^OPEN_LOOPS (CLOSED|RETURNED|CREATED) ' | sed "s/^/  open-loops: /" | while IFS= read -r l; do say "$l"; done
   return 0
 }
-READ_TOOLS='A check is ONE read and its pipes. No shell runs it, so no variables, no $(…), no ; && ||, no redirects.
-  first, one of:  gh api <path> [--jq <filter>]      a GET of the public GitHub API, with no sign-in (every repo is public)
-                  curl -fsS[L] [-A <agent>] <https url>      a GET of a public page
-                  curl -s -o /dev/null -w '"'"'%{http_code}'"'"' <https url>      a public page'"'"'s status code
-                  cat|grep|wc|head|tail <file>, ls <folder>      only what a job wrote: ~/Library/Logs, ~/.cache/post-land-check, ~/Work/tasks/{logs,lessons,measure}
-  then, after each |:  grep (-c -E -F -i -v -o -w -x), jq (-r -c -s), wc, head, tail, sort, uniq, cut, tr
-Nothing behind a sign-in can be read: no D1 or database query, no admin page, no private API, no script.
-A check proves what runs, so these are refused too: a source file in a repo (docs/WORKING_RULES.md on seq23/boss-os is the
-one exception), a list of a PR'"'"'s or commit'"'"'s changed files, a data file the merge itself changed, anything in ~/bin,
-~/HANDOFF.md, a task sheet and any claude.ai page.'
-infer_prompt() { # $1 key $2 sha -> the instruction (the PR and its sheet are the source: infer_source)
-  cat <<EOF
-PR $1 (merge $2) landed under the owner's bypass with no Outcome declared. Her order (24 Nov 2026): nothing is called
-working until its real output is seen live. You have no tools: answer in text only. Read the PR in the source and decide
-what real output it should have produced on the live system by now (a page, a post, a file in a repo, a scheduled run, a
-log line), then write ONE check that counts that output. Code will run your check; you will not.
-
-$READ_TOOLS
-
-Answer with exactly these three lines and nothing else:
-Outcome: <the real output, one sentence>
-Check: <the check>
-Expect: >= <the smallest count that means it is really happening, at least 1>
-If no check built from those tools can see this PR's output, answer instead with the one line:
-Check: none — <why, in plain words, one sentence>
-Never count a test run, a merged PR, green CI, which commit main is on, or that a function, file or line exists in the
-repo as the outcome: those pass or fail without the change ever working live (21 Dec 2026: a "main is on the merge
-commit" check failed #290 the moment the next PR landed). Every repo is public: no names, emails or secrets.
-Three traps that failed working changes (23 Dec 2026, 302-studios #22, #24, #69): a file under scripts/ or the repo is not
-served by the site, so never curl it on the live host (a single-page app answers its HTML instead); an app page whose
-content is drawn by script holds none of its words in the HTML, so count the API reply it reads, not the page; and a
-page behind a sign-in answers 401 or 302 by design, so expect that status, never 200.
-EOF
-}
-infer_source() { # $1 the PR as text (with diff) $2 task sheet text
-  printf -- '--- the PR ---\n%s\n--- its task sheet ---\n%s\n' "$1" "${2:-(none)}"
-}
-outcome_prompt() { # $1 key $2 sha $3 outcome $4 check $5 expect $6 count -> the instruction (outcome_source: the rest)
-  cat <<EOF
-You are a FRESH, independent checker. You did not build PR $1 (merge $2). You have no tools: answer in text only.
-Her order (24 Nov 2026): nothing is called working until its real output is seen live. The PR promised:
-  Outcome: $3
-  check: $4   (must count >= ${5#>=})
-Code ran that check just now, with no shell and no sign-in. It counted $6. Code has already compared that with the
-minimum: it is MET. Do not judge the number again, and a count above the minimum is not a problem. The check passes by
-finding what it selects, so read it that way before you call a match the old behaviour. Its output (the first 80 lines), the PR
-and its task sheet are in the source.
-Judge the MEANING: does this output show the promised outcome really happening (not a header row, an error message, a
-test fixture or the old behaviour counted as the new)? A bare number is a reading of what the check selected: judge the
-filter it applied, and say COULDNT-CHECK only when that filter could also match something that is not the outcome.
-If the output cannot tell you, say COULDNT-CHECK; never PASS on a guess. Your FIRST line must be exactly
-  Outcome check (live): PASS|FAIL|COULDNT-CHECK — <what the output shows, with counts, one sentence>
-then up to five lines of evidence. Every repo is public: counts only, never names, LP names, deal terms, children's
-names, owner emails or secrets.
-EOF
-}
-# A MET MINIMUM IS NEVER READ BACKWARDS (peace-be-still #279, 25 Dec 2026: the check counted the link the PR had just
-# added, "2" against "at least 1", and the model called that link the old behaviour: FAIL, and a repair card for a
-# working page). True only when the check ends in a plain `grep -c` for one literal text of 12+ characters that this
-# PR's diff adds to a file that is neither test nor doc, and removes from none: its presence cannot be the old behaviour.
-# Anything else, or a diff that cannot be read, is false and the model's FAIL stands.
-counts_added_text() { # $1 key  $2 check
-  gh pr diff "${1##*#}" --repo "${1%#*}" </dev/null 2>/dev/null | python3 -I -c '
-import re, shlex, sys
-try:
-    lex = shlex.shlex(sys.argv[1], posix=True, punctuation_chars="|"); lex.whitespace_split = True; lex.commenters = ""
-    words = list(lex)
-except ValueError:
-    sys.exit(1)
-last = words[len(words) - words[::-1].index("|"):] if "|" in words else words
-flags = "".join(w[1:] for w in last[1:-1])
-if len(last) < 3 or last[0] != "grep" or "c" not in flags or set(flags) - set("cF") or not all(w.startswith("-") for w in last[1:-1]):
-    sys.exit(1)
-text, added, removed, skip = last[-1], False, False, True
-if len(text) < 12 or "\n" in text:
-    sys.exit(1)
-for line in sys.stdin.buffer.read().decode("utf-8", "replace").splitlines():
-    if line.startswith("diff --git "):
-        path = line.rsplit(" b/", 1)[-1]
-        skip = bool(re.search(r"(^|/)(tests?|__tests__|e2e|fixtures|docs)/|\.(test|spec)\.|(^|/)test[_-]|\.(md|mdx|txt|rst)$", path, re.I))
-    elif not skip and text in line:
-        added = added or (line.startswith("+") and not line.startswith("+++ "))
-        removed = removed or (line.startswith("-") and not line.startswith("--- "))
-sys.exit(0 if added and not removed else 1)
-' "$2"
-}
-outcome_source() { # $1 output(path) $2 the PR as text $3 task sheet text
-  printf -- "--- the check's output ---\n%s\n--- the PR ---\n%s\n--- its task sheet ---\n%s\n" \
-    "$(head -80 "$1" | cut -c1-600)" "${2:-(its text could not be read)}" "${3:-(none)}"
-}
-
-# EVERY LANDED ITEM ENDS IN EXACTLY ONE POSTED VERDICT (her yes 4 Dec 2026: "make sure these things are being fixed /or
-# codified now in our system"). Until then a COULDNT-CHECK left its line DUE for ever and posted a fresh NOT CHECKED line
-# each night (117 lines DUE on 4 Dec, 23 of them 2+ days late), so "landed, not yet proven" never ended. Now:
-#   - before its by-day a line is checked each run, and only a PASS is posted (a scheduled job's first real run proves it);
-#     anything else waits, silently, for the by-day;
-#   - on or after its by-day the check's answer is FINAL: PASS, NOT WORKING or COULDN'T CHECK (with the reason), posted
-#     once as a PR comment and her Notices line, written to the verdict log, and the line leaves DUE (DONE|FAIL|COULDNT);
-#     an overdue line (a night was missed) gets the same one final run, so silence is impossible;
-#   - `expect:none` (a PR that declared `Outcome: none`) is COULDN'T CHECK at once, naming why nothing was checked;
-#   - --same-day <key> (land starts it right after the deploy, for `by: same day`): the check now, and when that is not a
-#     PASS one more try after POST_LAND_RETRY_SECS (600). If neither proves the outcome, keep it DUE for the nightly
-#     run. The lessons backfill for 11 Dec (#324) finished after both early checks, but still on its by-day;
-#   - a verdict is final only once her Notices line holds it. Decided and commented but Boss OS down: the verdict is kept
-#     in $LOCKS/verdict-<key>, the line stays DUE, the run exits 1, and the next run posts that same verdict (never a
-#     second check, never a second comment).
 VERDICT_LOG="${POST_LAND_VERDICT_LOG:-$(dirname "$LOG")/post-land-verdicts.log}"
 RETRY_SECS="${POST_LAND_RETRY_SECS:-600}"
+LIMIT_DAYS=3   # a check that could not read waits this many days past its by-day, then is a final COULDN'T CHECK
 safe_key() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'; }
-cbody_of() { # $1 verdict  $2 seen  $3 why-or-empty -> the comment code posts (uses outc cmd expect ranline n judged)
+cbody_of() { # $1 verdict  $2 seen  $3 why-or-empty -> the comment code posts (uses outc cmd expect ranline)
   local word; case "$1" in COULDNT) word=COULDNT-CHECK ;; *) word="$1" ;; esac
   printf 'Outcome check (live): %s — %s\n' "$word" "$2"
   [ -n "$3" ] && printf '%s\n' "$3"
   [ -n "$ranline" ] && printf '%s\n' "$ranline"
   printf 'Outcome: %s\n' "$(printf '%s' "$outc" | mask)"
   if [ "$expect" = none ]; then printf 'Nothing was checked live: the PR declared no outcome. Decided by code, on %s.\n' "$TODAY"
-  elif [ -n "$judged" ]; then printf 'Check: `%s` (expect %s), run by post-land-check on %s with no shell and no sign-in; it counted %s.\nJudged by a model with no tools, from that output alone.\n' "$(printf '%s' "$cmd" | mask)" "$expect" "$TODAY" "$n"
   else printf 'Check: `%s` (expect %s), on %s; no shell, no sign-in; decided by code, no model.\n' "$(printf '%s' "$cmd" | mask)" "$expect" "$TODAY"; fi
 }
-# A CHECK THAT CANNOT RUN IS THE CHECKER'S FAULT, NOT AN ANSWER (backlog, 24 Dec 2026: "nothing should get choked").
-# Refused forms, wrong paths and silent commands left 228 lines "not read" for weeks. Such a check gets ONE replacement,
-# written by the same no-tools model and run by the same reader. The declared floor stands, and a replacement must read
-# every live site the declared one read, so a site that is down is never papered over by reading the repo instead.
-replace_prompt() { # $1 key $2 sha $3 outcome $4 check $5 floor $6 why it could not run
-  cat <<EOF
-PR $1 (merge $2) landed and promised this outcome: $3
-Its check could not run, so nothing is proven either way:
-  check: $4
-  the reader said: $6
-You have no tools: answer in text only. You are to write ONE check that reads the SAME live thing the failed check meant
-to read and counts the same result, so that "at least $5" still means what was promised. If the failed check read a live
-page or site, read that same site with curl. If it read a log or a file a job writes, read what that job's own runs
-wrote, never the code that would write it. Code will run your check; you will not.
-
-$READ_TOOLS
-
-Answer with exactly this one line and nothing else:
-Check: <the check>
-If no check built from those tools can see it, answer instead: Check: none — <why, in plain words, one sentence>
-Print a count (grep -c, or jq ending in length) so that nothing found prints 0. Every repo is public: no names, emails
-or secrets.
-EOF
-}
-live_hosts() { grep -oE "https?://[^/ \"'?|)]+" <<<"$1" | grep -vE '//(api\.github\.com|raw\.githubusercontent\.com)$' | sort -u; }
-replacement_for() { # $1 why it could not run -> prints the replacement check; rc 1 when there is none that may be used
-  local prt new h
-  prt="$(pr_text "$key" diff)" || return 1
-  new="$(ask_model "$(replace_prompt "$key" "$sha" "$outc" "$cmd" "${expect##*>=}" "$1")" "$(infer_source "$prt" "$sheet_text")" "Check:" | answer_line Check)" || return 1
-  printf '%s' "$new" | grep -qiE '^none\b' && return 1
-  [ "$new" != "$cmd" ] || return 1
-  # A replacement never reads something weaker than the promise: a live site stays a curl of that site, and a
-  # check of what a job wrote never becomes a read of repo code that would write it.
-  while IFS= read -r h; do
-    [ -z "$h" ] || grep -qE "curl[^|]*${h//./\\.}([/?\"' ]|$)" <<<"$new" || { printf '=== outcome check %s: replacement dropped %s, not used: %s\n' "$key" "$h" "$new" >> "$LOG"; return 1; }
-  done <<<"$(live_hosts "$cmd")"
-  if [[ "$cmd" == *'~/'* || "$cmd" == */Users/* ]] && ! [[ "$new" == *'~/'* || "$new" == */Users/* || "$new" == */actions/* ]]; then
-    printf '=== outcome check %s: replacement reads no run output, not used: %s\n' "$key" "$new" >> "$LOG"; return 1
-  fi
-  printf '%s' "$new"
-}
-# GitHub's unsigned reads run out each hour: that is a wait, never a verdict, until the line is this many days late.
-LIMIT_DAYS=3
-evaluate() { # one attempt at the line in key sha task by expect outc cmd -> sets verdict seen why judged n; never posts
-  verdict=""; seen=""; why=""; judged=""; n=""; ranline=""
-  local outf crc count_kind lines_out prt ians icmd ifloor io ans arc v target foreign=""
-  if [ "$expect" = infer ]; then   # her bypass: no Outcome was declared, so a model with no tools writes the check; code runs it
-    if ! prt="$(pr_text "$key" diff)"; then verdict=COULDNT; seen="the PR could not be read from GitHub"; return; fi
-    ians="$(ask_model "$(infer_prompt "$key" "$sha")" "$(infer_source "$prt" "$sheet_text")" "Check:")"
-    icmd="$(printf '%s\n' "$ians" | answer_line Check)" || icmd=""
-    ifloor="$(printf '%s\n' "$ians" | answer_line Expect | grep -oE '[0-9]+' | head -1)"
-    if [ -z "$icmd" ]; then verdict=COULDNT; seen="the checker gave no check (it was down, out of its usage limit, or answered nothing)"; return
-    elif printf '%s' "$icmd" | grep -qiE '^none\b'; then
-      verdict=COULDNT; seen="no check can see its output without a sign-in: $(printf '%s' "$icmd" | sed -E 's/^[Nn]one[[:space:]]*(—|–|-)*[[:space:]]*//')"; return
-    elif [ -z "$ifloor" ] || [ "$ifloor" -lt 1 ]; then verdict=COULDNT; seen="the checker gave no count to expect, so nothing it saw is proven"; return; fi
-    cmd="$icmd"; expect=">=$ifloor"; ranline="Ran: \`$(printf '%s' "$cmd" | mask)\`"
-    io="$(printf '%s\n' "$ians" | answer_line Outcome)" && outc="$io" && shortout="$(printf '%s' "$outc" | one_line | cut -c1-90)"
+evaluate() { # one attempt at the line in key sha task by expect outc cmd -> sets verdict seen why n; never posts
+  verdict=""; seen=""; why=""; n=""; ranline=""
+  local outf crc count_kind lines_out target foreign=""
+  if [ "$expect" = infer ]; then   # none was declared and land could not write the default check: write it now
+    local dc
+    if ! dc="$(DEFAULT_CHECK_CHECKOUT="$HOME/GitHub/$(basename "${key%%#*}")" "$DEFAULT_CHECK" "${key%%#*}" "$sha" 2>> "$LOG")"; then
+      verdict=WAIT; seen="the default check could not be written, because the repo could not be read"; return
+    fi
+    case "$dc" in
+      none$'\t'*) expect=none; verdict=COULDNT; seen="no live outcome was declared: ${dc#*$'\t'}"; return ;;
+      lost$'\t'*) verdict=COULDNT; seen="no check could be written: ${dc#*$'\t'}"; return ;;   # a live product nobody can read: said, never quiet
+      [0-9]*$'\t'*$'\t'*) IFS=$'\t' read -r expect outc cmd <<<"$dc"; expect=">=$expect"
+        shortout="$(printf '%s' "$outc" | one_line | cut -c1-90)"; ranline="No check was declared, so the default one ran." ;;
+      *) verdict=WAIT; seen="the default check could not be written"; return ;;
+    esac
   fi
   if foreign_target "${key%%#*}" "$sha" "$cmd"; then foreign="$target"; fi
   outf="$(mktemp)"
@@ -948,17 +786,6 @@ evaluate() { # one attempt at the line in key sha task by expect outc cmd -> set
   printf '=== outcome check %s: %s (exit %s)\n' "$key" "$cmd" "$crc" >> "$LOG"; head -200 "$outf" >> "$LOG"   # raw output: the local log only
   if [ "$crc" -eq 4 ] && grep -q 'limit for reads without a sign-in is used up' "$outf"; then
     rm -f "$outf"; verdict=WAIT; seen="GitHub's hourly limit for reads without a sign-in was used up"; return
-  fi
-  if [ -x "$OUTCOME_READ" ] && { [ "$crc" -eq 3 ] || [ "$crc" -eq 4 ] || [ "$crc" -eq 124 ] || { [ "$crc" -eq 0 ] && ! grep -q '[^[:space:]]' "$outf"; }; }; then
-    local new why0
-    why0="$(head -1 "$outf" | mask | cut -c1-200)"
-    if new="$(replacement_for "${why0:-the check printed nothing}")"; then
-      ranline="Ran: \`$(printf '%s' "$new" | mask)\` (the check \`$(printf '%s' "$cmd" | mask)\` could not run: ${why0:-it printed nothing})"
-      cmd="$new"
-      if foreign_target "${key%%#*}" "$sha" "$cmd"; then foreign="$target"; else foreign=""; fi
-      run_check "$cmd" "${expect##*>=}" "$sha" "${key%%#*}" > "$outf"; crc=$?
-      printf '=== outcome check %s (replacement): %s (exit %s)\n' "$key" "$cmd" "$crc" >> "$LOG"; head -200 "$outf" >> "$LOG"
-    fi
   fi
   IFS=$'\t' read -r n count_kind <<<"$(count_of < "$outf")"
   lines_out="$(grep -c '[^[:space:]]' "$outf")"
@@ -968,38 +795,35 @@ evaluate() { # one attempt at the line in key sha task by expect outc cmd -> set
   elif [ "$crc" -eq 5 ]; then
     verdict=COULDNT; seen="$(head -1 "$outf" | mask | one_line)"
   elif [ "$crc" -ne 0 ] || [ "$lines_out" -eq 0 ]; then   # could not read, or silent: unknown, never a count. A printed 0 is a reading (below).
-    verdict=COULDNT; seen="the check could not read the live system"   # plain words: her Notices line carries no exit codes (N6)
+    # The site or GitHub being down is not a failure: retried each night, final only LIMIT_DAYS after the by-day.
+    verdict=WAIT; seen="the check could not read the live system"   # plain words: her Notices line carries no exit codes (N6)
     [ "$crc" -eq 124 ] && seen="the check took longer than 5 minutes and was stopped"
     [ "$crc" -eq 0 ] && seen="the check printed nothing"
     [ "$crc" -eq 4 ] && why="outcome-read: $(head -1 "$outf" | mask | cut -c1-200)"
+  elif [[ "$cmd" == *'%{http_code}'* && "$cmd" != *'|'* ]]; then   # a page's status is a code, never a count: 503 is not "at least 200"
+    local want="${expect##*>=}"; { [ "$want" -ge 100 ] && [ "$want" -le 599 ]; } || want=200
+    if [ -n "$foreign" ]; then verdict=COULDNT; seen="the declared check reads $foreign, which this repo does not serve or name, so it proves nothing about this merge"
+    elif [ "$n" = "$want" ]; then verdict=PASS; seen="the page answered $n"
+    elif [ "$n" -eq 429 ] || [ "$n" -lt 100 ] || [ "$n" -ge 500 ]; then verdict=WAIT; seen="the page could not be read (it answered $n)"
+    else verdict=FAIL; seen="saw the page answer $n, needed $want"; fi
   elif [ "$n" -lt "${expect##*>=}" ]; then
     if [ -n "$foreign" ]; then
       verdict=COULDNT; seen="the declared check reads $foreign, which this repo does not serve or name, so it proves nothing about this merge"
     elif [ "$count_kind" = integer ]; then verdict=FAIL; seen="saw $n, needed at least ${expect##*>=}"
     else verdict=COULDNT; seen="the output has $n lines without an explicit count of the promised result"; fi
   fi
-  if [ -z "$verdict" ] && [[ "$expect" == count:* ]]; then
-    if [ "$count_kind" = integer ]; then
-      verdict=PASS; seen="the declared live count was $n (needed at least ${expect##*>=})"
-    fi
-  fi
-  if [ -z "$verdict" ]; then   # the floor is met: ONE model with no tools judges what the output means; code posts its verdict
-    ans="$(ask_model "$(outcome_prompt "$key" "$sha" "$outc" "$cmd" "$expect" "$n")" "$(outcome_source "$outf" "$(pr_text "$key")" "$sheet_text")" "Outcome check (live):")"; arc=$?
-    if v="$(printf '%s\n' "$ans" | verdict_of)"; then IFS=$'\t' read -r verdict seen <<<"$v"; judged=1
-      if [ "$verdict" = FAIL ] && [ "$count_kind" = integer ] && counts_added_text "$key" "$cmd"; then
-        why="The model answered FAIL: $(printf '%s' "$seen" | mask | one_line). Code did not take that: the minimum is met and the counted text is one this change added."
-        verdict=COULDNT; seen="the count met the minimum ($n, needed ${expect##*>=}) for text this change added, but the model read it as failing, so neither is proven"
-      fi
-    else
-      printf '=== outcome check %s: no verdict line (reader exit %s)\n' "$key" "$arc" >> "$LOG"
-      verdict=COULDNT; seen="the checker gave no verdict (it was down, out of its usage limit, or answered nothing)"
-    fi
+  if [ -z "$verdict" ] && [ -n "$foreign" ]; then
+    verdict=COULDNT; seen="the declared check reads $foreign, which this repo does not serve or name, so it proves nothing about this merge"
+  elif [ -z "$verdict" ] && [[ "$expect" == count:* ]] && [ "$count_kind" != integer ]; then
+    verdict=COULDNT; seen="the output has $n lines without an explicit count of the promised result"
+  elif [ -z "$verdict" ]; then   # the floor is met: code decides, no model (her design, 31 Dec 2026)
+    verdict=PASS; seen="the live count was $n (needed at least ${expect##*>=})"
   fi
   rm -f "$outf"
   seen="$(printf '%s' "$seen" | mask | one_line)"
 }
 
-oruns=0; ofails=0; ounproved=0; owaiting=0; ocouldnt=0
+oruns=0; ofails=0; ounproved=0; owaiting=0; ocouldnt=0; oblind=0
 OUTL=""
 if [ -n "$SAME_KEY" ]; then OUTL="$(outcome_lines | awk -F'\t' -v k="$SAME_KEY" '$1 == k')"
   [ -n "$OUTL" ] || say "same-day: no OUTCOME-CHECK DUE line for $SAME_KEY (already decided, or never written)"
@@ -1020,21 +844,20 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
   vf="$LOCKS/verdict-$(safe_key "$key")"
   late="$(days_since "$by" "$TODAY" 2>/dev/null)" || late=""
   final=1; [ -n "$late" ] && [ "$late" -lt 0 ] && final=""
-  if [ -z "$final" ] && { [ "$expect" = infer ] || [ -n "$DRY" ]; }; then say "outcome: $key is due $by, not yet"; continue; fi
+  if [ -z "$final" ] && [ -n "$DRY" ]; then say "outcome: $key is due $by, not yet"; continue; fi
   take "outcome-$key" || { say "outcome: $key is being checked by another run"; continue; }
   oruns=$((oruns + 1)); url=""
-  sheet_text=""; [ -n "$task" ] && [ -r "$TASKS/$task.md" ] && sheet_text="$(head -40 "$TASKS/$task.md")"
   if [ -s "$vf" ]; then   # decided and commented on an earlier run; only her Notices line is left to write
     IFS=$'\t' read -r verdict seen url < "$vf"
     say "outcome: $key was decided on an earlier run ($verdict); posting that verdict, no new check"
   else
     say "outcome: $key ($outc; check: $cmd; expect $expect; by $by)"
-    ranline=""; judged=""; n=""; why=""
+    ranline=""; n=""; why=""
     if [ -z "$late" ]; then verdict=COULDNT; seen="its by-day '$by' cannot be read"
     elif [ "$expect" = none ]; then verdict=COULDNT; seen="no live outcome was declared: $(printf '%s' "$outc" | sed -E 's/^[Nn]one[[:space:]]*(—|–|-)*[[:space:]]*//' | mask | one_line)"
     else
-      if [ -n "$DRY" ] && [ "$expect" = infer ]; then say "[dry-run] would ask the model to write a check for $key, run it and post its final verdict"; continue; fi
-      if [ -n "$DRY" ]; then   # read-only: the check runs (it can only read), no model, nothing posted
+      if [ -n "$DRY" ] && [ "$expect" = infer ]; then say "[dry-run] would write the default check for $key, run it and post its verdict"; continue; fi
+      if [ -n "$DRY" ]; then   # read-only: the check runs (it can only read), nothing posted
         if foreign_target "${key%%#*}" "$sha" "$cmd"; then
           say "[dry-run] a short count from $target would be inconclusive because this repo does not serve or name it"
         fi
@@ -1054,6 +877,7 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
     fi
     if [ "$verdict" = WAIT ]; then
       if [ -z "$final" ] || [ "${late:-0}" -lt "$LIMIT_DAYS" ]; then
+        [ -z "$final" ] || oblind=$((oblind + 1))
         oruns=$((oruns - 1)); owaiting=$((owaiting + 1)); say "  $seen; nothing posted, the line stays DUE for the next run"; continue
       fi
       verdict=COULDNT
@@ -1075,7 +899,7 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
     printf '%s\t%s\t%s\n' "$verdict" "$seen" "$url" > "$vf"
   fi
   case "$verdict" in
-    PASS)    nkey="outcome:$key:working";              ntext="$slugp $shortout: working — $seen" ;;
+    PASS)    nkey="";                                  ntext="" ;;   # passes close silently (31 Dec 2026)
     FAIL)    nkey="outcome:$key:not-working";          ntext="$slugp $shortout: NOT WORKING — expected $(expected_words "$expect"); saw ${seen#saw }; look: $url" ;;
     # Boss OS's outcome-notice.mjs takes a not-checked line only with ": NOT CHECKED — " (its key's word); the verdict word
     # she was promised follows it (4 Dec 2026: the first backfill's 26 COULDN'T CHECK lines were refused for lacking it).
@@ -1088,9 +912,11 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
       continue
     fi
   fi
-  loopnote=""; lv="$verdict"
-  proof_rows "$key" "$lv" "$seen" || loopnote=" (Open Loops could not be reached: a row waiting on this PR was left as it was)"
-  if [ "$expect" = none ]; then :   # nothing was promised live, so nothing goes to her Notices line
+  # A check that did not pass gets its own Open Loops row when none waits on it; a pass and `Outcome: none` make nothing.
+  born=""; [ "$expect" = none ] || [ "$verdict" = PASS ] || born="${shortout:-the live outcome}"
+  loopnote=""; lv="$verdict"; rowlost=""
+  proof_rows "$key" "$lv" "$seen" "$born" || { loopnote=" (Open Loops could not be reached: a row waiting on this PR was left as it was)"; rowlost="${born:+1}"; }
+  if [ "$expect" = none ] || [ -z "$nkey" ]; then :   # nothing was promised live, or it passed: nothing goes to her Notices line
   elif ! notice "$nkey" "$ntext$loopnote"; then
     ounproved=$((ounproved + 1))
     say "  COULDN'T CHECK posted for $key: its verdict ($verdict) is not on her Notices line yet (Boss OS did not answer); the line stays DUE and the next run posts this same verdict"
@@ -1111,6 +937,11 @@ while IFS=$'\t' read -r key sha task by expect outc cmd; do
       notify "Live failure for $key: repair intake did not accept it. The fix sheet is open and handoff will retry."
       continue
     fi
+  fi
+  if [ -n "$rowlost" ]; then   # its failure has no row yet: the line stays DUE so the next run makes it, never a silent loss
+    ounproved=$((ounproved + 1))
+    say "  NAMED STOP [CHECK_ROW_NOT_MADE] $key did not pass and its Open Loops row was not written; the line stays DUE and the next run posts this same verdict"
+    continue
   fi
   case "$verdict" in
     PASS) outcome_mark "$key" DONE "$url"; say "  PASS $key $url — $seen"
@@ -1135,6 +966,11 @@ done <<<"$OUTL"
 [ "$owaiting" -eq 0 ] || say "outcome: $owaiting line(s) stay DUE for a later run"
 ran=$((ran + oruns)); fails=$((fails + ofails)); unproved=$((unproved + ounproved)); couldnt=$((couldnt + ocouldnt)); TALLIED=1
 
+if [ "$oblind" -gt 0 ] && [ "$oruns" -eq 0 ] && [ -z "$SAME_KEY" ]; then
+  notify "Post-land check: $oblind check(s) were due and none could be read; see $LOG"
+  STOP_LINE="NAMED STOP [NOTHING_CHECKED] $oblind check(s) were due and none could be read (the site, GitHub or the network); they stay DUE and the next run tries again"
+  exit 1
+fi
 [ "$ran" -gt 0 ] || { say "nothing due${NOW_KEY:+ for $NOW_KEY}"; exit "$SYNC_BAD"; }
 # Auto-archive excess closed (DONE/FAIL/COULDNT) rows so post-land-checks.md stays lean forever (all DUE rows stay untouched).
 if [ -z "$DRY" ] && [ -z "$NOW_KEY" ] && [ -f "$DUE_FILE" ]; then

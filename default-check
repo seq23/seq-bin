@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""default-check <owner/repo> <merge sha> - the live check written for a landing that declared none.
+
+Her design, 31 Dec 2026: every check is a script written at land time ("page loads and says X"), so nothing ends
+"outcome undeclared" and no model has to invent a check the next day. land calls this after the deploy;
+post-land-check calls it for an older `expect:infer` line.
+
+Prints ONE tab-separated line:
+  1<TAB>outcome<TAB>check     one read-only check in outcome-read's language (curl and grep only)
+  none<TAB>why                the repo has no live web page (a tool, not launched, or parked), so there is nothing to read
+  lost<TAB>why                a launched repo whose address is written down nowhere: said out loud, never closed quietly
+Exit 0 either way; 2 bad use; 75 the repo could not be read (the caller keeps the line owed, never "none").
+
+The page is the first https address the repo itself names, in this order: journeys.json `sites`, the land
+route's smoke URL (DEFAULT_CHECK_URL), a wrangler custom domain, search-loop.config.json's base_url, robots.txt's
+Sitemap line, the GitHub homepage, then Boss OS's sites map (the live site written down for that repo). Nothing
+from a PR body.
+Env: DEFAULT_CHECK_CHECKOUT (the repo's checkout, default ~/GitHub/<name>), DEFAULT_CHECK_SITES (the sites map),
+DEFAULT_CHECK_LIVE (live-repos.json).
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+URL_RE = re.compile(r"https://([A-Za-z0-9-]+\.)+[A-Za-z]{2,}(/[A-Za-z0-9._~/-]*)?")
+SAFE_RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ,.:-]{3,}")
+
+NO_PAGE = {"seq23/seq-bin", "seq23/search-loop"}   # launched tools that serve no page
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+class Unread(Exception):
+    pass
+
+
+def run(cmd, timeout=None):
+    timeout = timeout or int(os.environ.get("DEFAULT_CHECK_READ_SECS") or 30)   # the variable is for tests
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def repo_file(repo, sha, checkout, path):
+    """The file's text at the merge commit, None when the repo has no such file, Unread when nobody can say."""
+    if os.path.isdir(checkout):
+        have = run(["git", "-C", checkout, "cat-file", "-e", sha + "^{commit}"])
+        if have is not None and have.returncode == 0:
+            got = run(["git", "-C", checkout, "show", sha + ":" + path])
+            if got is None:
+                raise Unread(path)
+            return got.stdout if got.returncode == 0 else None
+    got = run(["gh", "api", "repos/%s/contents/%s?ref=%s" % (repo, path, sha),
+               "-H", "Accept: application/vnd.github.raw"])
+    if got is not None and got.returncode == 0:
+        return got.stdout
+    if got is not None and "HTTP 404" in got.stderr:
+        return None
+    raise Unread(path)
+
+
+def usable(url):
+    url = (url or "").strip()
+    return url if URL_RE.fullmatch(url) and not url.split("/")[2].endswith(".local") else ""
+
+
+def page_url(repo, sha, checkout):
+    text = repo_file(repo, sha, checkout, "journeys.json")
+    if text:
+        try:
+            sites = json.loads(text).get("sites") or {}
+        except (ValueError, AttributeError):
+            sites = {}
+        for url in (sites.values() if isinstance(sites, dict) else []):
+            if usable(url):
+                return usable(url)
+    if usable(os.environ.get("DEFAULT_CHECK_URL")):
+        return usable(os.environ.get("DEFAULT_CHECK_URL"))
+    for name in ("wrangler.toml", "wrangler.jsonc"):
+        text = repo_file(repo, sha, checkout, name) or ""
+        # A custom domain is a route that names its host and says custom_domain (TOML table or JSON object).
+        for block in re.findall(r"\{[^{}]*\}|\[\[[^\]]*routes\]\][^\[]*", text):
+            if not re.search(r"custom_domain\"?\s*[=:]\s*true", block):
+                continue
+            host = re.search(r"pattern\"?\s*[=:]\s*\"([^\"/*]+)", block)
+            if host and usable("https://" + host.group(1)):
+                return "https://" + host.group(1)
+    text = repo_file(repo, sha, checkout, "search-loop.config.json")
+    if text:
+        try:
+            url = usable(json.loads(text).get("base_url"))
+        except (ValueError, AttributeError):
+            url = ""
+        if url:
+            return url
+    for name in ("robots.txt", "public/robots.txt"):
+        named = re.search(r"(?im)^sitemap:\s*(https://[^/\s]+)", repo_file(repo, sha, checkout, name) or "")
+        if named and usable(named.group(1)):
+            return usable(named.group(1))
+    got = run(["gh", "api", "repos/" + repo, "--jq", ".homepage // \"\""])
+    if got is None or got.returncode != 0:
+        raise Unread("the repo's homepage")
+    return usable(got.stdout)
+
+
+def read_json(path, what):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        raise Unread(what)
+
+
+def mapped_url(repo):
+    """(url, why it has none, whether that is a loss). Only asked when the repo itself names no address."""
+    name = repo.split("/")[1]
+    if repo in NO_PAGE:
+        return "", "%s has no live web page, so there is nothing to read" % name, False
+    live = read_json(os.environ.get("DEFAULT_CHECK_LIVE") or os.path.join(HERE, "live-repos.json"), "the launched list")
+    if repo not in live.get("live", []):
+        return "", "%s names no live web page, so there is nothing to read" % name, False
+    sites = read_json(os.environ.get("DEFAULT_CHECK_SITES")
+                      or os.path.expanduser("~/.boss-os/runtime/src/shared/boss/maps/sites.json"), "the sites map")
+    rows = [r for r in sites.get("rows", []) if r.get("repo") == name]
+    for row in rows:
+        if row.get("status") == "live" and usable(row.get("url")):
+            return usable(row.get("url")), "", False
+    if rows and all(r.get("status") != "live" for r in rows):
+        return "", "%s has no live site on the sites map, so there is nothing to read" % name, False
+    return "", "no address was found for %s, in its own files or on the sites map" % name, True
+
+
+def check_for(url):
+    """(outcome words, check). What the page says now, right after the deploy, is what it must still say."""
+    got = run(["curl", "-fsSL", "--max-time", "20", url], timeout=30)
+    body = got.stdout if got is not None and got.returncode == 0 else ""
+    title = re.search(r"<title[^>]*>([^\n<]*)", body, re.I)
+    runs = [r.rstrip(" ,.:-") for r in SAFE_RUN.findall(title.group(1))] if title else []
+    says = max(runs, key=len, default="")
+    if len(says) >= 4:
+        return "%s loads and says \"%s\"" % (url, says), "curl -fsSL %s | grep -cF '%s'" % (url, says)
+    if '"ok":true' in body:
+        return "%s answers ok" % url, "curl -fsSL %s | grep -cF '\"ok\":true'" % url
+    return "%s loads" % url, "curl -fsSL %s | grep -c ." % url
+
+
+def main(argv):
+    if len(argv) != 2 or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", argv[0]) \
+            or not re.fullmatch(r"[0-9a-f]{7,40}", argv[1]):
+        print("usage: default-check <owner/repo> <merge sha>", file=sys.stderr)
+        return 2
+    repo, sha = argv
+    checkout = os.environ.get("DEFAULT_CHECK_CHECKOUT") or os.path.expanduser("~/GitHub/" + repo.split("/")[1])
+    try:
+        url, why, lost = page_url(repo, sha, checkout), "", False
+        if not url:
+            url, why, lost = mapped_url(repo)
+    except Unread as err:
+        print("default-check: could not read %s of %s" % (err, repo), file=sys.stderr)
+        return 75
+    if not url:
+        print("%s\t%s" % ("lost" if lost else "none", why))
+        return 0
+    outcome, check = check_for(url)
+    print("1\t%s\t%s" % (outcome, check))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -21,10 +21,8 @@
 #                               outcome PASS, or FAIL ("outcome NOT WORKING"). The PR's `## Not built` gets ONE
 #                               line under line 1 (PR, sha, verdict, item count, log path); the word-for-word text
 #                               stays in that log and on the PR, so the sheet keeps to its 40 lines.
-#                               A LANDED-UNCHECKED land then runs open-loops-proof.mjs --sync (env LAND_AFTER_LOOPS_SYNC,
-#                               tests), so the PR's "Landed, not yet proven" row exists at once (28 Nov 2026). That is
-#                               a row on HER list's proving section only, never the main list; a failed sync never
-#                               fails the land (tonight's post-land-check sync retries it).
+#                               No Open Loops row is made at land (her words 18 Dec 2026; 1 Jan 2027): the DUE
+#                               line and the sheet carry the check, and only a failed one becomes a row.
 #   ~/Work/tasks/logs/<slug>-<pr>.log   everything land printed, secrets masked.
 #
 #   land-after --status      one line per open sheet (its line 1 and path), for HANDOFF's Jobs list; a
@@ -444,17 +442,7 @@ worker() {
     set_status "$SLUG" "STATUS: LANDED-UNCHECKED $REPO#$PR $MERGE_SHA $(now) — landed, not yet proven: outcome check due $due ($when)"
     echo "$used" >> "$SHEET"; add_next_steps "$SLUG" "$PR" "$nb"
     add_not_built "$SLUG" "$PR" "$nb" "$MERGE_SHA" LANDED-UNCHECKED "$LOG"   # after the steps, so it stays under line 1
-    # Its "Landed, not yet proven" row on Open Loops, now rather than at 23:15 (her words 28 Nov 2026). The land
-    # stands whatever this does: a failed sync is said here and tonight's post-land-check sync makes the row.
-    local sync_out src loopnote
-    echo "=== open-loops sync ($(now))"
-    if [ -n "${LAND_AFTER_LOOPS_SYNC:-}" ]; then sync_out="$("$LAND_AFTER_LOOPS_SYNC" "$DUE_FILE" </dev/null 2>&1)"; src=$?
-    else sync_out="$(cd "$HOME/.boss-os/runtime" 2>/dev/null && npm run --silent vault:run -- node "$HERE/open-loops-proof.mjs" --sync "$DUE_FILE" </dev/null 2>&1)"; src=$?
-    fi
-    printf '%s\n' "$sync_out" | redact
-    if [ "$src" -eq 0 ]; then loopnote="its Open Loops row is made"
-    else loopnote="NAMED STOP [OPEN_LOOPS_SYNC_FAILED] its Open Loops row was not made (exit $src); tonight's post-land-check makes it"; fi
-    echo "OUTPUT land-after $REPO#$PR LANDED-UNCHECKED $MERGE_SHA — outcome check due $due; $loopnote; sheet $SHEET"
+    echo "OUTPUT land-after $REPO#$PR LANDED-UNCHECKED $MERGE_SHA — outcome check due $due; sheet $SHEET"
     exit 0
   fi
   add_next_steps "$SLUG" "$PR" "$nb"

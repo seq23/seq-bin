@@ -49,7 +49,8 @@ test("a row already on the main list gets the result only, and a failed row is n
   assert.deepEqual(proofActions(main({ check_result: "unknown" }), PR, "FAIL", "saw 0", "2026-11-28")[0].body, { check_result: "failed" });
   assert.deepEqual(proofActions(main({ check_result: "failed" }), PR, "COULDNT", "unread", "2026-11-28"), []);
   assert.deepEqual(proofActions(main({ check_result: "failed" }), PR, "FAIL", "saw 0", "2026-11-28"), []);
-  assert.deepEqual(proofActions(main({ section: "parked" }), PR, "FAIL", "saw 0", "2026-11-28"), [], "a parked row is left alone");
+  for (const section of ["parked", "growth", "decide"]) assert.deepEqual(proofActions(main({ section }), PR, "FAIL", "saw 0", "2026-11-28"),
+    [{ id: "olp_m", act: "return", body: { check_result: "failed" } }], `a ${section} row is marked where it is, never moved or re-dated`);
 });
 
 test("COULDNT (a final COULDN'T CHECK, 4 Dec 2026) returns the row to the main list, worded COULDN'T CHECK, never NOT WORKING", () => {
@@ -114,6 +115,50 @@ test("outage: unreachable, a failed list read or a failed write is exit 75, NAME
 test("bad arguments are exit 2 and reach nothing", () => {
   const r = spawnSync(process.execPath, [SCRIPT, "--pr", "seq-bin 198", "--verdict", "PASS", "--today", "2026-11-28"], { env: { ...process.env, BOSS_ORIGIN: "http://127.0.0.1:9" }, encoding: "utf8" });
   assert.equal(r.status, 2);
+});
+
+// ---- a check with no row of its own (1 Jan 2027): only a failure makes one ----
+const NEW = "seq23/seq-bin#999"; // no row anywhere names it
+const BORN = "TEST the page lists 3 rows";
+
+test("no row waiting: FAIL and COULDNT make one dated check row; PASS and an undeclared outcome make none", () => {
+  const [fail] = proofActions(LOOPS, NEW, "FAIL", "saw 0, needed at least 3", "2026-11-28", BORN);
+  assert.deepEqual(fail, { act: "create", body: {
+    title: "seq-bin #999: live check failed", finish_line: `Live check passes: ${BORN}`, next_step: "NOT WORKING (2026-11-28): saw 0, needed at least 3",
+    next_date: "2026-11-28", owner: "claude", business: "personal", section: "not_finished", proof_pr: NEW, is_check: true, check_result: "failed",
+  } });
+  const [unread] = proofActions(LOOPS, NEW, "COULDNT", "the check could not read the live system", "2026-11-28", BORN);
+  assert.equal(unread.body.title, "seq-bin #999: live check could not be run");
+  assert.equal(unread.body.check_result, "unknown");
+  assert.match(unread.body.next_step, /^COULDN'T CHECK \(2026-11-28\): /);
+  assert.deepEqual(proofActions(LOOPS, NEW, "PASS", "saw 3", "2026-11-28", BORN), []);
+  assert.deepEqual(proofActions(LOOPS, NEW, "FAIL", "saw 0", "2026-11-28", ""), []);
+  assert.equal(proofActions([], "seq23/new-app#1", "FAIL", "saw 0", "2026-11-28", BORN)[0].body.business, "spry");
+});
+
+test("no second row: an open row for the PR, or a check row already made for it (closed too), means none", () => {
+  const made = { act: "create" };
+  const acts = (rows) => proofActions(rows, NEW, "FAIL", "saw 0", "2026-11-28", BORN).filter((a) => a.act === made.act);
+  assert.equal(acts([row("olp_parked", { proof_pr: NEW, section: "parked" })]).length, 0);
+  assert.equal(acts([row("olp_shut", { proof_pr: NEW, status: "closed", is_check: 1 })]).length, 0);
+  assert.equal(acts([row("olp_old", { proof_pr: NEW, status: "closed" })]).length, 1, "a closed row that was not a check row does not hide a failure");
+});
+
+test("through the API: --new POSTs the row; a failed write is exit 75 and says so", async () => {
+  const go = (origin) => new Promise((resolve) => {
+    const p = spawn(process.execPath, [SCRIPT, "--pr", NEW, "--verdict", "FAIL", "--seen", "saw 0", "--today", "2026-11-28", "--new", BORN], { env: { ...process.env, BOSS_ORIGIN: origin, BOSS_PASSCODE: "x" } });
+    let out = ""; p.stdout.on("data", (c) => (out += c)); p.stderr.on("data", (c) => (out += c));
+    p.on("close", (status) => resolve({ status, out }));
+  });
+  const f = await fake("ok");
+  const r = await go(f.origin); await f.close();
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(f.writes.map((w) => `${w.method} ${w.url} ${w.body.proof_pr} ${w.body.is_check}`), [`POST /api/boss/open-loops ${NEW} true`]);
+  assert.match(r.out, /OPEN_LOOPS CREATED seq23\/seq-bin#999/);
+  const w = await fake("write500");
+  const bad = await go(w.origin); await w.close();
+  assert.equal(bad.status, 75, bad.out);
+  assert.match(bad.out, /NAMED STOP \[OPEN_LOOPS_UNREACHABLE\]/);
 });
 
 // ---- --sync ----

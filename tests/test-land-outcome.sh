@@ -40,10 +40,23 @@ accept "Outcome: the page answers 200 — check: grep -c ok ~/Work/tasks/logs/x.
   $'2026-11-24\t1\tthe page answers 200\tgrep -c ok ~/Work/tasks/logs/x.log'
 accept "Outcome: Noelle acts on her decisions — check: grep -c acted ~/Library/Logs/noelle.log — expect: >= 3 — by: 2026-11-25" \
   $'2026-11-25\t3\tNoelle acts on her decisions\tgrep -c acted ~/Library/Logs/noelle.log'
+# no by: is the next day, and a read of the live site or GitHub is then due that night (31 Dec 2026)
 accept "Outcome: rows in the table — check: gh api repos/a/b/contents/data/rows.json --jq '.size' — expect: ≥ 10" \
-  $'2026-11-25\t10\trows in the table\tgh api repos/a/b/contents/data/rows.json --jq \'.size\''
+  $'2026-11-24\t10\trows in the table\tgh api repos/a/b/contents/data/rows.json --jq \'.size\''
 accept "Outcome: posts in the queue -- check: curl -s https://x/api/q | jq length -- expect: >= 2 -- by: 3 days" \
   $'2026-11-27\t2\tposts in the queue\tcurl -s https://x/api/q | jq length'
+# by: next day (1 Jan 2027, "next days is good so we can know early if it failed"): a read of the live site or GitHub
+# is due today so tonight's run decides it by morning; a job's output, or a PR that changes a job, waits for its run.
+accept "Outcome: the page is up — check: curl -s https://x/ | grep -c ok — expect: >= 1 — by: next day" \
+  $'2026-11-24\t1\tthe page is up\tcurl -s https://x/ | grep -c ok'
+accept "Outcome: the job wrote — check: grep -c ok ~/Library/Logs/j.log — expect: >= 1 — by: next day" \
+  $'2026-11-25\t1\tthe job wrote\tgrep -c ok ~/Library/Logs/j.log'
+accept "Outcome: the job posted — check: curl -s https://x/ | grep -c ok — expect: >= 1 — by: tomorrow" \
+  $'2026-11-25\t1\tthe job posted\tcurl -s https://x/ | grep -c ok' ".github/workflows/nightly.yml"
+accept "Outcome: the page is up — check: curl -s https://x/ | grep -c ok — expect: >= 1 — by: tomorrow" \
+  $'2026-11-25\t1\tthe page is up\tcurl -s https://x/ | grep -c ok'
+accept "Outcome: the nightly ran — check: gh api repos/a/b/actions/runs --jq '.total_count' — expect: >= 1 — by: next day" \
+  $'2026-11-25\t1\tthe nightly ran\tgh api repos/a/b/actions/runs --jq \'.total_count\''
 refuse "Fixes the bug." "says nothing about its outcome"
 refuse "Outcome: none" "gives no reason"
 refuse "Outcome: none — docs" "gives no reason"

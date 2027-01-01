@@ -162,6 +162,8 @@
 #   AI_RUN_MAX_SECS        Claude runs only: wall-clock cap in seconds (default 3600; 0 = none). At the cap the run is
 #                          stopped: exit 124 and NAMED STOP [TIME_CAP]. Codex runs have no cap here (her ChatGPT plan),
 #                          except with AI_RUN_NO_TOOLS=1, where this cap holds for Codex too.
+#   AI_RUN_CLAUDE_JSON=1   Claude is asked for its JSON result (the send gates). What the run hands back is only the
+#                          result's own text, and the CLI's is_error says whether that text is an answer at all.
 #   AI_RUN_NO_TOOLS=1      Past Claude, the next lane answers from its prompt alone. Codex starts with every tool, her
 #                          config, rules and hooks switched off (read-only alone still reads any file with its shell).
 #                          Antigravity cannot be locked, so it is skipped (AGY_TOOLS_NOT_PROVEN_OFF). Claude's own
@@ -426,6 +428,8 @@ ENGINE="" LOG_EXTRA=""
 # so nothing this run starts writes into it.
 LANE_FILE="${AI_RUN_LANE_FILE:-}"
 unset AI_RUN_LANE_FILE
+CLAUDE_JSON="${AI_RUN_CLAUDE_JSON:-}"
+unset AI_RUN_CLAUDE_JSON
 log_line() { # log_line <exit> [stop]; LOG_EXTRA (tab-separated name=value fields) goes before bytes= and secs=
   mkdir -p "$(dirname "$LOG")" 2>/dev/null
   local row
@@ -821,15 +825,24 @@ wait_child() { # waits for $CHILD to end, through any trap; sets RC, and CAPPED 
 # token is the lane's named fall, never the Mac's login and never the key.
 # Words inside an answer are never a notice (an email being judged can hold any of them). In order: the CLI's structured
 # result (is_error) when it printed one; else a run that FAILED (non-zero exit) is read for the words; else (exit 0, which
-# the CLI has done with a limit notice, #165) only a line that STARTS as the notice counts.
+# the CLI has done with a limit notice, #165) only output that is NOTHING BUT the notice counts. One more word makes it
+# an answer: a plain-words hold may open a line with any of them, and when in doubt it stands.
 structured() { printf '%s' "$1" | grep -q '^{.*"type":"result"'; }
+# Blank lines and the warnings node and the CLI print beside a notice are not words of it.
+notice_text() {
+  printf '%s\n' "$1" | grep -vE '^[[:space:]]*$|^\(node:[0-9]+\) |^\(Use `node |^Warning: no stdin data received' |
+    tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//'
+}
+# What may stand between a notice's parts: "· resets 3pm", ". Please try again later".
+NOTICE_SEP='[[:space:]]*(·|∙|•|—|–|-|,|\.|;|:|\()?[[:space:]]*'
 signed_out() { # signed_out <exit code>; stdin: a run's output -> rc 0, printing the notice, when Claude is not signed in
   local rc="${1:-1}" all t re="not logged in|please run /login|oauth token (has expired|revoked)|session expired|failed to authenticate"
   all="$(cat)"
   t="$(printf '%s' "$all" | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
   if ! structured "$all" && [ "${#t}" -le 600 ]; then
     if [ "$rc" -eq 0 ]; then
-      printf '%s\n' "$all" | grep -qiE "^[[:space:]]*(api error: 401[^0-9].*|(error: |api error: |invalid api key [^a-z]* )?)($re)" || return 1
+      local end="([[:space:]]*[.!]?|${NOTICE_SEP}please run /login[.!]?|\. api error: 401.*)"
+      notice_text "$all" | grep -qiE "^(((error|api error): )?(invalid api key [^a-z]* )?($re)$end|invalid api key [^a-z]* fix external api key[.!]?|api error: 401[^0-9a-z{]*(\{.*\}|$re)$end)\$" || return 1
     else
       printf '%s' "$t" | grep -qiE "$re" || return 1
     fi
@@ -910,10 +923,14 @@ seat_pick() { # sets SEAT (the account, for the log) and, on the plan token, SIG
 # scripts/lib/seat-usage-limit.mjs.
 claude_limit() { # claude_limit <exit code>; stdin: a run's output -> rc 0, and the notice on one line, when it IS Claude's limit notice
   local rc="${1:-1}" raw t pat="(hit|reached) your ([a-z0-9-]+ ){0,2}limit|(5-hour|five-hour|weekly|session|daily|opus) (usage )?limit (reached|hit)|usage limit reached"
-  # Exit 0: the output may be an answer, so it must open like the notice AND go on like one (a reset time, the epoch, or
-  # the end of the line). A plain-words hold that only opens with those words stands.
-  local rest="([[:space:]]*[.!]?[[:space:]]*$|\|[0-9]+|[[:space:]]*(·|∙|•|—|–|-|,|\.|;|:|\()?[[:space:]]*(your (usage )?limit )?(will )?resets?([^0-9]{0,24}[0-9]| (at )?(midnight|noon|tomorrow)))"
-  local start="^[[:space:]]*((api )?error: )?(claude (ai )?|you[^a-z ]{0,3}ve |you have |you )?($pat)$rest"
+  # Exit 0: the output may be an answer, so ALL of it must be the notice: it opens like one and every word after is a
+  # notice's (a reset time, the epoch, /usage-credits, try again later). "Usage limit reached." inside a hold is a hold.
+  local tm="[0-9]{1,2}(:[0-9]{2})?( ?[ap]\.?m\.?)?" day="(mon|tue|wed|thu|fri|sat|sun)[a-z]*"
+  local mon="(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+  local when="(($day,? )?$mon [0-9]{1,2}(,? [0-9]{4})?(,? (at )?$tm)?|$day( at $tm)?|tomorrow( at $tm)?|midnight|noon|$tm|[0-9]+ (minutes?|mins?|hours?|hrs?|days?)( (and )?[0-9]+ (minutes?|mins?))?)"
+  local buy="/(usage-credits|upgrade|extra-usage)( to [^.!?]{0,60})?"
+  local end="([[:space:]]*[.!]?|\|[0-9]+|${NOTICE_SEP}(your (usage )?limit )?(will )?resets?( (at|on|in))? $when( ?\([^()]{1,40}\))?(${NOTICE_SEP}$buy)?[.!]?\)?|${NOTICE_SEP}$buy[.!]?|${NOTICE_SEP}please try again later[.!]?)"
+  local whole="^((api )?error: )?(claude (ai )?|you[^a-z ]{0,3}ve |you have |you )?($pat)$end\$"
   raw="$(cat)"
   # --output-format stream-json emits a ~5 KB system:init event before the short error result event.
   if structured "$raw"; then
@@ -939,12 +956,56 @@ claude_limit() { # claude_limit <exit code>; stdin: a run's output -> rc 0, and 
   t="$(printf '%s' "$raw" | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
   [ "${#t}" -le 600 ] || return 1
   if [ "$rc" -eq 0 ]; then
-    printf '%s\n' "$raw" | grep -qiE "$start" || return 1
+    t="$(notice_text "$raw")"
+    printf '%s' "$t" | grep -qiE "$whole" || return 1
   else
     printf '%s' "$t" | grep -qiE "$pat" || return 1
   fi
   printf '%s' "$t"
 }
+# --- exit 0 is not an answer when the CLI says so, or the output is nothing but its API error ------
+api_error() { # stdin: an exit-0 run's output -> rc 0, printing it, when it is Claude's own API error and no answer
+  local all t body="(\{.*\}|overloaded|internal server error|bad gateway|service unavailable|gateway timeout)"
+  all="$(cat)"
+  if structured "$all"; then
+    printf '%s' "$all" | "$GATES_NODE" -e '
+      let r = null;
+      for (const l of require("fs").readFileSync(0, "utf8").split("\n")) { try { const j = JSON.parse(l); if (j && j.type === "result") r = j; } catch {} }
+      if (!r || r.is_error !== true) process.exit(1);
+      process.stdout.write(String(r.result || r.subtype || "error").replace(/\s+/g, " ").slice(0, 160));'
+    return
+  fi
+  t="$(notice_text "$all")"
+  [ "${#t}" -le 600 ] || return 1
+  printf '%s' "$t" | grep -qiE "^(api error: (429|5[0-9][0-9])([[:space:]]*·)? $body([ .]*this is a server-side issue.*)?[.]?|api error: server is temporarily limiting requests.*|(api error: )?(connection error|request timed out)[.]?)\$" || return 1
+  printf '%s' "$t" | cut -c1-160
+}
+# AI_RUN_CLAUDE_JSON: this lane's output becomes the result's own text, so a verdict in it reads as Claude wrote it and
+# never as an escaped string inside JSON. CLAUDE_ERROR keeps the envelope of a result the CLI marks as failed.
+claude_unwrap() {
+  local raw rc
+  CLAUDE_ERROR="" CLAUDE_READ=""
+  raw="$(lane_out)"
+  printf '%s' "$raw" | "$GATES_NODE" -e '
+    const fs = require("fs"), [file, start] = process.argv.slice(1);
+    let r = null;
+    for (const l of fs.readFileSync(0, "utf8").split("\n")) { try { const j = JSON.parse(l); if (j && j.type === "result") r = j; } catch {} }
+    if (!r) process.exit(3);
+    const text = typeof r.result === "string" ? r.result : Array.isArray(r.errors) ? r.errors.join("; ") : "";
+    fs.truncateSync(file, Number(start));
+    fs.appendFileSync(file, !text || text.endsWith("\n") ? text : text + "\n");
+    process.exit(r.is_error === true || r.subtype !== "success" ? 2 : 0);
+  ' "$DEST" "$LANE_START"
+  rc=$?
+  case "$rc" in
+    3) return 0 ;;                  # no result at all: what it printed stands, and is read with the real exit code
+    0) CLAUDE_READ=1 ;;             # an answer: words in it are only a notice when they are all of it
+    *) CLAUDE_ERROR="$raw" ;;
+  esac
+  END_BYTES="$(size_of "$DEST")"
+}
+# What the notice checks read: a failed result's envelope, else what the lane printed.
+claude_said() { if [ -n "$CLAUDE_ERROR" ]; then printf '%s\n' "$CLAUDE_ERROR"; else lane_out; fi; }
 # ONE run of the same prompt on the vault's key, started again from the top. No loop and no second try:
 # this is called once, below. rc 0: $CREDIT_DIR/answer holds a real answer (never empty). Otherwise
 # CREDIT (a short code for the usage log) and CREDIT_WHY (one plain line) say why it did not run.
@@ -996,6 +1057,9 @@ credit_run() {
   [ "$crc" = 0 ] || { CREDIT=NO_ANSWER; CREDIT_WHY="Claude on the key answered but ended with exit ${crc:-unknown}, so its answer is not used."; return 1; }
   if [ "$raw" -eq 0 ] && claude_limit 0 < "$CREDIT_DIR/answer" > /dev/null; then
     CREDIT=LIMIT; CREDIT_WHY="the run on the key reported a limit of its own: $(meta why)"; return 1
+  fi
+  if [ "$raw" -eq 0 ] && api_error < "$CREDIT_DIR/answer" > /dev/null; then
+    CREDIT=NO_ANSWER; CREDIT_WHY="the run on the key handed back only an API error."; return 1
   fi
   grep -q '[^[:space:]]' "$CREDIT_DIR/answer" 2>/dev/null ||
     { CREDIT=NO_ANSWER; CREDIT_WHY="the run on the key handed back an empty answer."; return 1; }
@@ -1203,6 +1267,7 @@ lane_claude() { # lane_claude [wp]: her Claude seat, or with `wp` West Peek's se
   unset ANTHROPIC_API_KEY   # THE PLAN FIRST: a key from the caller's environment never reaches claude (see credit_run)
   run_cap
   claude_cmd || return 0
+  [ "$CLAUDE_JSON" != 1 ] || CMD+=(--output-format json)
   # THE SEAT (header): the plan token, or the Mac's login for a Chrome or connector job; never a silent fall between them.
   if [ -n "$seat_arg" ]; then
     if ! wp_seat_pick; then
@@ -1227,9 +1292,13 @@ lane_claude() { # lane_claude [wp]: her Claude seat, or with `wp` West Peek's se
   else
     start_engine prompt
   fi
+  local read_rc="$RC"
+  CLAUDE_ERROR="" CLAUDE_READ=""
+  [ "$CLAUDE_JSON" != 1 ] || claude_unwrap
+  [ -z "$CLAUDE_READ" ] || read_rc=0
   # Claude's own "not signed in" notice (a short run, or a stream-json run's failed result; any exit code): the token was refused, or the login has ended.
   # Neither is retried on the other account: a token run never moves to the login, a login run never to the token.
-  if [ -z "$CAPPED" ] && line="$(lane_out | signed_out "$RC")"; then
+  if [ -z "$CAPPED" ] && line="$(claude_said | signed_out "$read_rc")"; then
     if [ -n "$seat_arg" ]; then
       lane_fall 78 WP_SEAT_TOKEN_REFUSED "Claude refused West Peek's token: $line — renew it with \`claude setup-token\` signed in as West Peek, and save it as WP_CLAUDE_CODE_OAUTH_TOKEN in West Peek OS's vault."
     elif [ "$SEAT_MODE" = token ]; then
@@ -1244,7 +1313,7 @@ lane_claude() { # lane_claude [wp]: her Claude seat, or with `wp` West Peek's se
     stop 124 TIME_CAP "the Claude run for $CALLER was stopped at its $MAX_SECS-second cap (AI_RUN_MAX_SECS) — what it printed before then is kept."
   fi
   # A Claude usage limit: only a SHORT run in Claude's own wording counts (claude_limit above).
-  if line="$(lane_out | claude_limit "$RC")"; then
+  if line="$(claude_said | claude_limit "$read_rc")"; then
     local reset
     reset="$(printf '%s' "$line" | grep -oiE 'resets? (at |in )?[^|]{1,60}' | head -1 | sed -E 's/^[Rr]esets? (at )?//; s/[[:space:]]+$//')"
     if [ -z "$reset" ]; then
@@ -1263,6 +1332,13 @@ lane_claude() { # lane_claude [wp]: her Claude seat, or with `wp` West Peek's se
       lane_fall 76 CLAUDE_LIMIT "$(waits_text)"
     fi
     return 0
+  fi
+  # An error handed back on exit 0 (an overloaded server, a failed result) is no answer: the walk goes on.
+  if [ "$RC" -eq 0 ]; then
+    if line="$(claude_said | api_error)" || { [ -n "$CLAUDE_ERROR" ] && line="$(lane_out | head -n 1 | cut -c1-160)"; }; then
+      lane_fall 75 "${seat_arg:+WP_}CLAUDE_NO_ANSWER" "$who gave no answer, only an error (exit 0): ${line:-unknown}"
+      return 0
+    fi
   fi
   # West Peek's seat sits in the MIDDLE of the walk, so a run it could not finish (a failed exit it gives no notice for,
   # or no answer at all) hands the work on: her seat is behind it. A signal (128 and up) stops the run, it never walks on.

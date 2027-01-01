@@ -5,24 +5,48 @@ on:
 permissions:
   contents: read
 jobs:
-  filmstrip:
+  repeat:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v6
         with:
+          repository: seq23/peace-be-still
           persist-credentials: false
-      - name: Install the readers
-        run: pip install --quiet numpy imageio av
-      - name: Measure the failed and one passing walk
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v6
+        with:
+          repository: seq23/seq-bin
+          ref: fix/walk-scroll
+          path: .journeys-tool
+          sparse-checkout: journeys-lib
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Install the tool and its browsers
         run: |
           set -euo pipefail
-          for id in 18417183956 18409671816 18406960508 18417783703; do
-            echo "== artifact $id"
-            gh api "repos/seq23/peace-be-still/actions/artifacts/$id/zip" > "/tmp/$id.zip"
-            mkdir -p "/tmp/$id"
-            unzip -q "/tmp/$id.zip" '*cancel-bible-chat*desktop-webkit*' -d "/tmp/$id"
-            python3 diag/align.py "/tmp/$id"
+          npm ci --prefix .journeys-tool/journeys-lib --no-audit --no-fund
+          for try in 1 2 3; do
+            timeout -k 15 240 npx --prefix .journeys-tool/journeys-lib playwright install --with-deps chromium webkit && break
+            [ "$try" -lt 3 ] || exit 1
+            sudo pkill -x apt-get || true; sudo dpkg --configure -a || true
+          done
+      - name: Start the site
+        run: |
+          set -euo pipefail
+          nohup bash -c "npm ci --prefix worker --no-audit --no-fund && cd site && ../worker/node_modules/.bin/wrangler d1 migrations apply DB --local && ../worker/node_modules/.bin/wrangler dev --port 8787 --local-upstream localhost:8787" > server.log 2>&1 &
+          for _ in $(seq 1 60); do curl -fsS -o /dev/null --max-time 3 http://localhost:8787 && exit 0; sleep 2; done
+          tail -20 server.log; exit 1
+      - name: Walk webkit desktop three times
+        run: |
+          for i in 1 2 3; do
+            code=0
+            node .journeys-tool/journeys-lib/journeys.mjs --file journeys.json --out "journeys-out-$i" --base pbs=http://localhost:8787 --browsers webkit --viewports desktop > "walk-$i.log" 2>&1 || code=$?
+            echo "DIAG job=${{ matrix.job }} walk=$i exit=$code"
+            grep -E "to reach its target|should be at|FAIL" "walk-$i.log" | cut -c1-220 | sed 's/^/DIAG /' || true
           done

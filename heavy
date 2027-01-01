@@ -15,7 +15,8 @@ Only heavy things need it: tests, typechecks, installs, full builds. Run a netwo
 without it: a light command holds its slot for as long as it runs, like any other.
 
 How many run: one, or two while there is room. Never three. A second starts beside the first only when no
-scheduled job holds a slot, the first has run 60 s (so its memory shows), neither was given more than the
+scheduled job holds a slot, the first has run 60 s (so its memory shows) or was measured
+before (what it used then is set aside), neither was given more than the
 usual limit, and free memory is at least 45%. Once open, the second slot shuts under 35% (in between it stays
 as it was). The second is held to 2 GB. A command that used more than fits beside another last time waits to
 run alone, whether it would start second or first: nothing joins it (remembered per repo, folder in it and
@@ -772,6 +773,16 @@ def peak_refusal(pct, key):
     return None
 
 
+def known_pct(key):
+    """What this command used last time, as a share of the Mac's memory; None when it was never measured, was
+    stopped for low memory, or used too much to run beside another."""
+    used = read(os.path.join(base_dir(), "peaks.json")).get(key) if key else None
+    total = num("HEAVY_TOTAL_BYTES", 0) or total_memory()
+    if not isinstance(used, int) or isinstance(used, bool) or not total or not 0 < used <= SECOND_LIMIT_MB * 1024 ** 2:
+        return None
+    return used * 100 / total
+
+
 def remember_peak(key, used, stopped=False):
     """What the command used. `stopped` (for low memory) is kept as a mark that only a finished run clears."""
     path = os.path.join(base_dir(), "peaks.json")
@@ -969,9 +980,15 @@ def second_refusal(ours, jobs, klass, mb, key, remember=True):
     if klass == "background" and first.get("class") == "background" and session_live():
         return KEPT
     wait = num("HEAVY_SECOND_SECS", SECOND_AFTER_SECS)
-    if time.time() - (first.get("since") or time.time()) < wait:
-        return "the running one started under %ds ago" % wait
     pct = free_pct()
+    if time.time() - (first.get("since") or time.time()) < wait:
+        # Its memory does not show yet. What it used last time is set aside instead, in full; never measured: wait.
+        part = known_pct(first.get("key"))
+        if part is None:
+            return "the running one started under %ds ago" % wait
+        if pct is not None:
+            pct = int(pct - part)
+        remember = False          # a figure worked out, not read: it never opens or shuts the slot for later
     if not second_open(pct, remember):
         return memory_text(pct)
     return peak_refusal(pct, key)

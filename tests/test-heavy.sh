@@ -320,6 +320,23 @@ let_go a; ends a 0 || bad "the big one failed"
 fresh; hold a; until_true 'running a' || bad "one: the first never started"
 one_only "a second that asks for more memory than usual" "this one asks for more memory than usual" HEAVY_LIMIT_MB=4096
 one_only "a second before the first had time to show its memory" "the running one started under 60s ago" HEAVY_SECOND_SECS=60
+# A first that was measured before is not waited for: what it used last time is set aside. Too big, stopped for low
+# memory, or no room once that is set aside: one only.
+measured() { /usr/bin/python3 -I - "$T/st" "$1" <<'EOF'
+import glob, json, sys
+base, used = sys.argv[1], json.loads(sys.argv[2])
+rec = json.load(open(glob.glob(base + "/heavy/heavy-cmd.*")[0]))
+json.dump({rec["key"]: used}, open(base + "/peaks.json", "w"))
+EOF
+}
+SMALL=$((200 * 1024 * 1024)); EIGHT=$((8 * 1024 * 1024 * 1024))
+measured "$SMALL" || bad "known size: the running record has no key"
+HEAVY_TOTAL_BYTES=$EIGHT HEAVY_SECOND_SECS=60 HEAVY_WAIT_SECS=3 "$H" true 2>"$T/err" || bad "a first known to be small was waited for: $(cat "$T/err")"
+measured "$((3 * 1024 * 1024 * 1024))"; one_only "a second beside a first known to be big" "the running one started under 60s ago" HEAVY_SECOND_SECS=60 HEAVY_TOTAL_BYTES=$EIGHT
+measured '{"stopped_at": 5}'; one_only "a second beside a first stopped for memory last time" "the running one started under 60s ago" HEAVY_SECOND_SECS=60 HEAVY_TOTAL_BYTES=$EIGHT
+measured "$((1900 * 1024 * 1024))"; echo 50 >"$T/pct"
+one_only "a second with no room once the first's size is set aside" "only 26% of memory is free" HEAVY_SECOND_SECS=60 HEAVY_TOTAL_BYTES=$EIGHT
+echo 90 >"$T/pct"; rm "$T/st/peaks.json"
 remembered() { until_true "grep -q '\"open\": $1' '$T/st/second-slot'"; }
 # Shut the slot first and wait until that is written down: the running command's own look, taken while 90% was
 # still being read, would otherwise open it again behind the test's back.

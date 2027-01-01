@@ -13,7 +13,7 @@ import path from "node:path";
 import { guardContext } from "./guard.mjs";
 import { screenshot } from "./walk-watch.mjs";
 
-export const LIMITS = { clsFail: 0.1, clsWarn: 0.05, jumpPx: 24, heightPx: 8, pageHeightPx: 24, tapPx: 44, tapWarnPx: 33, stepFraction: 0.7, pauseMs: 250, lateMs: 1000, maxSteps: 60 };
+export const LIMITS = { clsFail: 0.1, clsWarn: 0.05, jumpPx: 24, heightPx: 8, pageHeightPx: 24, tapPx: 44, tapWarnPx: 33, stepFraction: 0.7, pauseMs: 250, lateMs: 1000, settleMs: 8000, maxSteps: 60 };
 export const VIEWPORTS = {
   phone: { width: 390, height: 844, touch: true, full: true },
   tablet: { width: 820, height: 1180, touch: true, full: true },
@@ -200,7 +200,7 @@ export async function scrollRun({ browser, browserName, vpName, url, allowedHost
       await page.evaluate((d) => window.scrollBy({ top: d, left: 0, behavior: "instant" }), dy);
     };
     const pageHeights = [base0.pageH];
-    let prev = base0, wheelFallback = false;
+    let prev = base0, wheelFallback = false, held = false;
     const move = async (dir, label) => {
       const before = await page.evaluate(PROBE);
       await page.evaluate((y) => { window.__reach = { hi: y, lo: y }; }, before.y);
@@ -211,18 +211,22 @@ export async function scrollRun({ browser, browserName, vpName, url, allowedHost
       const moved = async () => { const r = await page.evaluate(() => window.__reach); return Math.max(Math.abs((dir > 0 ? r.hi : r.lo) - before.y), Math.abs((await page.evaluate(() => scrollY)) - before.y)); };
       // over 1 px, not over jumpPx: a page only a few px taller than the screen still has a bottom the walk must reach
       const stalled = async () => Math.abs(want - before.y) > 1 && (await moved()) < Math.abs(want - before.y) * 0.5;
-      // a gesture can start late (a page that eases the scroll, a slow phone): wait once more and look again before calling it dead,
-      // or the page scrolls twice (the gesture arrives after the backup) and the walk reports a jump nobody saw
-      if (!wheelFallback && await stalled()) { await sleep(LIMITS.lateMs); await stableY(page); }
+      // A gesture can start late or stop part way and finish late: a browser on a runner can stop drawing for a while, mid-scroll,
+      // and the position reads the same the whole time, so "it has not changed" does not mean it is done. Short of the target:
+      // keep looking until it arrives, up to settleMs, before judging it (or scrolling it again, which the walk would then report
+      // as a jump nobody saw). A page that truly holds or throws the person back is still short then, and fails. A page that has
+      // used up the whole wait once gets only lateMs on later steps: it has already failed, and the walk must not crawl.
+      const short = async () => (await moved()) < Math.abs(want - before.y) - LIMITS.jumpPx;
+      const wait = held ? LIMITS.lateMs : LIMITS.settleMs;
+      for (const t0 = Date.now(); (await short()) && Date.now() - t0 < wait;) await sleep(100);
+      held = held || await short();
+      await stableY(page);
       if (!wheelFallback && await stalled()) {
         // the gesture did not move the page at all: try the other way once and say so
         wheelFallback = true; method = "scrollBy";
         await scrollBy(dir * step); await stableY(page); now = await page.evaluate(PROBE);
         warn("method", `the ${vpName} gesture did not scroll the page; used scrollBy for the rest of the run`);
       }
-      // a gesture can also stop part way and finish late (a busy desktop WebKit, 27 Dec 2026: 338 of 630 px, called a 292 px jump).
-      // Short of the target: wait once more. A page that truly holds or throws the person back is still off after that, and fails.
-      if ((await moved()) < Math.abs(want - before.y) - LIMITS.jumpPx) { await sleep(LIMITS.lateMs); await stableY(page); }
       await sleep(LIMITS.pauseMs);
       now = await page.evaluate(PROBE);
       takePins(now); pageHeights.push(now.pageH);

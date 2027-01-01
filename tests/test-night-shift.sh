@@ -567,7 +567,7 @@ for down in ring-down ring-nocard; do
   check "$down: the morning report says she was not told" has "$W/home/2026-12-23.md" "## Simone has NOT been told"
   check "$down: and so does the morning email section" sec "any('NOT been told about the failed night-shift step j s1' in x for x in d['lines'])"
 done
-NIGHT_SHIFT_RING="$W/bin/ring-down" python3 "$NS" report --date 2026-12-24 > "$W/rep.out" 2>&1
+listed; NIGHT_SHIFT_RING="$W/bin/ring-down" python3 "$NS" report --date 2026-12-24 > "$W/rep.out" 2>&1
 check "a morning with only an owed ring is titled for it" sec "d['title']=='Night shift: Simone was not told of a failed step'"
 check "…and the report job's log says one is owed" has "$W/rep.out" "RINGS owed=1 sent=0"
 python3 "$NS" report --date 2026-12-23 > "$W/rep.out" 2>&1

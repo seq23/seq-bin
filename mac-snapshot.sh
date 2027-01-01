@@ -138,10 +138,10 @@ SOURCES=(
   ".codex/skills|"
 )
 # Left out because running the thing again makes it again. source | rsync exclude | why. Nothing she wrote or
-# bought goes here (1 Jan 2027: staging had grown to 12.6 GB with 8 GB free on the Mac).
+# bought goes here (1 Jan 2027: staging had grown to 12.6 GB with 8 GB free on the Mac). Work/tasks/logs
+# stays whole: beside the walk screenshots it holds the before-copies of live store pictures.
 REMADE=(
   "Work|/topbarz-booth/pictures-*/|the booth walk's screenshots and recordings, a folder per PR and per walk"
-  "Work|/tasks/logs/**.png|screenshots saved beside job logs; the logs stay"
   "Work|/tasks/*-shots/**.png|PR and test screenshot folders"
   "Work|/spry/*-shots/**.png|PR and test screenshot folders"
   "Work|/blitz-work/**.png|builders' screenshots of their own test walks"

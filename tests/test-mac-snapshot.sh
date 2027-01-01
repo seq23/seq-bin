@@ -37,9 +37,9 @@ line")
 for f in "${ODD[@]}"; do echo "odd $f" > "$F/$f"; done
 ln -s 'a b.txt' "$F/Notes/My Folder/link"
 # What can be made again (left out) beside what cannot (kept).
-REMADE=(Work/topbarz-booth/pictures-pr1/a.png Work/tasks/logs/job/shot.png Work/tasks/pr9-shots/s.png
+REMADE=(Work/topbarz-booth/pictures-pr1/a.png Work/tasks/pr9-shots/s.png
         Work/spry/x-shots/s.png Work/blitz-work/w/walk.png Work/blitz-work/dw-gate-1/run.mp4 .boss-os/ship-reviews/p/s.png)
-KEPT=(Work/topbarz-booth/notes.md Work/tasks/logs/job/job.log Work/blitz-work/w/notes.md Work/photos/hers.png
+KEPT=(Work/topbarz-booth/notes.md Work/tasks/logs/job/job.log Work/tasks/logs/job/shot.png Work/tasks/logs/stores-before-x/before/a.png Work/blitz-work/w/notes.md Work/photos/hers.png
       .boss-os/ship-reviews/p/verdict.md)
 for f in "${REMADE[@]}" "${KEPT[@]}"; do mkdir -p "$F/$(dirname "$f")"; echo "made $f" > "$F/$f"; done
 # Two clones of GitHub repos: one holds nothing of ours, one has a file GitHub does not.

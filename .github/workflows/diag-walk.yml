@@ -1,0 +1,40 @@
+name: diag-walk-scroll
+on:
+  push:
+    branches: [diag/walk-scroll]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: seq23/peace-be-still
+          path: pbs
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Install the tool and WebKit
+        run: |
+          npm ci --prefix journeys-lib --no-audit --no-fund
+          npx --prefix journeys-lib playwright install --with-deps webkit
+      - name: Start the site
+        run: |
+          set -euo pipefail
+          cd pbs
+          nohup bash -c "npm ci --prefix worker --no-audit --no-fund && cd site && ../worker/node_modules/.bin/wrangler d1 migrations apply DB --local && ../worker/node_modules/.bin/wrangler dev --port 8787 --local-upstream localhost:8787" > ../server.log 2>&1 &
+          for _ in $(seq 1 60); do curl -fsS -o /dev/null --max-time 3 http://localhost:8787 && exit 0; sleep 2; done
+          tail -20 ../server.log; exit 1
+      - name: Probe the scroll
+        run: node diag/probe.mjs
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: probe-logs
+          path: probe-out/*.log

@@ -10,7 +10,9 @@ mkdir -p "$W/bin" "$W/app"
 printf '#!/bin/bash\ncase "$*" in\n  *contents/*) [ -z "${GH_DOWN:-}${CONTENTS_DOWN:-}" ] || { echo "HTTP 502" >&2; exit 1; }; echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;\n  *homepage*) [ -z "${GH_DOWN:-}" ] || exit 1; echo "${HOME_URL:-}" ;;\nesac\n' > "$W/bin/gh"
 printf '#!/bin/bash\n[ -z "${CURL_DOWN:-}" ] || exit 22\ncat "%s/page"\n' "$W" > "$W/bin/curl"
 chmod +x "$W/bin/gh" "$W/bin/curl"
-export PATH="$W/bin:$PATH" DEFAULT_CHECK_CHECKOUT="$W/app"
+export PATH="$W/bin:$PATH" DEFAULT_CHECK_CHECKOUT="$W/app" DEFAULT_CHECK_LIVE="$W/live.json" DEFAULT_CHECK_SITES="$W/sites.json"
+printf '{"live":["o/mapped","o/lost","o/resting","seq23/seq-bin"]}\n' > "$W/live.json"
+printf '{"rows":[{"repo":"mapped","url":"https://old.example.com","status":"parked"},{"repo":"mapped","url":"https://os.example.com","status":"live"},{"repo":"resting","url":"https://r.example.com","status":"parked"}]}\n' > "$W/sites.json"
 printf '<html><head><title>Acme App | Home</title></head></html>\n' > "$W/page"
 
 g() { git -C "$W/app" -c user.email=t@example.com -c user.name=t "$@" >/dev/null 2>&1; }
@@ -46,6 +48,23 @@ printf '<html><title>it'\''s $(x)</title></html>\n' > "$W/page"
 check "a title with no safe words never reaches the command" is "$(HOME_URL=https://q.example.com dc "$sha" | cut -f3)" "curl -fsSL https://q.example.com | grep -c ."
 check "a page that cannot be read still gets a load check, never none" is "$(CURL_DOWN=1 HOME_URL=https://d.example.com dc "$sha" | cut -f3)" "curl -fsSL https://d.example.com | grep -c ."
 
+# a launched repo that names no address itself: the sites map knows it, or it is said out loud (1 Jan 2027: West Peek OS
+# and joinwestpeek.com read as "no live web page", so their landings closed with nothing checked)
+dr() { HOME_URL='' "$ROOT/default-check" "$1" "$sha" 2>/dev/null; }
+check "the sites map's live address is used when the repo names none" is "$(dr o/mapped | cut -f3)" "curl -fsSL https://os.example.com | grep -c ."
+check "a launched repo with no address anywhere is lost, never none" is "$(dr o/lost)" "lost${TAB}no address was found for lost, in its own files or on the sites map"
+check "a parked site has nothing to read" is "$(dr o/resting | cut -f1)" none
+check "a tool with no page has nothing to read" is "$(dr seq23/seq-bin | cut -f1)" none
+# shellcheck disable=SC2034  # read inside the quoted eval below
+out="$(DEFAULT_CHECK_SITES="$W/gone" dr o/mapped)"; rc=$?
+check "an unread sites map: exit 75, nothing printed" eval '[ "$rc" = 75 ] && [ -z "$out" ]'
+REALGIT="$(PATH="${PATH#*:}" command -v git)"
+printf '#!/bin/bash\nfor a in "$@"; do [ "$a" = show ] && exec sleep 60; done\nexec "%s" "$@"\n' "$REALGIT" > "$W/bin/git"; chmod +x "$W/bin/git"
+# shellcheck disable=SC2034  # read inside the quoted eval below
+out="$(DEFAULT_CHECK_READ_SECS=2 dr o/mapped)"; rc=$?
+rm -f "$W/bin/git"
+check "a checkout that does not answer: exit 75, never none" eval '[ "$rc" = 75 ] && [ -z "$out" ]'
+
 # a repo nobody can read is "owed", never "none": exit 75 and nothing on stdout
 # shellcheck disable=SC2034  # read inside the quoted eval below
 out="$(GH_DOWN=1 dc "$sha")"; rc=$?
@@ -71,6 +90,9 @@ check "land: no Outcome declared gets the written check, due today" \
 writer 'printf "none\tapp names no live web page\n"'
 check "land: no live page is said as none, never a made-up check" \
   is "$(note)" "OUTCOME-CHECK DUE o/app#7 abc — task:j by:2027-01-01 expect:none — outcome: none — app names no live web page — check: none"
+writer 'printf "lost\tno address was found for app\n"'
+check "land: a launched repo with no address stays owed for the nightly run, never none" \
+  is "$(note)" "OUTCOME-CHECK DUE o/app#7 abc — task:j by:2027-01-02 expect:infer — outcome: UNDECLARED (owner bypass) — check: infer"
 writer 'exit 75'
 check "land: a repo that could not be read leaves the line owed as infer" \
   is "$(note)" "OUTCOME-CHECK DUE o/app#7 abc — task:j by:2027-01-02 expect:infer — outcome: UNDECLARED (owner bypass) — check: infer"

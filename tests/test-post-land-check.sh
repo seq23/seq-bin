@@ -418,6 +418,7 @@ case "${DEF:-page}" in
   page) printf '1\tthe live page loads and says what it says today\tgrep -c acted ~/Work/tasks/logs/acted.log\n' ;;
   short) printf '2\tthe live page loads and says what it says today\tgrep -c one ~/Work/tasks/logs/one.log\n' ;;
   none) printf 'none\tno web page could be found for this repo\n' ;;
+  lost) printf 'lost\tno address was found for app\n' ;;
   junk) echo 'hello' ;;
   *) echo "could not read the repo" >&2; exit 75 ;;
 esac
@@ -430,6 +431,15 @@ reset; osheet; due_list "$(oline infer infer)"
 check "infer: the default check falls short: NOT WORKING" eval '[ "$(DEF=short orun)" = 0 ] && grep -q "^- OUTCOME-CHECK FAIL " "$W/post-land-checks.md" && grep -q "NOT WORKING — expected at least 2; saw 1" "$W/store/notices"'
 reset; osheet; due_list "$(oline infer infer)"
 check "infer: no live page at all closes quietly" eval '[ "$(DEF=none orun)" = 0 ] && grep -q "^- OUTCOME-CHECK COULDNT " "$W/post-land-checks.md" && [ "$(notices)" = 0 ] && first | grep -q "no live outcome was declared: no web page could be found"'
+reset; osheet; due_list "$(oline infer infer)"
+check "infer: a live product with no address found is said on her Notices line, never closed quietly" eval 'DEF=lost orun >/dev/null; grep -q "^- OUTCOME-CHECK COULDNT " "$W/post-land-checks.md" && grep -q "COULDN.T CHECK — no check could be written: no address was found" "$W/store/notices" && ! grep -q "closed quietly" "$W/out"'
+# a page's status is a code, never a count: 503 is not "at least 200" (1 Jan 2027)
+printf '#!/bin/bash\necho "${CODE:-200}"\n' > "$W/status-reader"; chmod +x "$W/status-reader"
+STATUS="curl -s -o /dev/null -w '%{http_code}' https://app.example/"
+for c in 200:DONE 404:FAIL 301:FAIL 503:DUE 429:DUE; do
+  reset; osheet; due_list "$(oline "$STATUS" '>=200')"
+  check "status check: the page answers ${c%%:*}, the line is ${c##*:}" eval 'CODE="${c%%:*}" POST_LAND_OUTCOME_READ="$W/status-reader" orun >/dev/null; grep -q "^- OUTCOME-CHECK ${c##*:} o/app#5 " "$W/post-land-checks.md"'
+done
 for d in down junk; do
   reset; osheet; due_list "$(oline infer infer)"
   check "infer ($d): the check could not be written: stays DUE, nothing posted, exit 1, never none and never PASS" eval '[ "$(DEF=$d orun)" = 1 ] && grep -q "^- OUTCOME-CHECK DUE " "$W/post-land-checks.md" && [ "$(comments)" = 0 ] && grep -q "NAMED STOP \[NOTHING_CHECKED\]" "$W/out"'

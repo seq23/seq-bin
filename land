@@ -2163,8 +2163,10 @@ if good:
     elif re.fullmatch(r"(?i)(same[ -]day|today|the same day|on landing)", by): d = d0   # on request: checked right after the deploy
     elif re.fullmatch(r"(?i)(next day|tomorrow|the next day|day after landing)", by):
         # By the next morning (her words 31 Dec 2026): a read of the live site or GitHub is due today, so tonight's run
-        # decides it; a job's output, or a PR that changes a job, is due after that job's first run (tomorrow).
-        now = not jobs and re.match(r"(curl|gh api)\s", m.group("cmd").strip())
+        # decides it; a job's output (a log, or a GitHub Actions run), or a PR that changes a job, is due after that
+        # job's first run (tomorrow). "tomorrow" said outright is tomorrow.
+        now = not jobs and by.lower() != "tomorrow" and re.match(r"(curl|gh api)\s", m.group("cmd").strip()) \
+            and "/actions/" not in m.group("cmd")
         d = d0 + datetime.timedelta(days=0 if now else 1)
     elif re.fullmatch(r"(?i)(?:in\s+|\+)?(\d{1,2})\s+days?(?:\s+after landing)?", by): d = d0 + datetime.timedelta(days=int(re.search(r"\d+", by).group()))
     else: d = None

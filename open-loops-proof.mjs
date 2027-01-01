@@ -48,7 +48,7 @@ export function proofActions(loops, pr, verdict, seen, today, born = "") {
   // `proving` rows were ever closed). FAIL and COULDNT return `proving` rows; a main-list row is already there, so it
   // is only marked (25 Dec 2026: unmarked, a failed row read as one more check still to run).
   const result = verdict === "COULDNT" ? "unknown" : "failed";
-  const marks = (l) => l.section === "not_finished" && l.check_result !== result && l.check_result !== "failed";
+  const marks = (l) => l.section !== "proving" && l.check_result !== result && l.check_result !== "failed";
   const rows = (loops ?? []).filter((l) => l?.status === "open" && l.proof_pr === pr && (verdict === "PASS" || l.section === "proving" || marks(l)));
   const [repo, n] = [pr.split("#")[0].split("/")[1], pr.split("#")[1]];
   const saw = String(seen ?? "").replace(/\s+/g, " ").trim();
@@ -69,7 +69,7 @@ export function proofActions(loops, pr, verdict, seen, today, born = "") {
   }
   return rows.map((l) => verdict === "PASS"
     ? { id: l.id, act: "close", body: { reason: `${repo} #${n} live check passed ${today}: ${saw}`.slice(0, 400) } }
-    : { id: l.id, act: "return", body: l.section === "not_finished" ? { check_result: result }
+    : { id: l.id, act: "return", body: l.section !== "proving" ? { check_result: result }
       : { section: "not_finished", check_result: result, next_date: today, next_step: `${word} (${today}): ${saw} — ${l.next_step ?? ""}`.trim().slice(0, 400) } });
 }
 

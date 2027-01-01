@@ -53,6 +53,10 @@ accept "Outcome: the job wrote — check: grep -c ok ~/Library/Logs/j.log — ex
   $'2026-11-25\t1\tthe job wrote\tgrep -c ok ~/Library/Logs/j.log'
 accept "Outcome: the job posted — check: curl -s https://x/ | grep -c ok — expect: >= 1 — by: tomorrow" \
   $'2026-11-25\t1\tthe job posted\tcurl -s https://x/ | grep -c ok' ".github/workflows/nightly.yml"
+accept "Outcome: the page is up — check: curl -s https://x/ | grep -c ok — expect: >= 1 — by: tomorrow" \
+  $'2026-11-25\t1\tthe page is up\tcurl -s https://x/ | grep -c ok'
+accept "Outcome: the nightly ran — check: gh api repos/a/b/actions/runs --jq '.total_count' — expect: >= 1 — by: next day" \
+  $'2026-11-25\t1\tthe nightly ran\tgh api repos/a/b/actions/runs --jq \'.total_count\''
 refuse "Fixes the bug." "says nothing about its outcome"
 refuse "Outcome: none" "gives no reason"
 refuse "Outcome: none — docs" "gives no reason"

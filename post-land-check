@@ -774,6 +774,7 @@ evaluate() { # one attempt at the line in key sha task by expect outc cmd -> set
     fi
     case "$dc" in
       none$'\t'*) expect=none; verdict=COULDNT; seen="no live outcome was declared: ${dc#*$'\t'}"; return ;;
+      lost$'\t'*) verdict=COULDNT; seen="no check could be written: ${dc#*$'\t'}"; return ;;   # a live product nobody can read: said, never quiet
       [0-9]*$'\t'*$'\t'*) IFS=$'\t' read -r expect outc cmd <<<"$dc"; expect=">=$expect"
         shortout="$(printf '%s' "$outc" | one_line | cut -c1-90)"; ranline="No check was declared, so the default one ran." ;;
       *) verdict=WAIT; seen="the default check could not be written"; return ;;
@@ -799,6 +800,12 @@ evaluate() { # one attempt at the line in key sha task by expect outc cmd -> set
     [ "$crc" -eq 124 ] && seen="the check took longer than 5 minutes and was stopped"
     [ "$crc" -eq 0 ] && seen="the check printed nothing"
     [ "$crc" -eq 4 ] && why="outcome-read: $(head -1 "$outf" | mask | cut -c1-200)"
+  elif [[ "$cmd" == *'%{http_code}'* && "$cmd" != *'|'* ]]; then   # a page's status is a code, never a count: 503 is not "at least 200"
+    local want="${expect##*>=}"; { [ "$want" -ge 100 ] && [ "$want" -le 599 ]; } || want=200
+    if [ -n "$foreign" ]; then verdict=COULDNT; seen="the declared check reads $foreign, which this repo does not serve or name, so it proves nothing about this merge"
+    elif [ "$n" = "$want" ]; then verdict=PASS; seen="the page answered $n"
+    elif [ "$n" -eq 429 ] || [ "$n" -lt 100 ] || [ "$n" -ge 500 ]; then verdict=WAIT; seen="the page could not be read (it answered $n)"
+    else verdict=FAIL; seen="saw the page answer $n, needed $want"; fi
   elif [ "$n" -lt "${expect##*>=}" ]; then
     if [ -n "$foreign" ]; then
       verdict=COULDNT; seen="the declared check reads $foreign, which this repo does not serve or name, so it proves nothing about this merge"

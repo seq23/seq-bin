@@ -49,7 +49,8 @@ test("a row already on the main list gets the result only, and a failed row is n
   assert.deepEqual(proofActions(main({ check_result: "unknown" }), PR, "FAIL", "saw 0", "2026-11-28")[0].body, { check_result: "failed" });
   assert.deepEqual(proofActions(main({ check_result: "failed" }), PR, "COULDNT", "unread", "2026-11-28"), []);
   assert.deepEqual(proofActions(main({ check_result: "failed" }), PR, "FAIL", "saw 0", "2026-11-28"), []);
-  assert.deepEqual(proofActions(main({ section: "parked" }), PR, "FAIL", "saw 0", "2026-11-28"), [], "a parked row is left alone");
+  for (const section of ["parked", "growth", "decide"]) assert.deepEqual(proofActions(main({ section }), PR, "FAIL", "saw 0", "2026-11-28"),
+    [{ id: "olp_m", act: "return", body: { check_result: "failed" } }], `a ${section} row is marked where it is, never moved or re-dated`);
 });
 
 test("COULDNT (a final COULDN'T CHECK, 4 Dec 2026) returns the row to the main list, worded COULDN'T CHECK, never NOT WORKING", () => {

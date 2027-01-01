@@ -38,7 +38,7 @@
 # word for word, and on a green land with a real Outcome writes `OUTCOME-CHECK DUE <repo>#<pr> <sha> — task:<slug>
 # by:<day> …` into ~/Work/tasks/post-land-checks.md; post-land-check runs that check after its by-day and only its PASS makes the
 # work "working" (land-after's sheet says LANDED-UNCHECKED until then, DONE after). An undeclared Outcome is still OWED its
-# check: the warning path records an inferred one (OUTCOME_DUE "infer"), so no land escapes post-land-check (22 Dec 2026).
+# check: the warning path owes the default check, which default-check writes after the deploy (31 Dec 2026).
 #
 # MERGE QUEUE (15 Nov 2026): before merging, a post-merge e2e or deploy run still going on main is
 # waited for (bounded), never merged over and cancelled; another PR landed on the repo in the last 30
@@ -2073,7 +2073,7 @@ gate_forms() { # $1 PR  $2 PR body + owner comments -> rc 0 (stdout: the forms t
 # boss-os #557/#561 landed on green CI and reviewer PASSes, her first Noelle run acted on 0 of 11 decisions, and the
 # "levers: the follow-up PR" cut was never told to her: "i do not fucking undersrtand how we can do all that work we
 # did yesterday and this shit still be fucked up and u said nothing yesterday"). Since 22 Dec 2026 these are
-# WARNINGS (the check is still owed: UNDECLARED is recorded and post-land-check infers it). Structure
+# WARNINGS (the check is still owed: land writes the default check for it (default-check)). Structure
 # only here; whether the words are honest is the reviewer's and the engineering check's call (a model reads meaning).
 # Every PR body (or an owner-account comment) carries ONE Outcome line:
 #   Outcome: none — docs-only   (or: Outcome: none — test-only; the only two none forms, 5 Dec 2026, and only on a docs- or test-only diff: live_files)
@@ -2161,7 +2161,11 @@ if good:
         try: d = datetime.date.fromisoformat(by)
         except ValueError: d = None
     elif re.fullmatch(r"(?i)(same[ -]day|today|the same day|on landing)", by): d = d0   # on request: checked right after the deploy
-    elif re.fullmatch(r"(?i)(next day|tomorrow|the next day|day after landing)", by): d = d0 + datetime.timedelta(days=1)
+    elif re.fullmatch(r"(?i)(next day|tomorrow|the next day|day after landing)", by):
+        # By the next morning (her words 31 Dec 2026): a read of the live site or GitHub is due today, so tonight's run
+        # decides it; a job's output, or a PR that changes a job, is due after that job's first run (tomorrow).
+        now = not jobs and re.match(r"(curl|gh api)\s", m.group("cmd").strip())
+        d = d0 + datetime.timedelta(days=0 if now else 1)
     elif re.fullmatch(r"(?i)(?:in\s+|\+)?(\d{1,2})\s+days?(?:\s+after landing)?", by): d = d0 + datetime.timedelta(days=int(re.search(r"\d+", by).group()))
     else: d = None
     if d is None or d < d0 or d > d0 + datetime.timedelta(days=14):
@@ -2261,7 +2265,7 @@ operated_ui_files() { grep -E '(^|/)src/client/|\.(tsx|jsx|vue|svelte)$' | grep 
 # outcome or not-built: they are recorded UNDECLARED and their live checks are still owed.
 # The post-land checks a land owes (forms, outcome), read from the description. Sets FORMS_DUE and OUTCOME_DUE, and
 # calls body_add / body_note (body_gates defines them). $4 is why the description may go undeclared ("owner bypass",
-# or a merged PR's re-run): then nothing is refused and an undeclared Outcome becomes a check the checker infers.
+# or a merged PR's re-run): then nothing is refused and an undeclared Outcome gets the default check written for it (default-check).
 body_add() { BODY_PROBLEMS="${BODY_PROBLEMS:+$BODY_PROBLEMS
 }$(problem "$1" "$2")"; }
 body_note() { BODY_NOTES="${BODY_NOTES:+$BODY_NOTES
@@ -2310,9 +2314,9 @@ post_land_dues() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "" | why undeclared
     OUTCOME_DUE="$today	none	$(cut -f2- <<<"$out")	none"; body_note "outcome: none (a docs-only or test-only diff); her Notices line gets COULDN'T CHECK with the reason once it lands"
   elif [ -n "$4" ]; then   # a merged PR's re-run, or her bypass: intent, not wording (her words 11 Dec 2026: "its about
     # intent not petty wording"). An Outcome line that is missing or worded so land cannot run it never stops a land on her
-    # words: post-land-check infers the proof from what the PR changed, the next day, and its verdict still reaches her.
-    { [ "$rc" -eq 3 ] || [ "$rc" -eq 6 ]; } && body_note "outcome check as written was dropped ($out); post-land-check infers one instead"
-    body_note "Outcome: UNDECLARED ($4): post-land-check infers the proof"
+    # words: land writes the default check (default-check), post-land-check runs it, and a failure still reaches her.
+    { [ "$rc" -eq 3 ] || [ "$rc" -eq 6 ]; } && body_note "outcome check as written was dropped ($out); land writes the default check instead"
+    body_note "Outcome: UNDECLARED ($4): land writes the default check (the live page loads and says what it says today)"
     OUTCOME_DUE="$(python3 -c 'import datetime,sys; print(datetime.date.fromisoformat(sys.argv[1]) + datetime.timedelta(days=1))' "$today")	infer	UNDECLARED ($4)	infer"
   elif [ "$rc" -eq 6 ]; then body_add OUTCOME_CHECK_NOT_THIS_REPO "$out"
   elif [ "$rc" -eq 3 ]; then body_add OUTCOME_CHECK_NOT_READ_ONLY "$out"
@@ -2389,10 +2393,10 @@ body_gates() { # $1 PR  $2 head sha  $3 PR view JSON  $4 "1" when this run carri
 }$(grep -E "^($(tr ' ' '|' <<<"$warn_codes"))	" <<<"$BODY_PROBLEMS" || true)"
   BODY_WARNINGS="$(grep . <<<"$BODY_WARNINGS" || true)"
   BODY_PROBLEMS="$(grep -vE "^($(tr ' ' '|' <<<"$warn_codes"))	" <<<"$BODY_PROBLEMS" || true)"
-  # A warned Outcome is still owed its check: post-land-check infers the proof from what the PR changed, the next day.
+  # A warned Outcome is still owed its check: land writes the default check for it.
   if [ -z "$OUTCOME_DUE" ] && grep -qE "^OUTCOME_(UNDECLARED|CHECK_NOT_READ_ONLY|CHECK_NOT_THIS_REPO)	" <<<"$BODY_WARNINGS"; then
     OUTCOME_DUE="$(python3 -c 'import datetime,sys; print(datetime.date.fromisoformat(sys.argv[1]) + datetime.timedelta(days=1))' "${LAND_TODAY:-$(TZ=America/Chicago date +%F)}")	infer	UNDECLARED (warned)	infer"
-    body_note "Outcome: UNDECLARED (warned): post-land-check infers the proof"
+    body_note "Outcome: UNDECLARED (warned): land writes the default check"
   fi
   [ -z "$BODY_WARNINGS" ] || ! grep -q '^NOT_BUILT_UNDECLARED	' <<<"$BODY_WARNINGS" || NOT_BUILT="UNDECLARED (warned: the PR body has no ## Not built)"
   [ -z "$BODY_PROBLEMS" ]
@@ -2534,6 +2538,16 @@ note_outcome_check() { # $1 "<by>\t<N|infer>\t<outcome>\t<check|infer>" (outcome
   IFS=$'\t' read -r by n out cmd <<<"$1"
   slug="$(printf '%s' "$REMOTE_URL" | sed -nE 's#\.git$##; s#.*github\.com[:/]([^/]+/[^/]+)$#\1#p')"; slug="${slug:-seq23/$NAME}"
   sha="${MERGESHA:-$(gh pr view "$PR" --json mergeCommit -q '.mergeCommit.oid // empty' 2>/dev/null)}"
+  local today="${LAND_TODAY:-$(TZ=America/Chicago date +%F)}" dc writer="${LAND_DEFAULT_CHECK:-${LAND_DIR:-$HOME/bin}/default-check}"
+  # NO LANDING ENDS "OUTCOME UNDECLARED" (her design, 31 Dec 2026: every check is a script written at land). None
+  # declared (her bypass, a merged PR's re-run): default-check writes "the page loads and says X" from the page as it
+  # is right after this deploy. It could not read the repo -> the line stays `infer` and the nightly run writes it.
+  if [ "$n" = infer ] && [ -x "$writer" ] && dc="$(DEFAULT_CHECK_URL="${SMOKE:-}" DEFAULT_CHECK_CHECKOUT="$PWD" "$writer" "$slug" "$sha" 2>/dev/null)"; then
+    case "$dc" in
+      none$'\t'*) n=none; out="none — ${dc#*$'\t'}"; cmd=none; by="$today" ;;
+      *$'\t'*$'\t'*) IFS=$'\t' read -r n out cmd <<<"$dc"; out="$out (default check)"; by="$today" ;;
+    esac
+  fi
   case "$n" in infer|none) ;; count:*) n="count:>=${n#count:}" ;; *) n=">=$n" ;; esac
   line="OUTCOME-CHECK DUE $slug#$PR ${sha:-merge-sha-unread} — task:${LAND_TASK:--} by:$by expect:$n — outcome: $(printf %s "$out" | tr '\n' ' ') — check: $(printf %s "$cmd" | tr '\n' ' ')"
   LAND_ENG_LINE="$line" note_eng_check line || return 1
@@ -2549,7 +2563,7 @@ note_outcome_check() { # $1 "<by>\t<N|infer>\t<outcome>\t<check|infer>" (outcome
   # land's exit trap, after the deploy and smoke ended green, so the check never reads the old deploy. A line due today
   # (`by: same day`, or Outcome: none) is checked now, detached. A live outcome gets one retry after 10 minutes.
   # A PASS can post early; if the outcome still lacks proof, the nightly run decides it.
-  local runner="${LAND_POST_CHECK:-${LAND_DIR:-$HOME/bin}/post-land-check}" today="${LAND_TODAY:-$(TZ=America/Chicago date +%F)}"
+  local runner="${LAND_POST_CHECK:-${LAND_DIR:-$HOME/bin}/post-land-check}"
   if [ "$n" = none ]; then echo "     OUTCOME: none declared ($out); its verdict, COULDN'T CHECK with that reason, is posted now"
   else echo "     OUTCOME: check due $by — $out"; fi
   [ "$by" = "$today" ] || return 0
@@ -2622,7 +2636,7 @@ merged_dues() {
   else # unread: one check too many, never one too few
     PRMETA=""
     OUTCOME_DUE="$(python3 -c 'import datetime,sys; print(datetime.date.fromisoformat(sys.argv[1]) + datetime.timedelta(days=1))' "${LAND_TODAY:-$(TZ=America/Chicago date +%F)}")	infer	UNDECLARED (its description could not be read at the re-run)	infer"
-    BODY_NOTES="Outcome: UNDECLARED (PR #$PR's description could not be read: $(gh_err | head -1)); the checker infers its check"
+    BODY_NOTES="Outcome: UNDECLARED (PR #$PR's description could not be read: $(gh_err | head -1)); land writes the default check"
   fi
   [ -z "$BODY_NOTES" ] || while IFS= read -r BODY_NOTE; do say "    $BODY_NOTE"; done <<<"$BODY_NOTES"
 }

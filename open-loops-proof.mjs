@@ -42,7 +42,7 @@ const PR_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9]\d{0,6}$/;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** What to do with the loops for one verdict. Pure. */
-export function proofActions(loops, pr, verdict, seen, today) {
+export function proofActions(loops, pr, verdict, seen, today, born = "") {
   // PASS closes every open row naming exactly this PR, in any section (6 Dec 2026: a row on the main list that
   // `loop add --pr` tied to the PR, such as her one sign-in, stood open for a day after its check passed, because only
   // `proving` rows were ever closed). FAIL and COULDNT return `proving` rows; a main-list row is already there, so it
@@ -54,6 +54,19 @@ export function proofActions(loops, pr, verdict, seen, today) {
   const saw = String(seen ?? "").replace(/\s+/g, " ").trim();
   // COULDNT (4 Dec 2026): a COULDN'T CHECK verdict is final too, so its row goes back to the main list, worded as what it is.
   const word = verdict === "COULDNT" ? "COULDN'T CHECK" : "NOT WORKING";
+  // NO ROW WAITING (1 Jan 2027): a check with no row of its own shows only when it does not pass, as one dated check
+  // row ("Checks: N, M failed"). A PASS makes nothing. Any open row naming the PR, or a check row already made for it
+  // (closed too: a closed one is never made again), means none.
+  const known = (loops ?? []).some((l) => l?.proof_pr === pr && (l.status === "open" || l.is_check));
+  if (!rows.length && born && verdict !== "PASS" && !known) {
+    return [{ act: "create", body: {
+      title: `${repo} #${n}: ${verdict === "FAIL" ? "live check failed" : "live check could not be run"}`.slice(0, 200),
+      finish_line: `Live check passes: ${born}`.replace(/\s+/g, " ").slice(0, 300),
+      next_step: `${word} (${today}): ${saw}`.slice(0, 400),
+      next_date: today, owner: "claude", business: REPO_BRAIN[repo] ?? "spry", section: "not_finished",
+      proof_pr: pr, is_check: true, check_result: result,
+    } }];
+  }
   return rows.map((l) => verdict === "PASS"
     ? { id: l.id, act: "close", body: { reason: `${repo} #${n} live check passed ${today}: ${saw}`.slice(0, 400) } }
     : { id: l.id, act: "return", body: l.section === "not_finished" ? { check_result: result }
@@ -174,23 +187,23 @@ async function main() {
     return sync(a, O);
   }
   if (!PR_RE.test(String(a.pr ?? "")) || !["PASS", "FAIL", "COULDNT"].includes(a.verdict) || !DAY_RE.test(String(a.today ?? ""))) {
-    console.log("usage: open-loops-proof.mjs --pr owner/repo#N --verdict PASS|FAIL|COULDNT --seen <text> --today YYYY-MM-DD"); return 2;
+    console.log("usage: open-loops-proof.mjs --pr owner/repo#N --verdict PASS|FAIL|COULDNT --seen <text> --today YYYY-MM-DD [--new <outcome>]"); return 2;
   }
   const stop = (why) => { console.log(`NAMED STOP [OPEN_LOOPS_UNREACHABLE] ${why}; every row waiting on ${a.pr} not yet updated is left as it was`); return 75; };
   const got = await readLoops(O);
   if (got.why) return stop(got.why);
   const { cookie, loops } = got;
-  const acts = proofActions(loops, a.pr, a.verdict, a.seen ?? "", a.today);
+  const acts = proofActions(loops, a.pr, a.verdict, a.seen ?? "", a.today, typeof a.new === "string" ? a.new : "");
   if (!acts.length) { console.log(`OPEN_LOOPS NONE ${a.pr}`); return 0; }
   let bad = 0;
   for (const x of acts) {
-    if (a["dry-run"]) { console.log(`[dry-run] OPEN_LOOPS would ${x.act} ${x.id}: ${JSON.stringify(x.body)}`); continue; }
-    const url = x.act === "close" ? `${O}/api/boss/open-loops/${encodeURIComponent(x.id)}/close` : `${O}/api/boss/open-loops/${encodeURIComponent(x.id)}`;
+    if (a["dry-run"]) { console.log(`[dry-run] OPEN_LOOPS would ${x.act} ${x.id ?? a.pr}: ${JSON.stringify(x.body)}`); continue; }
+    const url = x.act === "create" ? `${O}/api/boss/open-loops` : x.act === "close" ? `${O}/api/boss/open-loops/${encodeURIComponent(x.id)}/close` : `${O}/api/boss/open-loops/${encodeURIComponent(x.id)}`;
     try {
-      const r = await fetch(url, { method: x.act === "close" ? "POST" : "PUT", headers: { "content-type": "application/json", cookie }, body: JSON.stringify(x.body), signal: AbortSignal.timeout(20000) });
-      if (r.ok) console.log(`OPEN_LOOPS ${x.act === "close" ? "CLOSED" : "RETURNED"} ${x.id}`);
-      else { bad++; console.log(`OPEN_LOOPS NOT UPDATED ${x.id} (HTTP ${r.status})`); }
-    } catch (e) { bad++; console.log(`OPEN_LOOPS NOT UPDATED ${x.id} (${e?.cause?.code ?? e?.name ?? "error"})`); }
+      const r = await fetch(url, { method: x.act === "return" ? "PUT" : "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify(x.body), signal: AbortSignal.timeout(20000) });
+      if (r.ok) console.log(`OPEN_LOOPS ${x.act === "create" ? `CREATED ${a.pr}` : `${x.act === "close" ? "CLOSED" : "RETURNED"} ${x.id}`}`);
+      else { bad++; console.log(`OPEN_LOOPS NOT UPDATED ${x.id ?? a.pr} (HTTP ${r.status})`); }
+    } catch (e) { bad++; console.log(`OPEN_LOOPS NOT UPDATED ${x.id ?? a.pr} (${e?.cause?.code ?? e?.name ?? "error"})`); }
   }
   return bad ? stop(`${bad} of ${acts.length} row write(s) failed`) : 0;
 }

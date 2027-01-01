@@ -687,6 +687,8 @@ def cmd_report(a):
     c, t = cfg(), now()
     path, n, unsent = write_report(a.date or last_morning(t, c), c, t)
     print("PHASES scan: %s" % n["scan"])
+    r = rings_load()
+    print("RINGS owed=%d sent=%d" % (len(r["owed"]), len(r["sent"])))    # the job's log says whether Simone is still untold
     print("OUTPUT %d night-shift steps done with proof (%d runs reported) -> %s" % (n["done"], n["runs"], path))
     # The daily work check reads the last OUTPUT: one morning report owed, none delivered when the email section did not go.
     print("OWED 1 morning reports")

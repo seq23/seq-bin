@@ -569,8 +569,10 @@ for down in ring-down ring-nocard; do
 done
 NIGHT_SHIFT_RING="$W/bin/ring-down" python3 "$NS" report --date 2026-12-24 > "$W/rep.out" 2>&1
 check "a morning with only an owed ring is titled for it" sec "d['title']=='Night shift: Simone was not told of a failed step'"
+check "…and the report job's log says one is owed" has "$W/rep.out" "RINGS owed=1 sent=0"
 python3 "$NS" report --date 2026-12-23 > "$W/rep.out" 2>&1
 check "the 06:30 report sends what is still owed" eq "$(rings)" "1"
+check "…and its log says none is owed" has "$W/rep.out" "RINGS owed=0 sent=1"
 check "…and no longer lists it" hasnt "$W/home/2026-12-23.md" "Simone has NOT been told"
 python3 "$NS" report --date 2026-12-23 > "$W/rep.out" 2>&1
 check "…and never twice" eq "$(rings)" "1"

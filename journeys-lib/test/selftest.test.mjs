@@ -44,6 +44,13 @@ const routes = {
   "/half-gesture": () => steady(`<script>addEventListener('wheel',function(e){e.preventDefault();var a=Math.round(e.deltaY*0.55),b=e.deltaY-a;scrollBy({top:a,behavior:'instant'});setTimeout(function(){scrollBy({top:b,behavior:'instant'})},600)},{passive:false})</script>`),
   // the same, but the rest never comes: the page holds the person short of where the gesture should end
   "/held-short": () => steady(`<script>addEventListener('wheel',function(e){e.preventDefault();scrollBy({top:Math.round(e.deltaY*0.55),behavior:'instant'})},{passive:false})</script>`),
+  // the first wheel moves the page a bit over half way, nothing happens for 3 s (a runner's browser that stops drawing
+  // mid-scroll), then the scroll finishes: the position reads the same the whole time, so only the target says it is not done
+  "/frozen-gesture": () => steady(`<script>var froze=false;addEventListener('wheel',function(e){if(froze)return;froze=true;e.preventDefault();var a=Math.round(e.deltaY*0.55),b=e.deltaY-a;scrollBy({top:a,behavior:'instant'});setTimeout(function(){scrollBy({top:b,behavior:'instant'})},3000)},{passive:false})</script>`),
+  // the first wheel moves most of the way, the page throws the person back to the top, and 3 s later puts them where they asked
+  "/thrown-back": () => steady(`<script>var k=0;addEventListener('wheel',function(e){if(k)return;k=1;e.preventDefault();var d=e.deltaY;scrollBy({top:Math.round(d*0.8),behavior:'instant'});setTimeout(function(){scrollTo({top:0,behavior:'instant'})},150);setTimeout(function(){scrollTo({top:d,behavior:'instant'})},3000)},{passive:false})</script>`),
+  // EVERY wheel stops a bit over half way and ends where it should 3 s later: a person waits on each scroll
+  "/slow-every": () => steady(`<div style="height:2600px">More</div><script>addEventListener('wheel',function(e){e.preventDefault();var m=document.documentElement.scrollHeight-innerHeight,y=scrollY,t=Math.max(0,Math.min(m,y+e.deltaY));if(Math.abs(t-y)<2)return;scrollTo({top:Math.round(y+(t-y)*0.55),behavior:'instant'});setTimeout(function(){scrollTo({top:t,behavior:'instant'})},3000)},{passive:false})</script>`),
   // ---- SCROLL_JUMP defects ----
   // a banner is inserted above the content once the person scrolls: layout shift, a taller page and a moved position
   "/blip": () => steady(`<script>var d=0;addEventListener('scroll',function(){if(!d&&scrollY>200){d=1;var b=document.createElement('div');b.style.cssText='height:400px;background:#fc0';b.textContent='Banner';document.querySelector('main').prepend(b)}})</script>`),
@@ -253,6 +260,35 @@ test("red: a page that holds the wheel half way is still a jump", async () => {
   assert.equal(o.code, 1, o.out);
   assert.match(o.out, /FAIL SCROLL_JUMP[^\n]*should be at/);
 });
+
+test("green: a wheel scroll that freezes part way for 3 s and then finishes is waited for", async () => {
+  const o = await walkPage("/frozen-gesture", { extra: [] });
+  assert.equal(o.code, 0, o.out);
+  assert.ok(!/FAIL SCROLL_JUMP|should be at/.test(o.out), o.out);
+  assert.match(o.out, /NOTE [^\n]*\/frozen-gesture: scroll 01 took [\d.]+ s to reach its target/);
+});
+
+// the longer wait must not hide a bad page: one that goes back before it arrives, or one that is late on every scroll
+test("red: a page that throws the person back and then arrives fails (WebKit and Chromium)", async () => {
+  const o = await walkPage("/thrown-back", { extra: [] });
+  assert.equal(o.code, 1, o.out);
+  assert.match(o.out, /FAIL SCROLL_JUMP[^\n]*went back \d+ px before the scroll arrived/);
+});
+
+test("red: a page that is slow on every scroll fails, only the first gets the long wait", async () => {
+  const o = await walkPage("/slow-every");
+  assert.equal(o.code, 1, o.out);
+  assert.match(o.out, /FAIL SCROLL_JUMP[^\n]*should be at/);
+});
+
+// the longer wait must not hide a real blip: in WebKit too, a page that throws the person back or shoves the content down fails
+for (const p of ["/jump", "/blip"]) {
+  test(`red: ${p} still fails in WebKit`, async () => {
+    const o = await walkPage(p, { extra: ["--browsers", "webkit"] });
+    assert.equal(o.code, 1, o.out);
+    assert.match(o.out, /FAIL SCROLL_JUMP[^\n]*should be at/);
+  });
+}
 
 // ---- the walker's own traces are not the site's bugs ----
 test("green: a strict-CSP page stays green in WebKit, where each screenshot adds a <style> the page refuses", async () => {

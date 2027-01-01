@@ -66,6 +66,14 @@ MAC_SNAPSHOT_TEST_TAMPER=1 run; rc=$?
 grep -q SNAPSHOT_VERIFY_FAILED "$T/stdout" || bad "no SNAPSHOT_VERIFY_FAILED stop"
 [ -e "$IMG" ] && bad "a tampered image was uploaded"
 grep -q '^OUTPUT [0-9]* Mac snapshots' "$T/stdout" && bad "a stopped snapshot was reported done"
+# 3b. A run that ends while the image is open for checking leaves nothing mounted. TMPDIR goes through a
+# symlink, as the Mac's /var does, and the mount table lists the real path.
+ln -s tmp "$T/tmp-link"; REAL=$(cd "$T/tmp" && pwd -P)
+TMPDIR=$T/tmp-link MAC_SNAPSHOT_TEST_DIE_MOUNTED=1 run; rc=$?
+[ $rc -eq 9 ] || bad "the run that was to end with the image open exited $rc (want 9)"
+left=$(mount | grep -F " on $REAL/" | sed 's/^.* on //; s/ (.*$//')
+if [ -n "$left" ]; then bad "a failed run left the backup mounted: $left"; hdiutil detach "$left" -quiet -force; fi
+compgen -G "$REAL/mac-snapshot.*" >/dev/null && bad "a failed run left its staging folder behind"
 # 4. The real run, with two older snapshots on "Drive": newest 2 kept.
 echo old > "$T/drive/Mac-Snapshots/mac-snapshot-2001-01-01.dmg"; echo old > "$T/drive/Mac-Snapshots/mac-snapshot-2001-02-01.dmg"
 : > "$T/stdout"; run; rc=$?

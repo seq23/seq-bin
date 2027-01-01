@@ -6,7 +6,7 @@
 # vault AND its master key, which otherwise exists only in this Mac's login Keychain.
 #
 #   ~/bin/mac-snapshot.sh --now        # a run now (the scheduled run is the same thing)
-#   ~/bin/mac-snapshot.sh --measure    # how big the snapshot would be (staging bytes, no image, no upload)
+#   ~/bin/mac-snapshot.sh --measure    # how big the snapshot would be: sizes only, nothing is copied or uploaded
 #   ~/bin/mac-snapshot.sh --set-passphrase  # hidden pop-up (twice), saved to the Keychain item mac-snapshot/sequoia
 #   ~/bin/mac-snapshot.sh --own-client # gdrive-sl uses the same own Google OAuth client as gdrive, then sign in
 #   tests/test-mac-snapshot.sh         # the fixture run: tiny image, test passphrase, local "Drive"
@@ -25,7 +25,10 @@
 #
 # Test-only overrides: MAC_SNAPSHOT_HOME (sources), MAC_SNAPSHOT_SECURITY (a stub for /usr/bin/security),
 # MAC_SNAPSHOT_REMOTE, MAC_SNAPSHOT_NO_NOTIFY=1, MAC_SNAPSHOT_TEST_TAMPER=1 (adds a file after the image
-# is built, so the verify step must catch it), MAC_SNAPSHOT_KEYCHAIN_VAULT (service name).
+# is built, so the verify step must catch it), MAC_SNAPSHOT_TEST_DIE_MOUNTED=1 (the run ends while the image
+# is open for checking), MAC_SNAPSHOT_KEYCHAIN_VAULT (service name), MAC_SNAPSHOT_HDIUTIL (a stub for the
+# detach), MAC_SNAPSHOT_TEST_FREE_KB (free space the Mac reports), MAC_SNAPSHOT_TEST_NO_CLONE=1 (staging
+# counts as a real copy), MAC_SNAPSHOT_TEST_TAMPER=2 (changes a staged file without changing its size).
 set -uo pipefail
 umask 077
 export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
@@ -35,6 +38,8 @@ case "$MODE" in --now|--measure|--set-passphrase|--own-client) ;; *) echo "usage
 [ "$MODE" != --now ] || echo "OWED 1 Mac snapshots"  # the daily check reads this and the OUTPUT line at the end
 H="${MAC_SNAPSHOT_HOME:-$HOME}"
 SECURITY="${MAC_SNAPSHOT_SECURITY:-/usr/bin/security}"
+HDIUTIL="${MAC_SNAPSHOT_HDIUTIL:-hdiutil}"
+FILES="$BIN/snapshot-files.mjs"
 REMOTE="${MAC_SNAPSHOT_REMOTE:-gdrive-sl}"
 DEST="$REMOTE:Mac-Snapshots"
 KEEP=2
@@ -82,9 +87,23 @@ bounded() {
 }
 
 STAGE=""; MNT=""
+mounted() { mount | grep -F " on $1 " >/dev/null; }
+# Detach, and believe the mount table, not the exit code: 0 only when the image is really closed.
+close_image() {
+  "$HDIUTIL" detach "$MNT" -quiet >>"$LOG" 2>&1 || "$HDIUTIL" detach "$MNT" -quiet -force >>"$LOG" 2>&1
+  mounted "$MNT" && return 1
+  MNT=""
+}
 cleanup() {
-  if [ -n "$MNT" ] && mount | grep -qF " on $MNT "; then hdiutil detach "$MNT" -quiet -force >/dev/null 2>&1 || true; fi
-  [ -n "$STAGE" ] && rm -rf "$STAGE"
+  [ -n "$STAGE" ] || return 0
+  chflags -R nouchg "$STAGE/root" 2>/dev/null
+  if [ -n "$MNT" ] && mounted "$MNT" && ! close_image; then
+    # The plain copy goes; the folder holding the open image stays (nothing is deleted under a live mount).
+    rm -rf "$STAGE/root" "$STAGE/lists"
+    log "NAMED STOP [SNAPSHOT_STILL_OPEN] the image would not close: run hdiutil detach $MNT -force, then delete $STAGE"
+    return 0
+  fi
+  rm -rf "$STAGE"
 }
 trap cleanup EXIT
 trap 'stop SNAPSHOT_INTERRUPTED "the run was interrupted" "Run it again: ~/bin/mac-snapshot.sh --now" claude 130' INT TERM
@@ -116,36 +135,110 @@ SOURCES=(
   # Desktop, Documents and Downloads are left out (4 Dec 2026): macOS blocks scheduled jobs from them
   # ("Operation not permitted", run of 1 Dec), and Desktop + Documents already sync to iCloud Drive.
   "HANDOFF.md|"
+  ".codex/skills|"
+)
+# Left out because running the thing again makes it again. source | rsync exclude | why. Nothing she wrote or
+# bought goes here (1 Jan 2027: staging had grown to 12.6 GB with 8 GB free on the Mac). Work/tasks/logs
+# stays whole: beside the walk screenshots it holds the before-copies of live store pictures.
+REMADE=(
+  "Work|/topbarz-booth/pictures-*/|the booth walk's screenshots and recordings, a folder per PR and per walk"
+  "Work|/tasks/*-shots/**.png|PR and test screenshot folders"
+  "Work|/spry/*-shots/**.png|PR and test screenshot folders"
+  "Work|/blitz-work/**.png|builders' screenshots of their own test walks"
+  "Work|/blitz-work/dw-gate-*/**.mp4|a device-gate run's downloaded recordings (a CI artifact)"
+  ".boss-os|/ship-reviews/**.png|screenshots the ship review took of each PR; its verdicts stay"
+)
+# Clones of public GitHub repos, source | folder. Left out only while git says nothing in one is ours alone.
+CLONES=(
+  ".claude|plugins/marketplaces/openseo"
+  ".boss-os|research-tools/last30days-skill"
 )
 CODEX_FILES=(config.toml AGENTS.md)   # ~/.codex config only, never its sessions
 
-stage() {  # $1 = staging root
-  local root=$1 spec src extra ex x venv
+# On GitHub and nothing of ours in it: no change, no untracked or ignored file, no unpushed commit, no stash.
+on_github() {  # $1 = folder
+  [ -d "$1/.git" ] || return 1
+  git -C "$1" remote get-url origin 2>/dev/null | grep -F 'github.com' >/dev/null || return 1
+  local st ahead stash
+  st=$(git -C "$1" status --porcelain --ignored 2>/dev/null) || return 1
+  ahead=$(git -C "$1" rev-list --count HEAD --branches --not --remotes 2>/dev/null) || return 1
+  stash=$(git -C "$1" stash list 2>/dev/null) || return 1
+  [ -z "$st" ] && [ "$ahead" = 0 ] && [ -z "$stash" ]
+}
+
+# rsync's own dry run names what a source holds once the excludes are applied. Nothing is copied.
+list_source() {  # $1 = source  $2 = list file  $3… = rsync excludes
+  local src=$1 out=$2; shift 2
+  # A file that vanishes mid-read (moved or deleted) is noted, not fatal; any other error is.
+  if ! bounded rsync -an "$@" --out-format='%n' "$H/$src/" "$STAGE/nowhere/" > "$out" 2>"$STAGE/rsync.err"; then
+    cat "$STAGE/rsync.err" >> "$LOG"
+    grep -v 'No such file or directory' "$STAGE/rsync.err" | grep . >/dev/null && return 1
+    log "$src: $(grep -c . "$STAGE/rsync.err") files vanished while being read (moved during the run)"
+  fi
+  return 0
+}
+
+# Lists every source and adds up its size, twice: as it was (ALL_B), and with REMADE and CLONES left out.
+ALL_B=0; KEEP_N=0; KEEP_B=0; IMG_B=0; COPY_B=0; RECLONE=""
+survey() {
+  local spec src extra ex r x venv i=0 dev line n b img cp
+  dev=$(stat -f %d "$STAGE")
+  # A clone takes no room only on APFS; anywhere else, every byte of staging is a real copy.
+  mount | grep -F " on $(df -P "$STAGE" | awk 'NR==2{print $6}') (apfs" >/dev/null || dev=none
+  [ "${MAC_SNAPSHOT_TEST_NO_CLONE:-}" != 1 ] || dev=none
+  mkdir -p "$STAGE/lists"
   for spec in "${SOURCES[@]}"; do
-    src=${spec%%|*}; extra=${spec#*|}
+    src=${spec%%|*}; extra=${spec#*|}; i=$((i + 1))
     [ -e "$H/$src" ] || { log "not on this Mac, skipped: ~/$src"; continue; }
+    if [ ! -d "$H/$src" ]; then
+      n=1; b=$(stat -L -f %z "$H/$src") || return 1; img=$b; cp=0
+      [ "$(stat -L -f %d "$H/$src")" = "$dev" ] || cp=$b
+      ALL_B=$((ALL_B + b)); KEEP_N=$((KEEP_N + n)); KEEP_B=$((KEEP_B + b)); IMG_B=$((IMG_B + img)); COPY_B=$((COPY_B + cp))
+      continue
+    fi
     ex=("${COMMON[@]}")
     IFS=';' read -r -a xs <<< "$extra"
     for x in "${xs[@]+"${xs[@]}"}"; do [ -n "$x" ] && ex+=(--exclude "$x"); done
+    # A Python environment is skipped whatever it is called (pyvenv.cfg marks one).
+    while IFS= read -r venv; do ex+=(--exclude "/${venv#"$H/$src/"}/"); done < <(
+      find "$H/$src" \( -name node_modules -o -name .git \) -prune -o -name pyvenv.cfg -print 2>/dev/null | sed 's#/pyvenv.cfg$##')
+    list_source "$src" "$STAGE/lists/$i.all" "${ex[@]}" || return 1
+    line=$(bounded node "$FILES" size "$H/$src" "$STAGE/lists/$i.all" "$dev" 2>>"$LOG") || return 1
+    read -r n b img cp <<< "$line"; ALL_B=$((ALL_B + b))
+    for r in "${REMADE[@]}"; do
+      [ "${r%%|*}" = "$src" ] || continue
+      x=${r#*|}; ex+=(--exclude "${x%%|*}")
+    done
+    for r in "${CLONES[@]}"; do
+      [ "${r%%|*}" = "$src" ] || continue
+      x=${r#*|}
+      if on_github "$H/$src/$x"; then
+        ex+=(--exclude "/$x/")  # with the command that brings it back (a sign-in inside the address is cut)
+        RECLONE+="  git clone $(git -C "$H/$src/$x" remote get-url origin | sed 's#//[^/@]*@#//#') ~/$src/$x"$'\n'
+      elif [ -e "$H/$src/$x" ]; then log "kept in the snapshot: ~/$src/$x holds something GitHub does not"; fi
+    done
+    list_source "$src" "$STAGE/lists/$i.list" "${ex[@]}" || return 1
+    line=$(bounded node "$FILES" size "$H/$src" "$STAGE/lists/$i.list" "$dev" 2>>"$LOG") || return 1
+    read -r n b img cp <<< "$line"
+    KEEP_N=$((KEEP_N + n)); KEEP_B=$((KEEP_B + b)); IMG_B=$((IMG_B + img)); COPY_B=$((COPY_B + cp))
+  done
+}
+gb() { awk -v b="$1" 'BEGIN{printf "%.2f", b/1e9}'; }
+
+stage() {  # $1 = staging root; clones the lists survey() made
+  local root=$1 spec src x i=0
+  for spec in "${SOURCES[@]}"; do
+    src=${spec%%|*}; i=$((i + 1))
+    [ -e "$H/$src" ] || continue
     if [ -d "$H/$src" ]; then
-      # A Python environment is skipped whatever it is called (pyvenv.cfg marks one).
-      while IFS= read -r venv; do ex+=(--exclude "/${venv#"$H/$src/"}/"); done < <(
-        find "$H/$src" \( -name node_modules -o -name .git \) -prune -o -name pyvenv.cfg -print 2>/dev/null | sed 's#/pyvenv.cfg$##')
-      mkdir -p "$root/$src"
-      # A file that vanishes mid-copy (moved or deleted while we read) is noted, not fatal; any other error is.
-      if ! bounded rsync -a "${ex[@]}" "$H/$src/" "$root/$src/" 2>"$root/../rsync.err"; then
-        cat "$root/../rsync.err" >> "$LOG"
-        grep -v 'No such file or directory' "$root/../rsync.err" | grep -q . && return 1
-        log "$src: $(grep -c . "$root/../rsync.err") files vanished while being copied (moved during the run)"
-      fi
+      bounded node "$FILES" put "$H/$src" "$root/$src" "$STAGE/lists/$i.list" >>"$LOG" 2>&1 || return 1
     else
-      mkdir -p "$root/$(dirname "$src")"; cp -p "$H/$src" "$root/$src" || return 1
+      mkdir -p "$root/$(dirname "$src")"; cp -c -p "$H/$src" "$root/$src" || return 1
     fi
   done
   mkdir -p "$root/Library/LaunchAgents" "$root/.codex"
   for x in "$H"/Library/LaunchAgents/com.seq.*.plist; do [ -f "$x" ] && cp -p "$x" "$root/Library/LaunchAgents/"; done
   for x in "${CODEX_FILES[@]}"; do [ -f "$H/.codex/$x" ] && cp -p "$H/.codex/$x" "$root/.codex/"; done
-  if [ -d "$H/.codex/skills" ]; then rsync -a "${COMMON[@]}" "$H/.codex/skills/" "$root/.codex/skills/" || return 1; fi
   cat > "$root/README-RESTORE.txt" <<'EOF'
 Mac snapshot — how to restore (built by ~/bin/mac-snapshot.sh, seq23/seq-bin)
 
@@ -166,6 +259,8 @@ New Mac, step by step:
    checkout is ~/.boss-os/runtime. Then ~/bin/install-launchd.sh puts the scheduled jobs back.
 
 Not in the snapshot on purpose (rebuildable or downloadable):
+- Test and PR screenshot folders under Work and .boss-os/ship-reviews, and clean clones of public GitHub
+  repos: mac-snapshot.sh lists each path and why (REMADE and CLONES).
 - Python environments (venv, .venv): python3 -m venv venv && pip install the project's packages.
 - node_modules: npm install in the project.
 - ~/Work/claude-work/tts models (Kokoro TTS, used by kokoro_onnx in render.py): kokoro-v1.0.onnx and
@@ -175,6 +270,7 @@ Not in the snapshot on purpose (rebuildable or downloadable):
 - ~/.boss-os/runtime (seq23/boss-os on GitHub), ~/.boss-os/repo-change (job logs), browser and KDP
   sign-in profiles, Claude and Codex chat history.
 EOF
+  [ -z "$RECLONE" ] || printf '\nThe clones left out of this snapshot:\n%s' "$RECLONE" >> "$root/README-RESTORE.txt"
 }
 
 census() {  # $1 = dir -> "files bytes" (regular files only; the volume's own housekeeping is not ours)
@@ -219,12 +315,14 @@ fi
 
 log "=== mac-snapshot $MODE $(date '+%Y-%m-%d %H:%M %Z') ==="
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/mac-snapshot.XXXXXX") || stop SNAPSHOT_NO_STAGING "no temp folder" "Check the disk."
+# The mount table lists the real path (/private/var/…), so the cleanup's mount check needs the real one too.
+STAGE=$(cd "$STAGE" && pwd -P) || stop SNAPSHOT_NO_STAGING "the temp folder cannot be read" "Check the disk."
 chmod 700 "$STAGE"; mkdir -p "$STAGE/root"
 
 if [ "$MODE" = --measure ]; then
-  stage "$STAGE/root" || stop SNAPSHOT_STAGE_FAILED "copying the files failed" "Read the log." claude 2
-  read -r n b < <(census "$STAGE/root")
-  log "OUTPUT measure $n files $(awk -v b="$b" 'BEGIN{printf "%.2f", b/1e9}') GB staged (no image built, nothing uploaded)"
+  survey || stop SNAPSHOT_STAGE_FAILED "reading the files failed" "Read the log." claude 2
+  log "size before leaving out what can be made again: $(gb "$ALL_B") GB; after: $(gb "$KEEP_B") GB"
+  log "OUTPUT measure $KEEP_N files $(gb "$KEEP_B") GB to stage, image at most about $(gb "$IMG_B") GB, real copies needed $(gb "$COPY_B") GB, Mac free $(df -k "$STAGE" | awk 'NR==2{printf "%.2f", $4*1024/1e9}') GB (nothing copied or uploaded)"
   exit 0
 fi
 
@@ -236,8 +334,33 @@ plen=$(passphrase | wc -c | tr -d ' ')
 rclone listremotes 2>/dev/null | grep -qx "$REMOTE:" ||
   stop SNAPSHOT_DRIVE_NOT_CONNECTED "sequoialtaylor's Drive is not connected" "Run this once in Terminal and sign in as sequoialtaylor@gmail.com: $DRIVE_LINE" sequoia 3
 
+# MAC_SNAPSHOT_TEST_CAP (test only): Drive holds that many bytes, so free = cap minus what is there.
+drive_free() {
+  if [ -n "${MAC_SNAPSHOT_TEST_CAP:-}" ]; then
+    rclone size "$REMOTE:" --json 2>>"$LOG" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(Number(process.argv[1])-JSON.parse(s).bytes)}catch{console.log("")}})' "$MAC_SNAPSHOT_TEST_CAP"
+  else
+    rclone about "$REMOTE:" --json 2>>"$LOG" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log(j.free??"")}catch{console.log("")}})'
+  fi
+}
+# ─── Room, on the Mac and on Drive, before anything is copied ─────────────────────────────────────────
+survey || stop SNAPSHOT_STAGE_FAILED "reading the files failed or ran out of time" "Read the log for the rsync error."
+log "size before leaving out what can be made again: $(gb "$ALL_B") GB; after: $(gb "$KEEP_B") GB"
+# Staging clones take no room (COPY_B is what cannot be cloned); the image needs its own, plus 1 GB to spare.
+mac_room() {  # $1 = bytes still to be written
+  local free_kb
+  free_kb=${MAC_SNAPSHOT_TEST_FREE_KB:-$(df -k "$STAGE" | awk 'NR==2{print $4}')}
+  [ "${free_kb:-0}" -gt $(( $1 / 1024 + 1048576 )) ] ||
+    stop SNAPSHOT_DISK_LOW "the Mac has $(gb $(( ${free_kb:-0} * 1024 ))) GB free, the run needs $(gb "$1") GB plus 1 GB to spare" "Free disk space on the Mac and run ~/bin/mac-snapshot.sh --now."
+}
+mac_room $((IMG_B + COPY_B))
+free=$(drive_free)
+[ -n "$free" ] || stop SNAPSHOT_DRIVE_UNREADABLE "could not read the free space on sequoialtaylor's Drive" "If the log says token or invalid_grant, reconnect once: rclone config reconnect gdrive-sl:" sequoia
+reclaim=$(rclone lsjson --files-only "$DEST" 2>>"$LOG" | node "$FILES" reclaim "$NAME")
+[ $(( free + ${reclaim:-0} )) -gt "$IMG_B" ] ||
+  stop SNAPSHOT_DRIVE_FULL "sequoialtaylor's Drive can take $(gb $(( free + ${reclaim:-0} ))) GB, the new image may need $(gb "$IMG_B") GB" "Nothing was copied or removed. Free space in sequoialtaylor's Drive (Gmail or Drive files, then empty the trash)." sequoia
+
 # ─── Stage ─────────────────────────────────────────────────────────────────────────────────────────────
-stage "$STAGE/root" || stop SNAPSHOT_STAGE_FAILED "copying the files into staging failed or ran out of time" "Read the log for the rsync error."
+stage "$STAGE/root" || stop SNAPSHOT_STAGE_FAILED "copying the files into staging failed or ran out of time" "Read the log for the error."
 mkdir -p "$STAGE/root/_vault-key"
 ( umask 077; "$SECURITY" find-generic-password -s "$VAULT_SERVICE" -a master-key -w > "$STAGE/root/_vault-key/$VAULT_SERVICE.master-key" 2>/dev/null )
 [ -s "$STAGE/root/_vault-key/$VAULT_SERVICE.master-key" ] ||
@@ -248,9 +371,7 @@ read -r SN SB < <(census "$STAGE/root")
 GB=$(awk -v b="$SB" 'BEGIN{printf "%.1f", b/1e9}')
 log "staged $SN files, $SB bytes"
 
-# ─── Disk check: the image needs room next to staging ─────────────────────────────────────────────────
-free_kb=$(df -k "$STAGE" | awk 'NR==2{print $4}')
-[ "$free_kb" -gt $(( SB / 1024 + 1048576 )) ] || stop SNAPSHOT_DISK_LOW "the Mac has $((free_kb/1048576)) GB free, the image needs about $GB GB" "Free disk space on the Mac and run ~/bin/mac-snapshot.sh --now."
+mac_room "$IMG_B"  # again: staging takes a while, and other jobs use the disk
 
 # ─── Image ─────────────────────────────────────────────────────────────────────────────────────────────
 IMG="$STAGE/$NAME"
@@ -258,31 +379,26 @@ passphrase | bounded hdiutil create -quiet -encryption AES-256 -stdinpass -forma
   -volname "Mac Snapshot $D" -srcfolder "$STAGE/root" "$IMG" >>"$LOG" 2>&1
 [ -s "$IMG" ] || stop SNAPSHOT_IMAGE_FAILED "the encrypted image could not be built" "Read the log for the hdiutil error."
 [ "${MAC_SNAPSHOT_TEST_TAMPER:-}" = 1 ] && echo tamper > "$STAGE/root/tamper.txt"
+# One byte changed, size and count the same: only reading the contents can see it.
+[ "${MAC_SNAPSHOT_TEST_TAMPER:-}" = 2 ] && printf X | dd of="$STAGE/root/README-RESTORE.txt" bs=1 conv=notrunc 2>/dev/null
 
-# ─── Verify: open it read-only with the passphrase and match staging ──────────────────────────────────
+# ─── Verify: open it read-only with the passphrase and compare every file with staging ───────────────
 verify() {
   MNT="$STAGE/mnt"; mkdir -p "$MNT"
   passphrase | bounded hdiutil attach -stdinpass -readonly -nobrowse -noverify -mountpoint "$MNT" "$IMG" >>"$LOG" 2>&1 || return 1
-  local in_n in_b st_n st_b
-  read -r in_n in_b < <(census "$MNT"); read -r st_n st_b < <(census "$STAGE/root")
-  hdiutil detach "$MNT" -quiet >>"$LOG" 2>&1 || hdiutil detach "$MNT" -quiet -force >>"$LOG" 2>&1
-  MNT=""
-  log "verify: image $in_n files $in_b bytes, staging $st_n files $st_b bytes"
-  [ "$in_n" = "$st_n" ] && [ "$in_b" = "$st_b" ] || return 1
-  log "VERIFIED $in_n files $in_b bytes"
+  [ "${MAC_SNAPSHOT_TEST_DIE_MOUNTED:-}" = 1 ] && exit 9
+  local line rc st_n st_b in_n diff
+  line=$(bounded node "$FILES" same "$STAGE/root" "$MNT" 2>>"$LOG"); rc=$?
+  close_image || stop SNAPSHOT_STILL_OPEN "the image was refused a detach twice and is still open" "Nothing was uploaded. Run hdiutil detach $MNT -force, then ~/bin/mac-snapshot.sh --now."
+  read -r st_n st_b in_n diff <<< "$line"
+  log "verify: image ${in_n:-?} files, staging ${st_n:-?} files ${st_b:-?} bytes, files that differ: ${diff:-?}"
+  [ "$rc" = 0 ] || return 1
+  log "VERIFIED $in_n files $st_b bytes, contents compared"
 }
 verify || stop SNAPSHOT_VERIFY_FAILED "the image did not open, or did not match the files" "Nothing was uploaded. Read the log and run ~/bin/mac-snapshot.sh --now."
 SIZE=$(stat -f %z "$IMG"); IGB=$(awk -v b="$SIZE" 'BEGIN{printf "%.1f", b/1e9}')
 
 # ─── Room on Drive, before anything is deleted ────────────────────────────────────────────────────────
-# MAC_SNAPSHOT_TEST_CAP (test only): Drive holds that many bytes, so free = cap minus what is there.
-drive_free() {
-  if [ -n "${MAC_SNAPSHOT_TEST_CAP:-}" ]; then
-    rclone size "$REMOTE:" --json 2>>"$LOG" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(Number(process.argv[1])-JSON.parse(s).bytes)}catch{console.log("")}})' "$MAC_SNAPSHOT_TEST_CAP"
-  else
-    rclone about "$REMOTE:" --json 2>>"$LOG" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log(j.free??"")}catch{console.log("")}})'
-  fi
-}
 free=$(drive_free)
 [ -n "$free" ] || stop SNAPSHOT_DRIVE_UNREADABLE "could not read the free space on sequoialtaylor's Drive" "If the log says token or invalid_grant, reconnect once: rclone config reconnect gdrive-sl:" sequoia
 # The same day's earlier copy is replaced, so its bytes count as free.

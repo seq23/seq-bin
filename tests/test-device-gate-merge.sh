@@ -319,6 +319,29 @@ check "runs: a change the gate does not list keeps its checks judged as usual" e
 H="$APP_H"; git -C "$R" push -qf origin "$H:refs/pull/7/head"; reset; : > "$F/down-runs"; dg runs
 check "runs: unreadable is could not verify" unsure
 
+echo "=== every gate job the workflow calls is expected (an iPhone one and an iPad one) ==="
+pr two "printf '  ipad:\n    uses: seq23/device-gate/.github/workflows/gate.yml@0123456789012345678901234567890123456789\n' >> .github/workflows/device-gate.yml"
+phone() { job 11 "gate / run a" success; job 12 "gate / merge" success; }
+reset; run_ 1 completed success | runs > "$F/runs"; { phone; job 21 "ipad / run a" success; job 22 "ipad / merge" success; } | jobs_ > "$F/jobs-1"; dg
+check "both merges green: passes" passed
+reset; run_ 1 completed success | runs > "$F/runs"; { phone; job 21 "ipad" skipped 0; } | jobs_ > "$F/jobs-1"; dg
+check "a green run with no iPad job at all is red" eval 'stops DEVICE_GATE_JOB_MISSING && [ "$(dispatches)" -eq 0 ]'
+check "…and names the job that is expected" grep -qF "ipad / merge" <<<"$OUT"
+reset; run_ 1 completed success | runs > "$F/runs"; { phone; job 22 "ipad / merge" skipped 0; } | jobs_ > "$F/jobs-1"; dg
+check "a skipped iPad result is a missing one" stops DEVICE_GATE_JOB_MISSING
+reset; { run_ 1 completed success; run_ 2 completed success; } | runs > "$F/runs"
+{ phone; } | jobs_ > "$F/jobs-1"; { phone; job 22 "ipad / merge" success; } | jobs_ > "$F/jobs-2"; dg
+check "a newer run with both is the answer" passed
+reset; { run_ 1 completed success; run_ 2 completed success; } | runs > "$F/runs"
+{ phone; job 22 "ipad / merge" success; } | jobs_ > "$F/jobs-1"; { phone; } | jobs_ > "$F/jobs-2"; dg passed
+check "after the merge: a newer run without the iPad job is not a pass" eval '[ "$RC" -eq 1 ]'
+reset; run_ 1 completed failure | runs > "$F/runs"; { phone; job 21 "ipad / build" failure 0; job 22 "ipad / merge" failure 1; } | jobs_ > "$F/jobs-1"
+echo '[{"message":"The job was not acquired by Runner of type hosted even after multiple attempts"}]' > "$F/ann-21"; dg
+check "an iPad job that never got a Mac: in line, not red" inline DEVICE_GATE_NO_MAC
+check "…and it reads not started" eval 'grep -qF "not started" <<<"$OUT" && ! grep -q DEVICE_GATE_RED <<<"$OUT"'
+reset; run_ 1 completed failure | runs > "$F/runs"; { phone; job 21 "ipad / run a" failure; job 22 "ipad / merge" failure; } | jobs_ > "$F/jobs-1"; dg
+check "a failed iPad test is red, whatever the iPhone one said" stops DEVICE_GATE_RED
+
 echo "=== a repo with no gate on main ==="
 git -C "$R" checkout -q -B plain "$BASE_SHA"; git -C "$R" rm -q .github/workflows/device-gate.yml; git -C "$R" commit -qm nogate
 git -C "$R" push -qf origin HEAD:main; H="1111111111111111111111111111111111111111"; reset; dg

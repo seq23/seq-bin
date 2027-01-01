@@ -10,8 +10,10 @@
 #             since that backup matches the Mac byte for byte (at least DRILL_MIN_SAME files compared).
 #   snapshot  the encrypted Mac snapshot (gdrive-sl:Mac-Snapshots, mac-snapshot.sh): the newest image comes
 #             back at the size Drive lists, is no older than 20 days, opens read-only with its passphrase
-#             (Keychain item mac-snapshot, one read, piped, never printed), and holds README-RESTORE.txt and
-#             the vault.
+#             (Keychain item mac-snapshot, one read, piped, never printed), and holds README-RESTORE.txt.
+#             An image that is not encrypted is refused before it is opened. boss-os `npm run vault:drill`
+#             then opens the COPY's vault with the copy's own key (never the live vault) and counts its
+#             entries; a check that could not run is "not proven", never a pass.
 #   d1        the Boss OS database: a fresh `wrangler d1 export` of production loads into SQLite, passes
 #             PRAGMA integrity_check, has at least DRILL_MIN_TABLES tables, and its standing_duties count
 #             equals the live database's.
@@ -24,14 +26,16 @@
 #   ~/bin/restore-drill.sh drive d1   # just these (vault: the Boss OS nightly copy)
 #
 # Rule 0: prints `OUTPUT <n> backups restored and proven`; exit 0 only when every drill asked for passed.
-# A failed drill is NAMED STOP [RESTORE_DRILL_FAILED] (exit 1), an Open Loops row (stop RESTORE_DRILL, owner
-# claude) and a banner; a clean run closes the row. Nothing here writes to a backup, the Mac's files or the
+# A failed drill is NAMED STOP [RESTORE_DRILL_FAILED], one that could not be checked is NAMED STOP
+# [RESTORE_DRILL_NOT_PROVEN] (both exit 1), with an Open Loops row (stop RESTORE_DRILL, owner claude) and a
+# banner; a clean run of all four closes the row. Nothing here writes to a backup, the Mac's files or the
 # live database (the export is a read). wrangler prints a one-hour signed download link; it never reaches
 # the log.
 #
 # Test-only overrides: DRILL_HOME, DRILL_DRIVE_REMOTE, DRILL_SNAPSHOT_REMOTE, DRILL_SECURITY, DRILL_HDIUTIL,
 # DRILL_D1_EXPORT (a command that writes the SQL to $1), DRILL_D1_LIVE_COUNT (prints the live count),
-# DRILL_VAULT_CMD (stands in for vault-drill.mjs; given the scratch folder),
+# DRILL_VAULT_CMD (stands in for vault-drill.mjs; given the scratch folder), DRILL_BOSS (the boss-os
+# folder whose scripts are run),
 # DRILL_NO_NOTIFY=1, DRILL_TODAY (YYYY-MM-DD).
 set -uo pipefail
 umask 077
@@ -47,13 +51,17 @@ MIN_TABLES="${DRILL_MIN_TABLES:-50}"
 TODAY="${DRILL_TODAY:-$(date +%Y-%m-%d)}"
 LOGDIR="${DRILL_LOGDIR:-$HOME/Library/Logs/restore-drill}"; mkdir -p "$LOGDIR"; LOG="$LOGDIR/$TODAY.log"
 VR="$HOME/.boss-os/runtime"; [ -f "$VR/scripts/vault/vault.mjs" ] || VR="$HOME/GitHub/boss-os"
+VR="${DRILL_BOSS:-$VR}"
 
 log() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" | tee -a "$LOG"; }
 
 S=$(mktemp -d "${TMPDIR:-/tmp}/restore-drill.XXXXXX") || { echo "NAMED STOP [NO_SCRATCH] could not make a scratch folder" >&2; exit 2; }
+# The real path: `mount` lists /private/var/..., and TMPDIR is /var/..., so the guard below saw no mount.
+S=$(cd "$S" && pwd -P) || { echo "NAMED STOP [NO_SCRATCH] could not enter the scratch folder" >&2; exit 2; }
 MNT="$S/mnt"
+mounted() { mount | grep -qF " on $MNT "; }
 cleanup() {
-  if mount | grep -qF " on $MNT "; then "$HDIUTIL" detach "$MNT" -quiet -force >/dev/null 2>&1 || true; fi
+  if mounted; then "$HDIUTIL" detach "$MNT" -quiet -force >/dev/null 2>&1 || true; fi
   rm -rf "$S"
 }
 trap cleanup EXIT
@@ -88,6 +96,23 @@ drill_drive() {
 }
 
 # ─── Drill 2: the encrypted Mac snapshot ────────────────────────────────────────────────────────────
+# The copy's own key must open the copy's vault (boss-os scripts/backup/secrets-drill.mjs, on the mount).
+# Only its stop code and its entry count are kept: anything else it prints could hold a secret.
+# Sets VAULT_SAYS; returns 0 opened, 1 the copy's vault is broken, 3 not proven.
+vault_opens() {
+  local p out rc line code
+  # A link inside the copy could lead to the live vault, and prove nothing about the copy.
+  for p in .west-peek-os .west-peek-os/vault .west-peek-os/vault/secrets.vault _vault-key _vault-key/west-peek-os-vault.master-key; do
+    [ ! -L "$MNT/$p" ] || { VAULT_SAYS="VAULT_COPY_IS_A_LINK: $p in the copy is a link, not a file"; return 3; }
+  done
+  out=$(cd "$VR" 2>/dev/null && npm run -s vault:drill -- "$MNT" 2>&1); rc=$?
+  line=$(printf '%s\n' "$out" | grep -m1 -E '^OUTPUT vault restore: [1-9][0-9]* entries$')
+  if [ "$rc" -eq 0 ] && [ -n "$line" ]; then VAULT_SAYS="the copy's own key opens the copy's vault (${line##*: })"; return 0; fi
+  code=$(printf '%s\n' "$out" | sed -n 's/^NAMED STOP \[\([A-Z_]*\)\].*/\1/p' | head -1)
+  VAULT_SAYS="${code:-the check did not run, exit $rc from npm run vault:drill in $VR}"
+  case "$code" in VAULT_COPY_NOT_ENCRYPTED|VAULT_COPY_UNREADABLE|VAULT_COPY_EMPTY) return 1 ;; *) return 3 ;; esac
+}
+
 drill_snapshot() {
   local name size got age n
   name=$(rclone lsf "$SNAP" --files-only 2>>"$LOG" | grep -E '^mac-snapshot-[0-9]{4}-[0-9]{2}-[0-9]{2}\.dmg$' | sort | tail -1)
@@ -99,17 +124,30 @@ drill_snapshot() {
   rclone copy "$SNAP/$name" "$S/snap" --log-file "$LOG" --log-level ERROR || { log "snapshot: $name could not be copied back"; return 1; }
   got=$(stat -f %z "$S/snap/$name" 2>/dev/null || echo 0)
   [ -n "$size" ] && [ "$got" = "$size" ] || { log "snapshot: $name came back at $got bytes, Drive lists $size"; return 1; }
+  # An image anyone can open is refused before it is opened: attaching one ignores the passphrase.
+  case "$("$HDIUTIL" isencrypted "$S/snap/$name" </dev/null 2>/dev/null)" in
+    "encrypted: YES"*) ;;
+    "encrypted: NO"*) log "snapshot: NAMED STOP [SNAPSHOT_NOT_ENCRYPTED] $name is not an encrypted image, so it was not opened. Run ~/bin/mac-snapshot.sh --now and take this copy off Drive."; return 1 ;;
+    *) log "snapshot: NAMED STOP [SNAPSHOT_ENCRYPTION_UNKNOWN] not proven: hdiutil could not say whether $name is encrypted, so it was not opened."; return 3 ;;
+  esac
   "$SECURITY" find-generic-password -s mac-snapshot -a sequoia -w 2>/dev/null | tr -d '\n' \
     | "$HDIUTIL" attach -stdinpass -readonly -nobrowse -noverify -mountpoint "$MNT" "$S/snap/$name" >>"$LOG" 2>&1 \
     || { log "snapshot: $name would not open with the passphrase in the Keychain (item mac-snapshot)"; return 1; }
   n=$(find "$MNT" -type f 2>/dev/null | wc -l | tr -d ' ')
-  local ok=1
+  local ok=1 vault=0
   [ -s "$MNT/README-RESTORE.txt" ] || { log "snapshot: README-RESTORE.txt is missing"; ok=0; }
-  [ -n "$(find "$MNT/.west-peek-os/vault" -type f -size +0 2>/dev/null | head -1)" ] || { log "snapshot: the vault is not inside"; ok=0; }
   [ "$n" -ge 100 ] || { log "snapshot: only $n files inside (fewer than 100)"; ok=0; }
+  vault_opens || vault=$?
   "$HDIUTIL" detach "$MNT" -quiet >>"$LOG" 2>&1 || "$HDIUTIL" detach "$MNT" -quiet -force >>"$LOG" 2>&1 || true
+  if mounted; then log "snapshot: NAMED STOP [SNAPSHOT_STILL_MOUNTED] the copy would not detach. Run: hdiutil detach -force $MNT"; ok=0; fi
+  case "$vault" in
+    0) ;;
+    1) log "snapshot: NAMED STOP [SNAPSHOT_VAULT_BROKEN] the vault in the copy does not restore: $VAULT_SAYS"; ok=0 ;;
+    *) log "snapshot: NAMED STOP [SNAPSHOT_VAULT_NOT_PROVEN] the vault in the copy is not proven to open: $VAULT_SAYS" ;;
+  esac
   [ "$ok" = 1 ] || return 1
-  log "snapshot: $name ($age days old, $got bytes) opened with its passphrase; $n files, the vault and README-RESTORE.txt inside"
+  [ "$vault" = 0 ] || return 3
+  log "snapshot: $name ($age days old, $got bytes) is encrypted and opened with its passphrase; $n files and README-RESTORE.txt inside; $VAULT_SAYS"
 }
 
 # ─── Drill 3: the Boss OS database ──────────────────────────────────────────────────────────────────
@@ -158,18 +196,28 @@ drill_vault() {
 # ─── The run ────────────────────────────────────────────────────────────────────────────────────────
 drills=("$@"); [ ${#drills[@]} -gt 0 ] || drills=(drive snapshot d1 vault)
 log "=== restore drill $TODAY: ${drills[*]} (scratch $S) ==="
-passed=0; failed=()
+passed=0; failed=(); unproven=()
 echo "OWED ${#drills[@]} backups restored and proven" | tee -a "$LOG"
 for d in "${drills[@]}"; do
   case "$d" in drive|snapshot|d1|vault) ;; *) echo "usage: restore-drill.sh [drive] [snapshot] [d1] [vault]" >&2; exit 64 ;; esac
-  if "drill_$d"; then passed=$((passed + 1)); else failed+=("$d"); fi
+  rc=0; "drill_$d" || rc=$?
+  case "$rc" in 0) passed=$((passed + 1)) ;; 3) unproven+=("$d") ;; *) failed+=("$d") ;; esac
 done
 echo "OUTPUT $passed backups restored and proven" | tee -a "$LOG"
+# bash 3.2 with set -u: an empty array is only ever counted, never expanded.
+said=""
 if [ ${#failed[@]} -gt 0 ]; then
-  log "NAMED STOP [RESTORE_DRILL_FAILED] ${failed[*]} did not restore and read; the lines above say why. Log: $LOG"
-  notify stop "Restore drill failed: ${failed[*]} did not restore and read"
-  exit 1
+  said="${failed[*]} did not restore and read"
+  log "NAMED STOP [RESTORE_DRILL_FAILED] $said; the lines above say why. Log: $LOG"
 fi
+if [ ${#unproven[@]} -gt 0 ]; then
+  log "NAMED STOP [RESTORE_DRILL_NOT_PROVEN] ${unproven[*]} not proven: the check could not run; the lines above say why. Log: $LOG"
+  said="${said:+$said; }${unproven[*]} not proven"
+fi
+if [ -n "$said" ]; then notify stop "Restore drill: $said"; exit 1; fi
 [ "$passed" -gt 0 ] || { log "NAMED STOP [RESTORE_DRILL_NOTHING] no drill ran"; exit 2; }
-notify ok "Restore drill passed: ${drills[*]} restored and read"
+# A run of only some drills says nothing about the others, so it never closes their row.
+all=1
+for d in drive snapshot d1 vault; do case " ${drills[*]} " in *" $d "*) ;; *) all=0 ;; esac; done
+[ "$all" = 0 ] || notify ok "Restore drill passed: ${drills[*]} restored and read"
 log "restore drill: $passed of ${#drills[@]} backups restored and proven; scratch removed."

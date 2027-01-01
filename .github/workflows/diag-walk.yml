@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: seq23/seq-bin
-          ref: fix/walk-scroll
+          ref: ca4b7b8b06c2f77a383ee7935b3bc6b276879976
           path: .journeys-tool
           sparse-checkout: journeys-lib
           persist-credentials: false

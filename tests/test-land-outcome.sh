@@ -40,8 +40,9 @@ accept "Outcome: the page answers 200 — check: grep -c ok ~/Work/tasks/logs/x.
   $'2026-11-24\t1\tthe page answers 200\tgrep -c ok ~/Work/tasks/logs/x.log'
 accept "Outcome: Noelle acts on her decisions — check: grep -c acted ~/Library/Logs/noelle.log — expect: >= 3 — by: 2026-11-25" \
   $'2026-11-25\t3\tNoelle acts on her decisions\tgrep -c acted ~/Library/Logs/noelle.log'
+# no by: is the next day, and a read of the live site or GitHub is then due that night (31 Dec 2026)
 accept "Outcome: rows in the table — check: gh api repos/a/b/contents/data/rows.json --jq '.size' — expect: ≥ 10" \
-  $'2026-11-25\t10\trows in the table\tgh api repos/a/b/contents/data/rows.json --jq \'.size\''
+  $'2026-11-24\t10\trows in the table\tgh api repos/a/b/contents/data/rows.json --jq \'.size\''
 accept "Outcome: posts in the queue -- check: curl -s https://x/api/q | jq length -- expect: >= 2 -- by: 3 days" \
   $'2026-11-27\t2\tposts in the queue\tcurl -s https://x/api/q | jq length'
 # by: next day (1 Jan 2027, "next days is good so we can know early if it failed"): a read of the live site or GitHub

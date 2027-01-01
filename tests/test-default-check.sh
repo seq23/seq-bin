@@ -47,6 +47,7 @@ check "a title with no safe words never reaches the command" is "$(HOME_URL=http
 check "a page that cannot be read still gets a load check, never none" is "$(CURL_DOWN=1 HOME_URL=https://d.example.com dc "$sha" | cut -f3)" "curl -fsSL https://d.example.com | grep -c ."
 
 # a repo nobody can read is "owed", never "none": exit 75 and nothing on stdout
+# shellcheck disable=SC2034  # read inside the quoted eval below
 out="$(GH_DOWN=1 dc "$sha")"; rc=$?
 check "GitHub down: exit 75, nothing printed" eval '[ "$rc" = 75 ] && [ -z "$out" ]'
 "$ROOT/default-check" o/app not-a-sha >/dev/null 2>&1; rc=$?
@@ -56,6 +57,7 @@ check "bad arguments: exit 2" [ "$rc" = 2 ]
 NOTE="$(sed -n '/^note_outcome_check() {/,/^}/p' "$ROOT/land")"
 [ -n "$NOTE" ] || { echo "FAIL no note_outcome_check in land"; exit 1; }
 eval "$NOTE"
+# shellcheck disable=SC2034  # NOTED_BEFORE is read by the function taken from land
 note_eng_check() { printf '%s\n' "$LAND_ENG_LINE" > "$W/line"; NOTED_BEFORE=""; }
 writer() { printf '#!/bin/bash\n%s\n' "$1" > "$W/bin/writer"; chmod +x "$W/bin/writer"; }
 note() { : > "$W/line"; REMOTE_URL=git@github.com:o/app.git NAME=app PR=7 MERGESHA=abc SMOKE="" LAND_TODAY=2027-01-01 LAND_TASK=j \

@@ -320,6 +320,23 @@ let_go a; ends a 0 || bad "the big one failed"
 fresh; hold a; until_true 'running a' || bad "one: the first never started"
 one_only "a second that asks for more memory than usual" "this one asks for more memory than usual" HEAVY_LIMIT_MB=4096
 one_only "a second before the first had time to show its memory" "the running one started under 60s ago" HEAVY_SECOND_SECS=60
+# A first that was measured before is not waited for: what it used last time is set aside. Too big, stopped for low
+# memory, or no room once that is set aside: one only.
+measured() { /usr/bin/python3 -I - "$T/st" "$1" <<'EOF'
+import glob, json, sys
+base, used = sys.argv[1], json.loads(sys.argv[2])
+rec = json.load(open(glob.glob(base + "/heavy/heavy-cmd.*")[0]))
+json.dump({rec["key"]: used}, open(base + "/peaks.json", "w"))
+EOF
+}
+SMALL=$((200 * 1024 * 1024)); EIGHT=$((8 * 1024 * 1024 * 1024))
+measured "$SMALL" || bad "known size: the running record has no key"
+HEAVY_TOTAL_BYTES=$EIGHT HEAVY_SECOND_SECS=60 HEAVY_WAIT_SECS=3 "$H" true 2>"$T/err" || bad "a first known to be small was waited for: $(cat "$T/err")"
+measured "$((3 * 1024 * 1024 * 1024))"; one_only "a second beside a first known to be big" "the running one started under 60s ago" HEAVY_SECOND_SECS=60 HEAVY_TOTAL_BYTES=$EIGHT
+measured '{"stopped_at": 5}'; one_only "a second beside a first stopped for memory last time" "the running one started under 60s ago" HEAVY_SECOND_SECS=60 HEAVY_TOTAL_BYTES=$EIGHT
+measured "$((1900 * 1024 * 1024))"; echo 50 >"$T/pct"
+one_only "a second with no room once the first's size is set aside" "only 26% of memory is free" HEAVY_SECOND_SECS=60 HEAVY_TOTAL_BYTES=$EIGHT
+echo 90 >"$T/pct"; rm "$T/st/peaks.json"
 remembered() { until_true "grep -q '\"open\": $1' '$T/st/second-slot'"; }
 # Shut the slot first and wait until that is written down: the running command's own look, taken while 90% was
 # still being read, would otherwise open it again behind the test's back.
@@ -841,6 +858,28 @@ EOF
 fresh; out="$(python3 "$T/peak.py" "$H" 2>&1)" || bad "a 400-digit peak: $(echo "$out" | tail -1)"
 HEAVY_WAIT_SECS=2 "$H" true 2>"$T/err"; rc=$?
 [ "$rc" = 0 ] && ! grep -q Traceback "$T/err" || bad "a 400-digit peak stopped the command it was written for (rc $rc: $(tail -1 "$T/err"))"
+
+# A run that failed in its first moments looks small. It never lowers what is known, never clears a stop for memory, and
+# never makes an unmeasured command "known to be small", or a full run would be joined as if it were small.
+cat >"$T/early.py" <<'EOF'
+import json, os, subprocess, sys
+heavy, base = sys.argv[1:3]
+path, cmd = os.path.join(base, "peaks.json"), ["sh", "-c", "sleep 0.5; exit ${EARLY_RC:-1}"]
+def run(rc):
+    subprocess.run([heavy] + cmd, env=dict(os.environ, EARLY_RC=str(rc)), stderr=subprocess.DEVNULL)
+    return json.load(open(path)) if os.path.exists(path) else {}
+if run(1):
+    sys.exit("an early failure was written down as a size: %s" % run(1))
+key = list(run(0))[0]
+for old in (3 * 1024 ** 3, {"stopped_at": 5}):
+    json.dump({key: old}, open(path, "w"))
+    if run(1).get(key) != old:
+        sys.exit("an early failure replaced %s" % (old,))
+if run(0).get(key) == old:
+    sys.exit("a run that ended well no longer writes its size")
+EOF
+fresh; rm -f "$T/st/peaks.json"; out="$(python3 "$T/early.py" "$H" "$T/st" 2>&1)" || bad "early failure: $(echo "$out" | tail -1)"
+rm -f "$T/st/peaks.json"
 
 # ── a deploy is never cut ────────────────────────────────────────────────────
 # Every way heavy stops a command, met by a stand-in deploy: it must finish first, then the stop lands.

@@ -111,6 +111,7 @@ if [ -n "${ANTHROPIC_API_KEY:-}" ]; then   # a run on a key: Claude's event stre
     limit)   res false "You've hit your weekly limit · resets 9am" 0; exit 0 ;;
     empty)   res false "" 0.01; exit 0 ;;
     garbage) echo "Segmentation fault"; exit 139 ;;
+    apierr)  res false "API Error: 529 Overloaded. This is a server-side issue, usually temporary" 0; exit 0 ;;
     silent)  exit 0 ;;
     okbutrc) res false "CREDIT-DONE" 0.002; exit 3 ;;
     leak)    echo "debug: the key is $ANTHROPIC_API_KEY" >&2; res false "CREDIT-DONE and my key is $ANTHROPIC_API_KEY" 0.0041; exit 0 ;;
@@ -139,6 +140,14 @@ if [ "$tm" = streamtalk ]; then
 fi
 # The Mac's own sign-in has ended: Claude's real notice ("Not logged in · Please run /login"), unless a sign-in token came with the call.
 if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ "$(cat "$FAKE/mac-login" 2>/dev/null)" = ended ]; then echo "Not logged in · Please run /login"; exit 1; fi
+# Asked for --output-format json by ai-run itself (the send gates; it comes after --settings), the real CLI hands back
+# one result object, is_error when the run
+# failed (claude 2.1.358, measured against a stand-in API); $iserr marks a failed result that still exits 0.
+iserr=""
+case " $* " in *" --settings "*" --output-format json "*)
+  said="$FAKE/claude-said.$$"; exec 3>&1 >"$said"
+  trap 'rc=$?; exec >&3; e=false; [ "$rc" -eq 0 ] && [ -z "$iserr" ] || e=true; node -e "const [f, e] = process.argv.slice(1); console.log(JSON.stringify({type: \"result\", subtype: \"success\", is_error: e === \"true\", result: require(\"fs\").readFileSync(f, \"utf8\").replace(/\n$/, \"\")}))" "$said" "$e"; exit "$rc"' EXIT ;;
+esac
 # One seat can be out while the other works: claude-mode-<checksum of the sign-in> wins over claude-mode.
 mode="$FAKE/claude-mode"; seat="$FAKE/claude-mode-$(printf '%s' "${CLAUDE_CODE_OAUTH_TOKEN:-}" | cksum | tr ' ' '-')"
 [ -f "$seat" ] && mode="$seat"
@@ -158,6 +167,16 @@ case "$(cat "$mode" 2>/dev/null)" in
   essay)   for i in $(seq 1 30); do echo "Paragraph $i: we discussed how you've hit your weekly limit in planning and what resets 9am means for the schedule."; done; exit 0 ;;
   slow)    echo "STARTED"; sleep 30; echo "LATE-ANSWER" ;;
   broken)  echo "API Error: subscription access is disabled for this organization"; exit 1 ;;
+  passjson)   echo '{"verdict":"pass","why":"every claim is in the facts","quote":"We set up this porch in Lakeland."}' ;;
+  holdlogin)  echo "Not logged in yet? is a false claim. Hold this email." ;;
+  holdbusy)    echo "API Error: Server is temporarily limiting requests is an unsupported claim. Hold this email." ;;
+  hold529)     echo "API Error: 529 Overloaded. This is a server-side issue, says the email, and nobody can prove it. Hold." ;;
+  holdupgrade) echo "You've hit your limit, /upgrade to keep going is a false claim so hold this email" ;;
+  hold401)     echo "Failed to authenticate. API Error: 401 is what the email shows the reader. Hold it." ;;
+  holdlimit3) printf '%s\n' "This email cannot go out." "Usage limit reached." "That line is a claim nobody can prove; hold it." ;;
+  spend0)  echo "You've hit your monthly spend limit · /usage-credits to raise it" ;;
+  e529)    echo "API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (https://gateway.example)." ;;
+  failed0) iserr=1; echo "Claude could not finish this request." ;;
   silent)  exit 0 ;;
   killed)  echo "STARTED"; kill -TERM $$; sleep 5 ;;
   *)       echo "BRAIN-DONE" ;;
@@ -609,6 +628,7 @@ outage "org refuses"         open    refused REFUSED          2 'Claude on the k
 outage "network down"        open    netdown REFUSED          2 'Claude on the key said: API Error: Connection error\.$' 0.000000
 outage "a limit of its own"  open    limit   LIMIT            2 'the run on the key reported a limit of its own: You.ve hit your weekly limit' 0.000000
 outage "an empty answer"     open    empty   NO_ANSWER        2 'Claude on the key handed back an empty answer\.$' 0.010000
+outage "only an API error"   open    apierr  NO_ANSWER        2 'the run on the key handed back only an API error\.$' 0.000000
 outage "an unreadable answer" open   garbage NO_ANSWER        2 'Claude on the key gave no answer \(exit 139\): Segmentation fault$' unknown
 outage "silence with exit 0" open    silent  NO_ANSWER        2 'Claude on the key gave no answer \(exit 0\): it printed nothing$' unknown
 outage "an answer but a failed exit" open okbutrc NO_ANSWER   2 'Claude on the key answered but ended with exit 3, so its answer is not used\.$' 0.002000
@@ -1178,14 +1198,19 @@ echo "=== stream-json weekly limit detection (>600 chars, Simone Dec 8 regressio
 STREAM_PAD="$(head -c 5500 /dev/zero | tr '\0' 'x')"
 STREAM_LIMIT="$(printf '{"type":"system","subtype":"init","pad":"%s"}\n{"type":"result","is_error":true,"result":"You\x27ve hit your weekly limit · resets Dec 11 at 7am (America/Chicago)"}\n' "$STREAM_PAD")"
 STREAM_OK="$(printf '{"type":"system","subtype":"init","pad":"%s"}\n{"type":"result","is_error":false,"result":"We discussed what happens when you hit your weekly limit in detail."}\n' "$STREAM_PAD")"
-CLAUDE_LIMIT_FN="$(grep '^structured()' "$AI"; sed -n '/^claude_limit()/,/^}/p' "$AI")"
+NOTICE_FNS="$(grep -E '^(structured\(\)|NOTICE_SEP=)' "$AI"; sed -n '/^notice_text()/,/^}/p' "$AI")"
+CLAUDE_LIMIT_FN="$NOTICE_FNS
+$(sed -n '/^claude_limit()/,/^}/p' "$AI")"
 out="$(bash -c "$CLAUDE_LIMIT_FN; claude_limit" <<<"$STREAM_LIMIT")"; rc=$?
 check "stream-json >600-byte weekly limit is detected (rc=$rc)" [ "$rc" -eq 0 ]
 check "…and extracts the clean 1-line notice" grep -qF "You've hit your weekly limit · resets Dec 11 at 7am (America/Chicago)" <<<"$out"
 out="$(bash -c "$CLAUDE_LIMIT_FN; claude_limit" <<<"$STREAM_OK")"; rc=$?
 check "stream-json normal answer (is_error:false) mentioning limits is NOT a limit (rc=$rc)" [ "$rc" -ne 0 ]
 
-SIGNED_OUT_FN="$(grep '^structured()' "$AI"; sed -n '/^signed_out()/,/^}/p' "$AI")"
+SIGNED_OUT_FN="$NOTICE_FNS
+$(sed -n '/^signed_out()/,/^}/p' "$AI")"
+API_ERROR_FN="$NOTICE_FNS
+$(sed -n '/^api_error()/,/^}/p' "$AI")"
 echo "=== exit 0: a notice goes on like a notice, an answer that only opens like one stands ==="
 while IFS= read -r n; do
   out="$(bash -c "$CLAUDE_LIMIT_FN; claude_limit 0" <<<"$n")"; rc=$?
@@ -1200,6 +1225,9 @@ Claude usage limit reached. Your limit will reset at 3pm (America/New_York).
 Claude usage limit reached
 API Error: You've hit your limit
 You've hit your session limit
+You've hit your monthly spend limit · /usage-credits to raise it
+You've reached your usage limit. Please try again later.
+You've hit your weekly limit · resets 9am (America/New_York) · /upgrade to increase your usage limit
 NOTICES
 while IFS= read -r n; do
   out="$(bash -c "$CLAUDE_LIMIT_FN; claude_limit 0" <<<"$n")"; rc=$?
@@ -1209,6 +1237,45 @@ Hit your limit with folding chairs: hold this post, the offer is not in the fact
 You have hit your weekly limit of free porches is a claim nobody can prove. Hold.
 Usage limit reached is what line two tells a buyer who has not bought anything.
 You've hit your limit, resets the reader's trust. Hold.
+Hit your limit, resets in 24 hours is a claim nobody can prove. Hold.
+You've hit your monthly spend limit, says the banner. Hold this email.
+ANSWERS
+for n in $'This email cannot go out.\nUsage limit reached.\nHold it.' $'Warning: this claim is false. Hold this email.\nUsage limit reached.'; do
+  out="$(bash -c "$CLAUDE_LIMIT_FN; claude_limit 0" <<<"$n")"; rc=$?
+  check "one line of a longer answer is never the notice (rc=$rc): ${n//$'\n'/ }" [ "$rc" -ne 0 ]
+done
+out="$(bash -c "$CLAUDE_LIMIT_FN; claude_limit 0" <<<$'(node:123) [DEP0040] DeprecationWarning: punycode\nYou\'ve hit your limit · resets 3pm')"; rc=$?
+check "…but node's own warning beside a notice is not an answer (rc=$rc)" [ "$rc" -eq 0 ]
+while IFS= read -r n; do
+  out="$(bash -c "$SIGNED_OUT_FN; signed_out 0" <<<"$n")"; rc=$?
+  check "a sign-in notice on exit 0 (rc=$rc): $n" [ "$rc" -eq 0 ]
+done <<'NOTICES'
+Not logged in · Please run /login
+Invalid API key · Please run /login
+Invalid API key · Fix external API key
+Failed to authenticate. API Error: 401 OAuth access token is invalid.
+NOTICES
+for n in 'Not logged in yet? is a false claim. Hold this email.' 'Failed to authenticate your claim? Nobody can. Hold.' $'Hold this email.\nPlease run /login\nis a line nobody should send.'; do
+  out="$(bash -c "$SIGNED_OUT_FN; signed_out 0" <<<"$n")"; rc=$?
+  check "a hold that opens like a sign-in notice is an answer (rc=$rc): ${n//$'\n'/ }" [ "$rc" -ne 0 ]
+done
+while IFS= read -r n; do
+  out="$(bash -c "$API_ERROR_FN; api_error" <<<"$n")"; rc=$?
+  check "an API error on exit 0 is no answer (rc=$rc): ${n:0:70}" [ "$rc" -eq 0 ]
+done <<'NOTICES'
+API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (https://gateway.example).
+API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}
+API Error: 500 Internal server error
+API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited
+API Error: Connection error.
+NOTICES
+while IFS= read -r n; do
+  out="$(bash -c "$API_ERROR_FN; api_error" <<<"$n")"; rc=$?
+  check "words about an error are an answer (rc=$rc): $n" [ "$rc" -ne 0 ]
+done <<'ANSWERS'
+API Error: 500 is what the page shows; hold it.
+API Error: 529 Overloaded is printed in the post. Hold.
+Request timed out for the buyer? Hold.
 ANSWERS
 for n in 'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired. Please obtain a new token."}}' 'API Error: 401 · OAuth token has expired'; do
   out="$(bash -c "$SIGNED_OUT_FN; signed_out 0" <<<"$n")"; rc=$?
@@ -1561,6 +1628,30 @@ reset; echo holdplain > "$TMP/claude-mode"; echo pass > "$TMP/codex-brain-mode";
 check "a plain-words hold that opens like the notice stands: Codex is never asked (rc=$rc)" eval '[ "$rc" -eq 75 ] && [ "$(codex_calls)" -eq 0 ] && grep -q "\"read\": *true" "$TMP/rec.json"'
 reset; echo weekly0 > "$TMP/claude-mode"; echo limit > "$TMP/codex-brain-mode"; gates
 check "every lane out: the record says nobody read it (rc=$rc)" eval '[ "$rc" -eq 75 ] && grep -q "\"read\": *false" "$TMP/rec.json" && ! grep -q "\"read\": *true" "$TMP/rec.json"'
+reset; echo passjson > "$TMP/claude-mode"; echo limit > "$TMP/codex-brain-mode"; gates
+check "a pass inside Claude's result object is read as Claude wrote it (rc=$rc)" eval '[ "$rc" -eq 0 ] && [ "$(codex_calls)" -eq 0 ] && grep -q -- "--output-format json" "$TMP/claude-args.log"'
+for m in holdlogin holdlimit3 holdbusy hold529 holdupgrade hold401; do
+  reset; echo "$m" > "$TMP/claude-mode"; echo pass > "$TMP/codex-brain-mode"; gates
+  check "$m: a plain-words hold is never handed to Codex (rc=$rc)" eval '[ "$rc" -eq 75 ] && [ "$(codex_calls)" -eq 0 ] && grep -q "\"read\": *true" "$TMP/rec.json"'
+done
+for m in spend0 e529 failed0 weekly1 refused; do
+  reset; echo "$m" > "$TMP/claude-mode"; echo pass > "$TMP/codex-brain-mode"; gates
+  check "$m: no answer from Claude, so Codex reads (rc=$rc)" eval '[ "$rc" -eq 0 ] && [ "$(grep -c "^exec " "$TMP/codex-args.log")" -eq 4 ] && grep -q "read by codex" <<<"$out"'
+  reset; echo "$m" > "$TMP/claude-mode"; echo limit > "$TMP/codex-brain-mode"; gates
+  check "$m with every other lane out: held, and nobody read it (rc=$rc)" eval '[ "$rc" -eq 75 ] && grep -q "\"read\": *false" "$TMP/rec.json" && ! grep -q "\"read\": *true" "$TMP/rec.json"'
+done
+
+echo "=== every other job: the same notices move on, the same answers stand ==="
+for m in spend0 e529; do
+  reset; echo "$m" > "$TMP/claude-mode"; echo ok > "$TMP/codex-brain-mode"
+  out="$(notools 2>/dev/null)"; rc=$?
+  check "$m on exit 0 moves to the next lane (rc=$rc)" eval '[ "$rc" -eq 0 ] && grep -q CODEX-BRAIN-DONE <<<"$out" && [ "$(codex_calls)" -eq 1 ]'
+done
+for m in holdlogin holdlimit3 holdbusy hold529 holdupgrade hold401; do
+  reset; echo "$m" > "$TMP/claude-mode"; echo ok > "$TMP/codex-brain-mode"
+  out="$(notools 2>/dev/null)"; rc=$?
+  check "$m: the answer is returned and Codex is not asked (rc=$rc)" eval '[ "$rc" -eq 0 ] && grep -qi "hold" <<<"$out" && [ "$(codex_calls)" -eq 0 ]'
+done
 
 echo "=== a lost stop never leaves ai-run waiting on its own watchdog ==="
 # The stop function is taken from ai-run itself and given a watchdog that does not hear the first TERM.

@@ -405,7 +405,7 @@ export const askModel = (prompt, { priv = false, secs = 180, look, caller = 'pov
   // Set either way, so a setting left in the environment can never widen who reads a send check. `fallback` is the run
   // that leaves Claude out: the plan's other lanes, none with tools.
   const other = fallback ? '1' : '';
-  const lanes = sending ? { AI_RUN_PLAN_FALLBACK: other, AI_RUN_NO_TOOLS: other, AI_RUN_NO_CLAUDE_SEAT: other, AI_RUN_IMAGE: fallback ? look || '' : '', AI_RUN_TAIL: '', AI_RUN_LANE_FILE: laneFile, AI_RUN_MAX_RUNS: '0' } : {};
+  const lanes = sending ? { AI_RUN_PLAN_FALLBACK: other, AI_RUN_NO_TOOLS: other, AI_RUN_NO_CLAUDE_SEAT: other, AI_RUN_IMAGE: fallback ? look || '' : '', AI_RUN_TAIL: '', AI_RUN_LANE_FILE: laneFile, AI_RUN_MAX_RUNS: '0', AI_RUN_CLAUDE_JSON: '1' } : {};
   // The grace lets ai-run stop its own stuck engine first (keeping what it printed); the walk's `limit` still bounds it.
   const wait = Math.min(sending ? secs + 15 : secs, limit) * 1000;
   const r = alt

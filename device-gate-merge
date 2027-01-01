@@ -11,6 +11,10 @@ before it merges. Run from the repo's checkout or a worktree of it.
   device-gate-merge passed --pr N --head SHA exit 0 when this head needs no test or its own passed; waits for and
                                              starts nothing (land asks before it picks which main run to watch)
 
+Which jobs must pass is read from that workflow at the PR head: every job that calls seq23/device-gate (the
+iPhone one, and an iPad one where the app has it). A green run that lacks one of them is red. A job GitHub
+never found a Mac for is "not started", never red.
+
 Which files need the test is read from the repo's own .github/workflows/device-gate.yml, at the PR head AND at
 origin/main (either one saying yes is yes). There is no second list anywhere.
 
@@ -213,11 +217,13 @@ def needed(pr, head):
     return "", head_doc
 
 
-def merge_job_name(doc):
+def merge_job_names(doc):
+    """One `<job> / merge` result per call of the gate: all of them are expected."""
     jobs = (doc or {}).get("jobs") or {}
-    for key, job in jobs.items():
-        if isinstance(job, dict) and "device-gate/.github/workflows/gate.yml@" in str(job.get("uses", "")):
-            return f"{job.get('name') or key} / merge"
+    names = [f"{job.get('name') or key} / merge" for key, job in jobs.items()
+             if isinstance(job, dict) and "device-gate/.github/workflows/gate.yml@" in str(job.get("uses", ""))]
+    if names:
+        return names
     raise Stop(f"NAMED STOP [DEVICE_GATE_MISSING] this change needs the iPhone test, but the PR's own {WF} "
                "is gone or no longer calls seq23/device-gate, so nothing can test it. Put the gate back.")
 
@@ -267,22 +273,26 @@ def not_acquired(repo, job):
     return any(NOT_ACQUIRED.search(str(a.get("message", ""))) for a in notes)
 
 
-def classify(repo, r, merge_name):
-    """running | queued (in line) | green | red | unstarted (no Mac) | cancelled | partial. Only green is a pass."""
+def classify(repo, r, merge_names):
+    """running | queued (in line) | green | red | missing (an expected job is not in a green run) | unstarted (no
+    Mac) | cancelled | partial. Only green is a pass."""
     if r.get("status") != "completed":
         jobs = run_jobs(repo, r)
         # a test that has already failed is failed now, not when the last Mac is done
-        if any(j.get("conclusion") in ("failure", "timed_out") and j.get("steps") and j.get("name") != merge_name
+        if any(j.get("conclusion") in ("failure", "timed_out") and j.get("steps") and j.get("name") not in merge_names
                for j in jobs):
             return "red"
         return "running" if any(j.get("status") == "in_progress" for j in jobs) else "queued"
     jobs = run_jobs(repo, r)
-    merge = [j for j in jobs if j.get("name") == merge_name]
+    merge = [j for j in jobs if j.get("name") in merge_names]
     if r.get("conclusion") == "success":
-        return "green" if merge and all(j.get("conclusion") == "success" for j in merge) else "partial"
+        passed_names = {j.get("name") for j in merge if j.get("conclusion") == "success"}
+        if passed_names >= set(merge_names) and all(j.get("conclusion") == "success" for j in merge):
+            return "green"
+        return "missing" if passed_names else "partial"   # none of them: not a test of this commit at all
     unstarted = [j for j in jobs if not_acquired(repo, j)]
     failed = [j for j in jobs if j.get("conclusion") not in ("success", "skipped", "neutral", "cancelled")
-              and j not in unstarted and j.get("name") != merge_name]
+              and j not in unstarted and j.get("name") not in merge_names]
     if unstarted and not failed:
         return "unstarted"
     if failed:
@@ -350,7 +360,7 @@ def wait(pr, head):
     if not why:
         note("not needed (no gate on main, or no file it lists changed)")
         return False
-    merge_name = merge_job_name(head_doc)
+    merge_names = merge_job_names(head_doc)
     info = pr_info(pr)
     check_pr(info, pr)
     if info["headRefOid"] != head:
@@ -369,7 +379,7 @@ def wait(pr, head):
     while True:
         try:
             runs = sorted(list_runs(repo, head), key=started)
-            states = [(r, classify(repo, r, merge_name)) for r in runs]
+            states = [(r, classify(repo, r, merge_names)) for r in runs]
         except Unsure as e:
             if not read_once:
                 raise
@@ -384,7 +394,8 @@ def wait(pr, head):
         by = {}
         for r, s in states:
             by.setdefault(s, []).append(r)
-        green, red = by.get("green"), by.get("red", []) + (by.get("failed", []) if ours else [])
+        green = by.get("green")
+        red = by.get("red", []) + by.get("missing", []) + (by.get("failed", []) if ours else [])
         red.sort(key=started)
         live = sorted(by.get("running", []) + by.get("queued", []), key=started)
         # a failure with no newer run testing the commit again is the answer, whatever older runs still wait
@@ -394,6 +405,11 @@ def wait(pr, head):
             return True
         if failed_last:
             r = failed_last[-1]
+            if r in by.get("missing", []):
+                raise Stop(f"NAMED STOP [DEVICE_GATE_JOB_MISSING] {r.get('html_url')} is green without all of "
+                           f"{', '.join(merge_names)}: part of the test of {head[:7]} never ran. Nothing was merged. "
+                           f"Run all of it: gh workflow run {WF_FILE} -R {repo} --ref {branch} -f group=all "
+                           f"-f mutate=none, then land {pr} again.")
             raise Stop(f"NAMED STOP [DEVICE_GATE_RED] the iPhone test failed on {head[:7]}: {r.get('html_url')}. "
                        f"Nothing was merged. Fix it and push, or, if it was a flake: gh run rerun {r['id']} -R {repo} "
                        f"--failed, then land {pr} again.")
@@ -413,8 +429,8 @@ def wait(pr, head):
                     note(f"the re-run call was refused ({err.strip()[:160]}); reading again")
                 asked[key] = 0
             elif key not in asked or asked[key] >= 10:
-                raise InLine(f"NAMED STOP [DEVICE_GATE_NO_MAC] still in line for a Mac: GitHub gave the iPhone test "
-                             f"of {head[:7]} none (attempt {key[1]}, {len(asked)} re-runs this wait): "
+                raise InLine(f"NAMED STOP [DEVICE_GATE_NO_MAC] not started, still in line for a Mac: GitHub gave the "
+                             f"device test of {head[:7]} none (attempt {key[1]}, {len(asked)} re-runs this wait): "
                              f"{r.get('html_url')}. The app was not tested, nothing was merged and nothing failed. "
                              f"Land {pr} again.")
             else:
@@ -447,14 +463,14 @@ def passed(pr, head):
     if not why:
         # head already inside main (merged by a merge commit): what it changed cannot be read here, so not a yes
         return not (head_doc and git("merge-base", "origin/main", head).strip() == head)
-    merge_name = merge_job_name(head_doc)
+    merge_names = merge_job_names(head_doc)
     info = pr_info(pr)
     check_pr(info, pr)
     if info["headRefOid"] != head:
         return False
-    states = [(r, classify(info["repo"], r, merge_name)) for r in sorted(list_runs(info["repo"], head), key=started)]
+    states = [(r, classify(info["repo"], r, merge_names)) for r in sorted(list_runs(info["repo"], head), key=started)]
     green = [r for r, s in states if s == "green"]
-    return bool(green) and not any(s == "red" and started(r) > started(green[-1]) for r, s in states)
+    return bool(green) and not any(s in ("red", "missing") and started(r) > started(green[-1]) for r, s in states)
 
 
 def list_ids(pr):

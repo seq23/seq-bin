@@ -13,7 +13,7 @@ import path from "node:path";
 import { guardContext } from "./guard.mjs";
 import { screenshot } from "./walk-watch.mjs";
 
-export const LIMITS = { clsFail: 0.1, clsWarn: 0.05, jumpPx: 24, heightPx: 8, pageHeightPx: 24, tapPx: 44, tapWarnPx: 33, stepFraction: 0.7, pauseMs: 250, lateMs: 1000, settleMs: 8000, maxSteps: 60 };
+export const LIMITS = { clsFail: 0.1, clsWarn: 0.05, jumpPx: 24, heightPx: 8, pageHeightPx: 24, tapPx: 44, tapWarnPx: 33, stepFraction: 0.7, pauseMs: 250, lateMs: 1000, settleMs: 8000, walkMs: 300000, stuckSteps: 10 };
 export const VIEWPORTS = {
   phone: { width: 390, height: 844, touch: true, full: true },
   tablet: { width: 820, height: 1180, touch: true, full: true },
@@ -134,7 +134,7 @@ async function stableY(page, maxMs = 1500) {
 
 // One run. `browserName` is "chromium" or "webkit"; `browser` is launched by the caller. `watch` is called with each new page
 // so the WALK_ERROR check listens during the scroll too. Returns { findings, notes, cls, steps, video }.
-export async function scrollRun({ browser, browserName, vpName, url, allowedHosts, outDir, onPage, onStep }) {
+export async function scrollRun({ browser, browserName, vpName, url, allowedHosts, outDir, onPage, onStep, walkMs = LIMITS.walkMs }) {
   const vp = VIEWPORTS[vpName];
   const slug = pageSlug(url), base = `${slug}-${vpName}-${browserName}`;
   fs.mkdirSync(outDir, { recursive: true });
@@ -241,13 +241,27 @@ export async function scrollRun({ browser, browserName, vpName, url, allowedHost
       await shot(label);
       return now;
     };
-    let n = 0, now = base0;
-    while (n < LIMITS.maxSteps) {
-      n++;
-      now = await move(1, String(n).padStart(2, "0"));
-      if (now.y >= now.maxY - 1) break;
-    }
-    if (n >= LIMITS.maxSteps && now.y < now.maxY - 1) fail("jump", `the page never reached its bottom in ${LIMITS.maxSteps} steps (page keeps growing: ${pageHeights[0]} px to ${now.pageH} px)`);
+    // A tall page is walked to its real end, however many steps that takes. What stops a walk that cannot finish, each said by
+    // name: the page keeps growing ahead of the walk, the scroll stops getting anywhere, or the page's time (walkMs, down and
+    // back up together) is used up.
+    const deadline = Date.now() + walkMs;
+    let outOfTime = false;
+    const travel = async (dir) => {
+      const end = dir > 0 ? "bottom" : "top";
+      let n = 0, best = prev.y, idle = 0, grew = 0, lastH = prev.pageH;
+      for (;;) {
+        n++;
+        const r = await move(dir, `${dir > 0 ? "" : "up"}${String(n).padStart(2, "0")}`);
+        if (dir > 0 ? r.y >= r.maxY - 1 : r.y <= 1) return;
+        if (dir * (r.y - best) > 1) { best = r.y; idle = 0; } else idle++;
+        if (r.pageH > lastH + LIMITS.pageHeightPx) grew++;
+        lastH = r.pageH;
+        if (dir > 0 && grew >= 3 && r.pageH - base0.pageH > Math.max(base0.pageH, 10 * vp.height)) return fail("unfinished", `the page never ends: it kept growing as it was scrolled (${base0.pageH} px to ${r.pageH} px), so the walk never reached its bottom`);
+        if (idle >= LIMITS.stuckSteps) return fail("unfinished", `the walk never reached the ${end}: ${idle} scrolls in a row got no further than ${Math.round(best)} px`);
+        if (Date.now() > deadline) { outOfTime = true; return fail("unfinished", `the walk never reached the ${end}: its ${Math.round(walkMs / 1000)} s ran out at ${Math.round(r.y)} px (the page is ${r.pageH} px tall)`); }
+      }
+    };
+    await travel(1);
     // at the bottom: footer + covering
     await sleep(300);
     const bottom = await page.evaluate(PROBE); takePins(bottom);
@@ -260,9 +274,8 @@ export async function scrollRun({ browser, browserName, vpName, url, allowedHost
       else if (vp.touch && f.tapH < LIMITS.tapWarnPx) fail("footer", `${f.what} is ${f.tapH} px tall (a finger needs ${LIMITS.tapPx})`);
       else if (vp.touch && f.tapH < LIMITS.tapPx) warn("footer", `${f.what} is ${f.tapH} px tall (a finger needs ${LIMITS.tapPx}; inside the 25% margin)`);
     }
-    // back up once
-    let u = 0;
-    while (u < LIMITS.maxSteps) { u++; const r = await move(-1, `up${String(u).padStart(2, "0")}`); if (r.y <= 1) break; }
+    // back up once (not when the time is already used up: that is one finding, not two)
+    if (!outOfTime) await travel(-1);
     await page.evaluate(() => scrollTo(0, 0)); await sleep(150);
     // page height and fixed-element height
     const hMin = Math.min(...pageHeights), hMax = Math.max(...pageHeights);

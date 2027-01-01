@@ -22,7 +22,7 @@ const STOP = (code, msg, rc) => { console.log(`NAMED STOP [${code}] ${msg}`); pr
 
 // ---- arguments ---------------------------------------------------------------------------------
 const args = process.argv.slice(2);
-const opt = { file: "journeys.json", out: "journeys-out", bases: {}, only: [], deadEnds: false, strict: false, mustOnly: false, stepSecs: 15, journeySecs: 120, cap: 200, scroll: true, browsers: ["chromium", "webkit"], scrollCap: 40 };
+const opt = { file: "journeys.json", out: "journeys-out", bases: {}, only: [], deadEnds: false, strict: false, mustOnly: false, stepSecs: 15, journeySecs: 120, cap: 200, scroll: true, browsers: ["chromium", "webkit"], scrollCap: 40, scrollSecs: LIMITS.walkMs / 1000 };
 for (let i = 0; i < args.length; i++) {
   const a = args[i], next = () => args[++i];
   if (a === "--file") opt.file = next();
@@ -38,13 +38,14 @@ for (let i = 0; i < args.length; i++) {
   else if (a === "--no-scroll") opt.scroll = false;
   else if (a === "--browsers") opt.browsers = String(next()).split(",").map((x) => x.trim()).filter(Boolean);
   else if (a === "--scroll-cap") opt.scrollCap = Number(next());
+  else if (a === "--scroll-timeout") opt.scrollSecs = Number(next());
   // Split a walk between CI jobs: every part must be run by one of them, and the report names the part it walked.
   else if (a === "--viewports") opt.viewports = String(next()).split(",").map((x) => x.trim()).filter(Boolean);
   else if (a === "--shard") opt.shard = String(next());
   else if (a === "-h" || a === "--help") { console.log("journeys [--file journeys.json] [--base <site>=<url>]... [--only <id>]... [--must-only] [--dead-ends [--strict] [--shard i/n]] [--no-scroll] [--browsers chromium,webkit] [--viewports phone,tablet,desktop,small] [--scroll-cap n] [--out dir] [--step-timeout s] [--journey-timeout s] [--cap n]"); process.exit(0); }
   else STOP("USAGE", `unknown option ${a}`, 2);
 }
-for (const [k, v] of [["step-timeout", opt.stepSecs], ["journey-timeout", opt.journeySecs], ["cap", opt.cap], ["scroll-cap", opt.scrollCap]]) if (!(v > 0)) STOP("USAGE", `--${k} must be a number above 0`, 2);
+for (const [k, v] of [["step-timeout", opt.stepSecs], ["journey-timeout", opt.journeySecs], ["cap", opt.cap], ["scroll-cap", opt.scrollCap], ["scroll-timeout", opt.scrollSecs]]) if (!(v > 0)) STOP("USAGE", `--${k} must be a number above 0`, 2);
 const viewports = opt.viewports ?? Object.keys(VIEWPORTS);
 if (!viewports.length || viewports.some((v) => !Object.hasOwn(VIEWPORTS, v))) STOP("USAGE", `--viewports takes ${Object.keys(VIEWPORTS).join(", ")}, comma separated`, 2);
 let shard = null;
@@ -327,7 +328,7 @@ async function scrollPhase(launched, visitedUrls) {
     for (const pg of list) for (const vpName of viewports) {
       let r;
       try {
-        r = await scrollRun({ browser: b, browserName: bname, vpName, url: pg.url, allowedHosts, outDir: filmDir, onStep: () => { steps++; }, onPage: (page, ctx) => { ctx.step = `scroll check, ${vpName}, ${bname}`; return watchPage(page, { allowedHosts, ctx, sink: walkSink, allow: allowErrors }); } });
+        r = await scrollRun({ browser: b, browserName: bname, vpName, url: pg.url, allowedHosts, outDir: filmDir, walkMs: opt.scrollSecs * 1000, onStep: () => { steps++; }, onPage: (page, ctx) => { ctx.step = `scroll check, ${vpName}, ${bname}`; return watchPage(page, { allowedHosts, ctx, sink: walkSink, allow: allowErrors }); } });
       } catch (e) { r = { findings: [{ level: "fail", kind: "crash", message: `the scroll check itself broke: ${e.message.split("\n")[0]}` }], notes: [] }; }
       runs++;
       for (const f of r.findings) findings.push({ ...f, page: pg.path, vp: vpName, browser: bname });

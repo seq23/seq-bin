@@ -50,6 +50,8 @@ No change to a site's journeys.json is needed: every page a journey reaches is s
 - a footer link covered, cut off, or under 33 px tall on phone or tablet (33 to 44 px warns).
 `journeys-out/filmstrip/` holds `<page>-<viewport>-<browser>-<step>.png` and a `.webm` video per run (CI artifact `journeys-filmstrip`). `--no-scroll` turns it off, `--scroll-cap n` limits pages (default 40).
 
+A tall page is walked to its real end, however many steps that takes. A walk that cannot finish fails as `unfinished`, and says which: the page never ends (it keeps growing as it is scrolled), the scroll gets no further (10 scrolls in a row), or the time for that page ran out (`--scroll-timeout` seconds per page, screen size and browser, down and back up together; default 300).
+
 **WALK_ERROR** (`walk-watch.mjs`): on every journey step and every scrolled page, a console error, an uncaught error or unhandled rejection, a failed request, a same-site subresource answer of 400 or more, or a broken image (`complete` with `naturalWidth` 0) fails with the URL, the step and the message. Third-party noise is allowed only by name with a reason, never a blanket:
 ```json
 "allow_errors": [{ "name": "googletagmanager.com", "reason": "analytics tag the browser blocks; no effect on the page" }]

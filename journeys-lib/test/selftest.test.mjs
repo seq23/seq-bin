@@ -46,6 +46,12 @@ const routes = {
   "/held-short": () => steady(`<script>addEventListener('wheel',function(e){e.preventDefault();scrollBy({top:Math.round(e.deltaY*0.55),behavior:'instant'})},{passive:false})</script>`),
   // the first wheel moves the page a bit over half way, nothing happens for 3 s (a runner's browser that stops drawing
   // mid-scroll), then the scroll finishes: the position reads the same the whole time, so only the target says it is not done
+  // a real long page: 40,446 px tall on a phone, the height of the live page a 60-step cap could not finish
+  "/tall": () => steady(`<div style="height:39600px">A long list.</div>`),
+  // infinite scroll: more is added every time the bottom comes near
+  "/endless": () => steady(`<div style="height:3000px">Posts.</div><script>addEventListener('scroll',function(){if(scrollY+innerHeight>document.documentElement.scrollHeight-1500){var d=document.createElement('div');d.style.height='3000px';d.textContent='More posts.';document.querySelector('main').appendChild(d)}})</script>`),
+  // the page will not let anyone past 900 px
+  "/trap": () => steady(`<div style="height:6000px">Long.</div><script>addEventListener('scroll',function(){if(scrollY>900)scrollTo(0,900)})</script>`),
   "/frozen-gesture": () => steady(`<script>var froze=false;addEventListener('wheel',function(e){if(froze)return;froze=true;e.preventDefault();var a=Math.round(e.deltaY*0.55),b=e.deltaY-a;scrollBy({top:a,behavior:'instant'});setTimeout(function(){scrollBy({top:b,behavior:'instant'})},3000)},{passive:false})</script>`),
   // ---- SCROLL_JUMP defects ----
   // a banner is inserted above the content once the person scrolls: layout shift, a taller page and a moved position
@@ -292,8 +298,37 @@ for (const [p, what] of [["/csp-inline", "an inline style the page itself carrie
 test("green: a page 4 px taller than the screen reaches its bottom even when the finger gesture does not move it", async () => {
   const o = await walkPage("/barely-tall", { extra: [] });
   assert.equal(o.code, 0, o.out);
-  assert.ok(!/never reached its bottom/.test(o.out), o.out);
+  assert.ok(!/unfinished/.test(o.out), o.out);
   assert.match(o.out, /gesture did not scroll the page; used scrollBy/);
+});
+
+// ---- a long page is walked to its end; one that cannot be finished fails by name ----
+const phoneOnly = ["--browsers", "chromium", "--viewports", "phone"];
+
+test("green: a 40,446 px page is walked to its bottom and back, past 60 steps", async () => {
+  const o = await walkPage("/tall", { extra: phoneOnly });
+  assert.equal(o.code, 0, o.out);
+  assert.ok(!/unfinished|SCROLL_JUMP/.test(o.out), o.out);
+  const frames = fs.readdirSync(path.join(o.dir, "filmstrip")).filter((f) => /^tall-phone-chromium-\d+\.png$/.test(f));
+  assert.ok(frames.length > 60, `${frames.length} frames on the way down`);
+});
+
+test("red: a page that never ends fails by name", async () => {
+  const o = await walkPage("/endless", { extra: phoneOnly });
+  assert.equal(o.code, 1, o.out);
+  assert.match(o.out, /FAIL SCROLL_JUMP[^\n]*the page never ends: it kept growing/);
+});
+
+test("red: a page that will not be scrolled past a point fails by name", async () => {
+  const o = await walkPage("/trap", { extra: phoneOnly });
+  assert.equal(o.code, 1, o.out);
+  assert.match(o.out, /FAIL SCROLL_JUMP[^\n]*never reached the bottom: 10 scrolls in a row got no further than 900 px/);
+});
+
+test("red: a walk that runs out of its time fails by name and says how far it got", async () => {
+  const o = await walkPage("/tall", { extra: [...phoneOnly, "--scroll-timeout", "5"] });
+  assert.equal(o.code, 1, o.out);
+  assert.match(o.out, /FAIL SCROLL_JUMP[^\n]*never reached the bottom: its 5 s ran out at \d+ px \(the page is \d+ px tall\)/);
 });
 
 // ---- splitting a walk between CI jobs ----

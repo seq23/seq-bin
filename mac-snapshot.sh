@@ -25,7 +25,8 @@
 #
 # Test-only overrides: MAC_SNAPSHOT_HOME (sources), MAC_SNAPSHOT_SECURITY (a stub for /usr/bin/security),
 # MAC_SNAPSHOT_REMOTE, MAC_SNAPSHOT_NO_NOTIFY=1, MAC_SNAPSHOT_TEST_TAMPER=1 (adds a file after the image
-# is built, so the verify step must catch it), MAC_SNAPSHOT_KEYCHAIN_VAULT (service name).
+# is built, so the verify step must catch it), MAC_SNAPSHOT_TEST_DIE_MOUNTED=1 (the run ends while the image
+# is open for checking), MAC_SNAPSHOT_KEYCHAIN_VAULT (service name).
 set -uo pipefail
 umask 077
 export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
@@ -219,6 +220,8 @@ fi
 
 log "=== mac-snapshot $MODE $(date '+%Y-%m-%d %H:%M %Z') ==="
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/mac-snapshot.XXXXXX") || stop SNAPSHOT_NO_STAGING "no temp folder" "Check the disk."
+# The mount table lists the real path (/private/var/…), so the cleanup's mount check needs the real one too.
+STAGE=$(cd "$STAGE" && pwd -P) || stop SNAPSHOT_NO_STAGING "the temp folder cannot be read" "Check the disk."
 chmod 700 "$STAGE"; mkdir -p "$STAGE/root"
 
 if [ "$MODE" = --measure ]; then
@@ -263,6 +266,7 @@ passphrase | bounded hdiutil create -quiet -encryption AES-256 -stdinpass -forma
 verify() {
   MNT="$STAGE/mnt"; mkdir -p "$MNT"
   passphrase | bounded hdiutil attach -stdinpass -readonly -nobrowse -noverify -mountpoint "$MNT" "$IMG" >>"$LOG" 2>&1 || return 1
+  [ "${MAC_SNAPSHOT_TEST_DIE_MOUNTED:-}" = 1 ] && exit 9
   local in_n in_b st_n st_b
   read -r in_n in_b < <(census "$MNT"); read -r st_n st_b < <(census "$STAGE/root")
   hdiutil detach "$MNT" -quiet >>"$LOG" 2>&1 || hdiutil detach "$MNT" -quiet -force >>"$LOG" 2>&1

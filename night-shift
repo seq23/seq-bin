@@ -35,13 +35,20 @@ Commands (one file; python3 stdlib only):
   night-shift install [--config-dir D ...|--all] [--check]    wire the Stop hook into Claude Code config dirs
   night-shift status                                          open steps, night mode, blitz mode, lock
 
-Env for tests only: NIGHT_SHIFT_{HOME,TASKS,NOW,TZ,CLAUDE,CONFIG,MORNING,PUSH,QUIET_SECONDS,SPAWN_LOG,SCRIPT}, WHATS_BROKEN_DIR.
+THE RING: a step that fails, times out, ends without proof or is parked, and waits on nobody, is a DATA card on the Boss OS
+alert door (through vault:run), one per step, sent once night-shift lets go of it: at once when parked, else when the shift
+ends with it still open. A step then done, or waiting on her or outside, never rings. A ring Boss OS did not answer with a
+card stays owed in <home>/rings.json, is tried again for 3 days and is listed on the morning report (after 10 days it is
+dropped if its step is on no sheet any more). A ring step that breaks is marked there and named on the report too.
+
+Env for tests only: NIGHT_SHIFT_{HOME,TASKS,NOW,TZ,CLAUDE,CONFIG,MORNING,PUSH,RING,QUIET_SECONDS,SPAWN_LOG,SCRIPT}, WHATS_BROKEN_DIR.
 Seat: the headless runs use the config dir of the session that started them (CLAUDE_CONFIG_DIR, else read off the transcript
 path), on her plan login; ANTHROPIC_API_KEY and other API/cloud routes are removed from their environment.
 """
 import argparse
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -579,10 +586,17 @@ def build_report(day, c, t):
               if not any(sh["job"] == r["job"] and st["id"] == r["step"] for sh, st in parkfail)]
     lines += ["", "## Not reached"]
     lines += ["- %s %s: %s" % (sh["job"], st["id"], st["text"]) for sh, st in todo] or ["- nothing"]
+    owed, bad = list(rings_load()["owed"].values()), rings_damaged()
+    if owed or bad:
+        lines += ["", "## Simone has NOT been told (the ring did not go; tried again)"]
+        lines += ["- %s %s: %s" % (r["job"], r["step"], r["why"]) for r in owed]
+        lines += ["- a ring broke before it was sent (%s): a failed step may not have reached her" % b if ".broke-" in b else
+                  "- the ring list was damaged and set aside as %s: a ring in it was not sent" % b for b in bad]
     lines += ["", "## Why the shift stopped"]
     lines += ["- [%s] %s (%s)" % (s["reason"], s.get("detail", ""), s["at"]) for s in stops] or ["- still running or never started"]
     return "\n".join(lines) + "\n", dict(done=len(done), her=len(her), failed=len(parkfail), todo=len(todo), runs=len(led["runs"]),
-                                         her_lines=["%s: %s" % (sh["job"], st["text"]) for sh, st in her][:3])
+                                         her_lines=["%s: %s" % (sh["job"], st["text"]) for sh, st in her][:3],
+                                         owed=["%s %s" % (r["job"], r["step"]) for r in owed] + sorted({"(a ring broke)" if ".broke-" in b else "(ring list damaged)" for b in bad}))
 
 
 def write_report(day, c=None, t=None):
@@ -590,6 +604,7 @@ def write_report(day, c=None, t=None):
     for sh in sheets(c):    # a sheet land left OPEN gets its PASS or DONE back once every step is closed
         if sh["status"] == "OPEN":
             job_steps("settle", sh["path"])
+    ring()                  # a ring still owed gets one more try before the report lists it
     text, n = build_report(day, c, t)
     os.makedirs(home_dir(), exist_ok=True)
     path = os.path.join(home_dir(), "%s.md" % day)
@@ -637,8 +652,10 @@ def write_morning_section(n, path, t):
     if n["runs"]:
         lines += ["Night shift: %d step(s) finished with proof, %d waiting on you, %d failed and parked, %d not reached. Full report: %s" % (
             n["done"], n["her"], n["failed"], n["todo"], path)] + ["Waiting on you - %s" % x for x in n["her_lines"]]
+    lines += ["Simone has NOT been told about the failed night-shift step %s" % x for x in n["owed"][:5]]
     lines += ["Plan with phases and no task-sheet steps - %s: %s" % (p, line) for p, line in n["gaps"][:5]]
     title = ("🌙 Night shift: what got done while you slept" if n["runs"] else
+             "Night shift: Simone was not told of a failed step" if n["owed"] and not stuck else
              "Night shift: plans with phases on no task sheet" if n["gaps"] and not stuck else "🔴 Repair backlog")
     section = {"section": "night_shift", "title": title, "at": t.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"), "decide": [], "lines": lines}
     d = morning_dir()
@@ -674,11 +691,164 @@ def cmd_report(a):
     c, t = cfg(), now()
     path, n, unsent = write_report(a.date or last_morning(t, c), c, t)
     print("PHASES scan: %s" % n["scan"])
+    r = rings_load()
+    print("RINGS %sowed=%d sent=%d" % ("damaged " if rings_damaged() else "", len(r["owed"]), len(r["sent"])))    # is Simone still untold?
     print("OUTPUT %d night-shift steps done with proof (%d runs reported) -> %s" % (n["done"], n["runs"], path))
     # The daily work check reads the last OUTPUT: one morning report owed, none delivered when the email section did not go.
     print("OWED 1 morning reports")
     print("OUTPUT %d morning reports written and handed to the morning email" % (0 if unsent else 1))
     return 1 if unsent else 0
+
+
+# ---------------------------------------------------------------- the ring: Simone is told when a step fails
+# A ring is a DATA card (POST /api/boss/alarms/alert), never a message to Simone: a message carries Sequoia's own authority
+# (send and ship), a card's turn has no mail or send tool and refuses ship. Only a kind, slugs and a key leave this Mac.
+RING_KIND = "night-step"
+RING_GIVE_UP_HOURS = 72      # an owed ring older than this is not sent any more, and stays named on the report
+RING_GONE_HOURS = 240        # ...unless its step is on no sheet any more: nothing could ever clear it, so it is dropped
+
+
+def slug(s, n=80):
+    return re.sub(r"[^A-Za-z0-9._-]", "-", str(s))[:n]
+
+
+def rings_load():
+    """The ring list. A damaged one is set aside and named on the report, never read as empty."""
+    path = os.path.join(home_dir(), "rings.json")
+    try:
+        with open(path) as f:
+            led = json.load(f)
+        if not (isinstance(led["sent"], dict) and all(isinstance(r[k], str) for r in led["owed"].values()
+                                                      for k in ("job", "step", "sheet", "text", "since", "why"))):
+            raise ValueError("not a ring list")
+        for r in led["owed"].values():
+            dt.datetime.fromisoformat(r["since"])
+        return led
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        os.replace(path, "%s.bad-%d" % (path, time.time()))
+    return {"sent": {}, "owed": {}}
+
+
+def rings_damaged():
+    """Marks of the last 3 days: a ring list set aside, or a ring step that broke."""
+    try:
+        names = os.listdir(home_dir())
+    except OSError:
+        return []
+    return sorted(n for n in names if re.match(r"rings\.(json\.bad|broke)-\d+$", n) and
+                  time.time() - int(n.rsplit("-", 1)[1]) < RING_GIVE_UP_HOURS * 3600)
+
+
+def ring_step(r):
+    """The step as its sheet shows it now; None when the sheet cannot be read or no longer shows it."""
+    sh = read_sheet(r["sheet"])
+    return next((s for s in sh["steps"] if s["id"] == r["step"] and clean(s["text"], 300) == r["text"]), None) if sh else None
+
+
+def ring_send(body):
+    """(card id, None) only when Boss OS answered with the card it made; anything else is (None, why)."""
+    stub = os.environ.get("NIGHT_SHIFT_RING")
+    if stub:
+        cmd, cwd = [stub], None
+    else:
+        cwd = os.path.join(HOME, "GitHub", "boss-os")
+        cmd = ["npm", "run", "-s", "vault:run", "--", sys.executable, SELF, "ring-send"]
+    try:
+        r = subprocess.run(cmd, input=body, cwd=cwd, capture_output=True, text=True, timeout=120)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return None, clean(e, 200)
+    card = re.search(r"^RING_CARD (\S+)$", r.stdout, re.M)
+    if r.returncode == 0 and card:
+        return card.group(1), None
+    return None, clean((r.stderr.strip().splitlines() or ["exit %d, no card in the answer" % r.returncode])[-1], 200)
+
+
+def send_rings(rec=None, sheet="", release=False):
+    """Write down the ring for `rec` (once per step, ever), then send what night-shift has let go of: a parked step, or any
+    failed one once no shift is running (`release`: the caller is that shift, ending). The step is read again first: done,
+    or waiting on her or outside, is dropped. It is written down before it is sent, so a dead network or a killed shift
+    leaves it owed and the 06:30 report sends it."""
+    if os.environ.get("NIGHT_SHIFT_MORNING") and not os.environ.get("NIGHT_SHIFT_RING"):
+        return                          # a scratch run (tests) tells nobody
+    os.makedirs(home_dir(), exist_ok=True)
+    path = os.path.join(home_dir(), "rings.json")
+    with open(os.path.join(home_dir(), "rings.lock"), "a") as lk:     # a live shift and the 06:30 report never both send
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        led = rings_load()
+        if rec:     # the text's digest: a later plan that reuses the id `s1` is a different step and rings again
+            text = clean(rec["text"], 300)
+            digest = hashlib.sha1(("%s/%s/%s" % (rec["job"], rec["step"], text)).encode()).hexdigest()[:8]
+            key = "night:%s/%s/%s" % (slug(rec["job"]), slug(rec["step"]), digest)
+            if key not in led["sent"] and key not in led["owed"]:
+                led["owed"][key] = {"job": rec["job"], "step": rec["step"], "sheet": sheet, "text": text,
+                                    "since": now().isoformat(timespec="seconds"), "why": "not sent yet"}
+                atomic_write(path, json.dumps(led, indent=1))
+        for key, r in list(led["owed"].items()):
+            st = ring_step(r)
+            if st and (st["status"] == "done" or st["waits"] != "none"):
+                del led["owed"][key]
+                say("RING_DROPPED %s %s: now %s" % (r["job"], r["step"], "done" if st["status"] == "done" else "waiting on " + st["waits"]))
+            elif not (st and st["status"] == "parked") and not (release or lock_free()):
+                continue                # the running shift still holds it
+            elif now() - dt.datetime.fromisoformat(r["since"]) > dt.timedelta(hours=RING_GIVE_UP_HOURS):
+                if not st and now() - dt.datetime.fromisoformat(r["since"]) > dt.timedelta(hours=RING_GONE_HOURS):
+                    del led["owed"][key]
+                    say("RING_DROPPED %s %s: gave up, and its step is on no sheet" % (r["job"], r["step"]))
+                elif not r["why"].startswith("gave up"):
+                    r["why"] = "gave up after 3 days, not sent again: %s" % r["why"]
+            else:
+                state = "state unknown" if not st else "parked" if st["status"] == "parked" else "failed and left open"
+                card, why = ring_send(json.dumps({
+                    "kind": RING_KIND, "sender": "night-shift", "key": key, "test": bool(os.environ.get("NIGHT_SHIFT_RING_TEST")),
+                    "subject": "night-shift step %s %s: %s" % (slug(r["job"]), slug(r["step"]), state)}))
+                if card:
+                    led["sent"][key] = card
+                    del led["owed"][key]
+                    say("RANG Simone about %s %s: card %s" % (r["job"], r["step"], card))
+                else:
+                    r["why"] = why
+                    say("NAMED STOP [RING_NOT_SENT] Simone has not been told about %s %s (kept, tried again): %s" % (r["job"], r["step"], why))
+            atomic_write(path, json.dumps(led, indent=1))
+
+
+def ring(*args, **kw):
+    """A ring that cannot even be tried is named, and never costs the shift or the morning report."""
+    try:
+        send_rings(*args, **kw)
+    except Exception as e:
+        say("NAMED STOP [RING_BROKE] Simone may not have been told: %s" % clean(e, 200))
+        try:        # the 06:30 report is another process: without a mark it would read as nothing owed
+            os.makedirs(home_dir(), exist_ok=True)
+            atomic_write(os.path.join(home_dir(), "rings.broke-%d" % time.time()), clean(e, 200) + "\n")
+        except OSError:
+            pass
+
+
+def cmd_ring_send(a):
+    """Run inside `vault:run`, which alone puts the passcode in the environment. The alert is on stdin, as JSON."""
+    import urllib.request
+    origin = os.environ.get("BOSS_OS_ORIGIN") or "https://boss.sequoiataylor.com"
+
+    def post(path, body, cookie=""):
+        head = {"content-type": "application/json", "user-agent": "night-shift", "cookie": cookie}
+        with urllib.request.urlopen(urllib.request.Request(origin + path, json.dumps(body).encode(), head), timeout=15) as r:
+            return r.headers.get("set-cookie") or "", r.read().decode()
+
+    try:
+        if not os.environ.get("BOSS_PASSCODE"):
+            raise ValueError("no BOSS_PASSCODE in the vault")
+        cookie = post("/api/boss/auth/unlock", {"passcode": os.environ["BOSS_PASSCODE"], "jobKey": os.environ.get("BOSS_JOB_KEY")})[0]
+        card = json.loads(post("/api/boss/alarms/alert", json.loads(sys.stdin.read()), cookie.split(";")[0])[1])["data"]["card"]
+        if card["kind"] != RING_KIND or not card["id"]:     # an unknown kind can be folded into a card she never reads
+            raise ValueError("Boss OS did not file it as %s" % RING_KIND)
+        card = card["id"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print("Boss OS did not take the ring: %s" % clean(e, 160), file=sys.stderr)
+        return 1
+    print("RING_CARD %s" % card)
+    return 0
 
 
 # ---------------------------------------------------------------- the supervisor
@@ -846,6 +1016,8 @@ def cmd_run(a):
             led["runs"].append(rec)
             ledger_save(day, led)
             say("RESULT %s %s %s" % (sh["job"], sid, rec["outcome"]))
+            if rec["outcome"] != "done":
+                ring(rec, sh["path"])    # waiting on her or outside never rings: send_rings drops it
             if streak >= c["systemic_fail_limit"]:
                 stop = ("SYSTEMIC", "%d sessions in a row ended unfinished: the seat, the config dir or the plan is broken" % streak)
                 break
@@ -855,6 +1027,7 @@ def cmd_run(a):
         stop = stop or ("CRASH", "night-shift ended unexpectedly")
         led.setdefault("stops", []).append({"reason": stop[0], "detail": stop[1], "at": now().isoformat(timespec="seconds")})
         ledger_save(day, led)
+        ring(release=True)    # night-shift lets go of every step it still holds
         path, n, _ = write_report(day, c, now())
         say("NAMED STOP [%s] %s" % stop if stop[0] != "DONE" else "DONE %s" % stop[1])
         say("OUTPUT %d steps done this shift; report %s" % (n["done"], path))
@@ -1057,11 +1230,13 @@ def main():
     s = sub.add_parser("report"); s.add_argument("--date")
     s = sub.add_parser("install"); s.add_argument("--config-dir", action="append"); s.add_argument("--all", action="store_true"); s.add_argument("--check", action="store_true")
     sub.add_parser("status")
+    sub.add_parser("ring-send")     # internal: send_rings calls it inside vault:run
     s = sub.add_parser("blitz"); s.add_argument("state", nargs="?", default="status", choices=["on", "off", "status"])
     a = p.parse_args()
     if a.cmd == "mark" and a.waits and not (a.waits in ("none", "her") or a.waits.startswith("outside:")):
         raise SystemExit("night-shift: --waits is none, her or outside:<what>")
-    fn = {"plan": cmd_plan, "mark": cmd_mark, "run": cmd_run, "hook": cmd_hook, "watch": cmd_watch, "report": cmd_report, "install": cmd_install, "status": cmd_status, "blitz": cmd_blitz}[a.cmd]
+    fn = {"plan": cmd_plan, "mark": cmd_mark, "run": cmd_run, "hook": cmd_hook, "watch": cmd_watch, "report": cmd_report, "install": cmd_install, "status": cmd_status, "blitz": cmd_blitz,
+          "ring-send": cmd_ring_send}[a.cmd]
     return fn(a) or 0
 
 

@@ -18,6 +18,8 @@ fail=0; bad(){ echo "FAIL: $1"; fail=1; }
 
 # The Mac's ~/bin (old files: unchanged since last night's backup) and its Drive copy.
 mkdir -p "$T/home/bin" "$T/drive/bin" "$T/snap" "$T/tmp"
+# The drill gets its temp folder through a link, as macOS hands it /var for /private/var.
+ln -s tmp "$T/tmp-link"
 for i in $(seq 1 25); do echo "script $i" > "$T/home/bin/f$i.sh"; done
 cp "$T/home/bin/"*.sh "$T/drive/bin/"
 touch -t 202001010000 "$T/home/bin/"*.sh
@@ -103,7 +105,7 @@ echo good > "$T/vault-state"
 chmod +x "$T/security" "$T/hdiutil" "$T/export" "$T/live-count" "$T/vault"
 
 run() {  # extra env as args; prints the exit code
-  env TMPDIR="$T/tmp" DRILL_HOME="$T/home" DRILL_DRIVE_REMOTE="$T/drive" DRILL_SNAPSHOT_REMOTE="$T/snap" \
+  env TMPDIR="$T/tmp-link" DRILL_HOME="$T/home" DRILL_DRIVE_REMOTE="$T/drive" DRILL_SNAPSHOT_REMOTE="$T/snap" \
     DRILL_SECURITY="$T/security" DRILL_HDIUTIL="$T/hdiutil" DRILL_D1_EXPORT="$T/export" DRILL_D1_LIVE_COUNT="$T/live-count" DRILL_VAULT_CMD="$T/vault" DRILL_BOSS="$T/boss" HOME="$T/home" \
     DRILL_NO_NOTIFY=1 DRILL_TODAY=2026-12-01 DRILL_LOGDIR="$T/logs" DRILL_MIN_TABLES=50 "$@" "$S" >"$T/out" 2>&1
   echo $?
@@ -113,7 +115,7 @@ only() {  # the same, for the named drills only
   S="$T/only" run
 }
 # The drill's own scratch folders (npm leaves its compile cache in TMPDIR too, which is not ours).
-scratch() { ls -A "$T/tmp" | grep '^restore-drill\.'; }
+scratch() { compgen -G "$T/tmp/restore-drill.*"; }
 no_mount() { [ -z "$(ours)" ] || bad "$1 left a copy mounted: $(ours)"; [ -z "$(scratch)" ] || bad "$1 left the scratch folder behind"; }
 
 [ "$(run)" = 0 ] || { bad "four good backups did not pass"; cat "$T/out"; }

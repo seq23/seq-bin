@@ -38,7 +38,8 @@ Commands (one file; python3 stdlib only):
 THE RING: a step that fails, times out, ends without proof or is parked, and waits on nobody, is a DATA card on the Boss OS
 alert door (through vault:run), one per step, sent once night-shift lets go of it: at once when parked, else when the shift
 ends with it still open. A step then done, or waiting on her or outside, never rings. A ring Boss OS did not answer with a
-card stays owed in <home>/rings.json, is tried again for 3 days and is listed on the morning report.
+card stays owed in <home>/rings.json, is tried again for 3 days and is listed on the morning report (after 10 days it is
+dropped if its step is on no sheet any more). A ring step that breaks is marked there and named on the report too.
 
 Env for tests only: NIGHT_SHIFT_{HOME,TASKS,NOW,TZ,CLAUDE,CONFIG,MORNING,PUSH,RING,QUIET_SECONDS,SPAWN_LOG,SCRIPT}, WHATS_BROKEN_DIR.
 Seat: the headless runs use the config dir of the session that started them (CLAUDE_CONFIG_DIR, else read off the transcript
@@ -589,12 +590,13 @@ def build_report(day, c, t):
     if owed or bad:
         lines += ["", "## Simone has NOT been told (the ring did not go; tried again)"]
         lines += ["- %s %s: %s" % (r["job"], r["step"], r["why"]) for r in owed]
-        lines += ["- the ring list was damaged and set aside as %s: a ring in it was not sent" % b for b in bad]
+        lines += ["- a ring broke before it was sent (%s): a failed step may not have reached her" % b if ".broke-" in b else
+                  "- the ring list was damaged and set aside as %s: a ring in it was not sent" % b for b in bad]
     lines += ["", "## Why the shift stopped"]
     lines += ["- [%s] %s (%s)" % (s["reason"], s.get("detail", ""), s["at"]) for s in stops] or ["- still running or never started"]
     return "\n".join(lines) + "\n", dict(done=len(done), her=len(her), failed=len(parkfail), todo=len(todo), runs=len(led["runs"]),
                                          her_lines=["%s: %s" % (sh["job"], st["text"]) for sh, st in her][:3],
-                                         owed=["%s %s" % (r["job"], r["step"]) for r in owed] + ["(ring list damaged)" for _ in bad[:1]])
+                                         owed=["%s %s" % (r["job"], r["step"]) for r in owed] + sorted({"(a ring broke)" if ".broke-" in b else "(ring list damaged)" for b in bad}))
 
 
 def write_report(day, c=None, t=None):
@@ -703,6 +705,7 @@ def cmd_report(a):
 # (send and ship), a card's turn has no mail or send tool and refuses ship. Only a kind, slugs and a key leave this Mac.
 RING_KIND = "night-step"
 RING_GIVE_UP_HOURS = 72      # an owed ring older than this is not sent any more, and stays named on the report
+RING_GONE_HOURS = 240        # ...unless its step is on no sheet any more: nothing could ever clear it, so it is dropped
 
 
 def slug(s, n=80):
@@ -729,12 +732,12 @@ def rings_load():
 
 
 def rings_damaged():
-    """Ring lists set aside in the last 3 days."""
+    """Marks of the last 3 days: a ring list set aside, or a ring step that broke."""
     try:
         names = os.listdir(home_dir())
     except OSError:
         return []
-    return sorted(n for n in names if re.match(r"rings\.json\.bad-\d+$", n) and
+    return sorted(n for n in names if re.match(r"rings\.(json\.bad|broke)-\d+$", n) and
                   time.time() - int(n.rsplit("-", 1)[1]) < RING_GIVE_UP_HOURS * 3600)
 
 
@@ -777,7 +780,7 @@ def send_rings(rec=None, sheet="", release=False):
         if rec:     # the text's digest: a later plan that reuses the id `s1` is a different step and rings again
             text = clean(rec["text"], 300)
             digest = hashlib.sha1(("%s/%s/%s" % (rec["job"], rec["step"], text)).encode()).hexdigest()[:8]
-            key = "night:%s/%s/%s" % (slug(rec["job"], 40), slug(rec["step"], 24), digest)
+            key = "night:%s/%s/%s" % (slug(rec["job"]), slug(rec["step"]), digest)
             if key not in led["sent"] and key not in led["owed"]:
                 led["owed"][key] = {"job": rec["job"], "step": rec["step"], "sheet": sheet, "text": text,
                                     "since": now().isoformat(timespec="seconds"), "why": "not sent yet"}
@@ -790,7 +793,10 @@ def send_rings(rec=None, sheet="", release=False):
             elif not (st and st["status"] == "parked") and not (release or lock_free()):
                 continue                # the running shift still holds it
             elif now() - dt.datetime.fromisoformat(r["since"]) > dt.timedelta(hours=RING_GIVE_UP_HOURS):
-                if not r["why"].startswith("gave up"):
+                if not st and now() - dt.datetime.fromisoformat(r["since"]) > dt.timedelta(hours=RING_GONE_HOURS):
+                    del led["owed"][key]
+                    say("RING_DROPPED %s %s: gave up, and its step is on no sheet" % (r["job"], r["step"]))
+                elif not r["why"].startswith("gave up"):
                     r["why"] = "gave up after 3 days, not sent again: %s" % r["why"]
             else:
                 state = "state unknown" if not st else "parked" if st["status"] == "parked" else "failed and left open"
@@ -813,6 +819,11 @@ def ring(*args, **kw):
         send_rings(*args, **kw)
     except Exception as e:
         say("NAMED STOP [RING_BROKE] Simone may not have been told: %s" % clean(e, 200))
+        try:        # the 06:30 report is another process: without a mark it would read as nothing owed
+            os.makedirs(home_dir(), exist_ok=True)
+            atomic_write(os.path.join(home_dir(), "rings.broke-%d" % time.time()), clean(e, 200) + "\n")
+        except OSError:
+            pass
 
 
 def cmd_ring_send(a):

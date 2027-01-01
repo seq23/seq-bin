@@ -562,6 +562,9 @@ ringing j "$S1"; echo failher > "$W/beh/j-s1"; shift_ j
 check "a failed step that now waits on her never rings" eq "$(count "$W/run.out" 'RESULT j s1 failed')/$(rings)" "1/0"
 ringing 'j!x' "$S1"; echo fail > "$W/beh/j!x-s1"; shift_ 'j!x'
 check "a plan name goes into the ring as a slug" eval 'grep -qF "step j-x s1" "$W"/rung/* && ! grep -qF "j!x" "$W"/rung/*'
+LONG=nb-dream-wedding-builder-416-2
+ringing j "- [todo] $LONG | waits: none | a long id"; echo fail > "$W/beh/j-$LONG"; shift_ j
+check "a step id over 24 characters arrives whole in the key" alert "d[0]['key'].startswith('night:j/nb-dream-wedding-builder-416-2/')"
 ringing j "$S1"; echo fail > "$W/beh/j-s1"; NIGHT_SHIFT_RING_TEST=1 shift_ j
 check "a proof run can mark its ring TEST" alert "d[0]['test'] is True"
 
@@ -607,6 +610,11 @@ ringing j "$S1"; echo fail > "$W/beh/j-s1"; owing; NIGHT_SHIFT_NOW="2026-12-26T0
 check "73 hours old is not sent any more" eq "$(rings)" "0"
 check "…and stays named as given up" eval 'has "$W/home/2026-12-23.md" "gave up after 3 days, not sent again" && has "$W/rep.out" "RINGS owed=1 sent=0"'
 
+ringing j "$S1"; echo fail > "$W/beh/j-s1"; owing; rm "$W/tasks/j.md"; NIGHT_SHIFT_NOW="2027-01-01T20:00:00" morning
+check "given up with its step gone: still named nine days on" eval 'has "$W/rep.out" "RINGS owed=1 sent=0"'
+NIGHT_SHIFT_NOW="2027-01-02T00:00:00" morning
+check "…and dropped after ten days, never sent" eval '[ "$(rings)" = 0 ] && has "$W/rep.out" "RING_DROPPED j s1: gave up" && has "$W/rep.out" "RINGS owed=0 sent=0"'
+
 # a damaged ring list is set aside and named, never read as empty; a ring that breaks never costs the report
 for bad in '{"sent": {}}' '{"sent": {"a' '{"sent": {}, "owed": {"k": {"job": "j"}}}'; do
   ringing j "$S1"; mkdir -p "$W/home"; printf '%s' "$bad" > "$W/home/rings.json"; listed; morning
@@ -619,6 +627,9 @@ echo fail > "$W/beh/j-s1"; shift_ j
 check "a damaged list never stops the next ring" eq "$(rings)" "1"
 ringing j "$S1"; mkdir -p "$W/home/rings.lock"; echo fail > "$W/beh/j-s1"; shift_ j
 check "a ring that breaks is named, and the shift and its report go on" eval 'has "$W/run.out" "NAMED STOP [RING_BROKE]" && has "$W/tasks/j.md" "night-shift: failed 2 times" && has "$W/home/2026-12-23.md" "## Why the shift stopped"'
+rmdir "$W/home/rings.lock"; morning
+check "a ring that broke before it was written down is still on the report" eval 'has "$W/home/2026-12-23.md" "a ring broke before it was sent" && has "$W/rep.out" "RINGS damaged owed=0"'
+check "…and on the morning email" sec "'Simone has NOT been told about the failed night-shift step (a ring broke)' in d['lines']"
 
 # the real command: vault:run in ~/GitHub/boss-os (the fake npm above hands over the passcode), unlock, then the alert door
 cat > "$W/fakeboss.py" <<'PY'

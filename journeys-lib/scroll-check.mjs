@@ -218,8 +218,12 @@ export async function scrollRun({ browser, browserName, vpName, url, allowedHost
       // used up the whole wait once gets only lateMs on later steps: it has already failed, and the walk must not crawl.
       const short = async () => (await moved()) < Math.abs(want - before.y) - LIMITS.jumpPx;
       const wait = held ? LIMITS.lateMs : LIMITS.settleMs;
-      for (const t0 = Date.now(); (await short()) && Date.now() - t0 < wait;) await sleep(100);
-      held = held || await short();
+      const t0 = Date.now();
+      while ((await short()) && Date.now() - t0 < wait) await sleep(100);
+      const waited = Date.now() - t0, stillShort = await short();
+      held = held || stillShort;
+      // a scroll that needed the long wait is said, so a browser that keeps freezing is seen even while the walk passes
+      if (!stillShort && waited > LIMITS.lateMs) notes.push(`${browserName} ${vpName} ${new URL(url).pathname}: scroll ${label} took ${(waited / 1000).toFixed(1)} s to reach its target`);
       await stableY(page);
       if (!wheelFallback && await stalled()) {
         // the gesture did not move the page at all: try the other way once and say so

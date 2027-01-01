@@ -261,6 +261,7 @@ test("green: a wheel scroll that freezes part way for 3 s and then finishes is w
   const o = await walkPage("/frozen-gesture", { extra: [] });
   assert.equal(o.code, 0, o.out);
   assert.ok(!/FAIL SCROLL_JUMP|should be at/.test(o.out), o.out);
+  assert.match(o.out, /NOTE [^\n]*\/frozen-gesture: scroll 01 took [\d.]+ s to reach its target/);
 });
 
 // the longer wait must not hide a real blip: in WebKit too, a page that throws the person back or shoves the content down fails

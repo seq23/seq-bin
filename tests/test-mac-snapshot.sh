@@ -136,11 +136,11 @@ grep -q ' VERIFIED ' "$T/stdout" && bad "an image that would not close read as V
 compgen -G "$REAL/mac-snapshot.*/root" >/dev/null && bad "the plain copy stayed beside the open image"
 mount | grep -F " on $REAL/" | sed 's/^.* on //; s/ (.*$//' | while IFS= read -r m; do hdiutil detach "$m" -quiet -force; done
 rm -rf "$REAL"/mac-snapshot.*
-# 3h. --measure reads names and sizes only: a file that cannot be opened does not stop it.
-echo locked > "$F/Notes/locked"; chmod 000 "$F/Notes/locked"
-: > "$T/stdout"; bash "$S" --measure >> "$T/stdout" 2>&1; rc=$?
-chmod 600 "$F/Notes/locked"; rm "$F/Notes/locked"
-[ $rc -eq 0 ] || bad "--measure exit $rc (did it copy?): $(stopped)"
+# 3h. --measure sizes and copies nothing: the run's own command trace holds the sizing step and no copy command.
+: > "$T/stdout"; bash -x "$S" --measure >> "$T/stdout" 2>&1; rc=$?
+[ $rc -eq 0 ] || bad "--measure exit $rc: $(stopped)"
+grep -q 'snapshot-files\.mjs size ' "$T/stdout" || bad "the trace shows no sizing step, so it proves nothing about copying"
+grep -qE 'snapshot-files\.mjs put |^\++ cp ' "$T/stdout" && bad "--measure copied files"
 grep -q 'size before leaving out what can be made again: [0-9.]* GB; after: [0-9.]* GB' "$T/stdout" || bad "no before and after size"
 grep -q 'OUTPUT measure [0-9]* files .* (nothing copied or uploaded)' "$T/stdout" || bad "no measure line"
 # 4. The real run, with two older snapshots on "Drive": newest 2 kept.

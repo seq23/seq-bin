@@ -44,6 +44,14 @@ accept "Outcome: rows in the table — check: gh api repos/a/b/contents/data/row
   $'2026-11-25\t10\trows in the table\tgh api repos/a/b/contents/data/rows.json --jq \'.size\''
 accept "Outcome: posts in the queue -- check: curl -s https://x/api/q | jq length -- expect: >= 2 -- by: 3 days" \
   $'2026-11-27\t2\tposts in the queue\tcurl -s https://x/api/q | jq length'
+# by: next day (1 Jan 2027, "next days is good so we can know early if it failed"): a read of the live site or GitHub
+# is due today so tonight's run decides it by morning; a job's output, or a PR that changes a job, waits for its run.
+accept "Outcome: the page is up — check: curl -s https://x/ | grep -c ok — expect: >= 1 — by: next day" \
+  $'2026-11-24\t1\tthe page is up\tcurl -s https://x/ | grep -c ok'
+accept "Outcome: the job wrote — check: grep -c ok ~/Library/Logs/j.log — expect: >= 1 — by: next day" \
+  $'2026-11-25\t1\tthe job wrote\tgrep -c ok ~/Library/Logs/j.log'
+accept "Outcome: the job posted — check: curl -s https://x/ | grep -c ok — expect: >= 1 — by: tomorrow" \
+  $'2026-11-25\t1\tthe job posted\tcurl -s https://x/ | grep -c ok' ".github/workflows/nightly.yml"
 refuse "Fixes the bug." "says nothing about its outcome"
 refuse "Outcome: none" "gives no reason"
 refuse "Outcome: none — docs" "gives no reason"

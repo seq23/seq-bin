@@ -15,7 +15,7 @@ printf '<html><head><title>Acme App | Home</title></head></html>\n' > "$W/page"
 
 g() { git -C "$W/app" -c user.email=t@example.com -c user.name=t "$@" >/dev/null 2>&1; }
 g init
-commit() { rm -f "$W/app/journeys.json" "$W/app/wrangler.toml"; [ -z "${1:-}" ] || printf '%s\n' "$2" > "$W/app/$1"; g add -A; g commit --allow-empty -m c; git -C "$W/app" rev-parse HEAD; }
+commit() { rm -f "$W/app/journeys.json" "$W/app/wrangler.toml" "$W/app/search-loop.config.json" "$W/app/robots.txt"; [ -z "${1:-}" ] || printf '%s\n' "$2" > "$W/app/$1"; g add -A; g commit --allow-empty -m c; git -C "$W/app" rev-parse HEAD; }
 dc() { "$ROOT/default-check" o/app "$1" 2> "$W/err"; }
 is() { [ "$1" = "$2" ] || { printf '  got: %s\n  want: %s\n' "$1" "$2"; return 1; }; }
 TAB="$(printf '\t')"
@@ -30,6 +30,11 @@ check "the land route's smoke URL comes next" is "$(DEFAULT_CHECK_URL=https://sm
 
 sha="$(commit wrangler.toml 'routes = [{ pattern = "w.example.com", custom_domain = true }]')"
 check "a wrangler custom domain comes next" is "$(HOME_URL=https://gh.example.com dc "$sha" | cut -f3)" "curl -fsSL https://w.example.com | grep -cF 'Acme App'"
+
+sha="$(commit search-loop.config.json '{"base_url":"https://sl.example.com"}')"
+check "a static site's search config names the page" is "$(HOME_URL=https://gh.example.com dc "$sha" | cut -f3)" "curl -fsSL https://sl.example.com | grep -cF 'Acme App'"
+sha="$(commit robots.txt 'Sitemap: https://rb.example.com/sitemap.xml')"
+check "else its robots.txt Sitemap line does" is "$(HOME_URL=https://gh.example.com dc "$sha" | cut -f3)" "curl -fsSL https://rb.example.com | grep -cF 'Acme App'"
 
 sha="$(commit)"
 check "the GitHub homepage is last" is "$(HOME_URL=https://gh.example.com dc "$sha" | cut -f3)" "curl -fsSL https://gh.example.com | grep -cF 'Acme App'"
@@ -46,6 +51,24 @@ out="$(GH_DOWN=1 dc "$sha")"; rc=$?
 check "GitHub down: exit 75, nothing printed" eval '[ "$rc" = 75 ] && [ -z "$out" ]'
 "$ROOT/default-check" o/app not-a-sha >/dev/null 2>&1; rc=$?
 check "bad arguments: exit 2" [ "$rc" = 2 ]
+
+# land's side: her bypass (no Outcome declared) puts the written check on the DUE line, due today
+NOTE="$(sed -n '/^note_outcome_check() {/,/^}/p' "$ROOT/land")"
+[ -n "$NOTE" ] || { echo "FAIL no note_outcome_check in land"; exit 1; }
+eval "$NOTE"
+note_eng_check() { printf '%s\n' "$LAND_ENG_LINE" > "$W/line"; NOTED_BEFORE=""; }
+writer() { printf '#!/bin/bash\n%s\n' "$1" > "$W/bin/writer"; chmod +x "$W/bin/writer"; }
+note() { : > "$W/line"; REMOTE_URL=git@github.com:o/app.git NAME=app PR=7 MERGESHA=abc SMOKE="" LAND_TODAY=2027-01-01 LAND_TASK=j \
+  LAND_DEFAULT_CHECK="$W/bin/writer" LAND_POST_CHECK="$W/none" note_outcome_check "2027-01-02	infer	UNDECLARED (owner bypass)	infer" >/dev/null; cat "$W/line"; }
+writer 'printf "1\tthe page loads\tcurl -fsS https://x.example | grep -c hi\n"'
+check "land: no Outcome declared gets the written check, due today" \
+  is "$(note)" "OUTCOME-CHECK DUE o/app#7 abc — task:j by:2027-01-01 expect:>=1 — outcome: the page loads (default check) — check: curl -fsS https://x.example | grep -c hi"
+writer 'printf "none\tapp names no live web page\n"'
+check "land: no live page is said as none, never a made-up check" \
+  is "$(note)" "OUTCOME-CHECK DUE o/app#7 abc — task:j by:2027-01-01 expect:none — outcome: none — app names no live web page — check: none"
+writer 'exit 75'
+check "land: a repo that could not be read leaves the line owed as infer" \
+  is "$(note)" "OUTCOME-CHECK DUE o/app#7 abc — task:j by:2027-01-02 expect:infer — outcome: UNDECLARED (owner bypass) — check: infer"
 
 [ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }
 echo "default-check: all passed"

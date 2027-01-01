@@ -11,7 +11,8 @@ Prints ONE tab-separated line:
 Exit 0 either way; 2 bad use; 75 the repo could not be read (the caller keeps the line owed, never "none").
 
 The page is the first https address the repo itself names, in this order: journeys.json `sites`, the land
-route's smoke URL (DEFAULT_CHECK_URL), a wrangler custom domain, the GitHub homepage. Nothing from a PR body.
+route's smoke URL (DEFAULT_CHECK_URL), a wrangler custom domain, search-loop.config.json's base_url, robots.txt's
+Sitemap line, the GitHub homepage. Nothing from a PR body.
 Env: DEFAULT_CHECK_CHECKOUT (the repo's checkout, default ~/GitHub/<name>).
 """
 import json
@@ -80,6 +81,18 @@ def page_url(repo, sha, checkout):
             host = re.search(r"pattern\"?\s*[=:]\s*\"([^\"/*]+)", block)
             if host and usable("https://" + host.group(1)):
                 return "https://" + host.group(1)
+    text = repo_file(repo, sha, checkout, "search-loop.config.json")
+    if text:
+        try:
+            url = usable(json.loads(text).get("base_url"))
+        except (ValueError, AttributeError):
+            url = ""
+        if url:
+            return url
+    for name in ("robots.txt", "public/robots.txt"):
+        named = re.search(r"(?im)^sitemap:\s*(https://[^/\s]+)", repo_file(repo, sha, checkout, name) or "")
+        if named and usable(named.group(1)):
+            return usable(named.group(1))
     got = run(["gh", "api", "repos/" + repo, "--jq", ".homepage // \"\""])
     if got is None or got.returncode != 0:
         raise Unread("the repo's homepage")

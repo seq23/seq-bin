@@ -195,6 +195,9 @@ jobs:
       - name: post-land-check never calls an unchecked outcome working
         run: ./tests/test-post-land-check.sh
 
+      - name: the default check (her bypass) is written by code and never a guess
+        run: ./tests/test-default-check.sh
+
       - name: outcome-read runs a check with no shell and no logins, and refuses everything but its read tools
         run: ./tests/test-outcome-read.sh
 

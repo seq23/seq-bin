@@ -54,15 +54,12 @@
 # ~/Work/tasks/logs/post-land-verdicts.log. See "EVERY LANDED ITEM ENDS IN EXACTLY ONE POSTED VERDICT".
 # Public comments and Notices carry counts only (emails masked); the check's raw output stays in the local log.
 #
-# OPEN LOOPS "LANDED, NOT YET PROVEN": before any check, each nightly run (never --now) runs open-loops-proof.mjs
-# --sync on the list, so every PR with an OUTCOME-CHECK DUE line has its `proving` row (28 Nov 2026). A failed sync
-# never stops the checks; it is NAMED STOP [OPEN_LOOPS_SYNC_FAILED], a banner, and exit 1.
-# OPEN LOOPS "LANDED, WAITING ON PROOF" (her words 27 Nov 2026: "we need a new section on open loops for the not yet
-# proven stuff and move it off the main list"): after an outcome verdict for <repo>#<pr>, every open row whose
-# proof_pr is exactly that PR, in any section (6 Dec 2026), is closed on PASS ("<repo> #<pr> live check passed
-# <date>: <seen>"); a row in that section is returned to the main list on FAIL (next date today, next step "NOT WORKING (<date>): <seen> — …"), through
-# open-loops-proof.mjs (beside this file). COULDNT-CHECK touches no row. Open Loops down: the rows stay as they are,
-# the log says NAMED STOP [OPEN_LOOPS_UNREACHABLE] and the Notices line says the row was not updated.
+# OPEN LOOPS (her words 18 Dec 2026: "i dont want these things lingering on open loops at all"; 1 Jan 2027): no
+# row is made for a check that is owed or passes. After an outcome verdict for <repo>#<pr>, open-loops-proof.mjs
+# (beside this file) closes any open row whose proof_pr is exactly that PR on PASS; on FAIL or COULDNT-CHECK it
+# returns that row to the main list with its check_result, or, when no row waits on the PR, makes ONE check row
+# (is_check, check_result failed|unknown, dated today). A row that could not be made keeps the line DUE
+# (NAMED STOP [CHECK_ROW_NOT_MADE]); Open Loops down leaves every row as it is (NAMED STOP [OPEN_LOOPS_UNREACHABLE]).
 #
 # Scheduled nightly by launchd/com.seq.post-land-check.plist (23:15 Central, inside the Mac's 22:00–07:00
 # window; an ai-run job, so it stays on the Mac: her ruling 22 Nov 2026). Exit: 0 every line got a verdict
@@ -754,6 +751,10 @@ proof_rows() { # $1 key  $2 PASS|FAIL  $3 seen  $4 outcome of a check that may n
   printf '%s\n' "$out" | grep -E '^OPEN_LOOPS (CLOSED|RETURNED|CREATED) ' | sed "s/^/  open-loops: /" | while IFS= read -r l; do say "$l"; done
   return 0
 }
+VERDICT_LOG="${POST_LAND_VERDICT_LOG:-$(dirname "$LOG")/post-land-verdicts.log}"
+RETRY_SECS="${POST_LAND_RETRY_SECS:-600}"
+LIMIT_DAYS=3   # a check that could not read waits this many days past its by-day, then is a final COULDN'T CHECK
+safe_key() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'; }
 cbody_of() { # $1 verdict  $2 seen  $3 why-or-empty -> the comment code posts (uses outc cmd expect ranline)
   local word; case "$1" in COULDNT) word=COULDNT-CHECK ;; *) word="$1" ;; esac
   printf 'Outcome check (live): %s — %s\n' "$word" "$2"

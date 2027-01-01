@@ -126,7 +126,7 @@ print -r -- "$out" | grep -q DRIVE_BACKUP_FAILED || bad "no DRIVE_BACKUP_FAILED 
 old_copy; out=$(FAKE_PURGE=blind DRIVE_BACKUP_TEST_BIN=$FB zsh "$S" 2>&1); rc=$?
 [ $rc -eq 2 ] || bad "purge error and a listing that cannot be read: exit $rc (want 2, never 'gone')"
 rm -rf $T/dest/_old/2000-01-01
-# A folder cleared off the Mac leaves as ONE move, not file by file (31 Dec 2026: ~43,000 cleared files
+# A folder cleared off the Mac leaves as ONE move, not file by file (31 Dec 2026: 20,000+ cleared files
 # used the whole hour). A second fake rclone records every move, and can make the Work sync run out of time.
 MB=$T/movebin; mkdir -p $MB
 cat > $MB/rclone <<FAKE

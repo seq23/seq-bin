@@ -62,7 +62,7 @@ moved_count() { local name=$1 k=$2 top=${2%%/*} sub=${2#*/} m
     [ -f "$STATE/counts-$m.txt" ] && awk -F'\t' -v s="$sub" '$2==s || index($2, s"/")==1 {t+=$1} END{if(NR)print t+0}' "$STATE/counts-$m.txt"
   done; }
 # A folder cleared off the Mac is moved to _old as one folder before the sync. The sync alone moves its
-# files one at a time: on 31 Dec 2026 about 43,000 cleared files under Work used the whole hour
+# files one at a time: on 31 Dec 2026 cleared files under Work (20,000 and more) used the whole hour
 # (DRIVE_BACKUP_TOO_SLOW). Only a folder whose parent lists cleanly and that is not there counts as gone;
 # anything unsure, and any move Drive refuses, is left for the sync to handle.
 move_gone() { local src=$1 name=$2 d p n=0 left out

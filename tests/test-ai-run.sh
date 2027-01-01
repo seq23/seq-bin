@@ -169,6 +169,10 @@ case "$(cat "$mode" 2>/dev/null)" in
   broken)  echo "API Error: subscription access is disabled for this organization"; exit 1 ;;
   passjson)   echo '{"verdict":"pass","why":"every claim is in the facts","quote":"We set up this porch in Lakeland."}' ;;
   holdlogin)  echo "Not logged in yet? is a false claim. Hold this email." ;;
+  holdbusy)    echo "API Error: Server is temporarily limiting requests is an unsupported claim. Hold this email." ;;
+  hold529)     echo "API Error: 529 Overloaded. This is a server-side issue, says the email, and nobody can prove it. Hold." ;;
+  holdupgrade) echo "You've hit your limit, /upgrade to keep going is a false claim so hold this email" ;;
+  hold401)     echo "Failed to authenticate. API Error: 401 is what the email shows the reader. Hold it." ;;
   holdlimit3) printf '%s\n' "This email cannot go out." "Usage limit reached." "That line is a claim nobody can prove; hold it." ;;
   spend0)  echo "You've hit your monthly spend limit · /usage-credits to raise it" ;;
   e529)    echo "API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (https://gateway.example)." ;;
@@ -1626,7 +1630,7 @@ reset; echo weekly0 > "$TMP/claude-mode"; echo limit > "$TMP/codex-brain-mode"; 
 check "every lane out: the record says nobody read it (rc=$rc)" eval '[ "$rc" -eq 75 ] && grep -q "\"read\": *false" "$TMP/rec.json" && ! grep -q "\"read\": *true" "$TMP/rec.json"'
 reset; echo passjson > "$TMP/claude-mode"; echo limit > "$TMP/codex-brain-mode"; gates
 check "a pass inside Claude's result object is read as Claude wrote it (rc=$rc)" eval '[ "$rc" -eq 0 ] && [ "$(codex_calls)" -eq 0 ] && grep -q -- "--output-format json" "$TMP/claude-args.log"'
-for m in holdlogin holdlimit3; do
+for m in holdlogin holdlimit3 holdbusy hold529 holdupgrade hold401; do
   reset; echo "$m" > "$TMP/claude-mode"; echo pass > "$TMP/codex-brain-mode"; gates
   check "$m: a plain-words hold is never handed to Codex (rc=$rc)" eval '[ "$rc" -eq 75 ] && [ "$(codex_calls)" -eq 0 ] && grep -q "\"read\": *true" "$TMP/rec.json"'
 done
@@ -1643,7 +1647,7 @@ for m in spend0 e529; do
   out="$(notools 2>/dev/null)"; rc=$?
   check "$m on exit 0 moves to the next lane (rc=$rc)" eval '[ "$rc" -eq 0 ] && grep -q CODEX-BRAIN-DONE <<<"$out" && [ "$(codex_calls)" -eq 1 ]'
 done
-for m in holdlogin holdlimit3; do
+for m in holdlogin holdlimit3 holdbusy hold529 holdupgrade hold401; do
   reset; echo "$m" > "$TMP/claude-mode"; echo ok > "$TMP/codex-brain-mode"
   out="$(notools 2>/dev/null)"; rc=$?
   check "$m: the answer is returned and Codex is not asked (rc=$rc)" eval '[ "$rc" -eq 0 ] && grep -qi "hold" <<<"$out" && [ "$(codex_calls)" -eq 0 ]'

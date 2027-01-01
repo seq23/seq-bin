@@ -841,7 +841,7 @@ signed_out() { # signed_out <exit code>; stdin: a run's output -> rc 0, printing
   t="$(printf '%s' "$all" | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
   if ! structured "$all" && [ "${#t}" -le 600 ]; then
     if [ "$rc" -eq 0 ]; then
-      local end="([[:space:]]*[.!]?|${NOTICE_SEP}please run /login[.!]?|\. api error: 401.*)"
+      local end="([[:space:]]*[.!]?|${NOTICE_SEP}please run /login[.!]?|\. api error: 401( oauth (access )?token [a-z ]{0,40}| \{.*\})?[.]?)"
       notice_text "$all" | grep -qiE "^(((error|api error): )?(invalid api key [^a-z]* )?($re)$end|invalid api key [^a-z]* fix external api key[.!]?|api error: 401[^0-9a-z{]*(\{.*\}|$re)$end)\$" || return 1
     else
       printf '%s' "$t" | grep -qiE "$re" || return 1
@@ -928,7 +928,7 @@ claude_limit() { # claude_limit <exit code>; stdin: a run's output -> rc 0, and 
   local tm="[0-9]{1,2}(:[0-9]{2})?( ?[ap]\.?m\.?)?" day="(mon|tue|wed|thu|fri|sat|sun)[a-z]*"
   local mon="(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
   local when="(($day,? )?$mon [0-9]{1,2}(,? [0-9]{4})?(,? (at )?$tm)?|$day( at $tm)?|tomorrow( at $tm)?|midnight|noon|$tm|[0-9]+ (minutes?|mins?|hours?|hrs?|days?)( (and )?[0-9]+ (minutes?|mins?))?)"
-  local buy="/(usage-credits|upgrade|extra-usage)( to [^.!?]{0,60})?"
+  local buy="/(usage-credits|upgrade|extra-usage)( to (raise it|buy more|continue|continue now|keep using claude code|increase your usage limit|ask your admin for more|adjust your monthly spend limit))?"
   local end="([[:space:]]*[.!]?|\|[0-9]+|${NOTICE_SEP}(your (usage )?limit )?(will )?resets?( (at|on|in))? $when( ?\([^()]{1,40}\))?(${NOTICE_SEP}$buy)?[.!]?\)?|${NOTICE_SEP}$buy[.!]?|${NOTICE_SEP}please try again later[.!]?)"
   local whole="^((api )?error: )?(claude (ai )?|you[^a-z ]{0,3}ve |you have |you )?($pat)$end\$"
   raw="$(cat)"
@@ -977,7 +977,7 @@ api_error() { # stdin: an exit-0 run's output -> rc 0, printing it, when it is C
   fi
   t="$(notice_text "$all")"
   [ "${#t}" -le 600 ] || return 1
-  printf '%s' "$t" | grep -qiE "^(api error: (429|5[0-9][0-9])([[:space:]]*·)? $body([ .]*this is a server-side issue.*)?[.]?|api error: server is temporarily limiting requests.*|(api error: )?(connection error|request timed out)[.]?)\$" || return 1
+  printf '%s' "$t" | grep -qiE "^(api error: (429|5[0-9][0-9])([[:space:]]*·)? $body([ .]*this is a server-side issue, usually temporary( — try again in a moment)?[.]?( if it persists, check (your inference gateway \([^ ()]+\)|[^ ]+))?)?[.]?|api error: server is temporarily limiting requests( \(not your usage limit\))?( · rate limited)?[.]?|(api error: )?(connection error|request timed out)[.]?)\$" || return 1
   printf '%s' "$t" | cut -c1-160
 }
 # AI_RUN_CLAUDE_JSON: this lane's output becomes the result's own text, so a verdict in it reads as Claude wrote it and

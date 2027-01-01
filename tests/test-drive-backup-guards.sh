@@ -126,4 +126,41 @@ print -r -- "$out" | grep -q DRIVE_BACKUP_FAILED || bad "no DRIVE_BACKUP_FAILED 
 old_copy; out=$(FAKE_PURGE=blind DRIVE_BACKUP_TEST_BIN=$FB zsh "$S" 2>&1); rc=$?
 [ $rc -eq 2 ] || bad "purge error and a listing that cannot be read: exit $rc (want 2, never 'gone')"
 rm -rf $T/dest/_old/2000-01-01
+# A folder cleared off the Mac leaves as ONE move, not file by file (31 Dec 2026: 20,000+ cleared files
+# used the whole hour). A second fake rclone records every move, and can make the Work sync run out of time.
+MB=$T/movebin; mkdir -p $MB
+cat > $MB/rclone <<FAKE
+#!/bin/zsh
+[ "\$1" = move ] && print -r -- "\$2" >> $T/moves.log
+[ "\$SLOW_WORK" = 1 ] && [ "\$1" = sync ] && [[ "\$2" == */Work ]] && { sleep 25; exit 10; }
+exec $REAL "\$@"
+FAKE
+chmod +x $MB/rclone
+D=$(date +%Y-%m-%d)
+mkdir -p $T/Work/gone/sub $T/Work/gone-b $T/Work/stays "$T/Work/gone too"; touch $T/Work/gone/a $T/Work/gone/sub/f $T/Work/gone-b/g $T/Work/stays/s "$T/Work/gone too/h"
+zsh "$S" >/dev/null 2>&1
+rm -rf $T/Work/gone $T/Work/gone-b "$T/Work/gone too"; : > $T/moves.log
+out=$(DRIVE_BACKUP_TEST_BIN=$MB zsh "$S" 2>&1); rc=$?
+[ $rc -eq 0 ] || bad "run after folders were cleared: exit $rc"
+got=$(sed "s|^$T/dest/||" $T/moves.log | LC_ALL=C sort | tr '\n' ',')
+[ "$got" = "Work/gone,Work/gone too,Work/gone-b," ] || bad "cleared folders not moved whole (moves: $got)"
+[ -f $T/dest/_old/$D/Work/gone/sub/f ] && [ -f $T/dest/_old/$D/Work/gone-b/g ] || bad "cleared folder not kept in _old"
+[ -e $T/dest/Work/gone ] && bad "cleared folder still in the live copy"
+[ -f $T/dest/Work/stays/s ] || bad "folder still on the Mac was moved"
+print -r -- "$out" | grep -q "NOTE 3 folder(s) gone from .*/Work moved to _old" || bad "no note of the folders moved"
+# a folder that cannot be read is unknown, never gone: Drive keeps it where it is
+mkdir -p $T/Work/locked/inner; touch $T/Work/locked/inner/k
+zsh "$S" >/dev/null 2>&1; [ -f $T/dest/Work/locked/inner/k ] || bad "locked folder not backed up before the lock"
+chmod 000 $T/Work/locked; : > $T/moves.log
+DRIVE_BACKUP_TEST_BIN=$MB zsh "$S" >/dev/null 2>&1; rc=$?
+chmod 755 $T/Work/locked
+[ -f $T/dest/Work/locked/inner/k ] || bad "a folder that could not be read was taken for cleared"
+[ $rc -ne 0 ] || bad "a folder that could not be read ended as a good backup"
+rm -rf $T/Work/locked
+# Work goes last: when it runs out of time the small folders are already up, and the night is not OK
+mkdir -p $T/.claude/skills; touch $T/.claude/skills/late.md
+out=$(SLOW_WORK=1 DRIVE_BACKUP_MAX_SECS=80 DRIVE_BACKUP_TEST_BIN=$MB zsh "$S" 2>&1); rc=$?
+[ -f $T/dest/claude/skills/late.md ] || bad "a slow Work cost the skills backup"
+[ $rc -eq 3 ] || bad "slow Work: exit $rc (want 3)"
+print -r -- "$out" | grep -q "DRIVE_BACKUP_TOO_SLOW.*at Work" || bad "slow Work not named"
 rm -rf "$T"; [ $ok -eq 0 ] && echo "test-drive-backup-guards: ok"; exit $ok

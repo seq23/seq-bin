@@ -30,8 +30,8 @@ said="$(mktemp -t old-copies.XXXXXX)" || said=/dev/null
 vaulted node "$BIN/old-copies/sweep.mjs" --apply --minutes="${OLD_COPIES_MINUTES:-100}" | tee "$said"
 rc=${PIPESTATUS[0]}
 # Then the frozen copies nothing can redirect are deleted (her words 29 Dec 2026: "delete them"; old-copies/clear.mjs).
-vaulted node "$BIN/old-copies/clear.mjs" --apply --minutes="${OLD_COPIES_CLEAR_MINUTES:-40}"
-cleared=$?
+vaulted node "$BIN/old-copies/clear.mjs" --apply --minutes="${OLD_COPIES_CLEAR_MINUTES:-40}" | tee -a "$said"
+cleared=${PIPESTATUS[0]}
 [ "$rc" -ne 0 ] || rc=$cleared
 # What the night owed (Boss OS reads it beside the OUTPUT line): a run that did not say is unknown, never 0.
 needed="$(sed -n 's/^NEEDED \([0-9][0-9]*\) .*/\1/p' "$said" | tail -1)"
@@ -45,7 +45,11 @@ if [ "$rc" -eq 0 ]; then
   vaulted node "$BIN/open-loops.mjs" "{$ROW,\"cleared\":true}" || echo "NAMED STOP [OPEN_LOOPS_POST_FAILED] the run was clean; an earlier row may still be open." >&2
 else
   echo "NAMED STOP [OLD_COPIES_INCOMPLETE] exit $rc; the lines above name what could not be read or published." >&2
-  vaulted node "$BIN/open-loops.mjs" "{$ROW,\"title\":\"Old site copies: last night's redirect run did not finish\",\"finish_line\":\"A run of ~/bin/old-copies.sh ends with exit 0\",\"next_step\":\"Read ~/Library/Logs/old-copies.log for the unknown and failed lines, fix them, run it again\"}" ||
+  # A run that read everything else but not these finished its work: the row says which, not "did not finish".
+  names="$(sed -n -e 's/^unread \([A-Za-z0-9._-]*\):.*/\1/p' -e 's/^unknown \([A-Za-z0-9._-]*\) .*/\1/p' "$said" | sort -u | paste -sd, - | sed 's/,/, /g')"
+  title="Old site copies: last night's redirect run did not finish"
+  [ -z "$names" ] || title="Old site copies: last night's run could not read $names"
+  vaulted node "$BIN/open-loops.mjs" "{$ROW,\"title\":\"$title\",\"finish_line\":\"A run of ~/bin/old-copies.sh ends with exit 0\",\"next_step\":\"Read ~/Library/Logs/old-copies.log for the unknown and failed lines, fix them, run it again\"}" ||
     echo "NAMED STOP [OPEN_LOOPS_POST_FAILED] the failed run is only in this log." >&2
 fi
 exit "$rc"

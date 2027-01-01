@@ -1,10 +1,11 @@
 // Old frozen copies are deleted; the live build, rollbacks, open work and anything unread are not (old-copies/clear.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clearable, removeOne, run, ROLLBACKS } from '../old-copies/clear.mjs';
+import { plan } from '../old-copies/sweep.mjs';
 
 const NOW = Date.parse('2026-12-29T00:00:00Z');
 const day = (n) => new Date(NOW - n * 864e5).toISOString();
@@ -99,4 +100,19 @@ test('a deletion never asks Cloudflare to force, waits when told to slow down, a
   assert.deepEqual(waits, [60000]);
   assert.ok(asked.length === 2 && asked.every(([url, m]) => m === 'DELETE' && !/force/.test(url)));
   await assert.rejects(removeOne('site', 'x', { ask: async () => new Response('{"errors":[{"message":"live"}]}', { status: 400 }) }), /400 live/);
+});
+
+// The 1 Jan night run ended 1 on four projects nothing could read: none is built from git alone, so each is named in the real config.
+test('the real config reads every project that ended a night run unread', () => {
+  const config = JSON.parse(readFileSync(new URL('../old-copies/config.json', import.meta.url), 'utf8'));
+  const bare = (name, over = {}) => ({ ...project, name, subdomain: `${name}.pages.dev`, domains: [`${name}.pages.dev`], source: undefined, ...over });
+  const one = [live('live', 1)];
+  const readable = (path) => { assert.ok(!path.includes('local-guides-portfolio'), 'a repository that is gone was asked for'); return gh()(path); };
+  const redwood = bare('redwoodreserveholdings', { domains: ['redwoodreserveholdings.pages.dev', 'redwoodreserveholdings.com', 'www.redwoodreserveholdings.com'] });
+  const gone = bare('local-guides-portfolio', { source: { config: { owner: 'seq23', repo_name: 'local-guides-portfolio' } } });
+  for (const p of [bare('tmm-blueprint'), bare('porchandparty-docs'), redwood, gone]) assert.deepEqual(ids(one, { p, config, api: readable }), [], p.name);
+  // Two custom domains: the sweep needs the live one named before it can redirect a branch copy.
+  const copy = build('b', 'done', 5, { aliases: ['https://done.redwoodreserveholdings.pages.dev'] });
+  const [row] = plan(redwood, [...one, copy], config, gh({ prs: merged }), NOW);
+  assert.deepEqual([row.action, row.host], ['redirect', 'redwoodreserveholdings.com']);
 });

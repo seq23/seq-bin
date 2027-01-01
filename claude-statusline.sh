@@ -38,12 +38,17 @@ if used is not None:
     tag = "  ← HAND OFF" if used >= 250_000 else ""
     parts.append("ctx " + c(k + tag, col))
 rl = d.get("rate_limits") or {}
-if rl:  # saved for ai-run's morning reserve (claude_reserve): her plan's own numbers, written whole or not at all
+# The saved file is read as HER plan's numbers (ai-run's claude_reserve, night-repair, Boss OS's agents), so only a
+# session on her own sign-in writes it, tagged "seq". Another config folder, or a key or token handed in by the
+# environment, may be another account: it writes nothing, and a reader takes an old or untagged file as unknown.
+hers = (os.path.basename(os.environ.get("CLAUDE_CONFIG_DIR", "").rstrip("/")) in ("", ".claude")
+        and not any(os.environ.get(k) for k in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")))
+if rl and hers:  # written whole or not at all
     try:
         import os, time
         sd = os.path.expanduser("~/.local/state"); os.makedirs(sd, exist_ok=True)
         tmp = os.path.join(sd, ".claude-rate-limits.json.tmp")
-        with open(tmp, "w") as fh_: json.dump({"saved_at": int(time.time()), "rate_limits": rl}, fh_)
+        with open(tmp, "w") as fh_: json.dump({"saved_at": int(time.time()), "account": "seq", "rate_limits": rl}, fh_)
         os.replace(tmp, os.path.join(sd, "claude-rate-limits.json"))
     except Exception:
         pass

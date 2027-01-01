@@ -859,6 +859,28 @@ fresh; out="$(python3 "$T/peak.py" "$H" 2>&1)" || bad "a 400-digit peak: $(echo 
 HEAVY_WAIT_SECS=2 "$H" true 2>"$T/err"; rc=$?
 [ "$rc" = 0 ] && ! grep -q Traceback "$T/err" || bad "a 400-digit peak stopped the command it was written for (rc $rc: $(tail -1 "$T/err"))"
 
+# A run that failed in its first moments looks small. It never lowers what is known, never clears a stop for memory, and
+# never makes an unmeasured command "known to be small", or a full run would be joined as if it were small.
+cat >"$T/early.py" <<'EOF'
+import json, os, subprocess, sys
+heavy, base = sys.argv[1:3]
+path, cmd = os.path.join(base, "peaks.json"), ["sh", "-c", "sleep 0.5; exit ${EARLY_RC:-1}"]
+def run(rc):
+    subprocess.run([heavy] + cmd, env=dict(os.environ, EARLY_RC=str(rc)), stderr=subprocess.DEVNULL)
+    return json.load(open(path)) if os.path.exists(path) else {}
+if run(1):
+    sys.exit("an early failure was written down as a size: %s" % run(1))
+key = list(run(0))[0]
+for old in (3 * 1024 ** 3, {"stopped_at": 5}):
+    json.dump({key: old}, open(path, "w"))
+    if run(1).get(key) != old:
+        sys.exit("an early failure replaced %s" % (old,))
+if run(0).get(key) == old:
+    sys.exit("a run that ended well no longer writes its size")
+EOF
+fresh; rm -f "$T/st/peaks.json"; out="$(python3 "$T/early.py" "$H" "$T/st" 2>&1)" || bad "early failure: $(echo "$out" | tail -1)"
+rm -f "$T/st/peaks.json"
+
 # ── a deploy is never cut ────────────────────────────────────────────────────
 # Every way heavy stops a command, met by a stand-in deploy: it must finish first, then the stop lands.
 mkdir -p "$T/dep"

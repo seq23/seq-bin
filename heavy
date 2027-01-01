@@ -783,12 +783,16 @@ def known_pct(key):
     return used * 100 / total
 
 
-def remember_peak(key, used, stopped=False):
-    """What the command used. `stopped` (for low memory) is kept as a mark that only a finished run clears."""
+def remember_peak(key, used, stopped=False, early=False):
+    """What the command used. `stopped` (for low memory) is kept as a mark that only a finished run clears.
+    `early`: it failed before it got going, so a small figure says nothing and never replaces what is known."""
     path = os.path.join(base_dir(), "peaks.json")
     with contextlib.suppress(OSError), lock():
         peaks = read(path)
         old = peaks.pop(key, None)
+        known = old if isinstance(old, int) and old > 0 else SECOND_LIMIT_MB * 1024 ** 2
+        if early and (isinstance(old, dict) or used <= known):
+            return
         if used <= 0 and not stopped and not isinstance(old, dict):
             return
         peaks[key] = {"stopped_at": used} if stopped else used
@@ -1335,10 +1339,11 @@ def run(argv, record, scheduled, capped=None, owner=None):
             if left:
                 say("stopped %d process(es) the command left running" % left)
         if record and not got:
-            remember_peak(key, peak)
             took = time.monotonic() - begun
-            # A run that failed early says nothing about how long it takes; one that ran long does, either way.
-            if child.returncode == 0 or took > num("HEAVY_PASS_RUN_SECS", PASS_RUN_SECS):
+            # A run that failed early says nothing about how long it takes or what it uses; one that ran long does.
+            early = child.returncode != 0 and took <= num("HEAVY_PASS_RUN_SECS", PASS_RUN_SECS)
+            remember_peak(key, peak, early=early)
+            if not early:
                 remember_time(key, took)
         return child.returncode
     finally:

@@ -36,7 +36,7 @@ jobs:
           for _ in $(seq 1 60); do curl -fsS -o /dev/null --max-time 3 http://localhost:8787 && exit 0; sleep 2; done
           tail -20 ../server.log; exit 1
       - name: Probe the scroll
-        run: node diag/probe2.mjs
+        run: node diag/probe3.mjs
       - uses: actions/upload-artifact@v6
         if: always()
         with:

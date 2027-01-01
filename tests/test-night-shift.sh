@@ -589,7 +589,7 @@ RING_SLOW=2 python3 "$NS" report > /dev/null 2>&1; wait "$first"
 check "two passes at once send one owed ring once" eq "$(rings)" "1"
 
 # an owed ring is read against the step again before it is sent
-ringing j "$S1"; echo fail > "$W/beh/j-s1"; owing; python3 "$NS" mark j s1 done --proof "fixed by hand" >/dev/null; morning
+ringing j "$S1"; echo fail > "$W/beh/j-s1"; owing; python3 "$NS" mark j s1 "done" --proof "fixed by hand" >/dev/null; morning
 check "owed, then the step is done: dropped, never sent" eval '[ "$(rings)" = 0 ] && has "$W/rep.out" "RING_DROPPED j s1: now done" && ledger "not d[\"owed\"]"'
 ringing j "$S1"; echo fail > "$W/beh/j-s1"; owing; python3 "$NS" mark j s1 parked --waits her --why "her click" >/dev/null; morning
 check "owed, then the step waits on her: dropped, never sent" eval '[ "$(rings)" = 0 ] && ledger "not d[\"owed\"]"'

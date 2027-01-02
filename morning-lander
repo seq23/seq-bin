@@ -95,6 +95,12 @@ def last_line(text):
     return lines[-1][:240] if lines else "no output"
 
 
+def stop_line(r):
+    """The runner's own reason: ai-run prints its NAMED STOP on stdout, not stderr."""
+    named = [x.strip() for x in (r.stdout or "").splitlines() if x.strip().startswith("NAMED STOP [")]
+    return named[-1][:240] if named else last_line(r.stderr)
+
+
 def one_line(text, n=240):
     return " ".join(str(text or "").split())[:n]
 
@@ -319,7 +325,7 @@ def review(repo, pr, cfg):
                   "AI_RUN_WORKER", "AI_RUN_SEAT", "AI_RUN_MCP", "AI_RUN_ADD_DIRS", "AI_RUN_CLAUDE_RESERVE",
                   "AI_RUN_IGNORE_PAUSE"))
     if r.returncode != 0:
-        return None, "no model could review it (ai-run exit %d: %s)" % (r.returncode, last_line(r.stderr))
+        return None, "no model could review it (ai-run exit %d: %s)" % (r.returncode, stop_line(r))
     try:
         return parse_review(r.stdout, nonce), ""
     except Unread as err:

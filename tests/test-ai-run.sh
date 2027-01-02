@@ -1413,6 +1413,31 @@ out="$(AI_RUN_NO_COOLDOWN=0 AI_RUN_COOLDOWN_DIR="$CD_DIR" AI_RUN_NO_CLAUDE_FALLB
 check "per-lane cooldown: second call during cooldown skips Codex without calling it (rc=$rc2, calls=$(codex_calls))" eval '[ "$rc2" -eq 75 ] && [ "$(codex_calls)" -eq 0 ]'
 check "per-lane cooldown: second call explains cached cooldown" grep -q "cached cooldown" <<<"$out"
 
+# A CLAUDE LIMIT IS CACHED FOR THE ACCOUNT THAT HIT IT (2 Jan 2027: night-repair's partner run hands West Peek's token in
+# CLAUDE_CODE_OAUTH_TOKEN; West Peek's weekly limit was cached as hers, and every job on her plan was skipped, the 05:30
+# morning lander with 11 PRs included, while her plan answered). CALLTOK here is that other account; TOKEN is hers.
+seat_run() { run env AI_RUN_NO_COOLDOWN=0 AI_RUN_COOLDOWN_DIR="$CD_DIR" AI_RUN_NO_CREDIT=1 "$@" "$AI" --role brain -- "x"; }
+rm -rf "$CD_DIR"; reset; echo open > "$TMP/vault-mode"; echo weekly1 > "$TMP/claude-mode-$CALLSUM"
+seat_run > /dev/null 2>&1; rc1=$?
+check "another account's limit is not cached as hers (rc=$rc1)" eval '[ "$rc1" -eq 76 ] && [ -f "$CD_DIR/claude-other" ] && [ ! -e "$CD_DIR/claude" ]'
+rm -f "$TMP"/claude-args.log
+seat_run -u CLAUDE_CODE_OAUTH_TOKEN > /dev/null 2>&1; rc2=$?
+check "…and her own run still asks Claude and is answered (rc=$rc2, calls=$(claude_calls))" eval '[ "$rc2" -eq 0 ] && [ "$(claude_calls)" -eq 1 ]'
+rm -f "$TMP"/claude-args.log
+out="$(seat_run 2>&1)"; rc3=$?
+check "…while the other account is not asked again during its own cooldown (rc=$rc3, calls=$(claude_calls))" eval '[ "$rc3" -eq 76 ] && [ "$(claude_calls)" -eq 0 ]'
+rm -rf "$CD_DIR"; reset; echo open > "$TMP/vault-mode"; echo weekly1 > "$TMP/claude-mode-$TOKSUM"
+seat_run -u CLAUDE_CODE_OAUTH_TOKEN > /dev/null 2>&1; rc1=$?
+check "her own limit is cached as hers (rc=$rc1)" eval '[ "$rc1" -eq 76 ] && [ -f "$CD_DIR/claude" ] && [ ! -e "$CD_DIR/claude-other" ]'
+hold=$(( $(cut -f1 "$CD_DIR/claude" 2>/dev/null || echo 0) - $(date +%s) ))
+check "a weekly limit is asked again within 15 minutes, never held past its reset for hours (holds ${hold}s)" eval '[ "$hold" -gt 0 ] && [ "$hold" -le 900 ]'
+rm -f "$TMP"/claude-args.log
+seat_run > /dev/null 2>&1; rc2=$?
+check "…and does not hold back another account (rc=$rc2, calls=$(claude_calls))" eval '[ "$rc2" -eq 0 ] && [ "$(claude_calls)" -eq 1 ]'
+rm -rf "$CD_DIR"; reset; echo weekly1 > "$TMP/claude-mode"
+run env -u CLAUDE_CODE_OAUTH_TOKEN AI_RUN_NO_COOLDOWN=0 AI_RUN_COOLDOWN_DIR="$CD_DIR" AI_RUN_NO_CREDIT=1 AI_RUN_SEAT=login CLAUDE_CONFIG_DIR="$TMP/home/.claude-wp" "$AI" --role brain -- "x" > /dev/null 2>&1; rc1=$?
+check "a limit on West Peek's login is not cached as hers either (rc=$rc1)" eval '[ "$rc1" -eq 76 ] && [ -f "$CD_DIR/claude-other" ] && [ ! -e "$CD_DIR/claude" ]'
+
 echo "=== 22. overnight repairs: Codex, West Peek's Claude seat, Antigravity, her Claude seat, then one named stop ==="
 # Her words 24 Dec 2026: "ok we can use westpeek's seat claude for overnight repairs as a second step and mine can be
 # last just before free models". The order is boss-os chains.json kind 2 `overnight`, read by the test itself below.

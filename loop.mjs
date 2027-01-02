@@ -11,7 +11,8 @@
 //   loop list [--state …] [--hers|--mine] [--type decide|project|check|none] [--checks]
 //
 // --type says what a row is to her (31 Dec 2026): decide and project are hers, check is a dated check, none is not
-// sorted yet. Without --type nothing changes.
+// sorted yet. Without --type nothing changes. `list --type decide|check` also lists the rows with no type that Boss OS
+// shows there (Decide; Checks and Not working), so a list never reads empty only because nothing is typed yet.
 // --check marks a row that only waits to be looked at, with no PR to prove it (her words 25 Dec 2026: "checks for next
 // day prob need their own section"). `list` and `snapshot` print the groups Boss OS sends with each row (the same one
 // function its page uses), checks by day; this file never decides a row's group itself.
@@ -188,6 +189,15 @@ ${body || "<p>Nothing open.</p>"}</body></html>
 `;
 }
 
+// Where Boss OS shows a row nobody has typed yet. A project is only ever a typed row.
+const UNTYPED_IN = { decide: ["needs"], check: ["checks", "broken"] };
+/** The rows `list --type` prints: the typed ones, and the untyped ones Boss OS shows as that type. Pure. */
+export function rowsOfType(rows, type) {
+  const groups = UNTYPED_IN[type];
+  if (groups && rows.some((l) => l.row_type == null && !l.group)) throw new Stop("LOOP_NO_GROUPS", `Boss OS sent no groups with the rows, so which untyped rows are a ${TYPE_WORDS[type]} is unknown`);
+  return rows.filter((l) => (l.row_type ?? "none") === type || (l.row_type == null && groups?.includes(l.group)));
+}
+
 /** What `list` prints: the groups, checks by day, then the counts apart (a check is never counted as work). Pure. */
 export function listLines(rows, { checksOnly = false } = {}) {
   const groups = grouped(rows);
@@ -228,7 +238,7 @@ export async function run(argv, { origin, passcode, today, out = console.log, sn
     const rows = (await loops()).filter((l) => l.status === "open" && (!f.state || l.state === f.state) && (!f.who || (f.who === "hers") === (l.owner === "sequoia")));
     // A Boss OS that knows no types cannot say which rows are of one: unknown, never "none".
     if (f.type != null && rows.length && !rows.some((l) => "row_type" in l)) throw new Stop("LOOP_NO_TYPES", "Boss OS sent no types with the rows, so which are of that type is unknown");
-    for (const line of listLines(f.type == null ? rows : rows.filter((l) => (l.row_type ?? "none") === f.type), { checksOnly: f.checks })) out(line);
+    for (const line of listLines(f.type == null ? rows : rowsOfType(rows, f.type), { checksOnly: f.checks })) out(line);
     return;
   }
   if (cmd === "snapshot") {
@@ -245,7 +255,7 @@ export async function run(argv, { origin, passcode, today, out = console.log, sn
     if (f.check != null && Boolean(l.is_check) !== f.check) throw new Stop("LOOP_CHECK_NOT_SAVED", `row ${short(l.id)} was saved, but its check mark is not what you asked for (use loop move; if that fails too, Boss OS may be without migration 0441)`);
   };
   const keptType = (l) => {
-    if (f.type != null && (l.row_type ?? "none") !== f.type) throw new Stop("LOOP_TYPE_NOT_SAVED", `row ${short(l.id)} was saved, but its type is not what you asked for (use loop move; if that fails too, Boss OS may be without migration 0456)`);
+    if (f.type != null && (l.row_type ?? "none") !== f.type) throw new Stop("LOOP_TYPE_NOT_SAVED", `row ${short(l.id)} was saved, but its type is not what you asked for (use loop move; if that fails too, Boss OS may be without migration 0457)`);
   };
   if (cmd === "add") {
     const b = { title: args[0].trim(), finish_line: args[0].trim(), business: "personal", ...early };

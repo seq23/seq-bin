@@ -232,6 +232,21 @@ test("list --type keeps only that type; a Boss OS that sends no types stops inst
   await assert.rejects(go(old, ["list", "--type", "decide"]), (e) => e instanceof Stop && e.code === "LOOP_NO_TYPES");
 });
 
+test("list --type check and decide include the rows nobody has typed yet: never 0 while some are there", async () => {
+  const typed = { row_type: null };
+  const rows = [...GROUPED.filter((l) => l.row_type === undefined).map((l) => ({ ...l, ...typed })), GROUPED.find((l) => l.row_type === "project"), row("g_typchk", "TEST typed check", "checks", { bucket: "today", row_type: "check", next_date: SAT })];
+  const srv = await fake((req) => (req.method === "GET" ? [200, { ok: true, data: { loops: rows } }] : null));
+  const checks = (await go(srv, ["list", "--type", "check"])).join("\n");
+  for (const title of ["TEST typed check", "TEST tomorrow check", "TEST late check", "TEST broken"]) assert.match(checks, new RegExp(title));
+  assert.doesNotMatch(checks, /TEST work|TEST needs|TEST project|0 open rows/);
+  const decide = await go(srv, ["list", "--type", "decide"]);
+  assert.equal(decide.filter((l) => l.startsWith("  ")).length, 1);
+  assert.match(decide.join("\n"), /TEST needs/);
+  // Types but no groups: which untyped rows are checks is unknown, never none.
+  const bare = await fake((req) => (req.method === "GET" ? [200, { ok: true, data: { loops: [row("g_bare01", "TEST bare", null, { row_type: null })] } }] : null));
+  await assert.rejects(go(bare, ["list", "--type", "check"]), (e) => e instanceof Stop && e.code === "LOOP_NO_GROUPS");
+});
+
 const cli = (origin, args, env = {}) => new Promise((resolve) => {
   const p = spawn(process.execPath, [SCRIPT, ...args], { env: { ...process.env, BOSS_ORIGIN: origin, BOSS_PASSCODE: "x", OPEN_LOOPS_TODAY: SAT, ...env } });
   let o = ""; p.stdout.on("data", (c) => (o += c)); p.stderr.on("data", (c) => (o += c)); p.on("close", (code) => resolve({ code, o }));

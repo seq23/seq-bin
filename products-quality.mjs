@@ -7,6 +7,8 @@
 // cannot be read, or when either has no rows: never a page that claims a check nobody can find.
 // Published as the artifact db980610-c96a-4e44-a61d-df1ab646e204 (https://claude.ai/artifact/U7kWtTR5q23s71jZcH1aRH).
 // Usage: products-quality.mjs [--out FILE]   (default ~/.boss-os/products-quality/index.html)   | --self-test
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -77,7 +79,8 @@ const selfTest = () => {
   console.log(fail ? `SELF-TEST FAILED (${fail})` : 'SELF-TEST OK'); process.exit(fail ? 1 : 0);
 };
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Started through a shortcut folder it is still this file: compared by address alone, the gate ran nothing and said yes.
+if ((() => { try { return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]); } catch { return false; } })()) {
   if (process.argv.includes('--self-test')) selfTest();
   const stop = (w) => { console.error(`NAMED STOP [PRODUCTS_QUALITY] ${w}`); process.exit(2); };
   let text; try { text = readFileSync(SKILL(), 'utf8'); } catch { stop(`${SKILL()} could not be read`); }

@@ -288,6 +288,11 @@ check() { # label, command...
 has() { grep -qF -- "$1" <<<"$OUT"; }
 merge_called() { grep -q '^pr merge' "$FAKE/calls"; }
 
+echo "=== 0. a gate started through a shortcut folder still judges (1 Jan 2027: it ran nothing and exited 0) ==="
+ln -s "$HERE/.." "$W/shortcut"
+check "no reads are refused through a shortcut too" eval '! node "$W/shortcut/pov-gates.mjs" reads "" 2>/dev/null'
+check "no gate compares its address as typed" eval '! grep -lE "import\.meta\.url === (.file:|pathToFileURL)" "$HERE"/../*.mjs'
+rm "$W/shortcut"
 echo "=== 1. dirty tracked files the merge also changes: landed, her tree untouched (lgcv #159) ==="
 fixture approvalprep
 echo '{"v":"hers"}' > "$W/approvalprep/artifacts/a.json"

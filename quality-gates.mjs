@@ -17,6 +17,8 @@
 // Usage: quality-gates.mjs pr --body-file F --repo owner/name --created ISO [--owner-words TEXT] [--today YYYY-MM-DD]
 //        → "CODE<TAB>why" per problem and "NOTE<TAB>…" lines on stdout; exit 0 clear, 1 problems, 75 could not read.
 //        quality-gates.mjs --self-test
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { readFileSync, readdirSync, statSync, mkdirSync, openSync, readSync, closeSync, writeFileSync, chmodSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -259,7 +261,8 @@ const selfTest = () => {
 };
 
 const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Started through a shortcut folder it is still this file: compared by address alone, the gate ran nothing and said yes.
+if ((() => { try { return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]); } catch { return false; } })()) {
   if (process.argv.includes('--self-test')) selfTest();
   if (process.argv[2] === 'pr') {
     let body; try { body = readFileSync(arg('--body-file'), 'utf8'); } catch { console.log('UNREAD\tthe PR body could not be read'); process.exit(75); }

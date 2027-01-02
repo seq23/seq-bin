@@ -35,7 +35,8 @@
 // the rest are made) · 75 NAMED STOP [OPEN_LOOPS_UNREACHABLE]: the list could not be read (nothing written) or a write
 // failed (it stops there and says how many were made; the next sync makes the rest).
 // Env: BOSS_ORIGIN (tests; default https://boss.sequoiataylor.com), BOSS_PASSCODE.
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 
 const PR_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9]\d{0,6}$/;
@@ -208,4 +209,5 @@ async function main() {
   return bad ? stop(`${bad} of ${acts.length} row write(s) failed`) : 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) process.exit(await main());
+// Started through a shortcut folder it is still this file: compared by address alone, the gate ran nothing and said yes.
+if ((() => { try { return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]); } catch { return false; } })()) process.exit(await main());

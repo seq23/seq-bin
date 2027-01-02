@@ -441,7 +441,7 @@ def fence(wt, box, common):
     rules = "(version 1)(allow default)(deny file-write* %s)(allow file-write* %s %s)(deny file-write* %s)(deny file-read* %s)" % (
         q([HOME]), q([wt, box, common, HOME + "/.gemini", HOME + "/Library/Caches", HOME + "/Library/Keychains"]), turns,
         q([common + "/hooks"]),   # shared by every checkout of the repo: a hook left there would run later with her logins
-        q(HOME + x for x in ("/.config", "/.ssh", "/.npmrc", "/.gitconfig", "/.claude", "/.claude-wp", "/.codex", "/.boss-os", "/.west-peek-os", "/Brains", "/Work",
+        q(HOME + x for x in ("/.config", "/.ssh", "/.npmrc", "/.gitconfig", "/.claude", "/.claude-wp", "/.claude-westpeek", "/.codex", "/.boss-os", "/.west-peek-os", "/Brains", "/Work",
                              "/Library/Preferences/.wrangler", "/Library/Logs/scooter-watch", "/Library/Messages", "/Library/Mail", "/Documents", "/Downloads", "/Desktop")))
     rules += turns_plain
     for name, real in (("agy", shutil.which("agy") or HOME + "/.local/bin/agy"),

@@ -499,6 +499,7 @@ lane_line cafe "lane=claude seat=not recorded"
 lane_line inn "lane not recorded"
 has "the worker's ai-run is told where the vaults are" "$FAKE/vault-log" "vaulthome=$W/home wprepo=$W/home/GitHub/west-peek-os"
 has "the fenced worker cannot read West Peek's vault folder" "$FAKE/fence-read" "/.west-peek-os\")"
+has "the fenced worker cannot read West Peek's other sign-in folder" "$FAKE/fence-read" "/.claude-westpeek\")"
 
 # A worker's HOME is empty: her plan's use and the lane cooldowns are named to it, or ai-run cannot see them.
 two; config '{"pacing_gap_seconds":0}'; usage 80

@@ -252,6 +252,21 @@ check "GitHub read for PRs but not for mains: couldn't check, never no red main"
 reset; printf 'PENDING\tboss-os\t(all)\tboss-os|RUNS_UNREADABLE\tx\nGREEN\tdailystory\tci\tsig\t\n' > "$F/probe"; list
 check "a main the probe could not read is named as couldn't check" lhas "**couldn't check** boss-os main"
 check "…and is never counted read, or covered by a no-red-main line or banner" eval '! lhas "no red main" && lhas "OUTPUT whats-broken list: 1 repos read" && bannered "0 red mains, 1 mains not checked"'
+# Every failed-read ending ci-sweep-alert-lanes.sh emits, one at a time, beside one repo that did answer.
+for row in \
+  'boss-os|security: dependabot|boss-os|security|dependabot|ALERTS_RATE_LIMITED' \
+  'boss-os|security: dependabot|boss-os|security|dependabot|ALERTS_UNREADABLE' \
+  'boss-os|security: push-protection|boss-os|security|push-protection|UNREAD' \
+  'fleet|security: push-protection|fleet|security|push-protection|UNREADABLE' \
+  'fleet|security: push-protection|fleet|security|push-protection|RATE_LIMITED' \
+  'fleet|security: push-protection|fleet|security|push-protection|NO_PUBLIC_REPOS'; do
+  IFS='|' read -r repo lane sig <<<"$row"; end="${sig##*|}"
+  reset; printf 'PENDING\t%s\t%s\t%s\tx\nGREEN\tdailystory\tci\tsig\t\n' "$repo" "$lane" "$sig" > "$F/probe"; list
+  check "$repo $end: couldn't check, never still running" eval 'lhas "**couldn'"'"'t check** $repo main: \`$lane\` could not be read" && ! lhas "has not finished"'
+  check "$repo $end: in the banner's unread count, not a repo read, never no red main" eval 'bannered "0 red mains, 1 mains not checked" && lhas "OUTPUT whats-broken list: 1 repos read" && ! lhas "no red main"'
+done
+reset; printf 'PENDING\tboss-os\tCI\tboss-os|CI|PENDING\trun #7 is in_progress\nGREEN\tdailystory\tci\tsig\t\n' > "$F/probe"; list
+check "a check still running is said as not finished, not as unread" eval 'lhas "**boss-os main not proven yet**: \`CI\` has not finished" && ! lhas "could not be read" && ! bannered "mains not checked" && lhas "OUTPUT whats-broken list: 2 repos read"'
 reset; fleet; rm -f "$F/view-seq23_dailystory-184"; list
 check "a PR that cannot be read live is couldn't check" eval '[ "$LRC" -eq 2 ] && lhas "couldn'"'"'t check** seq23/dailystory#184"'
 

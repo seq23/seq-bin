@@ -617,9 +617,12 @@ repair_night() { # YYYY-MM-DD -> was it a Tuesday or a Saturday (the nights that
   case "$(date -j -f %Y-%m-%d "$1" +%u 2>/dev/null || date -d "$1" +%u)" in 2|6) return 0 ;; esac
   return 1
 }
+# How a probe row's signature ends when GitHub was not read (ci-sweep-probe.sh, ci-sweep-alert-lanes.sh): unknown,
+# never "has not finished". NO_PUBLIC_REPOS is zero repos read. Any other PENDING row is a check still running.
+FAILED_READ='(_UNREADABLE|ALERTS_RATE_LIMITED|[|]UNREAD|[|]UNREADABLE|[|]RATE_LIMITED|[|]NO_PUBLIC_REPOS)$'
 mains_lines() { # probe.tsv -> adds to L; counts nred and nrepos
   local probe="$1" repo wfs wf words
-  nrepos="$(awk -F'\t' '!($1=="PENDING" && $4 ~ /_UNREADABLE$/)' "$probe" | cut -f2 | sort -u | grep -c .)"   # a repo that did not answer was not read
+  nrepos="$(awk -F'\t' -v failed="$FAILED_READ" '!($1=="PENDING" && $4 ~ failed)' "$probe" | cut -f2 | sort -u | grep -c .)"   # a repo that did not answer was not read
   while IFS=$'\t' read -r repo wfs; do
     nred=$((nred + 1)); L+=("- **$repo broken on main**: $wfs")
   done < <(awk -F'\t' '$1=="RED" || $1=="SILENT" {c = $5; if (!sub(/^run #[0-9]+ concluded [a-z_]+: /, "", c)) c = ($1=="SILENT" ? "did not run when it should have" : ""); w[$2] = (w[$2] ? w[$2] ", " : "") "`" $3 "`" (c != "" ? " " c : "")} END {for (r in w) print r "\t" w[r]}' "$probe" | sort)
@@ -779,10 +782,10 @@ list() {
       mains_lines "$probe"
       while IFS=$'\t' read -r repo wfs; do
         unk=$((unk + 1)); nunread=$((nunread + 1)); L+=("- **couldn't check** $repo main: \`$wfs\` could not be read")
-      done < <(awk -F'\t' '$1=="PENDING" && $4 ~ /_UNREADABLE$/ {print $2 "\t" $3}' "$probe")
+      done < <(awk -F'\t' -v failed="$FAILED_READ" '$1=="PENDING" && $4 ~ failed {print $2 "\t" $3}' "$probe")
       while IFS=$'\t' read -r repo wfs; do
         L+=("- **$repo main not proven yet**: \`$wfs\` has not finished")
-      done < <(awk -F'\t' '$1=="PENDING" && $4 !~ /_UNREADABLE$/ {print $2 "\t" $3}' "$probe")
+      done < <(awk -F'\t' -v failed="$FAILED_READ" '$1=="PENDING" && $4 !~ failed {print $2 "\t" $3}' "$probe")
       if [ "$rc" -le 2 ] && [ "$nrepos" -gt 0 ]; then
         mains_read=1
         if [ "$nred" -eq 0 ] && ! grep -q $'^PENDING\t' "$probe"; then L+=("- mains: no red main in the $nrepos repos read just now"); fi

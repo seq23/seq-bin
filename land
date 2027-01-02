@@ -3055,6 +3055,10 @@ jq -e '.label_history | type == "array"' <<<"$PRMETA" >/dev/null 2>&1 \
 # An EMPTY HEAD IS NOT A HEAD. The merge below is pinned to it, so it must be a real sha.
 HEAD="$(gh_read '^[0-9a-f]{40}$' pr view "$PR" --json headRefOid -q .headRefOid)" \
   || unverified "$(gh_kind "$(gh_err)")" "PR #$PR's head commit could not be read: $(gh_err)"
+# LAND_JUDGED_HEAD: an unattended runner sets the one commit its independent judge read (boss-os repo-change.mjs). Any
+# other head was read by nobody, so nothing is merged. The merge below is pinned to this same HEAD.
+[ -z "${LAND_JUDGED_HEAD:-}" ] || [ "$HEAD" = "$LAND_JUDGED_HEAD" ] \
+  || die "NAMED STOP [HEAD_MOVED_SINCE_REVIEW] PR #$PR is at ${HEAD:0:12}, and the review read ${LAND_JUDGED_HEAD:0:12}. Nothing was merged: the new head needs its own review"
 # Whether it is protected (a noelle/ branch or a .github/ change) is read from the exact diff of this head, before
 # --owner is looked at: git that cannot tell is "could not verify", never "not protected".
 PRMETA="$(verified_workflow_paths "$PR" "$HEAD" <<<"$PRMETA")" \

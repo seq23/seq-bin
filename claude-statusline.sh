@@ -25,8 +25,8 @@ if used is None and d.get("transcript_path"):
                     size = size or 1_000_000; used = t; pct = used * 100 / size; break
     except Exception: pass
 # Which Claude account this session runs on (her ask 9 Dec 2026): West Peek sessions start with
-# CLAUDE_CONFIG_DIR=~/.claude-wp; everything else is her seq.taylor login.
-wp = os.path.basename(os.environ.get("CLAUDE_CONFIG_DIR", "").rstrip("/")) == ".claude-wp"
+# CLAUDE_CONFIG_DIR=~/.claude-wp (~/.claude-westpeek is signed in to West Peek too); everything else is her seq.taylor login.
+wp = os.path.basename(os.environ.get("CLAUDE_CONFIG_DIR", "").rstrip("/")) in (".claude-wp", ".claude-westpeek")
 badge = c(" WEST PEEK ", "97;42;1") if wp else c(" SEQ.TAYLOR ", "97;44;1")
 parts = [badge, c(model, "1")]
 if used is not None:

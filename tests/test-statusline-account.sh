@@ -34,5 +34,14 @@ for other in CLAUDE_CONFIG_DIR="$D/.claude-wp" CLAUDE_CONFIG_DIR="$D/.claude-oth
   case "$(saved)" in *'"used_percentage":13'*) ok "$name leaves her reading as it was" ;; *) bad "$name leaves her reading as it was: $(saved)" ;; esac
 done
 
+# the badge names the account: both West Peek sign-in folders say so, hers does not
+badge() { printf '{"model":{"display_name":"TEST"}}' | env -u CLAUDE_CONFIG_DIR HOME="$D" "$@" bash "$SL"; }
+for wp in .claude-wp .claude-westpeek; do
+  out="$(badge CLAUDE_CONFIG_DIR="$D/$wp")"
+  case "$out" in *"WEST PEEK"*) ok "$wp is badged West Peek" ;; *) bad "$wp is badged West Peek: $out" ;; esac
+done
+out="$(badge CLAUDE_CONFIG_DIR="$D/.claude")"
+case "$out" in *"SEQ.TAYLOR"*) ok "her own folder is badged hers" ;; *) bad "her own folder is badged hers: $out" ;; esac
+
 echo "$checks checks, $fails failed"
-[ "$checks" -eq 12 ] && [ "$fails" -eq 0 ]
+[ "$checks" -eq 15 ] && [ "$fails" -eq 0 ]

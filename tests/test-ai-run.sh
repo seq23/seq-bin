@@ -1417,6 +1417,7 @@ check "per-lane cooldown: second call explains cached cooldown" grep -q "cached 
 # CLAUDE_CODE_OAUTH_TOKEN; West Peek's weekly limit was cached as hers, and every job on her plan was skipped, the 05:30
 # morning lander with 11 PRs included, while her plan answered). CALLTOK here is that other account; TOKEN is hers.
 seat_run() { run env "$@" AI_RUN_NO_COOLDOWN=0 AI_RUN_COOLDOWN_DIR="$CD_DIR" AI_RUN_NO_CREDIT=1 "$AI" --role brain -- "x"; }
+# shellcheck disable=SC2034  # read inside the eval'd checks below
 OTHER_CD="claude-$(printf '%s' "$CALLTOK" | shasum -a 256 | cut -c1-12)"
 rm -rf "$CD_DIR"; reset; echo open > "$TMP/vault-mode"; echo weekly1 > "$TMP/claude-mode-$CALLSUM"
 seat_run > /dev/null 2>&1; rc1=$?

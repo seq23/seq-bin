@@ -200,6 +200,10 @@ if [ "$MODE" = land ]; then
   # watches, so it STAYS a stop: this is the "hand review when no --owner was given" stop (kept, 22 Dec 2026).
   if ! RP="$(node "${LAND_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/pov-gates.mjs" reads "$READS" 2>&1)"; then
     if [ -n "$OWNER_WORDS" ]; then echo "     WARNING [READS_MISSING] ${RP#READS_MISSING: } (her words given: landing anyway)" >&2
+    # A PR GitHub already shows merged is only finished here (main watched, the deploy run): there is nothing left to
+    # let in, so nobody is asked to have read it. Anything but a plain MERGED still asks.
+    elif [ -z "$BATCH" ] && [ "$(gh pr view "${PRS[0]}" --json state -q .state 2>/dev/null)" = MERGED ]; then
+      echo "     PR #${PRS[0]} is already merged: no reads are asked, its main run and deploy are finished" >&2
     else die "NAMED STOP [READS_MISSING] ${RP#READS_MISSING: } (land <pr> --reads=\"expert: … | buyer: … | lawyer: …\")"; fi
   fi
 fi

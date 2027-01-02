@@ -1330,6 +1330,14 @@ check "…and that re-run still prints its post-land line, the earlier land's du
 # written; the re-run found the PR merged and skipped the description, so the live check was owed and written nowhere.
 handoff_fixture; fixture approvalprep; : > "$FAKE/merged"; rm -f "$LAND_DUE_FILE" "$W/plc-default-calls"
 echo '{"files":[{"path":"launchd/com.seq.noelle.plist"}],"labels":[],"body":"Outcome: Noelle acts on her decisions — check: grep -c acted ~/Library/Logs/noelle.log — expect: >= 3\n\n## Not built\nNothing cut.'"$OMP"'","comments":[]}' > "$FAKE/pr-meta"
+# The repo lane finishes a merged PR with no reads to give (boss-os #1338): main and the deploy are still watched. An
+# open one with no reads still stops.
+READS_KEPT="$READS_OK"; READS_OK=""
+run_land approvalprep
+check "a merged PR is finished with no reads, and nothing is merged again" eval '[ "$RC" -eq 0 ] && has "no reads are asked" && has "is already MERGED" && ! merge_called'
+rm -f "$FAKE/merged"; run_land approvalprep
+check "an open PR with no reads still stops READS_MISSING, and nothing merges" eval '[ "$RC" -ne 0 ] && has "READS_MISSING" && ! merge_called'
+READS_OK="$READS_KEPT"; : > "$FAKE/merged"; rm -f "$LAND_DUE_FILE" "$W/plc-default-calls"
 run_land approvalprep
 check "re-run on a PR merged by a land that stopped: rc 0, nothing merged again, ONE OUTCOME-CHECK DUE line from its description, and the OUTCOME line printed" eval '[ "$RC" -eq 0 ] && has "is already MERGED" && ! merge_called && [ "$(outcome_lines)" -eq 1 ] && due_list | grep -qF -- "- OUTCOME-CHECK DUE seq23/approvalprep#7 $MERGESHA — task:noelle-levers by:2026-11-25 expect:>=3 — outcome: Noelle acts on her decisions — check: grep -c acted ~/Library/Logs/noelle.log" && has "OUTCOME: check due 2026-11-25 — Noelle acts on her decisions"'
 perl -pi -e 's{^- OUTCOME-CHECK DUE (seq23/approvalprep#7 .*)$}{- OUTCOME-CHECK COULDNT $1 → https://x}' "$LAND_DUE_FILE"

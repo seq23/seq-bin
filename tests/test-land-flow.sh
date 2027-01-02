@@ -692,6 +692,12 @@ check "LAND_MERGE=merge: a merge commit, still pinned to the verified head" eval
 fixture approvalprep; export LAND_MERGE=rebase; run_land approvalprep; unset LAND_MERGE
 check "any other value stays a squash" eval '[ "$RC" -eq 0 ] && grep "^pr merge" "$FAKE/calls" | grep -q -- "--squash"'
 
+echo "=== 10d2. an unattended runner names the one head its judge read; any other head never merges ==="
+fixture approvalprep; export LAND_JUDGED_HEAD="$HEADSHA"; run_land approvalprep
+check "the judged head lands" eval '[ "$RC" -eq 0 ] && [ -f "$FAKE/merged" ]'
+fixture approvalprep; export LAND_JUDGED_HEAD=0123456789abcdef0123456789abcdef01234567; run_land approvalprep; unset LAND_JUDGED_HEAD
+check "a head nobody read: a named stop, nothing merged" eval '[ "$RC" -eq 1 ] && [ ! -f "$FAKE/merged" ] && has "HEAD_MOVED_SINCE_REVIEW"'
+
 echo "=== 10e. a merge race (another PR merged a second earlier, boss-os#518) is tried again, verified each time ==="
 merges() { grep -c '^pr merge' "$FAKE/calls"; }
 fixture approvalprep; echo race-once > "$FAKE/merge"

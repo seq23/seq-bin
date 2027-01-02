@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <!-- What's broken (her words 4 Dec 2026: "whatever in its place should also deal with stuck PRs at end of each day"):
-     every morning 06:25 Central, whats-broken list: reads ONLY the last night pass records (red mains from its sweep probe, every stuck PR and what the night did) into the What is broken block in HANDOFF Today and one banner; a missing or stale night record is NOT READ, exit 3, never all green. MORNING class (boss-os Schedule row com.seq.whats-broken-list).
+     every morning 06:25 Central, whats-broken list: reads the last night pass records (red mains from its sweep probe, every stuck PR and what the night did) into the What is broken block in HANDOFF Today and one banner; when the night check is missed or unfinished the list says so and reads GitHub live (exit 2; NOT READ, exit 3, if GitHub cannot be read), never all green. MORNING class (boss-os Schedule row com.seq.whats-broken-list).
      Versioned copy: ~/bin/launchd; install with ~/bin/install-launchd.sh com.seq.whats-broken-list. -->
 <dict>
 	<key>Label</key>

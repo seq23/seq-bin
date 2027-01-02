@@ -50,7 +50,11 @@
 #       every PR it names on today's notice record, so the day watch does not banner it again today.
 #       It also names every open "Live form broken:" issue post-land-check filed (25 Dec 2026), read live, until a
 #       later check of that form passes and closes it; unreadable is "couldn't check" (exit 2), never "all green".
-#       No night record, a stale one (30+ h), or one that read nothing: "NOT READ", exit 3, never "all green".
+#       NO NIGHT CHECK (no record, unfinished, stale, or it could not read GitHub; 30 Dec 2026 the Mac was off at
+#       22:00): the list names the missing or unfinished check and reads live what it would have supplied: every open PR
+#       by the night's own scan (nothing is handed to the workers), and, when the missed night was a Tuesday or a
+#       Saturday, every main (ci-sweep-probe.sh). What is not read is "couldn't check"; exit 2. If the open PRs
+#       cannot be read now either: "NOT READ", exit 3, never "all green". A probe that read 0 repos is NOT READ too.
 #   whats-broken --self-test         tests/test-whats-broken.sh, then tests/test-whats-broken-day.sh
 #
 # THE SHARED RECORD, ~/Library/Logs/whats-broken/state (files older than 7 days are deleted):
@@ -62,7 +66,7 @@
 # 3 NAMED STOP: the PR list or the window could not be read; 4 the HANDOFF block could not be written.
 # Exit (night): 0 every PR read and the sweep reached a verdict; 2 some PR unreadable; 3 NAMED STOP: nothing
 # could be read (GitHub down, rate limited, no window); 4 the sweep ended with no verdict line.
-# Exit (list): 0 read; 2 some line couldn't be checked; 3 NOT READ.
+# Exit (list): 0 read; 2 some line couldn't be checked, or no usable night record; 3 NOT READ.
 # THE BACKLOG ALARM (24 Dec 2026, "nothing should get choked"): the list counts the open repair notes
 # (~/Work/tasks/livefix-*.md and engfix-*.md with line 1 `STATUS: TODO`) and LEADS with `🔴 STUCK — NEEDS YOU:`,
 # naming the count and the oldest, when the count grew two recorded days running or a live failure has been open
@@ -76,6 +80,8 @@ SWEEP="${WHATS_BROKEN_SWEEP:-$HERE/ci-sweep.sh}"
 LAND="${WHATS_BROKEN_LAND:-$HERE/land}"
 LA="${WHATS_BROKEN_LAND_AFTER:-$HERE/land-after}"
 MW="${WHATS_BROKEN_MAC_WINDOW:-$HERE/mac-window}"
+PROBE="${WHATS_BROKEN_PROBE:-$HERE/ci-sweep-probe.sh}"
+PROBE_SECS="${WHATS_BROKEN_PROBE_SECS:-1200}"   # a fresh probe of every repo takes 10+ minutes
 REPAIR="${WHATS_BROKEN_REPAIR:-$HERE/night-repair}"
 NOTIFY="${WHATS_BROKEN_NOTIFY:-$HERE/ci-sweep-notify.sh}"
 HANDOFF="${WHATS_BROKEN_HANDOFF:-$HOME/HANDOFF.md}"
@@ -220,14 +226,16 @@ owed_prs() { # open unread -> what the pass owed and did, for the daily work che
   echo "OWED $1 open pull requests checked"; echo "OUTPUT $did open pull requests checked"
 }
 
-scan() { # day | night <dir> | late <skip-url file>  (DRY set by the caller; night and late run it in a subshell)
+scan() { # day | night <dir> | morning <dir> | late <skip-url file>
   MODE="$1"; NDIR="${2:-}"
+  local morning=""
+  if [ "$MODE" = morning ]; then morning=1; MODE=night; fi
   local label=day
   if [ "$MODE" = night ]; then label=scan; : >> "$NDIR/prs.tsv"; : >> "$NDIR/inbox.tsv"; fi
   DAY="$(ct %Y-%m-%d)"; local STAMP; STAMP="$(ct %H:%M)"
   LINES=(); KEYS=(); UNK=0; local STUCK=0 WAIT=0 OPEN=0 HELD=0 RED=0
   [ -n "$DRY" ] || mkdir -p "$STATE" || { say "NAMED STOP [NO_STATE_DIR] cannot create $STATE"; exit 3; }
-  [ -n "$DRY" ] || find "$STATE" -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null
+  [ -n "$DRY$morning" ] || find "$STATE" -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null
   ERR="$(mktemp)"; trap 'rm -f "$ERR"' EXIT
   local LIST
   LIST="$(ghr search prs --owner "$OWNER" --state open --limit "$LIMIT" --json repository,number,title,author,isDraft,url 2>"$ERR")"
@@ -236,6 +244,7 @@ scan() { # day | night <dir> | late <skip-url file>  (DRY set by the caller; nig
     if [ "$MODE" = late ]; then   # no say, banner or block here: stdout is the list's own lines
       printf '\x1f- **couldn'"'"'t check** the open PRs could not be listed just now (%s), so whether any other PR is green and waiting is unknown\nDONE\n' "$why"; exit 0
     fi
+    [ -z "$morning" ] || exit 3
     say "NAMED STOP [PR_LIST_FAILED] couldn't check: the open PRs could not be listed ($why). Nothing is known about any PR."
     printf '### Stuck PRs (whats-broken day %s CT)\n- **couldn'"'"'t check** — the open PRs could not be listed (%s); nothing is known about any PR until the next try in 30 min.\n' "$STAMP" "$why" \
       | day_block || say "the HANDOFF block could not be written either"
@@ -598,6 +607,43 @@ not_read() { # why -> the NOT READ block everywhere it is read, exit 3 (the repa
   exit 3
 }
 
+# The night did not run: its red mains, read now, with the sweep's own business scope (a paused or parked business
+# is not probed). Probe rows on stdout; 0-2 is a finished probe, anything else is not.
+probe_mains() {
+  CI_SWEEP_GITHUB_DIR="$GITHUB_DIR" CI_SWEEP_OWNER="$OWNER" CI_SWEEP_PROBE_BIN="$PROBE" \
+    timeout --kill-after=30 "$PROBE_SECS" "$HERE/ci-sweep.sh" --probe-only 2>>"$LOGS/list-probe.err"
+}
+repair_night() { # YYYY-MM-DD -> was it a Tuesday or a Saturday (the nights that read the mains)
+  case "$(date -j -f %Y-%m-%d "$1" +%u 2>/dev/null || date -d "$1" +%u)" in 2|6) return 0 ;; esac
+  return 1
+}
+mains_lines() { # probe.tsv -> adds to L; counts nred and nrepos
+  local probe="$1" repo wfs wf words
+  nrepos="$(awk -F'\t' '!($1=="PENDING" && $4 ~ /_UNREADABLE$/)' "$probe" | cut -f2 | sort -u | grep -c .)"   # a repo that did not answer was not read
+  while IFS=$'\t' read -r repo wfs; do
+    nred=$((nred + 1)); L+=("- **$repo broken on main**: $wfs")
+  done < <(awk -F'\t' '$1=="RED" || $1=="SILENT" {c = $5; if (!sub(/^run #[0-9]+ concluded [a-z_]+: /, "", c)) c = ($1=="SILENT" ? "did not run when it should have" : ""); w[$2] = (w[$2] ? w[$2] ", " : "") "`" $3 "`" (c != "" ? " " c : "")} END {for (r in w) print r "\t" w[r]}' "$probe" | sort)
+  # Ran and tested nothing (no machine, stopped early): said as what it is, never counted as broken (14 Dec 2026).
+  while IFS=$'\t' read -r repo wf words; do
+    L+=("- **$repo not broken, not tested**: \`$wf\` $words")
+  done < <(awk -F'\t' '$1=="QUIET" && $4 ~ /\|(NO_MACHINE|STOPPED)$/ {c = $5; sub(/^run #[0-9]+ /, "", c); print $2 "\t" $3 "\t" c}' "$probe" | sort)
+}
+render_list() { # the list file, from list()'s own values
+  {
+    if [ -n "$missed" ]; then printf '### What'"'"'s broken (06:25 list, %s CT; %s)\n' "$(ct %H:%M)" "$night_note"
+    else printf '### What'"'"'s broken (06:25 list from the %s 22:00 CT night pass, %s)\n' "$day" "$status"; fi
+    [ -z "$BACKLOG" ] || printf '%s\n' "$BACKLOG"
+    [ -z "$FORMS" ] || printf '%s\n' "$FORMS"
+    printf '%s\n' "$REPAIRS"
+    if [ "${#L[@]}" -eq 0 ]; then
+      # "none:" only when the live forms were read too and none is broken.
+      printf -- '- %s%s repos read, every main green, no PR stuck\n' "$([ "$FORMS_N" = 0 ] && echo 'none: ' || echo 'mains: ')" "$nrepos"
+    else printf '%s\n' "${L[@]}"; fi
+    if [ -n "$missed" ]; then printf -- '- _Night: %s. Open PRs read live by this list; nothing handed to the workers._\n' "${night_note#the night check }"
+    else printf -- '- _Night: %s. Sweep: %s. Records: %s_\n' "$(kv "$nt" scan | sed 's/^OUTPUT whats-broken scan: //')" "${sweep:-none}" "$dir"; fi
+  } > "$LIST_OUT"
+}
+
 list() {
   mkdir -p "$LOGS" || { say "NAMED STOP [NO_LOG_DIR] $LOGS"; exit 3; }
   LIST_OUT="$LOGS/list-$(ct %Y-%m-%d).md"
@@ -607,41 +653,57 @@ list() {
   backlog_alarm
   forms_broken
   local dir="$LOGS/last-night"
-  [ -f "$dir/night.txt" ] || not_read "no night pass has finished (no $dir/night.txt)"
-  local nt="$dir/night.txt" status fin day
-  status="$(kv "$nt" status)"; fin="$(kv "$nt" finished)"; day="$(kv "$nt" day)"
-  [[ "$fin" =~ ^[0-9]+$ ]] || not_read "last night's record has no finish time ($nt)"
-  [ $(( (NOW - fin) / 3600 )) -lt "$STALE_H" ] || not_read "the last night pass finished $(( (NOW - fin) / 3600 )) h ago ($day); it did not run last night"
+  local nt="$dir/night.txt" status="" fin="" day="" today yday missed="" live_dir=""
+  local night_note="the night check did not run" night_stop=NIGHT_NOT_RUN unfinished
+  today="$(ct %Y-%m-%d)"; yday="$(central_day_before "$today")"
+  [ -n "$yday" ] || not_read "could not work out yesterday's date in Central time"
+  if [ -f "$nt" ]; then status="$(kv "$nt" status)"; fin="$(kv "$nt" finished)"; day="$(kv "$nt" day)"; fi
   # A night that ran late (finished 01:30) is under 30 h old the morning AFTER a skipped night, so the
   # hours alone read it as fresh: the night must have started last night or today, Central.
-  local today yday; today="$(ct %Y-%m-%d)"; yday="$(central_day_before "$today")"
-  [ -n "$yday" ] || not_read "could not work out yesterday's date in Central time"
-  [ "$day" = "$today" ] || [ "$day" = "$yday" ] || not_read "the last night pass is from the $day night, not last night ($yday); it did not run last night"
-  [ "$status" = NOT-READ ] && not_read "last night's pass could not read GitHub: $(kv "$nt" why)"
+  if [ ! -f "$nt" ]; then missed="no night pass has finished (no $nt)"
+  elif ! [[ "$fin" =~ ^[0-9]+$ ]]; then missed="last night's record has no finish time ($nt)"
+  elif [ $(( (NOW - fin) / 3600 )) -ge "$STALE_H" ]; then missed="the last night pass finished $(( (NOW - fin) / 3600 )) h ago ($day); it did not run last night"
+  elif [ "$day" != "$today" ] && [ "$day" != "$yday" ]; then missed="the last night pass is from the $day night, not last night ($yday); it did not run last night"
+  elif [ "$status" = NOT-READ ]; then missed="last night's pass could not read GitHub: $(kv "$nt" why)"
+  fi
+  if [ -n "$missed" ]; then
+    # Read now what the night would have recorded: its own scan, into a folder of this list's own.
+    local sout src
+    live_dir="$(mktemp -d)" || not_read "$missed; and no scratch folder for a live read"
+    trap 'rm -rf "$live_dir"' EXIT
+    dir="$live_dir"
+    unfinished="$(unfinished_night)"
+    if [ -n "$unfinished" ] || [ "$day" = "$today" ] || [ "$day" = "$yday" ]; then
+      night_note="the night check did not finish"
+      night_stop=NIGHT_INCOMPLETE
+    fi
+    sout="$(scan morning "$dir" 2>&1)"; src=$?
+    if { [ "$src" -ne 0 ] && [ "$src" -ne 2 ]; } || ! grep -q '^OUTPUT whats-broken scan' <<<"$sout"; then
+      not_read "$night_note: $missed; and the open PRs could not be read now either"
+    fi
+    missed="$missed$unfinished"
+  fi
   local L=() unk=0 nred=0 nrepos=0 probe work
   [ -n "$FORMS_N" ] || unk=$((unk + 1))
   # Red mains: the sweep's last probe of the night (one line per lane: STATE repo workflow signature detail).
-  work="$(kv "$nt" sweep_work)"
-  probe="$(ls -1 "$work"/probe-*.tsv 2>/dev/null | sort -V | tail -1)"
-  [ -n "$probe" ] && [ ! -s "$probe" ] && not_read "the night's probe read 0 repos ($probe)"
   local sweep_skipped=0
-  if [[ "$(kv "$nt" sweep)" == skipped* ]]; then
-    sweep_skipped=1
-    local previous
-    previous="$(kv "$LOGS/last-sweep/night.txt" day)"
-    L+=("- **CI repair skipped**. Last recorded sweep: ${previous:-unknown}. Next scheduled slot: Tuesday or Saturday at 22:00 CT.")
-  elif [ -z "$probe" ]; then
-    L+=("- **red mains: couldn't check** — the night's sweep left no probe ($work)"); unk=$((unk + 1))
+  if [ -n "$missed" ]; then
+    sweep_skipped=1; work="$live_dir"   # the mains are read after the PRs, below
   else
-    nrepos="$(cut -f2 "$probe" | sort -u | grep -c .)"
-    [ "$nrepos" -gt 0 ] || not_read "the night's probe read 0 repos ($probe)"
-    while IFS=$'\t' read -r repo wfs; do
-      nred=$((nred + 1)); L+=("- **$repo broken on main**: $wfs")
-    done < <(awk -F'\t' '$1=="RED" || $1=="SILENT" {c = $5; if (!sub(/^run #[0-9]+ concluded [a-z_]+: /, "", c)) c = ($1=="SILENT" ? "did not run when it should have" : ""); w[$2] = (w[$2] ? w[$2] ", " : "") "`" $3 "`" (c != "" ? " " c : "")} END {for (r in w) print r "\t" w[r]}' "$probe" | sort)
-    # Ran and tested nothing (no machine, stopped early): said as what it is, never counted as broken (14 Dec 2026).
-    while IFS=$'\t' read -r repo wf words; do
-      L+=("- **$repo not broken, not tested**: \`$wf\` $words")
-    done < <(awk -F'\t' '$1=="QUIET" && $4 ~ /\|(NO_MACHINE|STOPPED)$/ {c = $5; sub(/^run #[0-9]+ /, "", c); print $2 "\t" $3 "\t" c}' "$probe" | sort)
+    work="$(kv "$nt" sweep_work)"
+    probe="$(ls -1 "$work"/probe-*.tsv 2>/dev/null | sort -V | tail -1)"
+    [ -n "$probe" ] && [ ! -s "$probe" ] && not_read "the night's probe read 0 repos ($probe)"
+    if [[ "$(kv "$nt" sweep)" == skipped* ]]; then
+      sweep_skipped=1
+      local previous
+      previous="$(kv "$LOGS/last-sweep/night.txt" day)"
+      L+=("- **CI repair skipped**. Last recorded sweep: ${previous:-unknown}. Next scheduled slot: Tuesday or Saturday at 22:00 CT.")
+    elif [ -z "$probe" ]; then
+      L+=("- **red mains: couldn't check** — the night's sweep left no probe ($work)"); unk=$((unk + 1))
+    else
+      mains_lines "$probe"
+      [ "$nrepos" -gt 0 ] || not_read "the night's probe read 0 repos ($probe)"
+    fi
   fi
   # Stuck PRs and what the night did with each.
   # "Waiting for the hand read" is said only of a PR GitHub says is open now; one it does not answer for is "couldn't check".
@@ -666,9 +728,12 @@ list() {
     # what the night said of a PR that is green and waiting now is out of date: the live line says it
     [ "$what" != waiting ] && [ -n "$url" ] && grep -qF -- "($url)" <<<"$live" && continue
     case "$what" in
-      waiting) read_back "$url" "- **$key waiting for the hand read**: ${detail:0:200} ($url)" "- **$key landed** since the night pass ($url)" "$key" && nwait=$((nwait + 1)) ;;
+      waiting)
+        if [ -n "$missed" ]; then L+=("- **$key waiting for the hand read**: ${detail% }, read just now ($url)"); nwait=$((nwait + 1))   # the scan read it seconds ago
+        else read_back "$url" "- **$key waiting for the hand read**: ${detail:0:200} ($url)" "- **$key landed** since the night pass ($url)" "$key" && nwait=$((nwait + 1)); fi ;;
       to-fix)
-        if [ "$sweep_skipped" -eq 1 ]; then L+=("- **$key queued for the next repair night**: ${detail:0:200} ($url)")
+        if [ -n "$missed" ]; then L+=("- **$key needs a fix, not handed to the workers**: ${detail:0:200} ($url)")
+        elif [ "$sweep_skipped" -eq 1 ]; then L+=("- **$key queued for the next repair night**: ${detail:0:200} ($url)")
         elif grep -qF "	$url	" "$swait" 2>/dev/null; then
           read_back "$url" "- **$key fixed by the workers, waiting for the hand read** ($url)" "- **$key fixed by the workers and landed** since ($url)" "$key" && nwait=$((nwait + 1))
         else read_back "$url" "- **$key still open after the workers** — ${detail:0:200} ($url)" "- **$key landed** since the night pass ($url)" "$key"; fi ;;
@@ -693,22 +758,50 @@ list() {
   while IFS=$'\t' read -r repo n url; do
     [ -n "$n" ] && L+=("- **$repo#$n left open for you**: land has no route for $repo; read it and merge it yourself ($url)")
   done < <(cat "$work/left-no-land-route.tsv" 2>/dev/null)
-  local sweep; sweep="$(kv "$nt" sweep)"
-  {
-    printf '### What'"'"'s broken (06:25 list from the %s 22:00 CT night pass, %s)\n' "$day" "$status"
-    [ -z "$BACKLOG" ] || printf '%s\n' "$BACKLOG"
-    [ -z "$FORMS" ] || printf '%s\n' "$FORMS"
-    printf '%s\n' "$REPAIRS"
-    if [ "${#L[@]}" -eq 0 ]; then
-      # "none:" only when the live forms were read too and none is broken.
-      printf -- '- %s%s repos read, every main green, no PR stuck\n' "$([ "$FORMS_N" = 0 ] && echo 'none: ' || echo 'mains: ')" "$nrepos"
-    else printf '%s\n' "${L[@]}"; fi
-    printf -- '- _Night: %s. Sweep: %s. Records: %s_\n' "$(kv "$nt" scan | sed 's/^OUTPUT whats-broken scan: //')" "${sweep:-none}" "$dir"
-  } > "$LIST_OUT"
+  local sweep=""; [ -n "$missed" ] || sweep="$(kv "$nt" sweep)"
+  local mains_read=1 nunread=0
+  if [ -n "$missed" ]; then
+    local head="- **The ${night_note#the }**: $missed. What is below was read from GitHub by this list; nothing was fixed or handed to the workers."
+    local prs=(${L[@]+"${L[@]}"}) last_sweep rc
+    last_sweep="$(kv "$LOGS/last-sweep/night.txt" day)"
+    mains_read=0
+    if ! repair_night "$yday"; then
+      unk=$((unk + 1))
+      L=("$head" "- **red mains: couldn't check** — the mains are read only on Tuesday and Saturday nights. Last recorded sweep: ${last_sweep:-unknown}." ${prs[@]+"${prs[@]}"})
+    else
+      # The probe takes many minutes and night-shift reads this file at 06:30: write what is known first.
+      L=("$head" "- **red mains: couldn't check** yet — still being read; if this line stays, the read did not finish." ${prs[@]+"${prs[@]}"})
+      # HANDOFF too: a Mac that sleeps or a job that is killed mid-probe must not leave yesterday's block standing.
+      render_list; write_block "$WB_S" "$WB_E" < "$LIST_OUT" || say "the HANDOFF block could not be written yet"
+      probe="$live_dir/probe.tsv"
+      probe_mains > "$probe"; rc=$?
+      L=("$head")
+      mains_lines "$probe"
+      while IFS=$'\t' read -r repo wfs; do
+        unk=$((unk + 1)); nunread=$((nunread + 1)); L+=("- **couldn't check** $repo main: \`$wfs\` could not be read")
+      done < <(awk -F'\t' '$1=="PENDING" && $4 ~ /_UNREADABLE$/ {print $2 "\t" $3}' "$probe")
+      while IFS=$'\t' read -r repo wfs; do
+        L+=("- **$repo main not proven yet**: \`$wfs\` has not finished")
+      done < <(awk -F'\t' '$1=="PENDING" && $4 !~ /_UNREADABLE$/ {print $2 "\t" $3}' "$probe")
+      if [ "$rc" -le 2 ] && [ "$nrepos" -gt 0 ]; then
+        mains_read=1
+        if [ "$nred" -eq 0 ] && ! grep -q $'^PENDING\t' "$probe"; then L+=("- mains: no red main in the $nrepos repos read just now"); fi
+      else
+        unk=$((unk + 1)); L+=("- **red mains: couldn't check** — the live read did not finish (exit $rc, $nrepos repos answered; $LOGS/list-probe.err)")
+      fi
+      L+=(${prs[@]+"${prs[@]}"})
+    fi
+  fi
+  render_list
   cat "$LIST_OUT"
   local hrc=0; write_block "$WB_S" "$WB_E" < "$LIST_OUT" || { hrc=1; say "NAMED STOP [HANDOFF_NOT_WRITTEN] $HANDOFF"; }
   local banner="$nred red mains, $nwait waiting for the hand read"
   [ "$sweep_skipped" -eq 0 ] || banner="CI repair skipped, $nwait waiting for the hand read"
+  if [ -n "$missed" ]; then
+    local said="red mains not checked"; [ "$mains_read" -eq 0 ] || said="$nred red mains"
+    [ "$mains_read" -eq 0 ] || [ "$nunread" -eq 0 ] || said="$said, $nunread mains not checked"
+    banner="${night_note#the }, $said, $nwait waiting for the hand read"
+  fi
   banner="$(grep -oE '[0-9]+ fixed overnight, [0-9]+ waiting' <<<"$REPAIRS" | head -1 || true); $banner"
   banner="${banner#; }"; banner="${BACKLOG_BANNER:+$BACKLOG_BANNER; }$banner"
   local fb first=("${L[@]:0:3}"); fb="$(forms_banner)"
@@ -723,10 +816,13 @@ list() {
     { cut -f2 "$dir/prs.tsv"; cut -d$'\x1f' -f1 <<<"$live"; } | grep -E '^[^ ]+#[0-9]+$' >> "$STATE/notified-$(ct %Y-%m-%d)"
   else say "the notice record $STATE could not be written: the day watch may banner these PRs again today"; fi
   echo "OWED 1 What's broken lists written"; echo "OUTPUT $([ "$hrc" -eq 0 ] && echo 1 || echo 0) What's broken lists written"
-  echo "OUTPUT whats-broken list: $nrepos repos read, $nred red mains, $(grep -c . "$dir/prs.tsv") stuck PRs, $nwait waiting for the hand read, $unk couldn't check, live forms broken: ${FORMS_N:-NOT READ}"
+  local mains="$nrepos repos read, $nred red mains"
+  [ "$mains_read" -eq 1 ] || mains="red mains NOT READ"
+  echo "OUTPUT whats-broken list: $mains, $(grep -c . "$dir/prs.tsv") stuck PRs, $nwait waiting for the hand read, $unk couldn't check, live forms broken: ${FORMS_N:-NOT READ}"
   [ "$hrc" -eq 0 ] || exit 4
   # The reason is said, last: without it the morning email quoted an old night's stop from further up this log (21 Dec 2026).
   [ "$BACKLOG_RC" -eq 0 ] || say "NAMED STOP [BACKLOG_NOT_COUNTED] ${BACKLOG#*NEEDS YOU: }"
+  [ -z "$missed" ] || { say "NAMED STOP [$night_stop] the list is written from a live read, but $night_note: $missed"; exit 2; }
   [ "$unk" -eq 0 ] && [ "$REPAIRS_RC" -eq 0 ] || { say "NAMED STOP [LIST_PARTIAL] the list is written, but last night's check, its repairs or the live form alerts were not all read; the rest are read again next run"; exit 2; }
   exit "$BACKLOG_RC"
 }
@@ -736,6 +832,6 @@ case "${1:-}" in
   night) shift; night "$@" ;;
   list) list ;;
   --self-test) "$HERE/tests/test-whats-broken.sh" && exec "$HERE/tests/test-whats-broken-day.sh" ;;
-  -h|--help) sed -n '2,70p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help) sed -n '2,74p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) say "usage: whats-broken day [--dry-run] | night [--dry-run] | list | --self-test"; exit 3 ;;
 esac

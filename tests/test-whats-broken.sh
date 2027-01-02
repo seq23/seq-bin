@@ -6,8 +6,9 @@
 #            red, or a description land refuses -> the workers' inbox; a red PR in a repo land has no route for -> reported, never handed;
 #            the sweep runs in its OWN state folder, so the retired sweep's pause file never blocks it
 #   outage   the PR list down or rate limited -> NOT READ, exit 3, no sweep; the sweep with no verdict -> exit 4
-#   list     prints the red mains and every PR from the night's records; no record, a stale one, or a NOT READ night
-#            -> "NOT READ", exit 3, never "all green"; a PR GitHub won't answer for -> couldn't check, exit 2
+#   list     prints the red mains and every PR from the night's records; a PR GitHub won't answer for -> couldn't check
+#   no night no record, a stale or unfinished one, or a NOT READ night -> read live, "the night check did not run",
+#            exit 2; GitHub unreadable too -> "NOT READ", exit 3; never "all green" (30 Dec 2026)
 #   clock    22:00 CT writes that Central day's records (04:00 UTC is already tomorrow); 07:30 CT reads nothing
 #   dry run  no sweep, nothing written
 #   shared   (task 12, pr-watch folded in as `whats-broken day`, 11 Dec 2026) a PR the
@@ -92,6 +93,19 @@ checkout() { # owner/repo: this Mac's checkout of it, as land --check needs
   [ -e "$d/.git" ] || { git init -q "$d" && git -C "$d" remote add origin "https://github.com/$1.git"; }
 }
 checkout seq23/boss-os; checkout seq23/dailystory
+# The business map the sweep's own scope function reads (a missed night probes the same repos).
+BOS="$WHATS_BROKEN_GITHUB_DIR/boss-os"; mkdir -p "$BOS/src/shared/boss"
+echo '{"businesses":[{"key":"held-co","label":"Held","status":"parked","repos":["seq23/held-co"]}]}' > "$BOS/src/shared/boss/business-map.json"
+git -C "$BOS" add -A && git -C "$BOS" -c user.name=t -c user.email=t@example.com commit -qm map && git -C "$BOS" update-ref refs/remotes/origin/main HEAD || exit 1
+# The live probe of a missed night: its rows, its exit code, and the list as it stood while it ran.
+cat > "$W/fake-probe" <<'SH'
+#!/bin/bash
+F="$FAKE_DIR"; echo "excluded=${CI_SWEEP_EXCLUDED_REPOS-unset}" > "$F/probe-env"
+cat "$WHATS_BROKEN_DIR"/list-*.md > "$F/list-while-probing" 2>/dev/null
+cat "$WHATS_BROKEN_HANDOFF" > "$F/handoff-while-probing" 2>/dev/null
+cat "$F/probe" 2>/dev/null; exit "$(cat "$F/probe-rc" 2>/dev/null || echo 1)"
+SH
+export WHATS_BROKEN_PROBE="$W/fake-probe"; chmod +x "$W/fake-probe"
 # The sweep: records how it was called, writes a run log with a verdict and a probe, unless told otherwise.
 cat > "$W/fake-sweep" <<'SH'
 #!/bin/bash
@@ -127,6 +141,7 @@ night() { (cd "$W" && WHATS_BROKEN_NOW_EPOCH="${AT:-$NIGHT}" MAC_WINDOW_NOW="${C
 list() { (cd "$W" && WHATS_BROKEN_NOW_EPOCH="${AT:-$MORNING}" "$WB" list) > "$W/lout" 2>&1; LRC=$?; }
 has() { grep -qF -- "$1" "$W/out"; }
 lhas() { grep -qF -- "$1" "$W/lout"; }
+bannered() { grep "What's broken" "$F/banners" | tail -1 | grep -qF -- "$1"; }
 row() { grep -q "^$1	$2	" "$W/logs/night/2026-12-08/prs.tsv"; }
 fleet() {
   pr seq23/dailystory 184 seq23 45 pass                       # green, complete -> waiting
@@ -193,15 +208,15 @@ reset; fleet; allopen; : > "$F/no-waiting-list"; night; list
 check "the sweep's list is not there: couldn't check, exit 2, never 'nothing waits'" eval '[ "$LRC" -eq 2 ] && lhas "couldn'"'"'t check** which of the sweep'"'"'s own fixes wait"'
 
 echo "=== the list never says green when it read nothing ==="
-reset; list
-check "no night record: NOT READ, exit 3, never none or green" eval '[ "$LRC" -eq 3 ] && lhas "NOT READ" && ! lhas "none:" && grep -q "NOT READ" "$WHATS_BROKEN_HANDOFF"'
+reset; echo down > "$F/list-mode"; list
+check "no night record and GitHub down: NOT READ, exit 3, never none or green" eval '[ "$LRC" -eq 3 ] && lhas "NAMED STOP [NIGHT_NOT_READ]" && lhas "could not be read now either" && ! lhas "none:" && grep -q "NOT READ" "$WHATS_BROKEN_HANDOFF"'
 check "…a NOT READ list owes one list and counts none" eval 'lhas "OWED 1 What" && lhas "OUTPUT 0 What"'
 reset; fleet; night; AT=$((NIGHT + 40 * 3600)) list
-check "a night record 40 h old: NOT READ, exit 3" eval '[ "$LRC" -eq 3 ] && lhas "it did not run last night"'
+check "a night record 40 h old: said as not run, exit 2" eval '[ "$LRC" -eq 2 ] && lhas "The night check did not run" && lhas "it did not run last night"'
 # seq-bin 286: the 12 Dec night started, the Mac restarted at 22:57, only night.tmp was left; the list said "did not run last night"
 reset; fleet; night; mkdir -p "$W/logs/night/2026-12-09"; printf 'day=2026-12-09\nstarted=%s\nscan_rc=0\n' "$((NIGHT + 32 * 3600))" > "$W/logs/night/2026-12-09/night.tmp"
 AT=$((NIGHT + 40 * 3600)) list
-check "a night that started and left only night.tmp: NOT READ, and it says it started and ended without a verdict" eval '[ "$LRC" -eq 3 ] && lhas "2026-12-09 night DID start but has no finish record" && lhas "ended without a verdict"'
+check "a night that started and left only night.tmp: says it did not finish and ended without a verdict" eval '[ "$LRC" -eq 2 ] && lhas "The night check did not finish" && lhas "NAMED STOP [NIGHT_INCOMPLETE]" && ! lhas "Night: did not run" && lhas "2026-12-09 night DID start but has no finish record" && lhas "ended without a verdict"'
 reset; fleet; : > "$F/probe"; night; list
 check "a probe that read 0 repos: NOT READ, exit 3" eval '[ "$LRC" -eq 3 ] && lhas "read 0 repos"'
 
@@ -210,7 +225,35 @@ echo MERGED > "$F/state-seq23_dailystory-184"; echo OPEN > "$F/state-seq23_boss-
 list
 check "a night that finished at 01:30 CT is read the morning after it" eval '[ "$LRC" -eq 0 ] && ! lhas "NOT READ"'
 AT=$((MORNING + 24 * 3600)) list
-check "…but the morning after a SKIPPED night (record under 30 h old): NOT READ, exit 3, never all green" eval '[ "$LRC" -eq 3 ] && lhas "not last night" && ! lhas "none:" && ! lhas "all green:"'
+check "…but the morning after a SKIPPED night (record under 30 h old): said as not run, exit 2, never all green" eval '[ "$LRC" -eq 2 ] && lhas "not last night" && ! lhas "none:" && ! lhas "all green:"'
+
+echo "=== no night check (30 Dec 2026, the Mac was off at 22:00): the list is read live and says so ==="
+# MORNING follows Tuesday 8 Dec, a repair night; a day later follows Wednesday, which is not one.
+reset; fleet; list
+check "the list is written and says the night check did not run, exit 2, by name" eval '[ "$LRC" -eq 2 ] && lhas "**The night check did not run**: no night pass has finished" && lhas "NAMED STOP [NIGHT_NOT_RUN]" && lhas "OUTPUT 1 What" && ! lhas "NOT READ" && grep -q "night check did not run" "$WHATS_BROKEN_HANDOFF"'
+check "…with the red mains read now" eval 'lhas "**aplayer-mode broken on main**" && lhas "**creator-studios broken on main**" && lhas "not broken, not tested"'
+check "…and every PR the night would have recorded: waiting, red, none handed to anyone" eval 'lhas "dailystory#184 waiting for the hand read**" && lhas "boss-os#701 needs a fix, not handed to the workers" && lhas "creator-studios#9 needs a fix" && [ ! -e "$F/sweep-env" ] && [ ! -e "$F/started" ]'
+check "…the banner says it too" bannered "night check did not run, 4 red mains"
+check "…the probe skips a parked business, as the sweep does" grep -qx "excluded=held-co" "$F/probe-env"
+check "…and the list was already written while the probe ran, mains not yet read" grep -q "red mains: couldn't check\*\* yet" "$F/list-while-probing"
+check "…and HANDOFF said so too while the probe ran" grep -q "night check did not run" "$F/handoff-while-probing"
+check "…with the footer night-shift takes as a whole list" lhas "- _Night: did not run."
+check "…no night record or sweep state is created" eval '[ ! -e "$W/logs/last-night" ] && [ ! -e "$HOME/Library/Logs/ci-sweep" ]'
+reset; echo down > "$F/list-mode"; night
+rm "$F/list-mode"; fleet; list
+check "a night that could not read GitHub is reported as unfinished and the PRs are read now" eval '[ "$LRC" -eq 2 ] && lhas "NAMED STOP [NIGHT_INCOMPLETE]" && lhas "pass could not read GitHub" && lhas "dailystory#184 waiting for the hand read"'
+
+reset; fleet; AT=$((MORNING + 24 * 3600)) list
+check "no repair sweep was due: mains are couldn't check, never green, and not probed" eval '[ "$LRC" -eq 2 ] && lhas "**red mains: couldn'"'"'t check**" && lhas "OUTPUT whats-broken list: red mains NOT READ" && [ ! -e "$F/probe-env" ] && ! lhas "broken on main" && ! lhas "all green:"'
+reset; fleet; echo 124 > "$F/probe-rc"; list
+check "a probe cut off part-way: what it read is listed, the rest couldn't check" eval '[ "$LRC" -eq 2 ] && lhas "**aplayer-mode broken on main**" && lhas "**red mains: couldn'"'"'t check** — the live read did not finish (exit 124"'
+reset; : > "$F/probe"; echo 3 > "$F/probe-rc"; list
+check "GitHub read for PRs but not for mains: couldn't check, never no red main" eval '[ "$LRC" -eq 2 ] && lhas "**red mains: couldn'"'"'t check**" && ! lhas "no red main" && ! lhas "all green:"'
+reset; printf 'PENDING\tboss-os\t(all)\tboss-os|RUNS_UNREADABLE\tx\nGREEN\tdailystory\tci\tsig\t\n' > "$F/probe"; list
+check "a main the probe could not read is named as couldn't check" lhas "**couldn't check** boss-os main"
+check "…and is never counted read, or covered by a no-red-main line or banner" eval '! lhas "no red main" && lhas "OUTPUT whats-broken list: 1 repos read" && bannered "0 red mains, 1 mains not checked"'
+reset; fleet; rm -f "$F/view-seq23_dailystory-184"; list
+check "a PR that cannot be read live is couldn't check" eval '[ "$LRC" -eq 2 ] && lhas "couldn'"'"'t check** seq23/dailystory#184"'
 
 echo "=== the grid inbox: only her own open, un-held PRs reach the workers ==="
 reset; fleet
@@ -317,7 +360,7 @@ reset; echo "- **Night repairs: 3 problems open, 1 fixed overnight, 1 waiting fo
 check "they are the first line under the heading" eval 'sed -n 2p "$W/lout" | grep -c "1 fixed overnight" >/dev/null'
 echo 2 > "$F/repairs-rc"; list; check "a repair pass that could not read everything: exit 2, never all read" [ "$LRC" -eq 2 ]
 check "…and its reason is the last stop said, never an older night's" eval 'grep "NAMED STOP" "$W/lout" | tail -1 | grep -q "LIST_PARTIAL"'
-AT=$((NIGHT + 60 * 3600)) list; check "they are printed even when the night pass itself was not read" eval '[ "$LRC" -eq 3 ] && lhas "1 fixed overnight" && lhas "NOT READ"'
+AT=$((NIGHT + 60 * 3600)) list; check "they are printed even when the night pass itself did not run" eval '[ "$LRC" -eq 2 ] && lhas "1 fixed overnight" && lhas "The night check did not run"'
 reset; : > "$F/repairs"; night; list; check "no word from the repair pass: NOT READ, never silence" eval '[ "$LRC" -eq 2 ] && lhas "Night repairs: NOT READ"'
 
 echo "=== a sweep cut off by a restart runs the next time, whatever the day (12 Dec 2026, 22:57) ==="
@@ -330,7 +373,7 @@ echo "=== the night repairs come first in the 06:25 list (13 Dec 2026) ==="
 reset; echo "- **Night repairs: 3 problems open, 1 fixed overnight, 1 waiting for the hand read, 2 still broken.**" > "$F/repairs"; night; list
 check "they are the first line under the heading" eval 'sed -n 2p "$W/lout" | grep -c "1 fixed overnight" >/dev/null'
 echo 2 > "$F/repairs-rc"; list; check "a repair pass that could not read everything: exit 2, never all read" [ "$LRC" -eq 2 ]
-AT=$((NIGHT + 60 * 3600)) list; check "they are printed even when the night pass itself was not read" eval '[ "$LRC" -eq 3 ] && lhas "1 fixed overnight" && lhas "NOT READ"'
+AT=$((NIGHT + 60 * 3600)) list; check "they are printed even when the night pass itself did not run" eval '[ "$LRC" -eq 2 ] && lhas "1 fixed overnight" && lhas "The night check did not run"'
 reset; : > "$F/repairs"; night; list; check "no word from the repair pass: NOT READ, never silence" eval '[ "$LRC" -eq 2 ] && lhas "Night repairs: NOT READ"'
 
 echo "=== a sweep cut off by a restart runs the next time, whatever the day (12 Dec 2026, 22:57) ==="
@@ -348,7 +391,6 @@ note() { # file repo kind("" = none) written("DD Mon YYYY HH:MM", "" = none) [st
 CLEAN="- **Night repairs: 0 problems open, 0 fixed overnight, 0 waiting for the hand read, 0 still broken.**"
 alarm() { lhas "STUCK — NEEDS YOU"; }
 fresh() { reset; echo "$CLEAN" > "$F/repairs"; night; }
-bannered() { grep "What's broken" "$F/banners" | tail -1 | grep -qF -- "$1"; }
 
 fresh; list
 check "an empty backlog says nothing, exit 0" eval '[ "$LRC" -eq 0 ] && ! alarm && ! bannered STUCK'
@@ -377,8 +419,8 @@ rm -f "$HOME/Work/tasks/engfix-g-x.md"; list
 AT=$((MORNING + 86400)) list; note engfix-g-3 seq23/g3 engineering "09 Dec 2026 03:00"; AT=$((MORNING + 86400)) list
 check "one night of growth is no alarm" eval '! alarm'
 note engfix-g-4 seq23/g4 engineering "09 Dec 2026 04:00"; AT=$((MORNING + 2 * 86400)) list
-check "two nights of growth lead the list, even when the night pass was not read" eval '[ "$LRC" -eq 3 ] && lhas "NOT READ" && sed -n 2p "$W/lout" | grep -qF "🔴 STUCK — NEEDS YOU: 4 repair note(s) open, growing two nights running (2 to 3 to 4); the oldest is seq23/g1#1 (9 Dec 2026)."'
-check "…and lead the NOT READ banner" bannered "🔴 STUCK: 4 open; NOT READ"
+check "two nights of growth lead the list, even when the night pass did not run" eval '[ "$LRC" -eq 2 ] && lhas "The night check did not run" && sed -n 2p "$W/lout" | grep -qF "🔴 STUCK — NEEDS YOU: 4 repair note(s) open, growing two nights running (2 to 3 to 4); the oldest is seq23/g1#1 (9 Dec 2026)."'
+check "…and lead that banner" eval 'bannered "🔴 STUCK: 4 open; " && bannered "night check did not run"'
 AT=$((MORNING + 3 * 86400)) list
 check "a flat night ends the growth alarm" eval '! alarm'
 
@@ -432,7 +474,7 @@ cut="$(eval "$(sed -n '/^live_waiting()/,/^}/p' "$WB")"; scan() { printf 'seq23/
 check "a live read cut off part-way is couldn't check, never its half list" eval 'grep -qF "the live read did not finish" <<<"$cut" && ! grep -qF "half a line" <<<"$cut"'
 
 reset; pr seq23/dailystory 201 seq23 5 pass; list
-check "no night at all: still NOT READ, exit 3, and the waiting PR is still named" eval '[ "$LRC" -eq 3 ] && lhas "NOT READ" && lhas "dailystory#201 waiting for the hand read**" && grep -q "dailystory#201 waiting" "$WHATS_BROKEN_HANDOFF"'
+check "no night at all: said as not run, and the waiting PR is still named" eval '[ "$LRC" -eq 2 ] && lhas "The night check did not run" && lhas "dailystory#201 waiting for the hand read**" && grep -q "dailystory#201 waiting" "$WHATS_BROKEN_HANDOFF"'
 
 echo "=== live forms seen broken after a release are named every morning until proven working (25 Dec 2026) ==="
 formissues() { # repo title date ...
@@ -458,7 +500,9 @@ for m in down empty notalist; do
   check "live forms $m: couldn't check, exit 2, never none or all green" eval '[ "$LRC" -eq 2 ] && lhas "Live forms: couldn'"'"'t check" && lhas "live forms broken: NOT READ" && ! lhas "none:" && ! grep -q "all green:" "$F/banners" && grep -q "live forms not read" "$F/banners"'
 done
 reset; formissues wkys "Live form broken: /client email sign-in" 2026-12-20; list
-check "no night at all: the broken form is still named" eval '[ "$LRC" -eq 3 ] && lhas "Live form broken on wkys" && grep -q "1 live form broken" "$F/banners" && grep -q "Live form broken on wkys" "$WHATS_BROKEN_HANDOFF"'
+check "no night at all: the broken form is still named" eval '[ "$LRC" -eq 2 ] && lhas "Live form broken on wkys" && grep -q "1 live form broken" "$F/banners" && grep -q "Live form broken on wkys" "$WHATS_BROKEN_HANDOFF"'
+
+check "--help prints the whole header, to its last line" eval '"$WB" --help | grep -qF "Last line:"'
 
 echo
 echo "whats-broken: $pass passed, $failn failed"

@@ -156,10 +156,12 @@ FIXED_UNVERIFIED="$STATE_DIR/fixed-unverified.tsv"
 #                      open when a run ended. The next run resumes them: its PR pass
 #                      lists the green ones for the hand read, and DONE requires none left open.
 UNFINISHED_PRS="$STATE_DIR/unfinished-prs.tsv"
+PROBE_ONLY=0; [ "${1:-}" != --probe-only ] || PROBE_ONLY=1
 
-mkdir -p "$LOG_DIR" "$STATE_DIR"
-
-say() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$RUN_LOG"; }
+say() {
+  if [ "$PROBE_ONLY" -eq 1 ]; then echo "$*" >&2
+  else echo "[$(date +%H:%M:%S)] $*" | tee -a "$RUN_LOG"; fi
+}
 
 # Read one committed snapshot for the whole run. A business key can also be its repo name.
 load_business_scope() {
@@ -190,6 +192,13 @@ load_business_scope() {
     say "SKIP $repo: $business is $status on the business map"
   done <<< "$rows"
 }
+
+# The morning list uses the same scope without starting the sweep or creating sweep state.
+if [ "$PROBE_ONLY" -eq 1 ]; then
+  load_business_scope || exit $?
+  exec "$PROBE"
+fi
+mkdir -p "$LOG_DIR" "$STATE_DIR"
 
 filter_repo_rows() { # include or exclude rows by their first (repo) column
   awk -F'\t' -v excluded=" $CI_SWEEP_EXCLUDED_REPOS " -v keep_held="$1" '

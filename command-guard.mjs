@@ -27,6 +27,7 @@
 // these commands inside themselves and are not seen. She can always run a refused command in her own
 // Terminal. A hook input it cannot parse is let through with a note on stderr (a broken guard must not stop
 // every session); `--self-test` proves every rule still refuses and a harmless command still passes.
+import { realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { basename, isAbsolute, resolve } from "node:path";
@@ -324,4 +325,5 @@ async function main() {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: why } }));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+// Started through a shortcut folder it is still this file: compared by address alone, the gate ran nothing and said yes.
+if ((() => { try { return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]); } catch { return false; } })()) main();

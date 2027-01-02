@@ -12,6 +12,7 @@
 // Reads run only on the paid Claude route (pov-gates.mjs askModel: ai-run, bare, no credit); Time-2-Read (children's
 // text) is marked private. A page that cannot be fetched, or whose text is too short to judge (a JS-only shell), is
 // UNKNOWN and gets no readers, never a pass.
+import { realpathSync } from "node:fs";
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -88,4 +89,5 @@ const main = async () => {
   console.log(`OUTPUT buyer-reads: ${fixes} fix(es) across ${byRepo.size} repo(s), ${unknown} app(s) not judged → ${out}`);
   return unknown ? 75 : 0;
 };
-if (import.meta.url === `file://${process.argv[1]}`) main().then((c) => process.exit(c));
+// Started through a shortcut folder it is still this file: compared by address alone, the gate ran nothing and said yes.
+if ((() => { try { return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]); } catch { return false; } })()) main().then((c) => process.exit(c));

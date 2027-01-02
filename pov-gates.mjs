@@ -32,6 +32,7 @@
 //               (a draft or a bot), 0 MISSING too, as a warning (each problem with its fix; paperwork never stops a merge), 75 the body could not be read
 //       pov-gates.mjs score <test-set.json>             → a scored agent test set ("noelle: 5/5"); exit 0 only at 100%
 //       pov-gates.mjs --self-test
+import { realpathSync } from "node:fs";
 import { readFileSync, readdirSync, existsSync, appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, openSync, closeSync, statSync, renameSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
@@ -701,7 +702,8 @@ const selfTest = () => {
 };
 
 const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Started through a shortcut folder it is still this file: compared by address alone, the gate ran nothing and said yes.
+if ((() => { try { return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]); } catch { return false; } })()) {
   const cmd = process.argv[2];
   if (cmd === '--self-test') selfTest();
   else if (cmd === 'deliverable') {

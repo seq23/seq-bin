@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 // duty-pause.mjs — pause or resume ONE Boss OS standing duty, and read it back (11 Dec 2026, her ask: "in teh futuer
 // im going to want them to do it for me on my command"). Called by ~/bin/pause-job (and resume-paused on a dated
 // duty's day), always through the vault so the passcode never sits on a command line:
@@ -51,7 +53,8 @@ export async function dutyPause(id, action, { origin = process.env.BOSS_ORIGIN |
   return { code: 0, line: `OUTPUT duty-pause ${id} ${want ? "paused" : "running"} (read back from Boss OS${before.paused === want ? "; it already was" : ""}): ${after.name ?? id}` };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Started through a shortcut folder it is still this file: compared by address alone, the gate ran nothing and said yes.
+if ((() => { try { return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]); } catch { return false; } })()) {
   const r = await dutyPause(process.argv[2], process.argv[3]);
   console.log(r.line);
   process.exit(r.code);

@@ -4,12 +4,15 @@
 // (it adds the vault), or: cd ~/GitHub/boss-os && npm run -s vault:run -- node ~/bin/loop.mjs <command> …
 //
 //   loop add "<title>" [--hers|--mine] [--state open|parked|unproven|decide] [--on <day>] [--due <day>]
-//            [--link <url>] [--biz <brain slug>] [--next "<next step>"] [--pr owner/repo#123] [--check]
+//            [--link <url>] [--biz <brain slug>] [--next "<next step>"] [--pr owner/repo#123] [--type decide|project|check|none] [--check]
 //   loop move <id> [--state …] [--on <day>] [--due <day>|none] [--link <url>|none] [--hers|--mine] [--title "…"] [--next "…"]
-//            [--check|--no-check]
+//            [--type decide|project|check|none] [--check|--no-check]
 //   loop done <id> ["what happened"]
-//   loop list [--state …] [--hers|--mine] [--checks]
+//   loop list [--state …] [--hers|--mine] [--type decide|project|check|none] [--checks]
 //
+// --type says what a row is to her (31 Dec 2026): decide and project are hers, check is a dated check, none is not
+// sorted yet. Without --type nothing changes. `list --type decide|check` also lists the rows with no type that Boss OS
+// shows there (Decide; Checks and Not working), so a list never reads empty only because nothing is typed yet.
 // --check marks a row that only waits to be looked at, with no PR to prove it (her words 25 Dec 2026: "checks for next
 // day prob need their own section"). `list` and `snapshot` print the groups Boss OS sends with each row (the same one
 // function its page uses), checks by day; this file never decides a row's group itself.
@@ -19,7 +22,7 @@
 //
 // <day> is YYYY-MM-DD, today, tomorrow, or a weekday (fri, sat, …: the next one, today included), Central time.
 // <id> is a row's id or any unique tail of it (`loop list` prints the short tail). New rows are Claude's (--mine)
-// unless --hers; "open" with no --on lands today. Exit 0 only when Boss OS saved the change; anything else is a
+// unless --hers or --type decide|project (those are hers); "open" with no --on lands today. Exit 0 only when Boss OS saved the change; anything else is a
 // NAMED STOP naming why, and nothing is half-saved. --pr ties a row, in any state, to the PR whose next-day live check
 // proves it: post-land-check closes it on PASS (6 Dec 2026), so a row waiting on a landed fix never outlives the proof.
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
@@ -32,12 +35,15 @@ const STATES = ["open", "parked", "unproven", "decide"];
 const STATE_WORDS = { open: "Open", parked: "Parked", unproven: "Not yet proven", decide: "Needs decision" };
 const ALIAS = { proving: "unproven", "not-yet-proven": "unproven", decision: "decide", "needs-decision": "decide" };
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-const VALUE_FLAGS = ["state", "on", "due", "link", "biz", "next", "pr", "title"];
+const VALUE_FLAGS = ["state", "on", "due", "link", "biz", "next", "pr", "title", "type"];
+// What a row is to her (31 Dec 2026): Decide and Project are hers, Check is a dated check; "none" is not sorted yet.
+const TYPES = ["decide", "project", "check", "none"];
+const TYPE_WORDS = { decide: "Decide", project: "Project", check: "Check" };
 export const USAGE = `usage:
-  loop add "<title>" [--hers|--mine] [--state open|parked|unproven|decide] [--on <day>] [--due <day>] [--link <url>] [--biz <slug>] [--next "<step>"] [--pr owner/repo#n] [--check]
-  loop move <id> [--state …] [--on <day>] [--due <day>|none] [--link <url>|none] [--hers|--mine] [--title "…"] [--next "…"] [--check|--no-check]
+  loop add "<title>" [--hers|--mine] [--state open|parked|unproven|decide] [--on <day>] [--due <day>] [--link <url>] [--biz <slug>] [--next "<step>"] [--pr owner/repo#n] [--type decide|project|check|none] [--check]
+  loop move <id> [--state …] [--on <day>] [--due <day>|none] [--link <url>|none] [--hers|--mine] [--title "…"] [--next "…"] [--type decide|project|check|none] [--check|--no-check]
   loop done <id> ["what happened"]
-  loop list [--state …] [--hers|--mine] [--checks]
+  loop list [--state …] [--hers|--mine] [--type decide|project|check|none] [--checks]
   loop snapshot
 <day>: YYYY-MM-DD, today, tomorrow, or a weekday (fri, sat, …), Central time.`;
 
@@ -61,6 +67,14 @@ export function parse(argv) {
     args.push(a);
   }
   if (f.state) { f.state = ALIAS[f.state.toLowerCase()] ?? f.state.toLowerCase(); if (!STATES.includes(f.state)) throw new Stop("LOOP_BAD_ARGS", `--state is one of ${STATES.join(", ")}`); }
+  if (f.type != null) {
+    f.type = f.type.toLowerCase();
+    if (!TYPES.includes(f.type)) throw new Stop("LOOP_BAD_ARGS", `--type is one of ${TYPES.join(", ")}`);
+    // The type already says whether the row is a check, so a second, disagreeing mark is refused.
+    if (f.check != null && !(f.type === "check" && f.check)) throw new Stop("LOOP_BAD_ARGS", `--type ${f.type} and ${f.check ? "--check" : "--no-check"} disagree: say --type alone`);
+    if ((f.type === "decide" || f.type === "project") && f.who === "mine") throw new Stop("LOOP_BAD_ARGS", `a ${TYPE_WORDS[f.type]} row is hers: drop --mine`);
+    if (f.type === "check" && f.who === "hers") throw new Stop("LOOP_BAD_ARGS", "a Check is never hers: drop --hers");
+  }
   return { cmd, args, f };
 }
 
@@ -79,7 +93,8 @@ export function resolveDay(word, today) {
 export function bodyFrom(f, today, { adding }) {
   const b = {};
   if (f.who) b.owner = f.who === "hers" ? "sequoia" : "claude";
-  else if (adding) b.owner = "claude";
+  else if (adding) b.owner = f.type === "decide" || f.type === "project" ? "sequoia" : "claude";
+  if (f.type != null) b.row_type = f.type === "none" ? null : f.type;
   if (f.state) b.state = f.state;
   else if (adding) b.state = "open";
   if (f.on) b.next_date = resolveDay(f.on, today);
@@ -100,7 +115,8 @@ export function rowLine(l) {
   const who = l.owner === "sequoia" ? "yours" : "Claude's";
   const day = isDay(l.next_date) && l.state !== "parked" && l.state !== "decide" ? ` · ${dayWords(l.next_date)} (week of ${weekWords(weekStart(l.next_date))})` : "";
   const due = isDay(l.due_date) ? ` · due ${dayWords(l.due_date)}` : "";
-  return `${short(l.id)} · ${who} · ${STATE_WORDS[l.state] ?? l.state}${day}${due} · ${titleOf(l)}`;
+  const type = Object.hasOwn(TYPE_WORDS, l.row_type) ? ` · ${TYPE_WORDS[l.row_type]}` : "";
+  return `${short(l.id)} · ${who}${type} · ${STATE_WORDS[l.state] ?? l.state}${day}${due} · ${titleOf(l)}`;
 }
 
 /** Finds the one open row an id or id tail names. */
@@ -134,7 +150,7 @@ export async function client(origin, passcode) {
 export const SNAPSHOT_ARTIFACT = "https://claude.ai/artifact/QhkCPRzzuNm9Kd1ystTuDd";
 // The order and words of the groups Boss OS names on each row (`group`, and `bucket` for a check's day). Which row is in
 // which is Boss OS's answer, never decided here. A row with no group (a Boss OS that sends none) is listed and said so.
-const GROUP_WORDS = { needs: "Needs you", broken: "Not working", work: "Working on", checks: "Checks", waiting: "Yours, waiting on another step", parked: "Parked", none: "Open (Boss OS sent no group)" };
+const GROUP_WORDS = { needs: "Decide", projects: "Projects", checks: "Checks", broken: "Not working", work: "Not sorted yet", waiting: "Yours, waiting on another step", parked: "Parked", none: "Open (Boss OS sent no group)" };
 const DAY_WORDS = { late: "Late", today: "Today", tomorrow: "Tomorrow", week: "This week", later: "Later", none: "No day set" };
 const byDay = (rows) => [...rows].sort((a, b) => String(a.next_date ?? "9").localeCompare(String(b.next_date ?? "9")) || titleOf(a).localeCompare(titleOf(b)));
 
@@ -157,7 +173,7 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 export function snapshotHtml(rows, at) {
   const when = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(at);
   const item = (group) => (l) => {
-    const day = isDay(l.next_date) && (group === "work" || group === "needs") ? dayWords(l.next_date) : "";
+    const day = isDay(l.next_date) && (group === "work" || group === "needs" || group === "projects") ? dayWords(l.next_date) : "";
     const due = isDay(l.due_date) ? `due ${dayWords(l.due_date)}` : "";
     const meta = [day, due].filter(Boolean).join(" · ");
     return `<li>${esc(titleOf(l))}${meta ? ` <span>${esc(meta)}</span>` : ""}</li>`;
@@ -173,6 +189,15 @@ ${body || "<p>Nothing open.</p>"}</body></html>
 `;
 }
 
+// Where Boss OS shows a row nobody has typed yet. A project is only ever a typed row.
+const UNTYPED_IN = { decide: ["needs"], check: ["checks", "broken"] };
+/** The rows `list --type` prints: the typed ones, and the untyped ones Boss OS shows as that type. Pure. */
+export function rowsOfType(rows, type) {
+  const groups = UNTYPED_IN[type];
+  if (groups && rows.some((l) => l.row_type == null && !l.group)) throw new Stop("LOOP_NO_GROUPS", `Boss OS sent no groups with the rows, so which untyped rows are a ${TYPE_WORDS[type]} is unknown`);
+  return rows.filter((l) => (l.row_type ?? "none") === type || (l.row_type == null && groups?.includes(l.group)));
+}
+
 /** What `list` prints: the groups, checks by day, then the counts apart (a check is never counted as work). Pure. */
 export function listLines(rows, { checksOnly = false } = {}) {
   const groups = grouped(rows);
@@ -185,7 +210,7 @@ export function listLines(rows, { checksOnly = false } = {}) {
   }
   const n = (group) => groups.find((g) => g.group === group)?.rows.length ?? 0;
   if (checksOnly) out.push(`${n("checks")} check${n("checks") === 1 ? "" : "s"}`);
-  else out.push(`${rows.length} open row${rows.length === 1 ? "" : "s"}${n("none") || !rows.length ? "" : `: ${n("needs")} need you, ${n("broken")} not working, ${n("work")} working on, ${n("checks")} checks`}`);
+  else out.push(`${rows.length} open row${rows.length === 1 ? "" : "s"}${n("none") || !rows.length ? "" : `: ${n("needs")} to decide, ${n("projects")} projects, ${n("checks")} checks, ${n("broken")} not working, ${n("work")} not sorted`}`);
   return out;
 }
 
@@ -196,8 +221,9 @@ export async function run(argv, { origin, passcode, today, out = console.log, sn
   if ((cmd === "move" || cmd === "done") && !args[0]) throw new Stop("LOOP_BAD_ARGS", `${cmd} takes a row id (loop list shows them)`);
   // Every word is checked before anything is sent: a bad day or flag never reaches Boss OS half-read.
   const early = cmd === "add" || cmd === "move" ? bodyFrom(f, today, { adding: cmd === "add" }) : null;
-  if (cmd === "move" && !Object.keys(early).length) throw new Stop("LOOP_BAD_ARGS", "move needs at least one change: --state, --on, --due, --link, --hers/--mine, --title, --next or --check/--no-check");
+  if (cmd === "move" && !Object.keys(early).length) throw new Stop("LOOP_BAD_ARGS", "move needs at least one change: --state, --on, --due, --link, --hers/--mine, --title, --next, --type or --check/--no-check");
   if (f.check != null && cmd !== "add" && cmd !== "move") throw new Stop("LOOP_BAD_ARGS", "--check and --no-check go with add or move (list --checks shows the checks)");
+  if (f.type != null && cmd !== "add" && cmd !== "move" && cmd !== "list") throw new Stop("LOOP_BAD_ARGS", "--type goes with add, move or list");
   if (f.checks && cmd !== "list") throw new Stop("LOOP_BAD_ARGS", "--checks goes with list (add and move take --check)");
   const api = await client(origin, passcode);
   // An answer with no list is "did not load", never an empty list.
@@ -210,7 +236,9 @@ export async function run(argv, { origin, passcode, today, out = console.log, sn
   const reread = async (l) => (await loops()).find((x) => x.id === l.id) ?? { ...l, state: "?" };
   if (cmd === "list") {
     const rows = (await loops()).filter((l) => l.status === "open" && (!f.state || l.state === f.state) && (!f.who || (f.who === "hers") === (l.owner === "sequoia")));
-    for (const line of listLines(rows, { checksOnly: f.checks })) out(line);
+    // A Boss OS that knows no types cannot say which rows are of one: unknown, never "none".
+    if (f.type != null && rows.length && !rows.some((l) => "row_type" in l)) throw new Stop("LOOP_NO_TYPES", "Boss OS sent no types with the rows, so which are of that type is unknown");
+    for (const line of listLines(f.type == null ? rows : rowsOfType(rows, f.type), { checksOnly: f.checks })) out(line);
     return;
   }
   if (cmd === "snapshot") {
@@ -226,12 +254,16 @@ export async function run(argv, { origin, passcode, today, out = console.log, sn
   const keptCheck = (l) => {
     if (f.check != null && Boolean(l.is_check) !== f.check) throw new Stop("LOOP_CHECK_NOT_SAVED", `row ${short(l.id)} was saved, but its check mark is not what you asked for (use loop move; if that fails too, Boss OS may be without migration 0441)`);
   };
+  const keptType = (l) => {
+    if (f.type != null && (l.row_type ?? "none") !== f.type) throw new Stop("LOOP_TYPE_NOT_SAVED", `row ${short(l.id)} was saved, but its type is not what you asked for (use loop move; if that fails too, Boss OS may be without migration 0457)`);
+  };
   if (cmd === "add") {
     const b = { title: args[0].trim(), finish_line: args[0].trim(), business: "personal", ...early };
     const { r, j } = await api("/open-loops", { method: "POST", body: JSON.stringify(b) });
     const l = j?.data?.loop;
     if (!l?.id) throw new Stop("LOOP_REFUSED", "Boss OS saved nothing");
     keptCheck(l);
+    keptType(l);
     out(`${j.data.deduped ? "kept (same title already open)" : r.status === 201 ? "added" : "saved"} ${rowLine(await reread(l))}`);
     return;
   }
@@ -247,6 +279,7 @@ export async function run(argv, { origin, passcode, today, out = console.log, sn
   const l = j?.data?.loop;
   if (!l?.id) throw new Stop("LOOP_REFUSED", "Boss OS saved nothing");
   keptCheck(l);
+  keptType(l);
   out(`moved ${rowLine(await reread(l))}`);
 }
 

@@ -122,6 +122,7 @@ const GROUPED = [
   row("g_work01", "TEST work", "work", { next_date: "2026-12-08" }),
   row("g_chktod", "", "checks", { bucket: "today", next_date: SAT }),
   row("g_needs1", "TEST needs", "needs", { owner: "sequoia", state: "decide" }),
+  row("g_proj01", "TEST project", "projects", { owner: "sequoia", row_type: "project", next_date: "2026-12-11" }),
   row("g_wait01", "TEST waiting", "waiting", { owner: "sequoia" }),
   row("g_chklat", "TEST late check", "checks", { bucket: "late", state: "unproven", next_date: "2026-12-04" }),
   row("g_broke1", "TEST broken", "broken", { next_date: SAT }),
@@ -132,7 +133,7 @@ const at = (lines, text) => lines.findIndex((l) => l.includes(text));
 test("list prints the groups in order, checks by day, every row once, and counts work, checks and needs apart", async () => {
   const srv = await fake(grouped200);
   const out = await go(srv, ["list"]);
-  assert.deepEqual(out.filter((l) => !l.startsWith(" ")), ["Needs you (1)", "Not working (1)", "Working on (1)", "Checks (3): 1 late, 1 today, 1 tomorrow", "Yours, waiting on another step (1)", "Parked (1)", "8 open rows: 1 need you, 1 not working, 1 working on, 3 checks"]);
+  assert.deepEqual(out.filter((l) => !l.startsWith(" ")), ["Decide (1)", "Projects (1)", "Checks (3): 1 late, 1 today, 1 tomorrow", "Not working (1)", "Not sorted yet (1)", "Yours, waiting on another step (1)", "Parked (1)", "9 open rows: 1 to decide, 1 projects, 3 checks, 1 not working, 1 not sorted"]);
   assert.ok(at(out, " Late (1)") < at(out, "TEST late check") && at(out, "TEST late check") < at(out, " Today (1)"), "late first");
   assert.ok(at(out, " Today (1)") < at(out, " Tomorrow (1)") && at(out, " Tomorrow (1)") < at(out, "TEST tomorrow check"));
   assert.ok(out[at(out, " Today (1)") + 1].endsWith("(no title)"), "a row with no title is still a row");
@@ -180,6 +181,72 @@ test("check flags in the wrong place are refused before anything is sent", async
   assert.equal(srv.calls.length, 0);
 });
 
+test("--type is sent as row_type, Decide and Project are hers, and without --type nothing changes (31 Dec 2026)", async () => {
+  const srv = await fake(saved);
+  await go(srv, ["add", "TEST pick the host", "--type", "decide"]);
+  await go(srv, ["add", "TEST grow the list", "--type", "Project"]);
+  await go(srv, ["add", "TEST look at it", "--type", "check"]);
+  await go(srv, ["add", "TEST plain row"]);
+  await go(srv, ["move", "11b2c3", "--type", "project"]);
+  await go(srv, ["move", "11b2c3", "--type", "none"]);
+  const [decide, project, check, plain, moved, cleared] = writes(srv).map((c) => c.body);
+  assert.deepEqual([decide.row_type, decide.owner], ["decide", "sequoia"]);
+  assert.deepEqual([project.row_type, project.owner], ["project", "sequoia"]);
+  assert.deepEqual([check.row_type, check.owner], ["check", "claude"]);
+  assert.equal("row_type" in plain, false, "no --type, no row_type");
+  assert.equal(plain.owner, "claude");
+  assert.deepEqual(moved, { row_type: "project" });
+  assert.deepEqual(cleared, { row_type: null });
+  const out = await go(srv, ["move", "11b2c3", "--type", "project"]);
+  assert.match(out[0], /11b2c3 · /);
+});
+
+test("a type that disagrees with another flag, or is not one, is refused before anything is sent", async () => {
+  const srv = await fake(saved);
+  for (const argv of [["add", "x", "--type", "chore"], ["add", "x", "--type", "decide", "--mine"], ["add", "x", "--type", "project", "--mine"], ["add", "x", "--type", "check", "--hers"],
+    ["add", "x", "--type", "decide", "--check"], ["add", "x", "--type", "check", "--no-check"], ["done", "11b2c3", "--type", "check"], ["add", "x", "--type"]]) {
+    await assert.rejects(go(srv, argv), (e) => e instanceof Stop && e.code === "LOOP_BAD_ARGS", argv.join(" "));
+  }
+  assert.equal(srv.calls.length, 0);
+});
+
+test("a type that did not stick stops non-zero, and the row line says the type that did", async () => {
+  const drops = await fake((req) => (req.method === "GET" || req.url.endsWith("/unlock") ? null : [req.method === "POST" ? 201 : 200, { ok: true, data: { loop: { ...ROWS[0] } } }]));
+  await assert.rejects(go(drops, ["add", "TEST look", "--type", "decide"]), (e) => e instanceof Stop && e.code === "LOOP_TYPE_NOT_SAVED");
+  await assert.rejects(go(drops, ["move", "11b2c3", "--type", "project"]), (e) => e instanceof Stop && e.code === "LOOP_TYPE_NOT_SAVED");
+  const typed = { ...ROWS[1], row_type: "decide" };
+  const keeps = await fake((req) => (req.method === "GET" ? [200, { ok: true, data: { loops: [typed] } }] : req.method === "PUT" ? [200, { ok: true, data: { loop: typed } }] : null));
+  assert.match((await go(keeps, ["move", "22b2c3", "--type", "decide"]))[0], /yours · Decide · /);
+});
+
+test("list --type keeps only that type; a Boss OS that sends no types stops instead of saying none", async () => {
+  const typed = GROUPED.map((l) => ({ row_type: null, ...l }));
+  const srv = await fake(() => [200, { ok: true, data: { loops: typed } }]);
+  const projects = await go(srv, ["list", "--type", "project"]);
+  assert.equal(projects.filter((l) => l.startsWith("  ")).length, 1);
+  assert.match(projects.join("\n"), /TEST project/);
+  const unsorted = await go(srv, ["list", "--type", "none"]);
+  assert.equal(unsorted.filter((l) => l.startsWith("  ")).length, 8);
+  assert.doesNotMatch(unsorted.join("\n"), /TEST project/);
+  const old = await fake();
+  await assert.rejects(go(old, ["list", "--type", "decide"]), (e) => e instanceof Stop && e.code === "LOOP_NO_TYPES");
+});
+
+test("list --type check and decide include the rows nobody has typed yet: never 0 while some are there", async () => {
+  const typed = { row_type: null };
+  const rows = [...GROUPED.filter((l) => l.row_type === undefined).map((l) => ({ ...l, ...typed })), GROUPED.find((l) => l.row_type === "project"), row("g_typchk", "TEST typed check", "checks", { bucket: "today", row_type: "check", next_date: SAT })];
+  const srv = await fake((req) => (req.method === "GET" ? [200, { ok: true, data: { loops: rows } }] : null));
+  const checks = (await go(srv, ["list", "--type", "check"])).join("\n");
+  for (const title of ["TEST typed check", "TEST tomorrow check", "TEST late check", "TEST broken"]) assert.match(checks, new RegExp(title));
+  assert.doesNotMatch(checks, /TEST work|TEST needs|TEST project|0 open rows/);
+  const decide = await go(srv, ["list", "--type", "decide"]);
+  assert.equal(decide.filter((l) => l.startsWith("  ")).length, 1);
+  assert.match(decide.join("\n"), /TEST needs/);
+  // Types but no groups: which untyped rows are checks is unknown, never none.
+  const bare = await fake((req) => (req.method === "GET" ? [200, { ok: true, data: { loops: [row("g_bare01", "TEST bare", null, { row_type: null })] } }] : null));
+  await assert.rejects(go(bare, ["list", "--type", "check"]), (e) => e instanceof Stop && e.code === "LOOP_NO_GROUPS");
+});
+
 const cli = (origin, args, env = {}) => new Promise((resolve) => {
   const p = spawn(process.execPath, [SCRIPT, ...args], { env: { ...process.env, BOSS_ORIGIN: origin, BOSS_PASSCODE: "x", OPEN_LOOPS_TODAY: SAT, ...env } });
   let o = ""; p.stdout.on("data", (c) => (o += c)); p.stderr.on("data", (c) => (o += c)); p.on("close", (code) => resolve({ code, o }));
@@ -214,11 +281,11 @@ test("snapshot: one page in the list's groups, needs-you first, with the time it
   const srv = await fake(grouped200);
   const out = []; await run(["snapshot"], { origin: srv.origin, passcode: "x", today: SAT, out: (l) => out.push(l), snapshotPath: file, takenAt: new Date("2026-12-05T15:40:00Z") });
   const html = fs.readFileSync(file, "utf8");
-  assert.match(out[0], /8 open rows/);
+  assert.match(out[0], /9 open rows/);
   assert.match(html, /Snapshot taken Sat, Dec 5, 9:40/);
-  assert.deepEqual([...html.matchAll(/<h2>([^<]*)<\/h2>/g)].map((m) => m[1]), ["Needs you (1)", "Not working (1)", "Working on (1)", "Checks (3): 1 late, 1 today, 1 tomorrow", "Yours, waiting on another step (1)", "Parked (1)"]);
+  assert.deepEqual([...html.matchAll(/<h2>([^<]*)<\/h2>/g)].map((m) => m[1]), ["Decide (1)", "Projects (1)", "Checks (3): 1 late, 1 today, 1 tomorrow", "Not working (1)", "Not sorted yet (1)", "Yours, waiting on another step (1)", "Parked (1)"]);
   assert.deepEqual([...html.matchAll(/<h3>([^<]*)<\/h3>/g)].map((m) => m[1]), ["Late (1)", "Today (1)", "Tomorrow (1)"]);
-  for (const t of ["TEST needs", "TEST broken", "TEST work", "TEST late check", "(no title)", "TEST tomorrow check", "TEST waiting", "TEST parked"]) assert.equal(html.split(t).length, 2, `${t} once`);
+  for (const t of ["TEST needs", "TEST broken", "TEST work", "TEST late check", "(no title)", "TEST tomorrow check", "TEST waiting", "TEST parked", "TEST project"]) assert.equal(html.split(t).length, 2, `${t} once`);
   const bad = await fake(() => [200, { ok: true, data: {} }]);
   const f2 = path.join(dir, "none.html");
   await assert.rejects(run(["snapshot"], { origin: bad.origin, passcode: "x", today: SAT, out: () => {}, snapshotPath: f2 }), (e) => e instanceof Stop && e.code === "LOOP_SNAPSHOT_UNREAD");

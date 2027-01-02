@@ -107,7 +107,7 @@ SLOT_LABEL = STEP     # a partner-now run holds its own, so it is never queued b
 SLOT_BY = None        # tonight's finish time: a worker waits for a slot only while it would still be done by then
 SLOT_LOCK = threading.Lock()
 SLOT_USERS = 0        # workers in flight under the one slot
-LANE_DOWN = (69, 75, 76, 78)   # ai-run: no lane could work (its NAMED STOP line says why)
+LANE_DOWN = (64, 69, 75, 76, 78)   # ai-run: it refused to start (64), or no lane could work; its own line says why
 SETTLED = ("ready", "clear", "cannot", "red", "held", "closed", "landed")
 WIP = "WIP (worker cut)"   # the subject of a commit that keeps a cut worker's unfinished work
 OUT_OF_TIME = "the worker ran out of time"
@@ -597,9 +597,9 @@ def run_worker(wt, box, prompt, seconds, common, partner=False, escalation=False
         with CHILD_LOCK:
             if HALT.is_set():
                 raise Stop(75, "CUT", "the night was cut off")
-            child = subprocess.Popen([AI_RUN, *lane, "--cwd", wt, "--network", "--out", log, "--", prompt],
-                                     env=settings, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                     start_new_session=True)
+            with open(log + ".said", "w") as said:   # a refusal is printed before ai-run has a log of its own
+                child = subprocess.Popen([AI_RUN, *lane, "--cwd", wt, "--network", "--out", log, "--", prompt],
+                                         env=settings, stdin=subprocess.DEVNULL, stdout=said, stderr=said, start_new_session=True)
             CHILDREN.add(child)
         late = False
         try:
@@ -618,8 +618,11 @@ def run_worker(wt, box, prompt, seconds, common, partner=False, escalation=False
     finally:
         give_slot()
     if rc in LANE_DOWN:
-        with open(log, errors="replace") as f:
-            stops = [x for x in f if x.startswith("NAMED STOP [")]
+        stops = []
+        for path in (log, log + ".said"):
+            if os.path.exists(path):
+                with open(path, errors="replace") as f:
+                    stops += [x for x in f if x.startswith(("NAMED STOP [", "ai-run: "))]
         why = clean(stops[-1], 240) if stops else "NAMED STOP [WORKER_LANE_DOWN] ai-run exited %d and gave no reason" % rc
     return rc, why, late
 
@@ -973,8 +976,13 @@ class Repair:
 
     def deliver(self, report, starting_head, title, summary, proof):
         """The worker said fixed: check what it really changed, commit that and only that, then publish."""
-        if self.git("rev-parse", "HEAD") != starting_head:
-            return self.put("held", "the worker committed outside the repair runner")
+        head = self.git("rev-parse", "HEAD")
+        if head != starting_head:
+            # Moving the branch up to main is no commit of the worker's: every commit is already main's, and none that
+            # was here is lost. Anything else is held.
+            if self.git("rev-list", "origin/main.." + head) or self.git("rev-list", head + ".." + starting_head):
+                return self.put("held", "the worker committed outside the repair runner")
+            starting_head = head
         paths = report.get("paths")
         earlier = self.carried(starting_head)
         if not paths and not (earlier and isinstance(paths, list)):

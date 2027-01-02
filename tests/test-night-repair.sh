@@ -131,6 +131,13 @@ case "$mode" in
   clear) say clear "Nothing is broken now." "curl printed 200" ;;
   clear-noproof) say clear "Nothing is broken now." "" ;;
   leak) echo "write to real.person@gmail.com" >> app.txt; say fixed "Fixed." "ran it" ;;
+  tomain|tomain-own) # main moves while the worker runs, and the worker moves its branch up to it
+    u="$F/upstream"; git clone -q "$(git remote get-url origin)" "$u" && (cd "$u" && echo new > landed.txt && git add landed.txt && git -c user.name=t -c user.email=t@example.com commit -qm "landed meanwhile" && git push -q origin HEAD:main)
+    git fetch -q origin && git reset -q --hard origin/main
+    [ "$mode" = tomain-own ] && { echo mine > own.txt; git add own.txt; git -c user.name=t -c user.email=t@example.com commit -qm "my own commit"; }
+    echo "repaired by $slug" >> app.txt; say fixed "The page answers again." "ran the check: 200" ;;
+  refused) echo "NAMED STOP [NO_CWD] the folder is not a directory."; done_ 64 ;;
+  refused-err) echo "ai-run: AI_RUN_SEAT must be unset, token or login" >&2; done_ 64 ;;
   settings) git config core.hooksPath /tmp/evil; echo x >> app.txt; say fixed "Done." "ran it" ;;
   neighbour) git config branch.work/other.remote origin; git config branch.work/other.merge refs/heads/work/other   # another session makes a branch
     echo x >> app.txt; say fixed "Done." "ran it" ;;
@@ -630,6 +637,21 @@ fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode cutleak; config '{"w
 night; state livefix-shop-1 held
 check "nothing was committed" "! git -C $D/repos/shop log --all --format=%s | grep -q 'WIP (worker cut)'"
 check "and no PR was opened" "! ls $FAKE/body-*"
+
+# 39. A worker that only moved its branch up to main (1 Jan 2027: a finished repair sat unpublished) is published; one
+# that also committed on its own is still held.
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode tomain; night 0; state livefix-shop-1 ready
+b="$(row livefix-shop-1 branch)"
+check "the repair is pushed, on top of the new main" "on_branch shop $b app.txt | grep -q repaired && on_branch shop $b landed.txt | grep -qx new"
+fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode tomain-own; night; state livefix-shop-1 held
+check "and its own commit opened no PR" "! ls $FAKE/body-*"
+
+# 40. ai-run refused to start: the run stops with ai-run's own words, and the note is not blamed as cut.
+for m in refused refused-err; do
+  fresh; repo shop; note livefix-shop-1 shop 1 "12 Dec"; mode $m; night
+  check "$m: the reason is said" "grep -rqE 'NO_CWD|AI_RUN_SEAT must be' $D/out"
+  check "$m: the note is not called cut or cannot" "! grep -qE '\"state\": \"(cut|cannot)\"' $NIGHT_REPAIR_DIR/tries.json"
+done
 
 D="$W/end"; mkdir -p "$D"
 check "no fake worker ran outside its case's checkouts" "[ ! -s $W/escapes ]"

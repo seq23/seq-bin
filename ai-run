@@ -131,6 +131,8 @@
 #   WHOSE USAGE COUNTS is the token's (claude_reserve): the usage file is HER plan's, so a run carrying a
 #   CLAUDE_CODE_OAUTH_TOKEN that is not her plan token is never held back by it. If her token cannot be read, or the
 #   two match, or it is a login run, the reserve stays. Her vault is opened for this only when the reserve would skip.
+#   A LIMIT IS CACHED PER ACCOUNT: her plan token in lane-cooldown/claude, a caller's other token in claude-<its hash>,
+#   a login other than ~/.claude in claude-other, West Peek's seat in wp-claude. No vault is opened to choose the name.
 #   AI_RUN_NO_CREDIT=1     a Claude usage limit is the named stop at once; the free API credit is never
 #                          tried (for a job that needs her claude.ai sign-in: connectors, Claude in Chrome).
 #   AI_RUN_SEAT=login      the Claude lane runs on the Mac's login, never the plan token, and the credit is never tried: ONLY
@@ -1233,6 +1235,19 @@ foreign_caller_token() { # rc 0 ONLY when the run carries a token proven not her
   [ -n "$mine" ] || { vault_signin || return 1; mine="$SIGNIN"; SIGNIN=""; }
   [ "$CLAUDE_CODE_OAUTH_TOKEN" != "$mine" ]
 }
+# A limit is cached for the ACCOUNT that hit it (2 Jan 2027: another account's limit, cached as hers, stopped every job
+# on her plan). The names follow seat_pick: a caller's token that is not the plan token is its own account, named by its
+# hash, so it can never write or clear hers, even when her vault cannot be read.
+claude_cooldown_name() {
+  local tok="${CLAUDE_CODE_OAUTH_TOKEN:-}"
+  if [ "$SEAT_MODE" = login ]; then
+    [ "$(basename "${CLAUDE_CONFIG_DIR:-$HOME/.claude}")" = .claude ] && echo claude || echo claude-other
+  elif [ -n "$tok" ] && [ "$tok" != "${ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+    echo "claude-$(printf '%s' "$tok" | shasum -a 256 | cut -c1-12)"
+  else
+    echo claude
+  fi
+}
 wp_seat_pick() { # West Peek's seat: its token from the caller's environment, else West Peek OS's vault. SIGNIN, never her variables.
   SIGNIN="$_airun_wp_tok" SEAT=westpeek SEAT_WHY=""
   if [ -z "$SIGNIN" ]; then
@@ -1253,6 +1268,7 @@ lane_claude() { # lane_claude [wp]: her Claude seat, or with `wp` West Peek's se
   [ "$ROLE" = worker ] && [ "${AI_RUN_WORKER:-}" = claude ] && ENGINE="claude-override"
   [ -z "$seat_arg" ] || { ENGINE=claude-wp cool=wp-claude ask="$WP_SYNTHETIC$PROMPT" who="West Peek's Claude"; }
   [ -z "$seat_arg" ] || [ -z "${AI_RUN_TAIL:-}" ] || ask="$PROMPT"
+  [ -n "$seat_arg" ] || cool="$(claude_cooldown_name)"
   if cd_note="$(cooldown_active "$cool")"; then
     [ -n "$seat_arg" ] || CLAUDE_RESET="$cd_note"
     lane_fall 76 "${seat_arg:+WP_}CLAUDE_LIMIT" "cached cooldown ($cd_note) — skipped without calling $who."
@@ -1320,11 +1336,9 @@ lane_claude() { # lane_claude [wp]: her Claude seat, or with `wp` West Peek's se
       EPOCH="$(printf '%s' "$line" | grep -oE '\|[[:space:]]*[0-9]{10}' | grep -oE '[0-9]{10}' | head -1)"
       [ -n "$EPOCH" ] && reset="$(date -r "$EPOCH" '+%b %-d at %-I:%M%p %Z' 2>/dev/null || date -d "@$EPOCH" '+%b %-d at %-I:%M%p %Z' 2>/dev/null)"
     fi
-    if printf '%s' "$line" | grep -qi 'weekly'; then
-      cooldown_set "$cool" "${AI_RUN_CLAUDE_WEEKLY_COOLDOWN_SECS:-14400}" "weekly limit, resets ${reset:-unknown}"
-    else
-      cooldown_set "$cool" "${AI_RUN_CLAUDE_COOLDOWN_SECS:-900}" "resets ${reset:-unknown}"
-    fi
+    # Weekly or not, the same short hold: a fixed 4 h outlived the reset (1 Jan 2027: reset 7am, skipped until 10am).
+    local kind=""; printf '%s' "$line" | grep -qi 'weekly' && kind="weekly limit, "
+    cooldown_set "$cool" "${AI_RUN_CLAUDE_COOLDOWN_SECS:-900}" "${kind}resets ${reset:-unknown}"
     if [ -n "$seat_arg" ]; then
       lane_fall 76 WP_CLAUDE_LIMIT "West Peek's Claude is at its limit (resets ${reset:-unknown})."
     else

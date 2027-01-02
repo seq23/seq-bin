@@ -80,6 +80,9 @@ elif me == "ai-run":
     p = pr(repo, n)
     if w.get("model_down"):
         sys.exit("NO_LANE: every plan is out")
+    if w.get("claude_limit"):  # ai-run's real shape: the named stop on stdout, nothing on stderr, exit 76
+        print("NAMED STOP [CLAUDE_LIMIT] %s" % w["claude_limit"])
+        sys.exit(76)
     if p.get("moves_during_review"):
         p["headRefOid"] = "f" * 40
         save()
@@ -427,6 +430,13 @@ def test_nothing_lands_when_unsure():
     check("no model: nothing is passed or landed and the run says so",
           r.returncode == 1 and "NOTHING_LANDED" in r.stderr and not of(calls, "pass-line")
           and not of(calls, "land") and not box.merged(), (r.returncode, r.stderr))
+    box.close()
+
+    box = Box({"o1/alpha#1": make_pr(1)}, claude_limit="resets Jan 4 at 12am (America/Chicago)")
+    r, calls = box.run()
+    check("no model: the run's record says why the runner stopped, not 'no output'",
+          "ai-run exit 76: NAMED STOP [CLAUDE_LIMIT] resets Jan 4" in records(box)
+          and not of(calls, "land") and not box.merged(), records(box))
     box.close()
 
     for name, more, world in (
